@@ -50,7 +50,9 @@
 // An ALWAYS answer also lets through the requests of the same session that were already waiting and that the
 // list now covers (passCovered); high-risk ones, the data folder and prohibitions still wait one by one.
 
+import os from 'node:os';
 import path from 'node:path';
+import { DATA_DIR } from './settings.js';
 import { envOf } from './env.js';
 import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
 import { checkOperation, loadProhibitions, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
@@ -401,10 +403,16 @@ export function fenceRefusal(scope, details) {
   const where = fence.dirs.map((d) => `"${d}"`).join(', ');
   if (op.kind === 'command') {
     let w;
-    try {
-      w = fenceWrites(op.command, op.dialect || 'both', op.cwd || null, fence.dirs, op.parsed || null);
-    } catch {
-      w = { paths: [], why: 'unknown' };
+    const pre = op._guard;
+    const fenceKey = fence.dirs.map((d) => path.resolve(String(d))).join('\0');
+    if (pre && pre.meta && pre.meta.sig.fenceKey === fenceKey) {
+      w = pre.res.fence || null;
+    } else {
+      try {
+        w = fenceWrites(op.command, op.dialect || 'both', op.cwd || null, fence.dirs, op.parsed || null);
+      } catch {
+        w = { paths: [], why: 'unknown' };
+      }
     }
     if (!w) return null;
     const what = FENCE_WHY[w.why] || FENCE_WHY.writes;
@@ -600,6 +608,12 @@ export function keyHit(op) {
     return null;
   }
   if (op.kind !== 'command' || !op.command) return null;
+  const pre = op._guard;
+  if (pre && pre.meta && pre.meta.sig.checkKeys && pre.meta.sig.offLimitsKey === OFF_LIMITS.join('\0')) {
+    const k = pre.res.keys;
+    if (!k) return null;
+    return hit(k.word, { unit: { text: k.word, via: '' } });
+  }
   const dialect = op.dialect || 'both';
   let parsed = op.parsed || null;
   if (!parsed) {
@@ -617,7 +631,13 @@ export function keyHit(op) {
 // the person's own skills (server/skills/guard.js) → a hit, or null. unplaced: a command whose text names the folder
 // but does not tell where it writes (O6: left to the outcome guard in EDIT and FULL, dropUnplaced)
 export function skillsHit(op) {
-  const home = skillsHomeWrite(op);
+  let home;
+  const pre = op && op._guard;
+  if (op && op.kind === 'command' && pre && pre.meta && pre.meta.sig.checkSkills && pre.meta.sig.dataDir === DATA_DIR) {
+    home = pre.res.skills || null;
+  } else {
+    home = skillsHomeWrite(op);
+  }
   if (!home) return null;
   const first = home.paths[0];
   return { id: 'builtin:skills', text: builtinText('builtin:skills'), builtin: true, kind: 'path', pattern: first, path: first, ...(op.kind === 'command' && home.why !== 'path' ? { unplaced: true } : {}) };
@@ -650,6 +670,111 @@ function builtinHits(op, { gm = false } = {}) {
   }
 }
 
+function guardItemsSig(items) {
+  return items.map((i) => `${i.id}:${i.updatedAt || ''}:${i.reads ? 1 : 0}:${(i.commands || []).length}:${(i.paths || []).length}`).join('|');
+}
+
+// Build a single-roundtrip `crunch-guard` EvaluateRequest payload + validation metadata for
+// resident `crunch-sh` (`evaluateGuardViaSh`). Callers attach the returned result with `attachGuardResult`,
+// letting `fenceRefusal`, `keyHit`, `skillsHit`, and `guardOf` consume Rust results with zero JS re-parsing.
+export function prepareGuardRequest(scope, op, { fenceDirs = null, includeParsed = true } = {}) {
+  let got = null;
+  try {
+    got = workspaceOf(scope, op);
+  } catch {
+    got = null;
+  }
+  const wsList = (Array.isArray(got) ? got : [got]).filter(Boolean);
+  let gm = false;
+  try {
+    gm = !!isGameMaster(scope);
+  } catch {
+    gm = false;
+  }
+  const resolvedFence = Array.isArray(fenceDirs) && fenceDirs.length
+    ? fenceDirs.map((d) => path.resolve(String(d)))
+    : (getFenceOf(scope)?.dirs || []).map((d) => path.resolve(String(d)));
+
+  let root = null;
+  let opRoot = null;
+  let error = null;
+  let viewItems = [];
+  let activeItems = [];
+  if (wsList.length === 1) {
+    root = rootOf(wsList[0]);
+    opRoot = rootOf(op.cwd || wsList[0]);
+    const view = loadProhibitions(root);
+    error = view.error;
+    viewItems = view.items;
+    activeItems = [
+      ...builtinsOf(root).filter((b) => b.enabled && (!gm || b.stopGameMaster)),
+      ...view.items.filter((i) => i.enabled && (!gm || i.stopGameMaster)),
+    ];
+  }
+
+  const rustItems = activeItems.map((i) => ({
+    id: i.id,
+    text: i.text || '',
+    builtin: !!i.builtin,
+    commands: Array.isArray(i.commands) ? i.commands : [],
+    paths: Array.isArray(i.paths) ? i.paths : [],
+    reads: !!i.reads,
+  }));
+
+  const payload = {
+    op: {
+      kind: op.kind || 'command',
+      command: op.command ?? null,
+      dialect: op.dialect ?? 'both',
+      cwd: op.cwd ?? null,
+      paths: Array.isArray(op.paths) ? op.paths : [],
+      vars: op.vars || {},
+      skipsKeys: !!op.skipsKeys,
+    },
+    items: rustItems,
+    root: opRoot,
+    home: root,
+    fence_dirs: resolvedFence,
+    check_skills: true,
+    check_keys: true,
+    data_dir: DATA_DIR,
+    skills_dir: SKILLS_ROOT,
+    links_root: SKILL_LINKS_ROOT,
+    off_limits: OFF_LIMITS,
+    off_limits_except: OFF_LIMITS_EXCEPT,
+    home_dir: os.homedir(),
+    platform: process.platform,
+    include_parsed: !!includeParsed,
+  };
+
+  const meta = {
+    sig: {
+      scope: String(scope || ''),
+      gm,
+      wsList: wsList.map((w) => String(w)),
+      root,
+      opRoot,
+      fenceKey: resolvedFence.join('\0'),
+      itemsKey: guardItemsSig(activeItems),
+      dataDir: DATA_DIR,
+      offLimitsKey: OFF_LIMITS.join('\0'),
+      checkKeys: true,
+      checkSkills: true,
+    },
+    root,
+    error,
+    viewItems,
+  };
+  return { payload, meta };
+}
+
+export function attachGuardResult(op, res, meta) {
+  if (!op || !res) return op;
+  op._guard = { res, meta };
+  if (res.parsedJs) op.parsed = res.parsedJs;
+  return op;
+}
+
 // workspaceOf(scope, op) → the folder whose prohibitions apply, or a list of them (GameMaster works in the user's
 // folders: a file's own folder for a write or a read, each folder for a command). The first folder with a hit gives
 // the warning (its repository's list is the one the warning edits); a file inside a folder is matched from it
@@ -669,18 +794,44 @@ function guardOf(scope, details) {
   const home = list.length ? rootOf(list[0]) : null;
   const extra = builtinHits(op, { gm }).filter((h) => !home || builtinApplies(home, h.id, { gm }));
   let guard = null;
-  for (const ws of list) {
-    let g = null;
-    try {
-      const mine = op.kind !== 'command' && (op.paths || []).some((p) => inDir(ws, path.resolve(op.cwd || '.', String(p))));
-      g = checkOperation(ws, mine && !inDir(ws, op.cwd || '.') ? { ...op, cwd: ws } : op, { gm });
-    } catch (err) {
-      console.warn(`  ! prohibitions: could not check an operation: ${String((err && err.message) || err).slice(0, 200)}`);
-      g = null;
+  const pre = op.kind === 'command' ? op._guard : null;
+  if (
+    pre &&
+    pre.meta &&
+    list.length === 1 &&
+    pre.meta.sig.wsList.length === 1 &&
+    pre.meta.sig.wsList[0] === String(list[0]) &&
+    pre.meta.sig.gm === gm
+  ) {
+    const liveRoot = rootOf(list[0]);
+    const liveView = loadProhibitions(liveRoot);
+    const liveActive = [
+      ...builtinsOf(liveRoot).filter((b) => b.enabled && (!gm || b.stopGameMaster)),
+      ...liveView.items.filter((i) => i.enabled && (!gm || i.stopGameMaster)),
+    ];
+    if (
+      pre.meta.sig.root === liveRoot &&
+      pre.meta.sig.opRoot === rootOf(op.cwd || list[0]) &&
+      pre.meta.sig.itemsKey === guardItemsSig(liveActive)
+    ) {
+      const hits = (pre.res.prohibitions || []).map((h) => (h.builtin ? h : { ...h, item: liveView.items.find((i) => i.id === h.id) || null }));
+      guard = { root: liveRoot, hits, error: liveView.error };
     }
-    if (!g) continue;
-    if (!guard || (g.hits.length && !guard.hits.length)) guard = g;
-    if (guard.hits.length) break;
+  }
+  if (!guard) {
+    for (const ws of list) {
+      let g = null;
+      try {
+        const mine = op.kind !== 'command' && (op.paths || []).some((p) => inDir(ws, path.resolve(op.cwd || '.', String(p))));
+        g = checkOperation(ws, mine && !inDir(ws, op.cwd || '.') ? { ...op, cwd: ws } : op, { gm });
+      } catch (err) {
+        console.warn(`  ! prohibitions: could not check an operation: ${String((err && err.message) || err).slice(0, 200)}`);
+        g = null;
+      }
+      if (!g) continue;
+      if (!guard || (g.hits.length && !guard.hits.length)) guard = g;
+      if (guard.hits.length) break;
+    }
   }
   if (!extra.length) return guard;
   return { root: guard ? guard.root : null, hits: [...extra, ...(guard ? guard.hits : [])], error: guard ? guard.error : null };

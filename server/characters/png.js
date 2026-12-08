@@ -2,11 +2,54 @@
 // Reads 8-bit, non-interlaced PNGs of any colour type (grey, RGB, palette, grey+alpha, RGBA) into RGBA;
 // writes RGBA.
 import zlib from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import { resolveShBinary } from '../sh/release.js';
 
 const SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
+function rustImgBin() {
+  if (String(process.env.CRUNCH_IMG || '').trim().toLowerCase() === 'off') return null;
+  if (String(process.env.CRUNCH_SH || '').trim().toLowerCase() === 'off') return null;
+  return resolveShBinary().path;
+}
+
+export function decodePNGViaRust(buf) {
+  const bin = rustImgBin();
+  if (!bin) return null;
+  try {
+    const out = execFileSync(bin, ['img', 'decode-png'], { input: buf, windowsHide: true, maxBuffer: 128 * 1024 * 1024 });
+    if (!Buffer.isBuffer(out) || out.length < 8) return null;
+    const width = out.readUInt32LE(0);
+    const height = out.readUInt32LE(4);
+    if (out.length !== 8 + width * height * 4) return null;
+    const data = new Uint8ClampedArray(out.buffer, out.byteOffset + 8, width * height * 4);
+    return { width, height, data: new Uint8ClampedArray(data) };
+  } catch {
+    return null;
+  }
+}
+
+export function encodePNGViaRust({ width: w, height: h, data }) {
+  const bin = rustImgBin();
+  if (!bin) return null;
+  try {
+    const hdr = Buffer.allocUnsafe(8);
+    hdr.writeUInt32LE(w, 0);
+    hdr.writeUInt32LE(h, 4);
+    const body = Buffer.from(data.buffer, data.byteOffset, w * h * 4);
+    const out = execFileSync(bin, ['img', 'encode-png'], { input: Buffer.concat([hdr, body]), windowsHide: true, maxBuffer: 128 * 1024 * 1024 });
+    return Buffer.isBuffer(out) && out.length > 8 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 export function decodePNG(buf) {
   if (!buf.subarray(0, 8).equals(SIG)) throw new Error('not a PNG');
+  if (buf.length >= 262144) {
+    const fast = decodePNGViaRust(buf);
+    if (fast) return fast;
+  }
   let off = 8;
   let w = 0, h = 0, depth = 0, type = 0, interlace = 0;
   let palette = null;
@@ -101,6 +144,10 @@ function chunk(name, data) {
 }
 
 export function encodePNG({ width: w, height: h, data }) {
+  if (w * h >= 262144) {
+    const fast = encodePNGViaRust({ width: w, height: h, data });
+    if (fast) return fast;
+  }
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0);
   ihdr.writeUInt32BE(h, 4);

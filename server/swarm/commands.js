@@ -16,6 +16,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCommand } from '../prohibit-match.js';
 import { safeEnv, killTree } from '../tools.js';
+import { resolveBinary as resolveShBinary } from '../sh/client.js';
 
 const WIN = process.platform === 'win32';
 const WINDOWS_BACKGROUND = fileURLToPath(new URL('./background-win.js', import.meta.url));
@@ -321,20 +322,37 @@ export class Backgrounds {
     let fd;
     let file;
     let offset = 0;
+    let runner = WIN ? 'background-win' : 'posix-shell';
     try {
       // Keep the tree root and its log alive if the server is killed. On
-      // Windows a detached cmd.exe makes its children open a console, so only
-      // the Node launcher is detached. The Unix shell still leads its own group.
+      // Windows a detached cmd.exe makes its children open a console, so prefer
+      // `crunch-sh wrap` (crunch-proc Job Object + KILL_ON_JOB_CLOSE) when
+      // available and fall back to the Node launcher (background-win.js) otherwise.
       const options = { cwd, windowsHide: true, env: { ...safeEnv(), ...(env || {}) }, detached: true };
       if (WIN) {
         fd = fs.openSync(log, 'a');
         offset = fs.fstatSync(fd).size;
-        // The launcher must not hold the worktree open if the shell has cd'd out of it.
-        child = spawn(process.execPath, [WINDOWS_BACKGROUND, cwd || process.cwd(), line], {
-          ...options,
-          cwd: path.dirname(WINDOWS_BACKGROUND),
-          stdio: ['ignore', fd, fd],
-        });
+        const shBin = resolveShBinary();
+        if (shBin) {
+          runner = 'crunch-proc';
+          // Wrap the hidden launcher in `crunch-sh wrap` so the entire tree (including detached
+          // grandchildren) lives inside a Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+          // while preserving exact cmd.exe quoting and avoiding holding the worktree directory open.
+          child = spawn(shBin, ['wrap', '--', process.execPath, WINDOWS_BACKGROUND, cwd || process.cwd(), line], {
+            ...options,
+            cwd: path.dirname(WINDOWS_BACKGROUND),
+            env: { ...options.env, CRUNCH_PROC_NO_WINDOW: '1' },
+            stdio: ['ignore', fd, fd],
+          });
+          child._crunchWrapped = true;
+        } else {
+          // Fallback: the Node launcher must not hold the worktree open if the shell has cd'd out of it.
+          child = spawn(process.execPath, [WINDOWS_BACKGROUND, cwd || process.cwd(), line], {
+            ...options,
+            cwd: path.dirname(WINDOWS_BACKGROUND),
+            stdio: ['ignore', fd, fd],
+          });
+        }
       } else {
         file = fs.createWriteStream(log, { flags: 'a' });
         child = spawn(line, { ...options, shell: true });
@@ -345,7 +363,7 @@ export class Backgrounds {
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
-    const b = { n, child, command: String(command).slice(0, 300), log, closed: null };
+    const b = { n, child, command: String(command).slice(0, 300), log, closed: null, runner };
     mine.set(n, b);
     let first = '';
     if (file) {

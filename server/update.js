@@ -173,6 +173,7 @@ export class UpdateCheck {
       checkedAt: this.state.checkedAt || null,
       failed: this.failed,
       root: this.root,
+      mode: envOf('SUPERVISOR') === 'desktop' ? 'desktop' : 'git',
     };
   }
 

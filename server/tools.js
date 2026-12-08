@@ -143,6 +143,7 @@ function exceptOnly(word) {
     const name = path.basename(d).toLowerCase();
     const tails = OFF_LIMITS_EXCEPT.filter((e) => within(d, e) && !within(e, d)).map((e) => path.relative(d, e).replace(/\\/g, '/').toLowerCase());
     for (let at = w.indexOf(name); at >= 0; at = w.indexOf(name, at + 1)) {
+      if (at > 0 && !/[/"'`=\s:;]/.test(w[at - 1])) continue;
       seen = true;
       const rest = w.slice(at + name.length);
       if (!rest.startsWith('/')) return false;
@@ -373,11 +374,21 @@ export function hideKeyArgs(file, args, workspace) {
 }
 
 // Stop a command and everything it started (Issue #1). A shell command runs under cmd.exe / sh, and
-// killing only that leaves its children running (a dev server, npm test's workers). Windows: taskkill /T
-// (the whole tree). Elsewhere the command leads its own process group, and the group is signalled.
+// killing only that leaves its children running (a dev server, npm test's workers).
+// For `crunch-sh wrap` children on Windows, terminating the wrapper closes its Job Object handle
+// (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) and reaps the full tree including detached grandchildren;
+// non-wrapped children fall back to `taskkill /T /F` (Windows) or process-group signaling (Unix).
 export function killTree(child) {
   if (!child.pid || child.exitCode !== null) return;
   if (process.platform === 'win32') {
+    if (child._crunchWrapped) {
+      try {
+        process.kill(child.pid);
+        return;
+      } catch {
+        /* fall through to taskkill */
+      }
+    }
     execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
     return;
   }
@@ -1590,6 +1601,100 @@ async function readFile(workspace, args, signal, ctx = {}) {
   return { output: clip(body), summary: `${slice.length}/${all.length} lines · ${st.size} B` };
 }
 
+function shSingleQuote(s) {
+  return `'${String(s).replace(/'/g, "'\\''")}'`;
+}
+
+// Fast linear-time search through crunch-sh's built-in `rg` (no ReDoS backtracking, no worker spawn).
+// Returns null to fall back to grep-worker.js when crunch-sh is off/unavailable or rejects JS-only regex syntax.
+async function grepWithCrunchSh({ pattern, root, workspace, shownFrom, max, access, ctx, signal, timeoutMs }) {
+  if (ctx.crunchSh === false || !isCrunchShAvailable()) return null;
+  // FULL-access searches inside or containing a Crunch Code data folder fall back to grep-worker.js,
+  // which searches non-key data files while still strictly skipping KEY_FILES (keys-checks.mjs).
+  const absRoot = path.resolve(root);
+  if (access.full && (offLimits(absRoot) || OFF_LIMITS.some((d) => within(absRoot, d)))) return null;
+  let client;
+  try {
+    client = ctx.sh || getSharedShClient();
+  } catch {
+    return null;
+  }
+  const baseCwd = shownFrom ? path.resolve(shownFrom) : path.resolve(root);
+  const relTarget = shownFrom ? path.relative(baseCwd, path.resolve(root)).replace(/\\/g, '/') || '.' : '.';
+  const cmd = `rg -i -n --hidden --no-ignore -- ${shSingleQuote(pattern)} ${shSingleQuote(relTarget)}`;
+  const policy = buildPolicy({
+    workspace,
+    scratch: ctx.scratch || null,
+    roots: ctx.roots || [],
+    allowKeys: false,
+  });
+  let res;
+  try {
+    res = await client.run(
+      {
+        cmd,
+        cwd: baseCwd,
+        env: {},
+        policy,
+        timeout_ms: timeoutMs,
+        compact: false,
+        max_output_bytes: 262144,
+      },
+      { signal },
+    );
+  } catch (err) {
+    if ((signal && signal.aborted) || (err && err.code === 'ABORT_ERR')) throw err;
+    return null;
+  }
+  if (res.timed_out) {
+    throw new Error(`the search took longer than ${timeoutMs / 1000} s and was stopped (a simpler pattern, or a narrower path, will do)`);
+  }
+  // Exit code 2 indicates regex syntax unsupported by Rust `regex` (e.g. lookahead/backreference) or path error: fall back.
+  if (res.exit_code === 2) return null;
+  const raw = String(res.stdout || '');
+  const hits = [];
+  const files = new Set();
+  const rootAbs = path.resolve(root);
+  const rootIsFile = (() => {
+    try {
+      return fsSync.statSync(rootAbs).isFile();
+    } catch {
+      return false;
+    }
+  })();
+  const inSkipDir = (absPath) => {
+    const rel = path.relative(rootAbs, absPath);
+    if (!rel || rel.startsWith('..')) return false;
+    const parts = rel.split(/[\\/]+/);
+    // Check directory segments (exclude the filename itself).
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (SKIP_DIRS.has(parts[i])) return true;
+    }
+    return false;
+  };
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line || hits.length >= max) break;
+    // Match `<file>:<line>:<text>` (handles Windows drive prefixes like `C:/...`).
+    const m = /^((?:[A-Za-z]:)?[^:]+):(\d+):(.*)$/.exec(line);
+    if (!m) continue;
+    const rawFile = m[1];
+    const lineNo = m[2];
+    const text = m[3];
+    const absHit = path.isAbsolute(rawFile) ? path.resolve(rawFile) : path.resolve(baseCwd, rawFile);
+    if (inSkipDir(absHit)) continue;
+    if (!access.full && offLimits(absHit)) continue;
+    if (keyShapeIn(OFF_LIMITS, absHit)) continue;
+    const displayFile = shownFrom
+      ? path.relative(shownFrom, absHit)
+      : rootIsFile
+        ? rootAbs
+        : absHit;
+    files.add(absHit);
+    hits.push(`${displayFile}:${lineNo}: ${text.trim().slice(0, 200)}`);
+  }
+  return { output: hits.join('\n') || '(no matches)', summary: `${hits.length} hits · ${files.size} files · crunch-sh` };
+}
+
 async function grep(workspace, args, signal, ctx = {}) {
   const pattern = String(args.pattern || '');
   if (pattern.length > 500) throw new Error('pattern too long (500 characters at most)');
@@ -1603,9 +1708,10 @@ async function grep(workspace, args, signal, ctx = {}) {
   const root = await resolveInside(workspace, args.path, ctx.roots, access);
   const shownFrom = escapes(path.resolve(workspace), root) ? null : workspace; // hits outside the workspace: absolute paths
   const max = Math.max(1, Math.min(200, Number(args.max_results) || 50));
-  // the search runs on its own thread with a time limit: a pattern that backtracks forever stops there,
-  // not in the server (Issue #10)
   const GREP_MS = Math.max(1, Number(process.env.CRUNCH_GREP_TIMEOUT) || 10) * 1000; // seconds (CRUNCH_GREP_TIMEOUT)
+  const fast = await grepWithCrunchSh({ pattern, root, workspace, shownFrom, max, access, ctx, signal, timeoutMs: GREP_MS });
+  if (fast) return fast;
+  // Fallback: run on its own thread with a time limit so catastrophic backtracking stops there (Issue #10)
   return new Promise((resolve, reject) => {
     // the data folder is skipped (FULL: only its key files, server/keyfiles.js)
     const worker = new Worker(new URL('./grep-worker.js', import.meta.url), { workerData: { pattern, root, workspace: shownFrom, max, skipDirs: [...SKIP_DIRS], offLimits: access.full ? [] : OFF_LIMITS, except: OFF_LIMITS_EXCEPT, keyRoots: OFF_LIMITS } });

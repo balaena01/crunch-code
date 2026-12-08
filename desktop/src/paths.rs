@@ -1,0 +1,329 @@
+//! Runtime binary, resource, data-directory, and macOS PATH resolution for the desktop shell.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Resolved runtime layout passed to the Node sidecar supervisor.
+#[derive(Debug, Clone)]
+pub struct RuntimePaths {
+    pub node_bin: PathBuf,
+    pub server_entry: PathBuf,
+    pub server_cwd: PathBuf,
+    pub crunch_sh_bin: Option<PathBuf>,
+    pub kernel_bin: Option<PathBuf>,
+    pub data_dir: PathBuf,
+    pub host: String,
+    pub port: u16,
+}
+
+impl RuntimePaths {
+    /// Resolves paths using overrides, bundled resources (if present), or the repository layout.
+    pub fn resolve(resource_dir: Option<&Path>) -> Result<Self, String> {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let repo_root = find_repo_root(exe_dir.as_deref());
+
+        let node_bin = resolve_node_bin(exe_dir.as_deref(), resource_dir)?;
+        let server_entry = resolve_server_entry(resource_dir, repo_root.as_deref())?;
+        let server_cwd = server_entry
+            .parent()
+            .and_then(|p| p.parent())
+            .map(Path::to_path_buf)
+            .or_else(|| repo_root.clone())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+        let crunch_sh_bin = resolve_optional_bin(
+            "CRUNCH_SH",
+            exe_dir.as_deref(),
+            resource_dir,
+            repo_root.as_deref(),
+            if cfg!(windows) {
+                "crunch-sh.exe"
+            } else {
+                "crunch-sh"
+            },
+            &["shell/target/release", "shell/target/debug"],
+        );
+
+        let kernel_bin = resolve_optional_bin(
+            "CRUNCH_KERNEL",
+            exe_dir.as_deref(),
+            resource_dir,
+            repo_root.as_deref(),
+            if cfg!(windows) {
+                "crunch-kernel.exe"
+            } else {
+                "crunch-kernel"
+            },
+            &["kernel/.lake/build/bin"],
+        );
+
+        let data_dir = resolve_data_dir();
+        let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let port = std::env::var("PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(3939);
+
+        Ok(Self {
+            node_bin,
+            server_entry,
+            server_cwd,
+            crunch_sh_bin,
+            kernel_bin,
+            data_dir,
+            host,
+            port,
+        })
+    }
+
+    pub fn base_url(&self) -> String {
+        let h = if self.host == "0.0.0.0" || self.host == "::" || self.host.is_empty() {
+            "127.0.0.1"
+        } else {
+            self.host.as_str()
+        };
+        format!("http://{h}:{}", self.port)
+    }
+
+    /// Builds the child environment for the supervised Node server.
+    pub fn build_child_env(&self) -> HashMap<OsString, OsString> {
+        let mut env: HashMap<OsString, OsString> = std::env::vars_os().collect();
+        env.insert(OsString::from("CRUNCH_SUPERVISOR"), OsString::from("desktop"));
+        env.insert(OsString::from("HOST"), OsString::from(&self.host));
+        env.insert(OsString::from("PORT"), OsString::from(self.port.to_string()));
+        env.insert(OsString::from("CRUNCH_DATA_DIR"), self.data_dir.as_os_str().to_os_string());
+        if let Some(ref sh) = self.crunch_sh_bin {
+            env.entry(OsString::from("CRUNCH_SH"))
+                .or_insert_with(|| sh.as_os_str().to_os_string());
+        }
+        if let Some(ref k) = self.kernel_bin {
+            env.entry(OsString::from("CRUNCH_KERNEL"))
+                .or_insert_with(|| k.as_os_str().to_os_string());
+        }
+
+        // On macOS, Finder-launched apps inherit a minimal PATH without Homebrew/nvm/npm bins.
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(login_path) = read_macos_login_shell_path() {
+                let current = env
+                    .get(&OsString::from("PATH"))
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let merged = merge_path_lists(&login_path, &current, ':');
+                env.insert(OsString::from("PATH"), OsString::from(merged));
+            }
+        }
+
+        env
+    }
+}
+
+pub fn resolve_data_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("CRUNCH_DATA_DIR") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".crunch-code")
+}
+
+fn find_repo_root(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut seeds: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        seeds.push(cwd);
+    }
+    if let Some(d) = exe_dir {
+        seeds.push(d.to_path_buf());
+    }
+    // Compile-time manifest parent (`<repo>/desktop` -> `<repo>`) for dev runs.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(parent) = manifest_dir.parent() {
+        seeds.push(parent.to_path_buf());
+    }
+
+    for seed in seeds {
+        let mut cur = seed.as_path();
+        for _ in 0..8 {
+            if cur.join("server").join("index.js").is_file() {
+                return Some(cur.to_path_buf());
+            }
+            match cur.parent() {
+                Some(p) if p != cur => cur = p,
+                _ => break,
+            }
+        }
+    }
+    None
+}
+
+fn resolve_node_bin(exe_dir: Option<&Path>, resource_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if let Ok(v) = std::env::var("CRUNCH_NODE_BIN") {
+        let p = PathBuf::from(v.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+        return Err(format!("CRUNCH_NODE_BIN does not exist: {}", p.display()));
+    }
+
+    let names: &[&str] = if cfg!(windows) {
+        &["node.exe", "node-x86_64-pc-windows-msvc.exe"]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "node",
+            "node-aarch64-apple-darwin",
+            "node-x86_64-apple-darwin",
+        ]
+    } else {
+        &["node", "node-x86_64-unknown-linux-gnu"]
+    };
+
+    for base in [exe_dir, resource_dir].into_iter().flatten() {
+        for sub in [base.to_path_buf(), base.join("binaries")] {
+            for name in names {
+                let cand = sub.join(name);
+                if cand.is_file() {
+                    return Ok(cand);
+                }
+            }
+        }
+    }
+
+    // Development fallback: system `node` on PATH.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let env: HashMap<OsString, OsString> = std::env::vars_os().collect();
+    crunch_proc::resolve_executable(std::ffi::OsStr::new("node"), &cwd, &env)
+        .map_err(|e| format!("could not find bundled or system node binary: {e}"))
+}
+
+fn resolve_server_entry(
+    resource_dir: Option<&Path>,
+    repo_root: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Ok(v) = std::env::var("CRUNCH_SERVER_ENTRY") {
+        let p = PathBuf::from(v.trim());
+        if p.is_file() {
+            return Ok(p);
+        }
+        return Err(format!("CRUNCH_SERVER_ENTRY does not exist: {}", p.display()));
+    }
+    if let Some(res) = resource_dir {
+        let bundled = res.join("server").join("index.js");
+        if bundled.is_file() {
+            return Ok(bundled);
+        }
+    }
+    if let Some(root) = repo_root {
+        let dev = root.join("server").join("index.js");
+        if dev.is_file() {
+            return Ok(dev);
+        }
+    }
+    Err("could not locate server/index.js (set CRUNCH_SERVER_ENTRY or bundle resources)".to_string())
+}
+
+fn resolve_optional_bin(
+    env_name: &str,
+    exe_dir: Option<&Path>,
+    resource_dir: Option<&Path>,
+    repo_root: Option<&Path>,
+    file_name: &str,
+    repo_rel_dirs: &[&str],
+) -> Option<PathBuf> {
+    if let Ok(v) = std::env::var(env_name) {
+        let trimmed = v.trim();
+        if trimmed.eq_ignore_ascii_case("off") {
+            return None;
+        }
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    for base in [exe_dir, resource_dir].into_iter().flatten() {
+        for sub in [base.to_path_buf(), base.join("binaries")] {
+            let cand = sub.join(file_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(root) = repo_root {
+        for rel in repo_rel_dirs {
+            let cand = root.join(rel).join(file_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Merges two delimiter-separated PATH strings without duplicates while preserving order.
+pub fn merge_path_lists(primary: &str, secondary: &str, sep: char) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in primary.split(sep).chain(secondary.split(sep)) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let exists = if cfg!(windows) {
+            out.iter().any(|x| x.eq_ignore_ascii_case(trimmed))
+        } else {
+            out.contains(&trimmed)
+        };
+        if !exists {
+            out.push(trimmed);
+        }
+    }
+    out.join(&sep.to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_login_shell_path() -> Option<String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    let output = std::process::Command::new(&shell)
+        .args(["-ilc", "printf %s \"$PATH\""])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_path_lists_deduplicating_entries() {
+        let merged = merge_path_lists("/opt/homebrew/bin:/usr/local/bin", "/usr/bin:/usr/local/bin", ':');
+        assert_eq!(merged, "/opt/homebrew/bin:/usr/local/bin:/usr/bin");
+    }
+
+    #[test]
+    fn resolves_dev_repository_paths_successfully() {
+        let resolved = RuntimePaths::resolve(None).expect("dev repo paths");
+        assert!(resolved.node_bin.is_file());
+        assert!(resolved.server_entry.is_file());
+        assert!(resolved.server_entry.ends_with(Path::new("server").join("index.js")));
+        assert!(resolved.base_url().starts_with("http://"));
+    }
+}

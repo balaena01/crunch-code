@@ -1,4 +1,4 @@
-// Adapter between crunch-sh `inspect` AST output and Crunch Code's guard pipeline
+// Adapter between crunch-sh (`inspect` / `evaluate_guard`) AST output and Crunch Code's guard pipeline
 // (`matchOperationFromParsed`, `commandWritesFromParsed`, `touchesKeysFromParsed`, `describeForApproval`).
 import path from 'node:path';
 import { parseCommand, progNameOf, PS_LOOK } from '../prohibit-match.js';
@@ -55,13 +55,87 @@ function mapRedirect(r) {
   };
 }
 
-// Convert crunch-sh `inspect` result into the exact `{ units, opaque, assigns, funcs }` shape
-// expected by `matchOperationFromParsed`, `commandWritesFromParsed`, and `touchesKeysFromParsed`.
-// Falls back to JS `parseCommand` whenever the command is dynamic, contains wrappers/inline code,
-// PowerShell syntax, or failed to parse in deno_task_shell, guaranteeing zero dropped true hits.
-export function inspectToParsed(inspect, command, cwd = null, { dialect = 'posix', vars = null, followVars = true } = {}) {
+function hydrateGuardUnit(u, baseCwd) {
+  const progsArr = Array.isArray(u.progs) ? u.progs : u.prog ? [u.prog] : [];
+  const out = {
+    progs: new Set(progsArr),
+    prog: String(u.prog || ''),
+    first: String(u.first || ''),
+    firstQuoted: !!u.firstQuoted,
+    args: Array.isArray(u.args) ? u.args : [],
+    redirects: Array.isArray(u.redirects) ? u.redirects : [],
+    src: String(u.src || ''),
+    cwd: u.cwd ? path.resolve(String(u.cwd)) : baseCwd,
+    via: Array.isArray(u.via) ? u.via : [],
+    piped: !!u.piped,
+    pipeFrom: Array.isArray(u.pipeFrom) ? u.pipeFrom : [],
+    callOp: !!u.callOp,
+  };
+  if (u.assign) out.assign = true;
+  if (u.funcDecl) out.funcDecl = true;
+  if (u.gitVals && typeof u.gitVals === 'object' && !(u.gitVals instanceof Map)) {
+    const entries = Object.entries(u.gitVals);
+    if (entries.length) out.gitVals = new Map(entries.map(([k, v]) => [Number(k), String(v)]));
+  } else if (u.gitVals instanceof Map && u.gitVals.size) {
+    out.gitVals = u.gitVals;
+  }
+  return out;
+}
+
+// Convert Rust `crunch-guard` ParsedCommand JSON into the exact JS `{ units, opaque, assigns, funcs }`
+// shape consumed by `matchOperationFromParsed`, `commandWritesFromParsed`, and `touchesKeysFromParsed`
+// without re-parsing in JS.
+export function guardParsedToJs(parsed, cwd = null) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const baseCwd = cwd ? path.resolve(String(cwd)) : null;
+  const units = Array.isArray(parsed.units) ? parsed.units.map((u) => hydrateGuardUnit(u, baseCwd)) : [];
+  const opaque = Array.isArray(parsed.opaque)
+    ? parsed.opaque.map((o) => (o && o.unit ? { ...o, unit: hydrateGuardUnit(o.unit, baseCwd) } : o))
+    : [];
+  const assigns = Array.isArray(parsed.assigns) ? parsed.assigns : [];
+  const funcs = new Set(Array.isArray(parsed.funcs) ? parsed.funcs : []);
+  return {
+    units,
+    opaque,
+    assigns,
+    funcs,
+    _source: 'crunch-guard',
+  };
+}
+
+// Evaluate all Crunch Code guards (prohibitions, write fence, key files, home skills) in 1 NDJSON roundtrip
+// through resident `crunch-sh` (`crunch-guard`). Returns `null` when CRUNCH_SH=off, the binary is absent,
+// an older binary lacks the `evaluate_guard` feature, or the RPC errors — callers then fall back to JS.
+export async function evaluateGuardViaSh(client, payload, { signal = null, timeoutMs = 10000, env = process.env } = {}) {
+  if (env && String(env.CRUNCH_SH || '').trim().toLowerCase() === 'off') return null;
+  if (!client || typeof client.evaluateGuard !== 'function' || !client.isAvailable()) return null;
+  try {
+    await client.ensureReady();
+    if (typeof client.hasFeature === 'function' && !client.hasFeature('evaluate_guard')) return null;
+    const res = await client.evaluateGuard(payload, { signal, timeoutMs });
+    if (!res || typeof res !== 'object') return null;
+    const cwd = payload?.op?.cwd || null;
+    return {
+      ...res,
+      parsedJs: res.parsed ? guardParsedToJs(res.parsed, cwd) : null,
+      _source: 'crunch-guard',
+    };
+  } catch {
+    return null;
+  }
+}
+
+// Convert crunch-sh `inspect` (or `evaluate_guard`) result into the exact `{ units, opaque, assigns, funcs }`
+// shape expected by `matchOperationFromParsed`, `commandWritesFromParsed`, and `touchesKeysFromParsed`.
+// Falls back to JS `parseCommand` whenever `CRUNCH_SH=off`, binary is absent, or `inspect` could not
+// represent dynamic/nested/PowerShell syntax without a `guardParsed` payload.
+export function inspectToParsed(inspect, command, cwd = null, { dialect = 'posix', vars = null, followVars = true, guardParsed = null } = {}) {
   const cmd = String(command || '');
   const baseCwd = cwd ? path.resolve(String(cwd)) : null;
+  const rustGuard = guardParsed || (inspect && inspect.guard_parsed) || null;
+  if (rustGuard) {
+    return guardParsedToJs(rustGuard, baseCwd);
+  }
   if (canUseInspectDirectly(inspect, cmd)) {
     const units = inspect.units.map((u) => {
       const first = String(u.program || '');
@@ -103,13 +177,18 @@ export function inspectToParsed(inspect, command, cwd = null, { dialect = 'posix
 
 // Build `details` for `requestApproval` / `outcome.before` using `describeForApproval`
 // enriched with crunch-sh's `inspect` AST (`op.parsed` and `shReadOnly`).
-export async function buildCommandDetails(command, workspace, { inspect = null, parsed = null, roots = [], scratch = null, why = null } = {}) {
+export async function buildCommandDetails(command, workspace, { inspect = null, parsed = null, guardResult = null, guardMeta = null, roots = [], scratch = null, why = null } = {}) {
   const cmd = String(command || '');
   const allRoots = [...new Set([scratch, ...(Array.isArray(roots) ? roots : [])].filter(Boolean))];
+  const effectiveParsed = parsed || (guardResult && (guardResult.parsedJs || guardParsedToJs(guardResult.parsed, workspace))) || null;
   const details = await describeForApproval('run_command', { command: cmd }, workspace, { dialect: 'posix', roots: allRoots });
-  if (details.op && parsed) {
-    details.op = { ...details.op, dialect: 'posix', parsed };
+  if (details.op) {
+    const nextOp = { ...details.op, dialect: 'posix' };
+    if (effectiveParsed) nextOp.parsed = effectiveParsed;
+    if (guardResult && guardMeta) nextOp._guard = { res: guardResult, meta: guardMeta };
+    details.op = nextOp;
   }
+  if (guardResult) details.guardResult = guardResult;
   if (why) details.why = why;
   if (inspect && !inspect.dynamic && inspect.read_only) {
     details.shReadOnly = true;

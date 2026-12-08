@@ -1,0 +1,292 @@
+//! `crunch-guard`: unified Rust command-parsing, prohibition, write-fence,
+//! key-file, and home-skills guard engine for Crunch Code.
+//!
+//! Designed as a standalone library crate so both the resident `crunch-sh` NDJSON
+//! daemon (`evaluate_guard` RPC) and a future in-process Rust server can call it directly.
+
+pub mod fence;
+pub mod keyfiles;
+pub mod matcher;
+pub mod parser;
+pub mod paths;
+pub mod skills;
+pub mod types;
+pub mod write_cmds;
+
+use std::path::PathBuf;
+
+pub use types::{
+    Assign, AssignVal, EvaluateRequest, EvaluateResult, FenceResult, HitUnit, KeyHit, Opaque,
+    Operation, ParsedCommand, ProhibitionHit, ProhibitionItem, Redirect, SkillsHit, Unit, Word,
+};
+
+/// Evaluates all requested guard checks (prohibitions, write fence, home skills, key files)
+/// in a single pass.
+pub fn evaluate_guard(req: &EvaluateRequest) -> EvaluateResult {
+    let t0 = std::time::Instant::now();
+    let home_dir = req
+        .home_dir
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(paths::default_home_dir);
+    let is_win = paths::is_win_platform(req.platform.as_deref());
+
+    let dialect = req.op.dialect.as_deref().unwrap_or("both");
+    let cmd_str = req.op.command.as_deref().unwrap_or("");
+    let is_cmd = req.op.kind == "command" && !cmd_str.is_empty();
+
+    let need_follow = is_cmd
+        && (req.check_skills
+            || req.check_keys
+            || req
+                .items
+                .iter()
+                .any(|it| it.commands.iter().any(|c| c.to_ascii_lowercase().starts_with("git"))));
+
+    let need_plain = is_cmd
+        && (!req.items.is_empty()
+            || !req.fence_dirs.is_empty()
+            || (req.include_parsed && !need_follow));
+
+    // Parse once for standard checks (follow_vars=false) and lazily once for follow_vars=true
+    // when git prohibition items, skills guard, or key guard require variable-following.
+    let parsed_plain = if need_plain {
+        Some(parser::parse_command(
+            cmd_str,
+            dialect,
+            req.op.cwd.as_deref(),
+            req.follow_vars,
+            &req.op.vars,
+            &home_dir,
+            is_win,
+        ))
+    } else {
+        None
+    };
+
+    let parsed_follow = if need_follow {
+        if req.follow_vars && parsed_plain.is_some() {
+            parsed_plain.clone()
+        } else {
+            Some(parser::parse_command(
+                cmd_str,
+                dialect,
+                req.op.cwd.as_deref(),
+                true,
+                &req.op.vars,
+                &home_dir,
+                is_win,
+            ))
+        }
+    } else {
+        None
+    };
+
+    let prohibitions = matcher::match_operation(
+        &req.op,
+        parsed_plain.as_ref(),
+        parsed_follow.as_ref(),
+        &req.items,
+        req.root.as_deref(),
+        req.home.as_deref(),
+        &home_dir,
+        is_win,
+    );
+
+    let fence = if !req.fence_dirs.is_empty() {
+        if let Some(ref p) = parsed_plain {
+            fence::fence_writes(p, req.op.cwd.as_deref(), &req.fence_dirs, &home_dir, is_win)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let skills = if req.check_skills {
+        let data_dir = req.data_dir.clone().unwrap_or_else(|| {
+            PathBuf::from(&home_dir)
+                .join(".crunch-code")
+                .to_string_lossy()
+                .into_owned()
+        });
+        let skills_dir = req.skills_dir.clone().unwrap_or_else(|| {
+            PathBuf::from(&data_dir)
+                .join("skills")
+                .to_string_lossy()
+                .into_owned()
+        });
+        let links_root = req.links_root.clone().unwrap_or_else(|| {
+            PathBuf::from(&data_dir)
+                .join("skill-links")
+                .to_string_lossy()
+                .into_owned()
+        });
+        let cfg = skills::SkillsConfig {
+            data_dir,
+            skills_dir,
+            links_root,
+            home_dir: home_dir.clone(),
+            is_win,
+        };
+        skills::skills_home_write(&req.op, parsed_follow.as_ref(), &cfg)
+    } else {
+        None
+    };
+
+    let keys = if req.check_keys {
+        let off_limits = if req.off_limits.is_empty() {
+            req.data_dir.clone().into_iter().collect()
+        } else {
+            req.off_limits.clone()
+        };
+        let off_limits_except = if req.off_limits_except.is_empty() {
+            if let Some(ref dd) = req.data_dir {
+                ["worktrees", "scratch", "skills", "skill-links", "gamemaster", "partners"]
+                    .iter()
+                    .map(|s| PathBuf::from(dd).join(s).to_string_lossy().into_owned())
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            req.off_limits_except.clone()
+        };
+        keyfiles::check_keys(
+            &req.op,
+            parsed_follow.as_ref(),
+            &off_limits,
+            &off_limits_except,
+            &home_dir,
+            is_win,
+        )
+    } else {
+        None
+    };
+
+    let deno_ast_valid = parsed_plain
+        .as_ref()
+        .or(parsed_follow.as_ref())
+        .is_some_and(|p| p.deno_ast_valid);
+
+    EvaluateResult {
+        prohibitions,
+        fence,
+        skills,
+        keys,
+        deno_ast_valid,
+        timing_us: t0.elapsed().as_micros() as u64,
+        parsed: if req.include_parsed {
+            parsed_follow.or(parsed_plain)
+        } else {
+            None
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn win_req(cmd: &str, dialect: &str) -> EvaluateRequest {
+        EvaluateRequest {
+            op: Operation {
+                kind: "command".to_string(),
+                command: Some(cmd.to_string()),
+                dialect: Some(dialect.to_string()),
+                cwd: Some("C:/work/repo".to_string()),
+                vars: HashMap::from([(
+                    "CRUNCH_SCRATCH".to_string(),
+                    "C:/Users/me/.crunch-code/scratch/abc123".to_string(),
+                )]),
+                ..Default::default()
+            },
+            root: Some("C:/work/repo".to_string()),
+            home: Some("C:/work/repo".to_string()),
+            data_dir: Some("C:/Users/me/.crunch-code".to_string()),
+            skills_dir: Some("C:/Users/me/.crunch-code/skills".to_string()),
+            links_root: Some("C:/Users/me/.crunch-code/skill-links".to_string()),
+            off_limits: vec!["C:/Users/me/.crunch-code".to_string()],
+            home_dir: Some("C:/Users/me".to_string()),
+            platform: Some("win32".to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn matches_git_add_all_and_ignores_dry_run() {
+        let item = ProhibitionItem {
+            id: "no-add-a".to_string(),
+            text: "do not git add -A".to_string(),
+            commands: vec!["git add -A".to_string()],
+            ..Default::default()
+        };
+        let mut r1 = win_req("git add --all", "posix");
+        r1.items = vec![item.clone()];
+        assert_eq!(evaluate_guard(&r1).prohibitions.len(), 1);
+
+        let mut r2 = win_req("git add -A --dry-run", "posix");
+        r2.items = vec![item];
+        assert!(evaluate_guard(&r2).prohibitions.is_empty());
+    }
+
+    #[test]
+    fn guards_protected_paths_and_ignores_reads_when_reads_false() {
+        let item = ProhibitionItem {
+            id: "builtin:instructions".to_string(),
+            text: "Do not edit AGENTS.md".to_string(),
+            builtin: true,
+            paths: vec!["AGENTS.md".to_string()],
+            reads: false,
+            ..Default::default()
+        };
+        let mut r_read = win_req("cat AGENTS.md", "posix");
+        r_read.items = vec![item.clone()];
+        assert!(evaluate_guard(&r_read).prohibitions.is_empty());
+
+        let mut r_write = win_req("echo hi >> AGENTS.md", "posix");
+        r_write.items = vec![item];
+        let out = evaluate_guard(&r_write);
+        assert_eq!(out.prohibitions.len(), 1);
+        assert_eq!(out.prohibitions[0].kind, "path");
+    }
+
+    #[test]
+    fn guards_key_files_and_allows_listing_pipeline() {
+        let mut r_cat = win_req("cat ~/.crunch-code/config.json", "posix");
+        r_cat.check_keys = true;
+        assert!(evaluate_guard(&r_cat).keys.is_some());
+
+        let mut r_ls = win_req("ls ~/.crunch-code | sort | head -n 5", "posix");
+        r_ls.check_keys = true;
+        assert!(evaluate_guard(&r_ls).keys.is_none());
+    }
+
+    #[test]
+    fn guards_home_skills_and_allows_scratch_and_repo_skills() {
+        let mut r_rm = win_req("rm -rf ~/.crunch-code/skills/demo", "posix");
+        r_rm.check_skills = true;
+        assert!(evaluate_guard(&r_rm).skills.is_some());
+
+        let mut r_run = win_req(
+            r#"node "C:\Users\me\.crunch-code\skills\demo\run.mjs" .; Write-Host "code=$LASTEXITCODE""#,
+            "both",
+        );
+        r_run.check_skills = true;
+        assert!(evaluate_guard(&r_run).skills.is_none());
+    }
+
+    #[test]
+    fn fence_blocks_outside_writes_and_allows_inside_writes() {
+        let mut r_out = win_req("echo x > src/app.js", "posix");
+        r_out.fence_dirs = vec!["C:/Users/me/.crunch-code/scratch/abc123".to_string()];
+        let res_out = evaluate_guard(&r_out);
+        assert!(res_out.fence.is_some());
+
+        let mut r_in = win_req("echo x > $CRUNCH_SCRATCH/draft.txt", "posix");
+        r_in.fence_dirs = vec!["C:/Users/me/.crunch-code/scratch/abc123".to_string()];
+        let res_in = evaluate_guard(&r_in);
+        assert!(res_in.fence.is_none());
+    }
+}

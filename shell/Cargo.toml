@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/crunch-proc",
+    "crates/crunch-guard",
+    "crates/crunch-fs",
+    "crates/crunch-img",
     "crates/crunch-sh",
 ]
 

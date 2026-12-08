@@ -22,6 +22,13 @@ import { safeEnv, keyShapeOf } from './tools.js';
 import { NAME_DIRS, NAME_FILES, folderKey, folderRefusal } from './swarm/savepoint.js';
 import { lineDiff } from './prohibitions.js';
 import { noteWrite, writtenBy, ranBetween, restorerFor, keepWritesFrom } from './written.js';
+import { isCrunchShAvailable, getSharedShClient } from './sh/client.js';
+
+function useRustFs() {
+  if (String(process.env.CRUNCH_FS || '').trim().toLowerCase() === 'off') return false;
+  if (String(process.env.CRUNCH_SH || '').trim().toLowerCase() === 'off') return false;
+  return isCrunchShAvailable();
+}
 
 export const OUTCOME_DIR = path.join(DATA_DIR, 'outcome');
 export const OUTCOME_LIMITS = { bigBytes: 5 * 1024 * 1024, dirty: 5000, treeFiles: 20000, treeBytes: 500 * 1024 * 1024, diffBytes: 256 * 1024, diffLines: 400, diffFiles: 20, files: 200, days: 7 };
@@ -235,9 +242,53 @@ export async function snapshot(pl, { store = false } = {}) {
     const rels = [...status.keys()];
     const files = new Map();
     const partial = rels.length > OUTCOME_LIMITS.dirty;
-    for (const part of chunks(partial ? rels.slice(0, OUTCOME_LIMITS.dirty) : rels, 32)) {
-      const states = await Promise.all(part.map((rel) => fileState(pl, rel, { store })));
-      part.forEach((rel, i) => files.set(rel, states[i]));
+    const capped = partial ? rels.slice(0, OUTCOME_LIMITS.dirty) : rels;
+    let hashedViaRust = false;
+    if (capped.length && useRustFs()) {
+      try {
+        const client = getSharedShClient();
+        await client.ensureReady();
+        if (client.hasFeature('crunch_fs')) {
+          const cacheObj = {};
+          if (pl.cache) {
+            for (const rel of capped) {
+              const c = pl.cache.get(rel);
+              if (c) cacheObj[rel] = { stamp: c.stamp, hash: c.hash, stored: !!c.stored };
+            }
+          }
+          const res = await client.fsHashFiles({
+            top: pl.top,
+            rels: capped,
+            store,
+            blobs_dir: pl.blobs || null,
+            big_bytes: OUTCOME_LIMITS.bigBytes,
+            cache: cacheObj,
+          });
+          if (res && Array.isArray(res.files) && res.files.length === capped.length) {
+            for (const f of res.files) {
+              if (f.absent) files.set(f.rel, { absent: true });
+              else if (f.dir) files.set(f.rel, { dir: true });
+              else if (f.link) files.set(f.rel, { hash: f.hash, size: 0, link: true });
+              else if (f.big) files.set(f.rel, { big: f.big, size: f.size });
+              else {
+                files.set(f.rel, { hash: f.hash, size: f.size });
+                if (pl.cache && f.stamp && f.hash) {
+                  pl.cache.set(f.rel, { stamp: f.stamp, hash: f.hash, stored: !!f.stored });
+                }
+              }
+            }
+            hashedViaRust = true;
+          }
+        }
+      } catch {
+        hashedViaRust = false;
+      }
+    }
+    if (!hashedViaRust) {
+      for (const part of chunks(capped, 32)) {
+        const states = await Promise.all(part.map((rel) => fileState(pl, rel, { store })));
+        part.forEach((rel, i) => files.set(rel, states[i]));
+      }
     }
     return { kind: 'git', top: pl.top, at: Date.now(), head: h.code ? null : h.stdout.trim() || null, status, files, partial, ms: ms(t0) };
   }
@@ -442,9 +493,63 @@ const SHARED_SCRATCH = new Set(['_test-browsers']);
 const appFileInTree = (name, rel) => name === 'skills' && !slash(rel).includes('/');
 const dataEvents = []; // { rel (slashes, below DATA_DIR), at }, oldest first
 let watcher = null; // fs.FSWatcher, or false (not available)
+let rustWatchId = null; // resident crunch-fs notify watch_id (works recursively on Linux too)
+let rustWatchLastMs = 0;
+let rustWatchStarting = false;
 const trees = new Map(); // name → { pl, snap, dirty, busy } | { off: true }
+
+function startRustDataWatch() {
+  if (rustWatchId !== null || rustWatchStarting || !useRustFs()) return;
+  rustWatchStarting = true;
+  (async () => {
+    try {
+      const client = getSharedShClient();
+      await client.ensureReady();
+      if (!client.hasFeature('crunch_fs')) return;
+      const res = await client.fsWatchStart(DATA_DIR);
+      if (res && typeof res.watch_id === 'number') {
+        rustWatchId = res.watch_id;
+        rustWatchLastMs = Date.now();
+      }
+    } catch {
+      /* Node watcher or tree comparison handles fallback */
+    } finally {
+      rustWatchStarting = false;
+    }
+  })();
+}
+
+async function syncRustDataEvents(sinceMs) {
+  if (rustWatchId === null || !useRustFs()) return;
+  try {
+    const client = getSharedShClient();
+    const from = Math.min(sinceMs, rustWatchLastMs || sinceMs);
+    const res = await client.fsWatchPoll(rustWatchId, from);
+    if (!res || !res.active) {
+      rustWatchId = null;
+      return;
+    }
+    const evs = Array.isArray(res.events) ? res.events : [];
+    for (const e of evs) {
+      const rel = slash(String(e.rel || ''));
+      if (!rel) continue;
+      const at = Number(e.at) || Date.now();
+      if (at > rustWatchLastMs) rustWatchLastMs = at;
+      dataEvents.push({ rel, at });
+      const t = trees.get(rel.split('/')[0]);
+      if (t && !t.off) t.dirty = true;
+    }
+    if (dataEvents.length > 20000) dataEvents.splice(0, 5000);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function startDataWatch() {
-  if (watcher !== null) return !!watcher;
+  if (watcher !== null) {
+    if (!watcher) startRustDataWatch();
+    return !!watcher || rustWatchId !== null;
+  }
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     watcher = fs.watch(DATA_DIR, { recursive: true }, (type, name) => {
@@ -462,14 +567,16 @@ export function startDataWatch() {
         /* closed */
       }
       watcher = false;
+      startRustDataWatch();
     });
     if (watcher.unref) watcher.unref();
   } catch {
     watcher = false;
+    startRustDataWatch();
   }
-  return !!watcher;
+  return !!watcher || rustWatchId !== null;
 }
-export const dataWatchOn = () => !!watcher;
+export const dataWatchOn = () => !!watcher || rustWatchId !== null;
 
 // a path below the data folder → what it is to the guard, or null (not looked at)
 export function dataPlaceOf(rel, scope) {
@@ -530,6 +637,8 @@ async function treeSnaps() {
 // before: the copies of skills/ and gamemaster/ from before it ran (none for background work: their changes are then
 // seen by the watcher only)
 async function outsideChanges({ scope, start, end, before = null }) {
+  await syncRustDataEvents(start - 200);
+  const watchActive = !!watcher || rustWatchId !== null;
   const out = [];
   const compared = new Set();
   if (before) {
@@ -538,13 +647,13 @@ async function outsideChanges({ scope, start, end, before = null }) {
       const t = trees.get(name);
       if (!b || !t || t.off) continue;
       compared.add(name);
-      if (watcher && !dataEvents.some((e) => e.at >= start - 200 && e.rel.startsWith(`${name}/`))) continue;
+      if (watchActive && !dataEvents.some((e) => e.at >= start - 200 && e.rel.startsWith(`${name}/`))) continue;
       const now = await retake(t);
       if (!now) continue;
       for (const c of await changesBetween(t.pl, b, now)) if (!appFileInTree(name, c.rel)) out.push({ ...c, kind: name, pl: t.pl });
     }
   }
-  if (watcher) {
+  if (watchActive) {
     const seen = new Set();
     for (const e of dataEvents) {
       if (e.at < start - 200 || seen.has(e.rel)) continue;

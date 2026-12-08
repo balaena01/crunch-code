@@ -20,7 +20,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
-use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, SetConsoleCtrlHandler, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
@@ -697,7 +699,7 @@ pub fn write_all_handle(handle: &OwnedHandle, mut data: &[u8]) -> Result<(), Str
     Ok(())
 }
 
-fn count_surviving_helpers(job: &OwnedHandle, primary_pid: u32) -> usize {
+fn query_job_pids(job: &OwnedHandle) -> Vec<u32> {
     let mut cap = 64usize;
     let mut buf: Vec<usize>;
     loop {
@@ -723,12 +725,12 @@ fn count_surviving_helpers(job: &OwnedHandle, primary_pid: u32) -> usize {
             cap *= 2;
             continue;
         }
-        return 0;
+        return Vec::new();
     }
 
     let total_bytes = buf.len() * std::mem::size_of::<usize>();
     if total_bytes < std::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() {
-        return 0;
+        return Vec::new();
     }
     let header_ptr = buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST;
     let count =
@@ -739,13 +741,23 @@ fn count_surviving_helpers(job: &OwnedHandle, primary_pid: u32) -> usize {
     let max_entries = buf_end.saturating_sub(list_base) / std::mem::size_of::<usize>();
     let safe_count = count.min(max_entries);
     let pids_ptr = list_base as *const usize;
-    let mut helpers = 0usize;
+    let mut out = Vec::with_capacity(safe_count);
     for idx in 0..safe_count {
         let pid = unsafe { std::ptr::read_unaligned(pids_ptr.add(idx)) };
-        if pid == 0 || pid == primary_pid as usize {
+        if pid != 0 {
+            out.push(pid as u32);
+        }
+    }
+    out
+}
+
+fn count_surviving_helpers(job: &OwnedHandle, primary_pid: u32) -> usize {
+    let mut helpers = 0usize;
+    for pid in query_job_pids(job) {
+        if pid == 0 || pid == primary_pid {
             continue;
         }
-        let h_raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
+        let h_raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if h_raw.is_null() {
             continue;
         }
@@ -984,7 +996,17 @@ pub fn run_wrap_passthrough(program: &OsStr, args: &[OsString]) -> Result<i32, S
 
     let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
     si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    si.hStdOutput = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    si.hStdError = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+    let creation_flags = if std::env::var_os("CRUNCH_PROC_NO_WINDOW").is_some() {
+        CREATE_SUSPENDED | CREATE_NO_WINDOW
+    } else {
+        CREATE_SUSPENDED
+    };
 
     let ok = unsafe {
         CreateProcessW(
@@ -993,7 +1015,7 @@ pub fn run_wrap_passthrough(program: &OsStr, args: &[OsString]) -> Result<i32, S
             null(),
             null(),
             1, // inherit parent's exact std handles directly with zero copy
-            CREATE_SUSPENDED,
+            creation_flags,
             null(),
             cwd_w.as_ptr(),
             &si,
@@ -1265,6 +1287,141 @@ impl WinSessionProcess {
     }
 }
 
+/// Application-wide Job Object (Windows) with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// Do NOT assign the desktop shell process itself to this job; assign only the
+/// supervised Node sidecar so its children and grandchildren die if the shell exits or crashes.
+pub struct WinAppJob {
+    job: OwnedHandle,
+}
+
+impl WinAppJob {
+    pub fn new() -> Result<Self, String> {
+        let job = create_kill_on_close_job()?;
+        Ok(Self { job })
+    }
+
+    pub fn spawn_piped(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        env: &HashMap<OsString, OsString>,
+    ) -> Result<
+        (
+            u32,
+            SessionStdin,
+            SessionPipeReader,
+            SessionPipeReader,
+            SessionWaiter,
+        ),
+        String,
+    > {
+        let (actual_prog, mut cmdline_w) = prepare_program_and_cmdline(program, args, env)?;
+        let (stdin_read, stdin_write) = create_pipe_pair()?;
+        let (stdout_read, stdout_write) = create_pipe_pair()?;
+        let (stderr_read, stderr_write) = create_pipe_pair()?;
+
+        set_inheritable(&stdin_read)?;
+        set_inheritable(&stdout_write)?;
+        set_inheritable(&stderr_write)?;
+
+        let inherit_list = [stdin_read.raw(), stdout_write.raw(), stderr_write.raw()];
+        let mut attr_list = AttrListBuf::new_with_handle_list(&inherit_list)?;
+
+        let app_w = to_wide_null(actual_prog.as_os_str());
+        let cwd_w = to_wide_null(cwd.as_os_str());
+        let env_w = build_env_block(env);
+
+        let mut si_ex: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        si_ex.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        si_ex.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si_ex.StartupInfo.hStdInput = stdin_read.raw();
+        si_ex.StartupInfo.hStdOutput = stdout_write.raw();
+        si_ex.StartupInfo.hStdError = stderr_write.raw();
+        si_ex.lpAttributeList = attr_list.as_mut_ptr();
+
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            CreateProcessW(
+                app_w.as_ptr(),
+                cmdline_w.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                EXTENDED_STARTUPINFO_PRESENT
+                    | CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT,
+                env_w.as_ptr() as *const c_void,
+                cwd_w.as_ptr(),
+                (&raw const si_ex) as *const STARTUPINFOW,
+                &mut pi,
+            )
+        };
+        let create_err = if ok == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
+        drop(stdin_read);
+        drop(stdout_write);
+        drop(stderr_write);
+
+        if ok == 0 {
+            return Err(format!(
+                "CreateProcessW('{}') failed: OS error {create_err}",
+                actual_prog.display()
+            ));
+        }
+
+        let process = OwnedHandle(pi.hProcess);
+        let thread_h = OwnedHandle(pi.hThread);
+        let pid = pi.dwProcessId;
+
+        if unsafe { AssignProcessToJobObject(self.job.raw(), process.raw()) } == 0 {
+            let err = unsafe { GetLastError() };
+            unsafe {
+                TerminateProcess(process.raw(), 1);
+            }
+            return Err(format!("AssignProcessToJobObject failed: OS error {err}"));
+        }
+        if unsafe { ResumeThread(thread_h.raw()) } == u32::MAX {
+            let err = unsafe { GetLastError() };
+            unsafe {
+                TerminateProcess(process.raw(), 1);
+            }
+            return Err(format!("ResumeThread failed: OS error {err}"));
+        }
+        drop(thread_h);
+
+        Ok((
+            pid,
+            SessionStdin {
+                handle: stdin_write,
+            },
+            SessionPipeReader {
+                handle: stdout_read,
+            },
+            SessionPipeReader {
+                handle: stderr_read,
+            },
+            SessionWaiter { process },
+        ))
+    }
+
+    pub fn active_pids(&self) -> Vec<u32> {
+        query_job_pids(&self.job)
+    }
+
+    pub fn terminate_all(&self) {
+        if self.job.is_valid() {
+            unsafe {
+                TerminateJobObject(self.job.raw(), 1);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1313,5 +1470,26 @@ mod tests {
         assert_eq!(compute_wait_ms(Some(sub_ms), now), 1);
         assert_eq!(compute_wait_ms(Some(now), now), 0);
         assert_eq!(compute_wait_ms(None, now), INFINITE);
+    }
+
+    #[test]
+    fn app_job_terminates_spawned_tree_completely() {
+        let job = WinAppJob::new().expect("create app job");
+        let env: HashMap<OsString, OsString> = std::env::vars_os().collect();
+        let comspec = resolve_comspec(&env);
+        let cwd = std::env::current_dir().expect("cwd");
+        let args = vec![
+            OsString::from("/d"),
+            OsString::from("/c"),
+            OsString::from("ping -n 30 127.0.0.1 >nul"),
+        ];
+        let (pid, _stdin, _stdout, _stderr, waiter) = job
+            .spawn_piped(&comspec, &args, &cwd, &env)
+            .expect("spawn inside app job");
+        assert!(pid > 0);
+        assert!(job.active_pids().contains(&pid));
+        job.terminate_all();
+        let _ = wait_process_exit(&waiter.process);
+        assert!(job.active_pids().is_empty());
     }
 }

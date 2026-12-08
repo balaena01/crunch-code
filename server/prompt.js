@@ -118,6 +118,7 @@ export function crunchShRules() {
   return [
     '# Dedicated shell (crunch-sh MCP)',
     '- Prefer the `crunch-sh` MCP tools (`run`, `run_batch`, `session`) for running POSIX commands, fast workspace search (`rg`, `fd`, `cat`, `slice`), parallel read/check batches (`run_batch`), and background dev servers (`session`).',
+    '- Tool shapes (callable directly even when schemas are lazy-loaded): `run({ cmd, cwd? })`, `run_batch({ cwd?, jobs: [{ cmd, id?, after? }] })`, `session({ action: "start"|"read"|"write"|"kill", cmd?, session_id?, wait_for? })`.',
     '- Your built-in shell tools remain available if needed. Crunch Code checks prohibitions, approvals, and modified files inside `crunch-sh` automatically.',
   ];
 }

@@ -227,14 +227,21 @@ if (!record) {
     const alarms = [];
     for (const c of everyday) if ((await describeForApproval('run_command', { command: c }, tmp)).risk === 'high') alarms.push(c);
     check(!missed.length && !alarms.length, `dangerous commands are caught (missed: ${missed.join(' | ') || 'none'}), everyday ones are not (false alarms: ${alarms.join(' | ') || 'none'})`);
-    // Issue #10: a pattern that backtracks forever stops at the time limit, and the next search still works
+    // Issue #10: a pattern that backtracks forever does not hang — crunch-sh's linear-time rg finishes fast,
+    // and the JS grep-worker fallback stops at the time limit; the next search still works
     fs.writeFileSync(path.join(tmp, 'slow.txt'), `${'a'.repeat(40)}!\n`);
     process.env.CRUNCH_GREP_TIMEOUT = '2';
     const g0 = Date.now();
     r = await executeTool('grep', { pattern: '(a+)+$' }, tmp);
     const took = Date.now() - g0;
+    const g1 = Date.now();
+    const rFallback = await executeTool('grep', { pattern: '(a+)+$' }, tmp, undefined, { crunchSh: false });
+    const tookFallback = Date.now() - g1;
     delete process.env.CRUNCH_GREP_TIMEOUT;
-    check(!r.ok && /took longer than 2 s/.test(r.output) && took < 6000, `a runaway grep pattern is stopped in time (${took} ms): ${r.output.slice(0, 80)}`);
+    const shLinear = r.ok && /crunch-sh/.test(r.summary || '') && took < 2000;
+    const workerStopped = !r.ok && /took longer than 2 s/.test(r.output) && took < 6000;
+    check(shLinear || workerStopped, `a runaway grep pattern finishes in linear time (crunch-sh) or stops at the time limit (${took} ms): ${r.output.slice(0, 80)}`);
+    check(!rFallback.ok && /took longer than 2 s/.test(rFallback.output) && tookFallback < 6000, `a runaway grep pattern on the JS worker fallback is stopped in time (${tookFallback} ms): ${rFallback.output.slice(0, 80)}`);
     fs.rmSync(path.join(tmp, 'slow.txt'));
     r = await executeTool('grep', { pattern: 'beta' }, tmp);
     check(r.ok && /a\.txt:\d+/.test(r.output), `grep works normally afterwards: ${r.output.slice(0, 80)}`);
@@ -4618,35 +4625,10 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
   // 13. the server killed while a Swarm works (no chance to stop anything): at its next start, the background commands
   // its record lists are stopped (only a process id whose start time still matches), then its worktrees are removed;
   // the turn is kept as an interrupted Swarm, with a line for each command stopped. A record whose process id now
-  // names another process (here one the test started) leaves that process alone
+  // names another process (here one the test started) leaves that process alone.
+  // On Windows, verify both (a) default `crunch-sh wrap` (Job Object KILL_ON_JOB_CLOSE) and (b) `CRUNCH_SH=off`
+  // fallback (Node launcher `background-win.js` + Node grandchild reaped on next startup).
   {
-    const S = await newSes('full');
-    const t = await swarmTurn(S.id, 'keep it running [bgkeep]', { wait: false });
-    for (let i = 0; i < 400 && of(t, 'swarm.bg').filter((e) => e.state === 'started').length < 2; i++) await sleep(50);
-    const id = idOf(t);
-    const bgFile = path.join(dataDir, 'swarm', 'runs', id, 'bg.json');
-    let jobs = [];
-    try {
-      jobs = JSON.parse(fs.readFileSync(bgFile, 'utf8')).jobs || [];
-    } catch {
-      jobs = [];
-    }
-    const one = jobs.find((j) => j.n === 1);
-    const two = jobs.find((j) => j.n === 2);
-    // On Windows the recorded process is the launcher. Also check its Node grandchild, reported in its own log.
-    const windows = process.platform === 'win32';
-    const log = path.join(dataDir, 'scratch', S.id, `${id}-A`, 'bg-1.log');
-    const leaf = windows && fs.existsSync(log) ? Number(/^pid=(\d+)/m.exec(fs.readFileSync(log, 'utf8'))?.[1]) : null;
-    // a process of the test's own, whose id the record of job 2 now names (its start time is not the one recorded). It
-    // starts more than a second after job 2: Linux counts start times in 10 ms steps and macOS's ps in seconds, so one
-    // started at once could have job 2's mark (in real use an id comes back only after the ids wrap around)
-    await sleep(1100);
-    const decoy = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'], { stdio: 'ignore', windowsHide: true });
-    const twoPid = two ? two.pid : null;
-    if (two) {
-      two.pid = decoy.pid;
-      fs.writeFileSync(bgFile, JSON.stringify({ v: 1, jobs }, null, 2));
-    }
     const alive = (pid) => {
       try {
         process.kill(pid, 0);
@@ -4655,34 +4637,112 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
         return !!(err && err.code === 'EPERM');
       }
     };
-    // killed hard: nothing of the server's own stops runs
-    const s = server;
-    server = null;
-    const gone = new Promise((r) => s.on('exit', r));
-    s.kill('SIGKILL');
-    await gone;
-    const leftAfterKill = !!(one && alive(one.pid));
-    const leafSurvived = windows && leaf > 0 && alive(leaf);
-    await startServer();
-    // (the recovery runs right after the start)
-    for (let i = 0; i < 200 && id && (fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) || (one && alive(one.pid))); i++) await sleep(100);
-    // (the turn's line comes when the whole recovery is over)
-    let rec = null;
-    let bgLines = [];
-    for (let i = 0; i < 50; i++) {
-      rec = await lastTurn(S.id);
-      bgLines = ((rec && rec.events) || []).filter((e) => e.type === 'swarm.bg' && e.why === 'restart');
-      if (bgLines.length) break;
-      await sleep(100);
+    const runRestartReap = async ({ label, env = {}, expectWrapped = false }) => {
+      const S = await newSes('full');
+      const t = await swarmTurn(S.id, 'keep it running [bgkeep]', { wait: false });
+      for (let i = 0; i < 400 && of(t, 'swarm.bg').filter((e) => e.state === 'started').length < 2; i++) await sleep(50);
+      const id = idOf(t);
+      const bgFile = path.join(dataDir, 'swarm', 'runs', id, 'bg.json');
+      let jobs = [];
+      try {
+        jobs = JSON.parse(fs.readFileSync(bgFile, 'utf8')).jobs || [];
+      } catch {
+        jobs = [];
+      }
+      const one = jobs.find((j) => j.n === 1);
+      const two = jobs.find((j) => j.n === 2);
+      // On Windows the recorded process is the launcher (`crunch-sh wrap` or `background-win.js`).
+      // Also check its Node grandchild, reported in its own log (`pid=<id>`).
+      const windows = process.platform === 'win32';
+      const log = path.join(dataDir, 'scratch', S.id, `${id}-A`, 'bg-1.log');
+      let leaf = null;
+      if (windows) {
+        for (let i = 0; i < 40; i++) {
+          if (fs.existsSync(log)) {
+            const m = /^pid=(\d+)/m.exec(fs.readFileSync(log, 'utf8'));
+            if (m) {
+              leaf = Number(m[1]);
+              break;
+            }
+          }
+          await sleep(50);
+        }
+      }
+      // a process of the test's own, whose id the record of job 2 now names (its start time is not the one recorded). It
+      // starts more than a second after job 2: Linux counts start times in 10 ms steps and macOS's ps in seconds, so one
+      // started at once could have job 2's mark (in real use an id comes back only after the ids wrap around)
+      await sleep(1100);
+      const decoy = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'], { stdio: 'ignore', windowsHide: true });
+      const twoPid = two ? two.pid : null;
+      if (two) {
+        two.pid = decoy.pid;
+        fs.writeFileSync(bgFile, JSON.stringify({ v: 1, jobs }, null, 2));
+      }
+      // killed hard: nothing of the server's own stops runs
+      const s = server;
+      server = null;
+      const gone = new Promise((r) => s.on('exit', r));
+      s.kill('SIGKILL');
+      await gone;
+      const leftAfterKill = !!(one && alive(one.pid));
+      const leafSurvived = windows && leaf > 0 && alive(leaf);
+      await startServer({ CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off', ...env });
+      // (the recovery runs right after the start)
+      for (let i = 0; i < 200 && id && (fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) || (one && alive(one.pid)) || (leaf > 0 && alive(leaf))); i++) await sleep(100);
+      // (the turn's line comes when the whole recovery is over)
+      let rec = null;
+      let bgLines = [];
+      for (let i = 0; i < 50; i++) {
+        rec = await lastTurn(S.id);
+        bgLines = ((rec && rec.events) || []).filter((e) => e.type === 'swarm.bg' && e.why === 'restart');
+        if (bgLines.length || (!leftAfterKill && rec && rec.outcome === 'interrupted')) break;
+        await sleep(100);
+      }
+      const treeReaped = one && !alive(one.pid) && (!windows || (leaf > 0 && leaf !== one.pid && !alive(leaf)));
+      if (expectWrapped && !leftAfterKill) {
+        // Under a Job Object supervisor, child and grandchild terminate immediately with the server kill.
+        check(
+          rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) && treeReaped && alive(decoy.pid) && !fs.existsSync(bgFile),
+          `${label}: server kill terminates wrapped launcher and grandchild immediately, and restart cleans up worktrees (${JSON.stringify({ rec: rec && { outcome: rec.outcome, kind: rec.kind }, leftAfterKill, leaf, leafSurvived, decoyAlive: alive(decoy.pid) })})`,
+        );
+      } else {
+        check(
+          rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) && one && one.mark && leftAfterKill && !alive(one.pid) && alive(decoy.pid) && !fs.existsSync(bgFile) && bgLines.length === 1 && bgLines[0].n === 1,
+          `${label}: after the server was killed, its next start stops the Swarm's background command whose process id and start time match the record (and says so in the turn), leaves alone a process whose id the record names with another start time, removes the worktrees, and keeps the turn as an interrupted Swarm (${JSON.stringify({ rec: rec && { outcome: rec.outcome, kind: rec.kind }, one: one && { pid: one.pid, mark: !!one.mark }, leftAfterKill, oneAlive: one && alive(one.pid), decoyAlive: alive(decoy.pid), bgFile: fs.existsSync(bgFile), bgLines: bgLines.length, worktree: id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) })}; ${JSON.stringify({ decoy: decoy.pid, twoPid, decoyExit: decoy.exitCode, decoySignal: decoy.signalCode, lines: bgLines.map((e) => e.n), server: serverOut.split('\n').filter((l) => /background #/.test(l)).slice(-4) })})`,
+        );
+        if (windows) {
+          check(
+            leafSurvived && leaf !== one?.pid && !alive(leaf),
+            `${label}: Windows restart reaps the background launcher and its Node grandchild, which both survived the server kill (leaf=${leaf}, one=${one?.pid}, leafSurvived=${leafSurvived}, leafAlive=${leaf > 0 && alive(leaf)})`,
+          );
+        }
+      }
+      decoy.kill(); // the test's own process, by its own handle
+      // job 2 ends by itself (8 s; the record no longer named it, so nothing stopped it): the test waits for its id to go
+      if (twoPid) for (let i = 0; i < 150 && alive(twoPid); i++) await sleep(100);
+      done.push(S.id);
+    };
+
+    // (a) Default path (`crunch-sh wrap` on Windows; POSIX process group elsewhere)
+    await runRestartReap({ label: 'default', expectWrapped: process.platform === 'win32' });
+
+    // (b) Windows `CRUNCH_SH=off` fallback path (`background-win.js` launcher + grandchild reaped on restart)
+    if (process.platform === 'win32') {
+      const s = server;
+      server = null;
+      const gone = new Promise((r) => s.on('exit', r));
+      s.kill('SIGTERM');
+      await gone;
+      await startServer({ CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off', CRUNCH_SH: 'off' });
+      await runRestartReap({ label: 'CRUNCH_SH=off fallback', env: { CRUNCH_SH: 'off' }, expectWrapped: false });
+      // Restore default server env for section 14
+      const s2 = server;
+      server = null;
+      const gone2 = new Promise((r) => s2.on('exit', r));
+      s2.kill('SIGTERM');
+      await gone2;
+      await startServer({ CRUNCH_TEST_HARNESSES: 'off', CRUNCH_USAGE_AUTO: 'off' });
     }
-    check(rec && rec.outcome === 'interrupted' && rec.kind === 'swarm' && id && !fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) && one && one.mark && leftAfterKill && !alive(one.pid) && alive(decoy.pid) && !fs.existsSync(bgFile) && bgLines.length === 1 && bgLines[0].n === 1,
-      `after the server was killed, its next start stops the Swarm's background command whose process id and start time match the record (and says so in the turn), leaves alone a process whose id the record names with another start time, removes the worktrees, and keeps the turn as an interrupted Swarm (${JSON.stringify({ rec: rec && { outcome: rec.outcome, kind: rec.kind }, one: one && { pid: one.pid, mark: !!one.mark }, leftAfterKill, oneAlive: one && alive(one.pid), decoyAlive: alive(decoy.pid), bgFile: fs.existsSync(bgFile), bgLines: bgLines.length, worktree: id && fs.existsSync(path.join(dataDir, 'worktrees', `swarm-${id}`)) })}; ${JSON.stringify({ decoy: decoy.pid, twoPid, decoyExit: decoy.exitCode, decoySignal: decoy.signalCode, lines: bgLines.map((e) => e.n), server: serverOut.split('\n').filter((l) => /background #/.test(l)).slice(-4) })})`);
-    if (windows) check(leafSurvived && leaf !== one?.pid && !alive(leaf),
-      'Windows restart reaps the background launcher and its Node grandchild, which both survived the server kill');
-    decoy.kill(); // the test's own process, by its own handle
-    // job 2 ends by itself (8 s; the record no longer named it, so nothing stopped it): the test waits for its id to go
-    if (twoPid) for (let i = 0; i < 150 && alive(twoPid); i++) await sleep(100);
-    done.push(S.id);
   }
   // 14. Replay a real interrupted Swarm, including its file branch and the budget already spent.
   {

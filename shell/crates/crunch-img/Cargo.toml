@@ -1,0 +1,11 @@
+[package]
+name = "crunch-img"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Fast PNG/JPEG codec, backdrop cutout, palette quantization, and character pipeline for Crunch Code"
+
+[dependencies]
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

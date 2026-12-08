@@ -49,6 +49,30 @@ struct CancelParams {
     turn_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct FsMeasureParams {
+    path: String,
+    #[serde(default)]
+    max: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct FsPathParams {
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct FsWatchPollParams {
+    watch_id: u64,
+    #[serde(default)]
+    since_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct FsWatchStopParams {
+    watch_id: u64,
+}
+
 struct ActiveRun {
     turn_id: Option<String>,
     abort: AbortHandle,
@@ -63,7 +87,7 @@ pub fn hello_payload() -> Value {
         "version": VERSION,
         "platform": platform,
         "builtins": BUILTIN_NAMES,
-        "features": ["ndjson", "inspect", "run", "run_batch", "dag", "session", "cancel", "wrap", "policy", "cache"],
+        "features": ["ndjson", "inspect", "evaluate_guard", "crunch_fs", "crunch_img", "run", "run_batch", "dag", "session", "cancel", "wrap", "policy", "cache"],
     })
 }
 
@@ -93,6 +117,7 @@ pub async fn serve_ndjson() -> Result<(), String> {
     let active: Arc<Mutex<HashMap<String, ActiveRun>>> = Arc::new(Mutex::new(HashMap::new()));
     let sessions = Arc::new(SessionManager::new());
     let cache = WorkspaceCache::new();
+    let watches = Arc::new(crunch_fs::WatchRegistry::new());
 
     while let Ok(Some(line)) = lines.next_line().await {
         let trimmed = line.trim();
@@ -123,6 +148,224 @@ pub async fn serve_ndjson() -> Result<(), String> {
                     &stdout,
                     &json!({ "id": req.id, "ok": true, "result": cache.stats() }),
                 );
+            }
+            "evaluate_guard" => {
+                let parsed: Result<crunch_guard::EvaluateRequest, _> =
+                    serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let res = crunch_guard::evaluate_guard(&p);
+                        write_line(
+                            &stdout,
+                            &json!({ "id": req.id, "ok": true, "result": res }),
+                        );
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad evaluate_guard params: {e}") }),
+                    ),
+                }
+            }
+            "fs_disk_free" => {
+                let parsed: Result<FsPathParams, _> = serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let res = crunch_fs::disk_free(std::path::Path::new(&p.path));
+                        write_line(&stdout, &json!({ "id": req.id, "ok": true, "result": res }));
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad fs_disk_free params: {e}") }),
+                    ),
+                }
+            }
+            "fs_measure" => {
+                let parsed: Result<FsMeasureParams, _> = serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let req_id = req.id.clone();
+                        let stdout_c = stdout.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || {
+                                crunch_fs::measure_dir(
+                                    std::path::Path::new(&p.path),
+                                    p.max.unwrap_or(crunch_fs::DEFAULT_WALK_MAX),
+                                )
+                            })
+                            .await;
+                            match res {
+                                Ok(out) => write_line(&stdout_c, &json!({ "id": req_id, "ok": true, "result": out })),
+                                Err(e) => write_line(&stdout_c, &json!({ "id": req_id, "ok": false, "error": format!("fs_measure task error: {e}") })),
+                            }
+                        });
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad fs_measure params: {e}") }),
+                    ),
+                }
+            }
+            "fs_hash_files" => {
+                let parsed: Result<crunch_fs::HashFilesRequest, _> =
+                    serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let req_id = req.id.clone();
+                        let stdout_c = stdout.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || crunch_fs::hash_files(&p)).await;
+                            match res {
+                                Ok(out) => write_line(&stdout_c, &json!({ "id": req_id, "ok": true, "result": out })),
+                                Err(e) => write_line(&stdout_c, &json!({ "id": req_id, "ok": false, "error": format!("fs_hash_files task error: {e}") })),
+                            }
+                        });
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad fs_hash_files params: {e}") }),
+                    ),
+                }
+            }
+            "fs_scan_tree" => {
+                let parsed: Result<crunch_fs::ScanTreeRequest, _> =
+                    serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let req_id = req.id.clone();
+                        let stdout_c = stdout.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || crunch_fs::scan_tree(&p)).await;
+                            match res {
+                                Ok(out) => write_line(&stdout_c, &json!({ "id": req_id, "ok": true, "result": out })),
+                                Err(e) => write_line(&stdout_c, &json!({ "id": req_id, "ok": false, "error": format!("fs_scan_tree task error: {e}") })),
+                            }
+                        });
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad fs_scan_tree params: {e}") }),
+                    ),
+                }
+            }
+            "fs_watch_start" => {
+                let parsed: Result<FsPathParams, _> = serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => match watches.start(std::path::Path::new(&p.path)) {
+                        Ok(watch_id) => write_line(
+                            &stdout,
+                            &json!({ "id": req.id, "ok": true, "result": { "watch_id": watch_id } }),
+                        ),
+                        Err(e) => write_line(&stdout, &json!({ "id": req.id, "ok": false, "error": e })),
+                    },
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad fs_watch_start params: {e}") }),
+                    ),
+                }
+            }
+            "fs_watch_poll" => {
+                let parsed: Result<FsWatchPollParams, _> = serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => match watches.poll(p.watch_id, p.since_ms) {
+                        Some(events) => write_line(
+                            &stdout,
+                            &json!({ "id": req.id, "ok": true, "result": { "events": events, "active": true } }),
+                        ),
+                        None => write_line(
+                            &stdout,
+                            &json!({ "id": req.id, "ok": true, "result": { "events": [], "active": false } }),
+                        ),
+                    },
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad fs_watch_poll params: {e}") }),
+                    ),
+                }
+            }
+            "fs_watch_stop" => {
+                let parsed: Result<FsWatchStopParams, _> = serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let stopped = watches.stop(p.watch_id);
+                        write_line(
+                            &stdout,
+                            &json!({ "id": req.id, "ok": true, "result": { "stopped": stopped } }),
+                        );
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad fs_watch_stop params: {e}") }),
+                    ),
+                }
+            }
+            "img_cutout_file" => {
+                let parsed: Result<crunch_img::CutoutFileRequest, _> =
+                    serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let req_id = req.id.clone();
+                        let stdout_c = stdout.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || crunch_img::cutout_file(&p))
+                                .await
+                                .unwrap_or_else(|e| Err(format!("img_cutout_file task error: {e}")));
+                            match res {
+                                Ok(out) => write_line(&stdout_c, &json!({ "id": req_id, "ok": true, "result": out })),
+                                Err(e) => write_line(&stdout_c, &json!({ "id": req_id, "ok": false, "error": e })),
+                            }
+                        });
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad img_cutout_file params: {e}") }),
+                    ),
+                }
+            }
+            "img_decode_file" => {
+                let parsed: Result<crunch_img::DecodeFileRequest, _> =
+                    serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let req_id = req.id.clone();
+                        let stdout_c = stdout.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || crunch_img::decode_file(&p))
+                                .await
+                                .unwrap_or_else(|e| Err(format!("img_decode_file task error: {e}")));
+                            match res {
+                                Ok(out) => write_line(&stdout_c, &json!({ "id": req_id, "ok": true, "result": out })),
+                                Err(e) => write_line(&stdout_c, &json!({ "id": req_id, "ok": false, "error": e })),
+                            }
+                        });
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad img_decode_file params: {e}") }),
+                    ),
+                }
+            }
+            "img_import_character" => {
+                let parsed: Result<crunch_img::ImportCharacterRequest, _> =
+                    serde_json::from_value(req.params);
+                match parsed {
+                    Ok(p) => {
+                        let req_id = req.id.clone();
+                        let stdout_c = stdout.clone();
+                        tokio::spawn(async move {
+                            let res = tokio::task::spawn_blocking(move || crunch_img::import_character(&p))
+                                .await
+                                .unwrap_or_else(|e| Err(format!("img_import_character task error: {e}")));
+                            match res {
+                                Ok(out) => write_line(&stdout_c, &json!({ "id": req_id, "ok": true, "result": out })),
+                                Err(e) => write_line(&stdout_c, &json!({ "id": req_id, "ok": false, "error": e })),
+                            }
+                        });
+                    }
+                    Err(e) => write_line(
+                        &stdout,
+                        &json!({ "id": req.id, "ok": false, "error": format!("bad img_import_character params: {e}") }),
+                    ),
+                }
             }
             "inspect" => {
                 let parsed: Result<InspectParams, _> = serde_json::from_value(req.params);
@@ -313,5 +556,6 @@ pub async fn serve_ndjson() -> Result<(), String> {
         }
     }
     sessions.kill_all();
+    watches.stop_all();
     Ok(())
 }

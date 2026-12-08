@@ -1,0 +1,11 @@
+[package]
+name = "crunch-guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified command AST, prohibition, write-fence, key-file, and home-skills guard engine for Crunch Code"
+
+[dependencies]
+deno_task_shell = "0.33"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
