@@ -17,6 +17,9 @@ import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { fmtBig } from './theme.js';
 import { heldLine } from './gm.js';
+// the times on its rows: clockOf (a moment: "14:05", "12/04 14:05"), clock (how long: "4:05"); '' for what is not a
+// time
+import { clock, clockOf } from './gm-clock.js';
 
 const pendingsOf = (s) => (Array.isArray(s.pendings) ? s.pendings : s.pending ? [s.pending] : []);
 const el = (tag, cls, text) => {
@@ -24,13 +27,6 @@ const el = (tag, cls, text) => {
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
-};
-// a time of day ("14:05"; another day: "12/04 14:05")
-const clockOf = (at) => {
-  if (!at) return '';
-  const d = new Date(at);
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  return new Date().toDateString() === d.toDateString() ? hm : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`;
 };
 // a schedule's rule (server/gm/timers.js every) in the page's words: "毎日 08:00", "平日 09:00", "毎週月曜 09:00"
 const everyText = (every) => {
@@ -42,12 +38,6 @@ const everyText = (every) => {
   if (s === 'hourly') return t('gmaster.todo.every.hourly');
   m = /^every (\d+) ?(h|hours?)$/.exec(s);
   return m ? t('gmaster.todo.every.hours', { n: m[1] }) : s;
-};
-const clock = (ms) => {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`;
 };
 
 // how many things wait for the user, for GameMaster's tab and the phone's GM button (web/js/sessions.js renderGm,
@@ -582,9 +572,11 @@ export class GmTodo {
   // the running items' clocks, once a second while the TODO shows
   startClock() {
     if (this.timer) return;
+    // (only the running rows' times count up: they carry data-start. A timer's row in "Scheduled" shows its moment and
+    // has none — counted up, it read "NaN:NaN")
     this.timer = setInterval(() => {
       if (this.todoEl.hidden) return this.stopClock();
-      for (const n of this.todoEl.querySelectorAll('.todo-time')) n.textContent = clock(Date.now() - Number(n.dataset.start));
+      for (const n of this.todoEl.querySelectorAll('.todo-time[data-start]')) n.textContent = clock(Date.now() - Number(n.dataset.start));
     }, 1000);
   }
 
