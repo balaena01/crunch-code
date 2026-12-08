@@ -4,7 +4,7 @@
 //   node scripts/sh-release.mjs status      show current source hash and pinned release
 //   node scripts/sh-release.mjs fetch       download and verify this platform's binary into DATA_DIR/sh/
 //   node scripts/sh-release.mjs pin <tag>   download SHA256SUMS + SOURCE from a `sh-v*` release and write shell/release.json
-//   node scripts/sh-release.mjs verify      check local release build matches pinned SHA-256
+//   node scripts/sh-release.mjs verify      verify pinned release matches source (byte-identical local build, or fetched asset SHA-256 + hello parity)
 //   node scripts/sh-release.mjs place       ensure a verified binary is available for tests
 import fs from 'node:fs';
 import os from 'node:os';
@@ -68,7 +68,8 @@ if (cmd === 'status') {
   }
 } else if (cmd === 'verify') {
   const r = readRelease();
-  if (!r || !r.tag || r.source !== sourceHash()) {
+  const cur = sourceHash();
+  if (!r || !r.tag || r.source !== cur) {
     console.log('::warning::shell/release.json is unpinned or for an older source; tag a sh-v* release and pin it (scripts/sh-release.mjs)');
   } else if (!r.files[PLATFORM]) {
     console.log(`::warning::pinned release has no ${PLATFORM} binary`);
@@ -77,11 +78,42 @@ if (cmd === 'status') {
     process.exit(1);
   } else {
     const h = sha256(fs.readFileSync(LOCAL_BIN));
-    if (h !== r.files[PLATFORM].sha256) {
-      console.error(`✗ ${r.tag} ${r.files[PLATFORM].name} (${r.files[PLATFORM].sha256.slice(0, 12)}) != local build (${h.slice(0, 12)})`);
-      process.exit(1);
+    const want = r.files[PLATFORM];
+    const wantHash = String(want.sha256 || '').toLowerCase();
+    if (h === wantHash) {
+      console.log(`ok   ${r.tag} ${want.name} matches local build (${h.slice(0, 12)})`);
+    } else {
+      // PE/Mach-O builds (e.g. Windows MSVC timestamps/PDB metadata) and runner toolchain updates
+      // are not guaranteed byte-reproducible. Verify the published release asset matches the
+      // pinned SHA-256 and reports the exact same `hello` capabilities as the local build.
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-sh-verify-'));
+      try {
+        const fetched = await fetchShBinary({ release: r, dataDir: dir, platform: PLATFORM, expectedSource: cur });
+        if (!fetched.path) {
+          console.error(`✗ ${r.tag} ${want.name} verify failed: ${fetched.why} (local build ${h.slice(0, 12)})`);
+          process.exit(1);
+        }
+        const helloOf = (bin) => execFileSync(bin, ['hello'], { encoding: 'utf8', windowsHide: true, timeout: 15000 }).trim();
+        let localHello;
+        let fetchedHello;
+        try {
+          localHello = helloOf(LOCAL_BIN);
+          fetchedHello = helloOf(fetched.path);
+        } catch (err) {
+          console.error(`✗ ${r.tag} ${want.name} hello probe failed: ${err.message}`);
+          process.exit(1);
+        }
+        if (localHello !== fetchedHello) {
+          console.error(`✗ ${r.tag} ${want.name} hello mismatch vs local build`);
+          console.error(`  pinned: ${fetchedHello}`);
+          console.error(`  local:  ${localHello}`);
+          process.exit(1);
+        }
+        console.log(`ok   ${r.tag} ${want.name} verified (${wantHash.slice(0, 12)}, hello parity; local build ${h.slice(0, 12)})`);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     }
-    console.log(`ok   ${r.tag} ${r.files[PLATFORM].name} matches local build (${h.slice(0, 12)})`);
   }
 } else if (cmd === 'place') {
   const sel = resolveShBinary();
