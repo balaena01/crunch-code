@@ -11,11 +11,15 @@ import { fileURLToPath } from 'node:url';
 import { executeTool, killTree } from '../server/tools.js';
 import { Backgrounds } from '../server/swarm/commands.js';
 import { isCrunchShAvailable, closeSharedShClient } from '../server/sh/client.js';
+import { stageDesktop, checkVersionSync } from './desktop-stage.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER_ENTRY = path.join(ROOT, 'server', 'index.js');
 const WIN = process.platform === 'win32';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SCRATCH_BASE = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH)
+  ? process.env.CRUNCH_SCRATCH
+  : os.tmpdir();
 
 let passed = 0;
 let failed = 0;
@@ -33,7 +37,7 @@ const trackedPids = new Set();
 const tempDirs = [];
 
 function mkWorld(prefix) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const d = fs.mkdtempSync(path.join(SCRATCH_BASE, prefix));
   tempDirs.push(d);
   return d;
 }
@@ -410,6 +414,175 @@ try {
     } finally {
       if (prevSh === undefined) delete process.env.CRUNCH_SH;
       else process.env.CRUNCH_SH = prevSh;
+    }
+  }
+
+  console.log('\n[7] Desktop bundle staging (scripts/desktop-stage.mjs + version sync)');
+  const stagedRoot = mkWorld('crunch-desk-stage-');
+  const stagedDir = path.join(stagedRoot, 'staged');
+  {
+    const ver = checkVersionSync();
+    check(ver.ok, `package.json / tauri.conf.json / desktop/Cargo.toml versions match (${ver.packageJson})`);
+
+    const manifest = await stageDesktop({
+      outDir: stagedDir,
+      nodeSystem: true,
+      requireSh: isCrunchShAvailable(),
+      log: () => {},
+    });
+    const nodeName = WIN ? 'node.exe' : 'node';
+    const shName = WIN ? 'crunch-sh.exe' : 'crunch-sh';
+    check(fs.existsSync(path.join(stagedDir, 'package.json')), 'staged bundle contains package.json');
+    check(fs.existsSync(path.join(stagedDir, 'server', 'index.js')), 'staged bundle contains server/index.js');
+    check(fs.existsSync(path.join(stagedDir, 'web', 'index.html')), 'staged bundle contains web/index.html');
+    check(fs.existsSync(path.join(stagedDir, 'art', 'characters', 'prompts', 'cutin.txt')), 'staged bundle contains character prompt templates');
+    check(fs.existsSync(path.join(stagedDir, 'binaries', nodeName)), `staged bundle contains binaries/${nodeName}`);
+    if (isCrunchShAvailable()) {
+      check(fs.existsSync(path.join(stagedDir, 'binaries', shName)), `staged bundle contains binaries/${shName}`);
+    }
+    check(!fs.existsSync(path.join(stagedDir, 'docs')), 'staged bundle excludes docs/');
+    check(!fs.existsSync(path.join(stagedDir, 'scripts')), 'staged bundle excludes scripts/');
+    check(!fs.existsSync(path.join(stagedDir, 'art', 'characters', 'kujira')), 'staged bundle excludes raw character art');
+    check(manifest.files > 100 && manifest.totalBytes > 1024 * 1024, `staged manifest records ${manifest.files} files (${(manifest.totalBytes / 1024 / 1024).toFixed(2)} MB)`);
+  }
+
+  console.log('\n[8] Compiled crunch-desktop E2E (bundled staged payload -> /api/health 200 -> quit & --stop-running)');
+  {
+    const deskExeName = WIN ? 'crunch-desktop.exe' : 'crunch-desktop';
+    const deskBin = [
+      path.join(ROOT, 'desktop', 'target', 'release', deskExeName),
+      path.join(ROOT, 'desktop', 'target', 'debug', deskExeName),
+    ].find((p) => fs.existsSync(p));
+
+    if (!deskBin) {
+      if (process.env.CRUNCH_DESKTOP_REQUIRE === '1') {
+        check(false, `crunch-desktop binary not found under desktop/target/{release,debug}/${deskExeName}`);
+      } else {
+        check(true, `crunch-desktop binary not built (${deskExeName}): skipped [8] compiled E2E (set CRUNCH_DESKTOP_REQUIRE=1 to require)`);
+      }
+    } else {
+      const spawnDesktopHeadless = (port, dataDir) => {
+        const child = spawn(deskBin, ['--headless-check'], {
+          cwd: stagedRoot,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          env: {
+            ...process.env,
+            HOST: '127.0.0.1',
+            PORT: String(port),
+            CRUNCH_DATA_DIR: dataDir,
+            CRUNCH_RESOURCE_DIR: stagedRoot,
+            CRUNCH_NODE_BIN: '',
+            CRUNCH_SERVER_ENTRY: '',
+            CRUNCH_SH: '',
+            CRUNCH_KERNEL: '',
+            CRUNCH_PROVIDER: 'mock',
+            CRUNCH_KERNEL_FETCH: 'off',
+            CRUNCH_UPDATE_CHECK: 'off',
+            CRUNCH_SERVER_TAILSCALE: 'off',
+            CRUNCH_USAGE_AUTO: 'off',
+            CRUNCH_TEST_HARNESSES: 'off',
+          },
+        });
+        if (child.pid) trackedPids.add(child.pid);
+        const evs = [];
+        let buf = '';
+        let stderr = '';
+        const waiters = [];
+        const flush = () => {
+          for (let i = waiters.length - 1; i >= 0; i--) {
+            const w = waiters[i];
+            const hit = evs.find(w.pred);
+            if (hit) {
+              waiters.splice(i, 1);
+              clearTimeout(w.timer);
+              w.resolve(hit);
+            }
+          }
+        };
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (c) => {
+          buf += c;
+          let nl;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!line.startsWith('{')) continue;
+            try {
+              const obj = JSON.parse(line);
+              if (obj && obj.crunch === 'desktop') {
+                evs.push(obj);
+                flush();
+              }
+            } catch {
+              /* ignore */
+            }
+          }
+        });
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (c) => (stderr += c));
+        const exited = new Promise((r) => child.on('exit', (code, signal) => r({ code, signal })));
+        const waitEv = (pred, ms = 20000) => {
+          const hit = evs.find(pred);
+          if (hit) return Promise.resolve(hit);
+          return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+              const i = waiters.findIndex((w) => w.resolve === resolve);
+              if (i >= 0) waiters.splice(i, 1);
+              resolve(null);
+            }, ms);
+            waiters.push({ pred, resolve, timer });
+          });
+        };
+        return { child, exited, waitEv, getStderr: () => stderr };
+      };
+
+      // (a) Full E2E: bundled node.exe + staged server/web/crunch-sh -> /api/health 200 -> quit -> 0 surviving
+      const dataDir1 = mkWorld('crunch-desk-e2e1-');
+      const port1 = await getFreePort();
+      const d1 = spawnDesktopHeadless(port1, dataDir1);
+      const ready1 = await d1.waitEv((e) => e.type === 'ready');
+      if (ready1 && ready1.pid) trackedPids.add(ready1.pid);
+      check(!!ready1 && ready1.url === `http://127.0.0.1:${port1}`, `crunch-desktop starts bundled server and emits ready (${ready1 ? ready1.url : d1.getStderr().slice(-200)})`);
+      if (ready1) {
+        const norm = (p) => path.resolve(String(p || '')).toLowerCase();
+        check(norm(ready1.node).startsWith(norm(stagedDir)), `crunch-desktop resolved bundled node.exe (${ready1.node})`);
+        check(norm(ready1.server).startsWith(norm(stagedDir)), `crunch-desktop resolved bundled server/index.js (${ready1.server})`);
+        if (isCrunchShAvailable()) {
+          check(norm(ready1.crunchSh).startsWith(norm(stagedDir)), `crunch-desktop resolved bundled crunch-sh.exe (${ready1.crunchSh})`);
+        }
+        const health = await httpJson(port1, 'GET', '/api/health');
+        check(health.status === 200 && health.json && health.json.ok === true && health.json.pid === ready1.pid, `GET /api/health returns 200 ok for bundled server (status=${health.status})`);
+        const upd = await httpJson(port1, 'GET', '/api/update');
+        check(upd.status === 200 && upd.json && upd.json.mode === 'desktop', 'bundled server reports update mode="desktop"');
+      }
+
+      d1.child.stdin.write('quit\n');
+      const stopped1 = await d1.waitEv((e) => e.type === 'stopped', 10000);
+      const exit1 = await Promise.race([d1.exited, sleep(10000).then(() => null)]);
+      check(!!stopped1 && stopped1.surviving === 0, `crunch-desktop graceful quit leaves 0 surviving Job Object processes (${JSON.stringify(stopped1)})`);
+      check(!!exit1 && exit1.code === 0, `crunch-desktop exits cleanly with code 0 (${JSON.stringify(exit1)})`);
+      check(!ready1 || !pidAlive(ready1.pid), 'bundled Node server PID is dead after quit');
+      check(!fs.existsSync(path.join(dataDir1, 'server.lock')), 'server.lock removed after bundled shutdown');
+
+      // (b) NSIS preinstall/uninstall hook check: `crunch-desktop --stop-running --data-dir <dir>`
+      const dataDir2 = mkWorld('crunch-desk-e2e2-');
+      const port2 = await getFreePort();
+      const d2 = spawnDesktopHeadless(port2, dataDir2);
+      const ready2 = await d2.waitEv((e) => e.type === 'ready');
+      if (ready2 && ready2.pid) trackedPids.add(ready2.pid);
+      check(!!ready2, 'NSIS hook test: second bundled server ready');
+      if (ready2) {
+        const stopHook = spawn(deskBin, ['--stop-running', '--data-dir', dataDir2], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        const hookExit = await new Promise((r) => stopHook.on('exit', (code) => r(code)));
+        const serverDead = await waitUntil(() => !pidAlive(ready2.pid), 8000, 100);
+        check(hookExit === 0 && !!serverDead && !fs.existsSync(path.join(dataDir2, 'server.lock')), 'crunch-desktop --stop-running stops running server via server.lock PID and cleans lock');
+      }
+      d2.child.stdin.write('quit\n');
+      await Promise.race([d2.exited, sleep(5000)]);
     }
   }
 } finally {

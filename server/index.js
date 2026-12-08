@@ -225,7 +225,8 @@ function readDataLock() {
 function tryAcquireDataLock() {
   if (ownsDataLock) return { ok: true };
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const payload = `${JSON.stringify({ pid: process.pid, port: PORT, host: HOST, bootId: BOOT_ID, startedAt: Date.now(), supervisor: envOf('SUPERVISOR') || '' })}\n`;
+  const supPid = Number(envOf('SUPERVISOR_PID'));
+  const payload = `${JSON.stringify({ pid: process.pid, port: PORT, host: HOST, bootId: BOOT_ID, startedAt: Date.now(), supervisor: envOf('SUPERVISOR') || '', ...(Number.isInteger(supPid) && supPid > 0 ? { supervisorPid: supPid } : {}) })}\n`;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const fd = fs.openSync(DATA_LOCK_FILE, 'wx');
@@ -1159,21 +1160,21 @@ if (DESKTOP_SUPERVISED) {
     });
     process.stdin.on('end', () => shutdown('stdin-eof'));
     process.stdin.resume();
-  } else if (fromRestart) {
-    // A self-restarted server does not inherit the supervisor's stdin pipe; allow graceful stop via DATA_DIR/run/quit-<pid>.
-    const quitSignalFile = path.join(DATA_DIR, 'run', `quit-${process.pid}`);
-    const quitPoll = setInterval(() => {
-      if (!fs.existsSync(quitSignalFile)) return;
-      try {
-        fs.rmSync(quitSignalFile, { force: true });
-      } catch {
-        /* best effort */
-      }
-      clearInterval(quitPoll);
-      shutdown('supervisor-signal');
-    }, 250);
-    if (quitPoll.unref) quitPoll.unref();
   }
+  // Always poll DATA_DIR/run/quit-<pid> under desktop supervision so both self-restarted servers
+  // and NSIS preinstall/uninstall hooks (`crunch-desktop --stop-running`) can request graceful exit.
+  const quitSignalFile = path.join(DATA_DIR, 'run', `quit-${process.pid}`);
+  const quitPoll = setInterval(() => {
+    if (!fs.existsSync(quitSignalFile)) return;
+    try {
+      fs.rmSync(quitSignalFile, { force: true });
+    } catch {
+      /* best effort */
+    }
+    clearInterval(quitPoll);
+    shutdown('supervisor-signal');
+  }, 250);
+  if (quitPoll.unref) quitPoll.unref();
 }
 
 // CrunchServer's partner doors open once this server listens (again, after a restart that failed: server/restart.js),

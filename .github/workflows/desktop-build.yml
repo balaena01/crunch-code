@@ -1,0 +1,127 @@
+# Windows desktop (.exe NSIS installer) build workflow for Crunch Code (Plan C: Tauri v2 + official node.exe).
+# Trigger manually via workflow_dispatch or by pushing a `desktop-v*` tag.
+# Produces a self-contained Windows NSIS installer with bundled Node 22 LTS (SHA-256 verified),
+# server/, web/, crunch-sh.exe, and optional Lean kernel, uploaded as a workflow artifact.
+name: desktop-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      node_version:
+        description: 'Official Node.js LTS version to bundle (empty = pinned default in desktop-stage.mjs)'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'desktop-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-nsis:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust targets and cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri.exe
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            shell/target
+            desktop/target
+          key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('shell/Cargo.lock', 'desktop/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-desktop-cargo-
+
+      - name: Check JS syntax and version sync
+        shell: pwsh
+        run: |
+          node scripts/check.js
+          node scripts/desktop-stage.mjs --check-version
+
+      - name: Build crunch-sh release binary
+        working-directory: shell
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked --workspace
+          cargo build --release --locked
+
+      - name: Place pinned Lean kernel (optional)
+        shell: pwsh
+        run: node scripts/kernel-release.mjs place
+
+      - name: Stage desktop runtime bundle (official Node.exe + SHA-256)
+        shell: pwsh
+        env:
+          INPUT_NODE_VERSION: ${{ github.event.inputs.node_version }}
+        run: |
+          $argsList = @('scripts/desktop-stage.mjs')
+          if ($env:INPUT_NODE_VERSION) {
+            $argsList += @('--node-version', $env:INPUT_NODE_VERSION)
+          }
+          node @argsList
+
+      - name: Clippy, test, and build desktop shell
+        working-directory: desktop
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo build --locked
+
+      - name: Run desktop E2E tests (staged bundle + NSIS stop hook)
+        shell: pwsh
+        env:
+          CRUNCH_DESKTOP_REQUIRE: '1'
+        run: node scripts/desktop-test.mjs
+
+      - name: Ensure cargo-tauri CLI v2
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
+            cargo install tauri-cli --version "^2" --locked
+          }
+          cargo tauri --version
+
+      - name: Build Windows NSIS installer
+        working-directory: desktop
+        run: cargo tauri build --bundles nsis -- --locked
+
+      - name: Collect installer and SHA256SUMS
+        shell: pwsh
+        run: |
+          $out = "dist-desktop"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $installers = Get-ChildItem "desktop/target/release/bundle/nsis/*-setup.exe"
+          if (-not $installers) { throw "No NSIS setup.exe produced" }
+          $lines = @()
+          foreach ($f in $installers) {
+            Copy-Item $f.FullName -Destination $out
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            Write-Host "Built: $($f.Name) ($mb MB) sha256=$hash"
+            $lines += "$hash  $($f.Name)"
+          }
+          Copy-Item "desktop/staged/staged-manifest.json" -Destination $out
+          Set-Content -Path (Join-Path $out "SHA256SUMS") -Value ($lines -join "`n") -NoNewline
+
+      - name: Upload NSIS installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crunch-code-windows-nsis
+          path: dist-desktop/*
+          if-no-files-found: error
+          retention-days: 30

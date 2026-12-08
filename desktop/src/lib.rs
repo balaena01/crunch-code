@@ -82,9 +82,18 @@ pub fn run() {
                         true,
                     );
                 }
-                SupervisorEvent::Restarted { .. }
-                | SupervisorEvent::Quitting { .. }
-                | SupervisorEvent::Pong { .. } => {}
+                SupervisorEvent::Quitting { reason, .. } => {
+                    // When an external upgrade/uninstall hook (`--stop-running`) asked the server
+                    // to quit via `DATA_DIR/run/quit-<pid>`, exit the tray shell too so NSIS can
+                    // overwrite `crunch-desktop.exe` and bundled binaries cleanly.
+                    if reason == "supervisor-signal" {
+                        if let Some(st) = app_handle.try_state::<AppState>() {
+                            st.quitting.store(true, Ordering::Release);
+                        }
+                        app_handle.exit(0);
+                    }
+                }
+                SupervisorEvent::Restarted { .. } | SupervisorEvent::Pong { .. } => {}
             })
             .map_err(std::io::Error::other)?;
 
@@ -163,4 +172,84 @@ pub fn run() {
             }
         }
     });
+}
+
+/// Headless supervisor check mode (`crunch-desktop --headless-check`) for automated E2E testing
+/// of staged bundles without opening a WebView2 window.
+/// Resolves `RuntimePaths` (honoring `CRUNCH_RESOURCE_DIR`), starts the bundled Node server inside
+/// `AppJob`, emits a JSON `ready` line on stdout, waits for `quit` (or EOF) on stdin, shuts down
+/// gracefully, and emits a JSON `stopped` line reporting surviving Job Object PIDs.
+pub fn run_headless_check() -> i32 {
+    use std::io::{BufRead, Write};
+
+    let paths = match RuntimePaths::resolve(None) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("headless-check resolve error: {e}");
+            return 2;
+        }
+    };
+    let node_s = paths.node_bin.to_string_lossy().into_owned();
+    let server_s = paths.server_entry.to_string_lossy().into_owned();
+    let sh_s = paths
+        .crunch_sh_bin
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let kernel_s = paths
+        .kernel_bin
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+
+    let sup = match SidecarSupervisor::start(paths, |_| {}) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("headless-check start error: {e}");
+            return 1;
+        }
+    };
+
+    let ready = sup.wait_until_ready(Duration::from_secs(20));
+    match ready {
+        crate::supervisor::ServerState::Ready { url, pid, boot_id } => {
+            let line = serde_json::json!({
+                "crunch": "desktop",
+                "type": "ready",
+                "url": url,
+                "pid": pid,
+                "bootId": boot_id,
+                "node": node_s,
+                "server": server_s,
+                "crunchSh": sh_s,
+                "kernel": kernel_s,
+            });
+            println!("{line}");
+            let _ = std::io::stdout().flush();
+        }
+        other => {
+            eprintln!("headless-check failed before ready: {other:?}");
+            sup.shutdown_graceful(Duration::from_secs(2));
+            return 1;
+        }
+    }
+
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        match line {
+            Ok(l) if l.trim() == "quit" => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+
+    sup.shutdown_graceful(Duration::from_secs(5));
+    let surviving = sup.active_job_pids();
+    let done_line = serde_json::json!({
+        "crunch": "desktop",
+        "type": "stopped",
+        "surviving": surviving.len(),
+        "survivingPids": surviving,
+    });
+    println!("{done_line}");
+    let _ = std::io::stdout().flush();
+    if surviving.is_empty() { 0 } else { 1 }
 }

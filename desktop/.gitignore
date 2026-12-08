@@ -1,2 +1,6 @@
 /target
 /gen
+/staged/*
+!/staged/.gitkeep
+*.exe
+*.msi
