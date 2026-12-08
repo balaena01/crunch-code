@@ -537,13 +537,15 @@ async function o6Checks(check, root) {
   const p3 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(code), mode: 'ask', watched: true });
   const p4 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(code), mode: 'edit', watched: false });
   check(p1.d === null && p2.d === null && p3.warn && p4.warn, `an unplaced write (AGENTS.md inside code): no warning in EDIT / FULL where watched; still warned in ASK and where not watched (${p1.d}, ${p2.d}, ${!!p3.warn}, ${!!p4.warn})`);
-  // kept: a command shape, a read prohibition, the key files
+  // kept: a command shape, a read prohibition, the key files, and builtin:skills / builtin:gamemaster unplaced writes
   addItem(repo, { text: 'git push しない', commands: ['git push'] });
   addItem(repo, { text: '.env を読まない', paths: ['.env'], reads: true });
   const k1 = await ask(checkProhibited, { tool: 'run_command', details: await cmd('git push origin main'), mode: 'full', watched: true });
   const k2 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(`node -e "console.log(require('fs').readFileSync('.env','utf8'))"`), mode: 'edit', watched: true });
   const k3 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(`cat "${DATA_DIR.replace(/\\/g, '/')}/config.json"`), mode: 'full', watched: true });
-  check(k1.warn && k2.warn && k3.warn && k3.warn.prohibited.hits.some((h) => h.id === 'builtin:keys'), `kept where watched: a command shape (git push), a read prohibition (.env read in code), a key file (${!!k1.warn}, ${!!k2.warn}, ${!!k3.warn})`);
+  const k4 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(`S=$(ls -d "${DATA_DIR.replace(/\\/g, '/')}/skills/x"); rm -rf "$S"`), mode: 'full', watched: true });
+  const k5 = await ask(checkProhibited, { tool: 'run_command', details: await cmd(`S=$(ls -d "${DATA_DIR.replace(/\\/g, '/')}/gamemaster"); rm -rf "$S"`), mode: 'edit', watched: true });
+  check(k1.warn && k2.warn && k3.warn && k3.warn.prohibited.hits.some((h) => h.id === 'builtin:keys') && k4.warn && k4.warn.prohibited.hits.some((h) => h.id === 'builtin:skills') && k5.warn && k5.warn.prohibited.hits.some((h) => h.id === 'builtin:gamemaster'), `kept where watched: a command shape (git push), a read prohibition (.env read in code), a key file, and unplaced skills / gamemaster writes (${!!k1.warn}, ${!!k2.warn}, ${!!k3.warn}, ${!!k4.warn}, ${!!k5.warn})`);
 }
 
 // ── O6 on the recorded warnings (scripts/lib/warnings-corpus.json): how many no longer stop, and that no true hit is lost ──

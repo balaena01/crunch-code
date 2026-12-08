@@ -6,6 +6,10 @@ import { spawn, execFile } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { DATA_DIR } from './settings.js';
 import { keyShapeIn, holdsKeysIn, globReachesKeysIn, KEY_NAMES } from './keyfiles.js';
+import { READ_ONLY } from './write-cmds.js';
+import { parseCommand, placeWord } from './prohibit-match.js';
+
+export { READ_ONLY };
 
 // The app's own data folder (settings with saved API keys, sessions, push keys) is not the AI's to read or write
 // (Issue #6), even when the work folder contains it (a work folder set to the home folder), except in FULL:
@@ -204,21 +208,141 @@ function scanCommand(text, cwd, rule) {
 export function touchesDataDir(text, cwd = null) {
   return !!scanCommand(text, cwd, { place: (p) => offLimits(p), glob: globReaches, named: () => true });
 }
+// Does a parsed command (prohibit-match.js parseCommand, or future crunch-sh AST) reach a key file?
+// Exported so approvals.js keyHit can parse once and pass the parsed command directly.
+const KEY_CD_PROGS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl']);
+const KEY_VAR_RE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g;
+export function touchesKeysFromParsed(parsed, text, cwd = null) {
+  const src = String(text || '');
+  const names = OFF_LIMITS.map((d) => path.basename(d).toLowerCase());
+  const nameSaid = NAME_WORD.test(src);
+  const homeSaid = HOME_WORDS.test(src) || HOME_WORDS_CASED.test(src);
+  let holder = false;
+
+  const checkPlace = (abs, allowHolder) => {
+    if (keyShapeIn(OFF_LIMITS, abs)) return true;
+    if (allowHolder && holdsKeysIn(OFF_LIMITS, abs)) {
+      holder = true;
+      return true;
+    }
+    return false;
+  };
+  const checkWord = (raw, baseCwd, allowHolder) => {
+    const s = String(raw || '').trim();
+    if (!s) return false;
+    const w = expandWord(s);
+    if (/[*?]/.test(w)) {
+      const p = isAbs(w) ? w : baseCwd ? path.join(baseCwd, w) : null;
+      if (p && globReachesKeysIn(OFF_LIMITS, p)) return true;
+    }
+    const placed = placeWord(s, baseCwd);
+    if (placed && checkPlace(placed, allowHolder)) return true;
+    if (!/[*?]/.test(w) && isAbs(w) && checkPlace(path.resolve(w), allowHolder)) return true;
+    // Variable / name reference to a data folder outside exceptions
+    if (/\$|%[^%\s]+%/.test(w) && names.some((n) => w.toLowerCase().includes(`/${n}`) || w.toLowerCase().endsWith(n))) {
+      if (!exceptOnly(w) && (KEY_NAMES.test(src) || allowHolder)) return true;
+    }
+    if (nameSaid && NAME_WORD.test(w) && !exceptOnly(w) && KEY_NAMES.test(src)) {
+      if (!PLAIN_WORD.test(w)) return true;
+      const bare = w.replace(/^[\p{L}\p{N}_-]+=/u, '');
+      if (/^\/\.crunch/i.test(bare) || /^~[^/]/.test(bare) || (homeSaid && !isAbs(bare))) return true;
+    }
+    return false;
+  };
+
+  // Track variables assigned a data-dir / key-path reference in this command (e.g. $dc = "$h\.crunch-code"; Get-Content "$dc\config.json")
+  const varMap = new Map();
+  const dataVars = new Set();
+  for (const a of (parsed && parsed.assigns) || []) {
+    a.names.forEach((n, k) => {
+      const low = n.toLowerCase();
+      const v = (a.vals || [])[k] || null;
+      if (v && v.text) varMap.set(low, [...(varMap.get(low) || []), v.text]);
+      if (NAME_WORD.test(a.src) && !exceptOnly(a.src)) dataVars.add(low);
+    });
+  }
+
+  for (const u of (parsed && parsed.units) || []) {
+    if (u.funcDecl) continue;
+    const isCd = KEY_CD_PROGS.has(u.prog);
+    const baseCwd = u.cwd || (cwd ? path.resolve(cwd) : null);
+    // For PowerShell `$x = <rhs>`, inspect rhs words (e.g. `$d = Get-Content config.json`).
+    // A pure path assignment (`$dc = '<data>'`) does not itself read keys (allowHolder = false);
+    // its variable is still tracked in varMap/dataVars for any command that uses it.
+    let assignCmd = false;
+    let argWords = isCd ? [] : u.args || [];
+    if (u.assign) {
+      const right = u.args[0] && u.args[0].alt === '=' ? u.args.slice(1) : u.args || [];
+      assignCmd = right.length > 1 && !right[0].quoted && !/^\$|^@|^\u0000/.test(right[0].text);
+      argWords = assignCmd ? right.slice(1) : [];
+    }
+    const allowHolder = !isCd && (!u.assign || assignCmd);
+    const words = [
+      ...argWords,
+      ...(u.redirects || []).map((r) => r.word),
+    ];
+    for (const w of words) {
+      for (const form of [w.text, w.alt]) {
+        if (!form) continue;
+        if (checkWord(form, baseCwd, allowHolder)) return { word: form, holder };
+        // Expand --flag=value
+        const eq = form.indexOf('=');
+        if (eq > 0 && eq < form.length - 1 && checkWord(form.slice(eq + 1), baseCwd, allowHolder)) return { word: form, holder };
+        // Expand assigned variables in the word
+        if (/[$%]/.test(form)) {
+          for (const m of form.matchAll(KEY_VAR_RE)) {
+            const vn = (m[1] || m[2] || '').toLowerCase();
+            if (dataVars.has(vn) && (allowHolder || KEY_NAMES.test(form))) return { word: form, holder: true };
+            for (const val of varMap.get(vn) || []) {
+              const expanded = form.replace(m[0], val);
+              if (checkWord(expanded, baseCwd, allowHolder)) return { word: form, holder };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Opaque regions (node -e, python -c, executable heredocs, variable commands)
+  const fallbackBase = cwd ? path.resolve(cwd) : null;
+  for (const o of (parsed && parsed.opaque) || []) {
+    const baseCwd = o.cwd || fallbackBase;
+    for (const word of commandWords(o.text)) {
+      if (checkWord(word, baseCwd, true)) return { word, holder };
+      const parts = /\s/.test(word) ? word.split(/\s+/).filter(Boolean) : [word];
+      for (const part of parts) {
+        if (part !== word && checkWord(part, baseCwd, true)) return { word: part, holder };
+        if (PLAIN_WORD.test(part)) continue;
+        for (const piece of part.split(/[\s"'`;&|()<>,+=[\]]+/)) {
+          if (piece && piece !== part && checkWord(piece, baseCwd, true)) return { word: piece, holder };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 // does a command reach a key file (server/keyfiles.js)? → { word, holder } (holder: it named a folder that holds key
 // files, not a key file itself), or null
-export function touchesKeys(text, cwd = null) {
-  let holder = false;
-  const word = scanCommand(text, cwd, {
-    place: (p, cdTarget) => {
-      if (keyShapeIn(OFF_LIMITS, p)) return true;
-      // the folder a cd goes to is not read by the cd: what the next command names is checked from there
-      if (!cdTarget && holdsKeysIn(OFF_LIMITS, p)) return (holder = true);
-      return false;
-    },
-    glob: (g) => globReachesKeysIn(OFF_LIMITS, g),
-    named: (src) => KEY_NAMES.test(src),
-  });
-  return word ? { word, holder } : null;
+export function touchesKeys(text, cwd = null, opts = {}) {
+  const src = String(text || '');
+  if (!src) return null;
+  try {
+    const parsed = parseCommand(src, opts.dialect || 'both', cwd || null, { followVars: true, vars: opts.vars || null });
+    return touchesKeysFromParsed(parsed, src, cwd || null);
+  } catch {
+    let holder = false;
+    const word = scanCommand(src, cwd, {
+      place: (p, cdTarget) => {
+        if (keyShapeIn(OFF_LIMITS, p)) return true;
+        if (!cdTarget && holdsKeysIn(OFF_LIMITS, p)) return (holder = true);
+        return false;
+      },
+      glob: (g) => globReachesKeysIn(OFF_LIMITS, g),
+      named: (s) => KEY_NAMES.test(s),
+    });
+    return word ? { word, holder } : null;
+  }
 }
 // the real place of a path (links followed; a path that does not exist yet: through its nearest existing parent)
 export function realPathSync(abs) {
@@ -804,7 +928,6 @@ function firstPlain(fam, args) {
 // grep -n "x" f, sed -n '1,40p' f, tail -6 → "grep", "sed -n", "tail": one ALWAYS covers other patterns, line numbers
 // and files. Forms that write or run something are left out: they keep the usual head (sed -i, sed's w, awk's
 // print >, git diff --output, find -fprint, sort -o) or ask every time (sed's e, awk's system( and pipes, rg --pre)
-export const READ_ONLY = new Set(['grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'cat', 'tac', 'wc', 'ls', 'nl', 'cut', 'echo', 'printf', 'pwd', 'basename', 'dirname', 'realpath', 'which', 'where', 'stat', 'du', 'df', 'diff', 'cmp', 'jq', 'findstr', 'type', 'dir', 'get-content', 'gc', 'get-childitem', 'gci', 'select-string', 'sls', 'get-item', 'gi', 'test-path', 'resolve-path']);
 const READ_ONLY_GIT = new Set(['status', 'log', 'diff', 'show']);
 // read-only commands that no option makes run or write anything: the only ones that keep their head with a
 // variable among their arguments (rg --pre, find -exec, sed's e, awk's system( can hide behind a variable)
@@ -1593,11 +1716,11 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
   };
   // op: the operation in the shape server/prohibit-match.js checks against the prohibitions (every harness gives
   // the same shape): a command with its dialect, or the files a write touches with what it writes
-  const dialect = opts.dialect === 'posix' || opts.dialect === 'cmd' ? opts.dialect : process.platform === 'win32' ? 'cmd' : 'posix';
+  const dialect = opts.dialect === 'posix' || opts.dialect === 'cmd' || opts.dialect === 'pwsh' ? opts.dialect : process.platform === 'win32' ? 'cmd' : 'posix';
   const absOf = (p) => path.resolve(workspace, String(p || ''));
   if (name === 'run_command') {
     const cmd = String(args.command || '');
-    const h = commandHeads(cmd, { dialect: opts.dialect, cwd: workspace, writable: roots });
+    const h = commandHeads(cmd, { dialect: opts.dialect === 'pwsh' ? 'posix' : opts.dialect, cwd: workspace, writable: roots });
     const always = h.heads ? { heads: h.heads, ...(h.readOnly ? { headsReadOnly: h.readOnly } : {}) } : { headsWhy: h.why };
     // vars: the folders Crunch Code gives the session's commands in their environment (prohibit-match.js SESSION_ENV):
     // CRUNCH_SCRATCH is the session's scratch folder, the first root inside DATA_DIR/scratch (every harness gives it

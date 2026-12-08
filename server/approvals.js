@@ -51,9 +51,10 @@
 
 import path from 'node:path';
 import { envOf } from './env.js';
-import { reviseSavedHead, keyShapeOf, touchesKeys, realPathSync, OFF_LIMITS, READ_ONLY } from './tools.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, realPathSync, OFF_LIMITS, READ_ONLY } from './tools.js';
 import { checkOperation, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
-import { parseCommand, progNameOf } from './prohibit-match.js';
+import { parseCommand, progNameOf, PS_LOOK } from './prohibit-match.js';
+import { NULL_DEVICE } from './write-cmds.js';
 import { holdsKeysIn } from './keyfiles.js';
 import { skillsHomeWrite } from './skills/guard.js';
 import { gmFolderWrite } from './gm/folder-guard.js';
@@ -170,7 +171,7 @@ export function readsOnlyCommand(details) {
     return false;
   }
   try {
-    const p = parseCommand(String(op.command || ''), op.dialect || 'both', op.cwd || null);
+    const p = op.parsed || parseCommand(String(op.command || ''), op.dialect || 'both', op.cwd || null);
     if (p.units.some((u) => (u.redirects || []).some((r) => r.mode === 'write' && !NULL_TARGET.test(r.word.alt)))) return false;
   } catch {
     return false;
@@ -228,7 +229,7 @@ export function fenceRefusal(scope, details) {
   if (op.kind === 'command') {
     let w;
     try {
-      w = fenceWrites(op.command, op.dialect || 'both', op.cwd || null, fence.dirs);
+      w = fenceWrites(op.command, op.dialect || 'both', op.cwd || null, fence.dirs, op.parsed || null);
     } catch {
       w = { paths: [], why: 'unknown' };
     }
@@ -268,20 +269,150 @@ const hidesFile = (hits) => (hits || []).some((h) => h.id === 'builtin:keys');
 
 // ── the built-in prohibitions matched here (not path shapes of a repository) ──
 const builtinText = (id) => (BUILTINS.find((b) => b.id === id) || { text: id }).text;
-// programs that only list names or sizes, never a file's text (ls ~/.crunch-code)
-const LISTS = new Set(['ls', 'dir', 'get-childitem', 'gci', 'tree', 'du', 'stat', 'cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'pwd']);
-function onlyLists(command, dialect, cwd) {
-  try {
-    const p = parseCommand(command, dialect || 'both', cwd || null);
-    return !p.opaque.length && p.units.length > 0 && p.units.every((u) => LISTS.has(u.prog));
-  } catch {
-    return false;
+// programs that only list names / metadata / sizes, never a file's text (ls ~/.crunch-code)
+const LISTS = new Set(['ls', 'dir', 'get-childitem', 'gci', 'tree', 'du', 'df', 'stat', 'cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl', 'pwd', 'test-path', 'get-item', 'gi', 'get-psdrive', 'get-date', 'basename', 'dirname', 'realpath', 'resolve-path', 'join-path', 'split-path', 'echo', 'printf', 'write-output', 'write-host', 'true', ':']);
+const PIPE_FILTERS = new Set(['where-object', 'where', '?', 'select-object', 'select', 'sort-object', 'measure-object', 'measure', 'group-object', 'group', 'format-table', 'ft', 'format-list', 'fl', 'format-wide', 'fw', 'format-custom', 'fc', 'out-string', 'out-null', 'foreach-object', '%']);
+const STDIN_ONLY_FILTERS = new Set(['grep', 'egrep', 'fgrep', 'sort', 'uniq', 'head', 'tail', 'wc', 'cut', 'tr']);
+const FIND_UNSAFE = /^-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/i;
+
+function stdinFilterHasNoFiles(u) {
+  const p = u.prog;
+  const args = u.args || [];
+  if (p === 'tr') return true;
+  if (p === 'grep' || p === 'egrep' || p === 'fgrep') {
+    let hasPat = false;
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k].alt;
+      if (/^-[a-zA-Z]*[frR]|^--(file|exclude-from|recursive)(=|$)/.test(a)) return false;
+      if (a === '-e' || a === '--regexp') {
+        hasPat = true;
+        k++;
+        continue;
+      }
+      if (/^--regexp=/.test(a)) {
+        hasPat = true;
+        continue;
+      }
+      if (/^(-[mABC]|--(max-count|after-context|before-context|context|label|color))$/.test(a)) {
+        k++;
+        continue;
+      }
+      if (/^-/.test(a)) continue;
+      if (!hasPat) {
+        hasPat = true;
+        continue;
+      }
+      return false; // extra non-option argument is a file path
+    }
+    return true;
   }
+  if (p === 'head' || p === 'tail') {
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k].alt;
+      if (/^(-[nc]|--(lines|bytes))$/.test(a)) {
+        k++;
+        continue;
+      }
+      if (/^-/.test(a)) continue;
+      return false;
+    }
+    return true;
+  }
+  if (p === 'sort') {
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k].alt;
+      if (/^-[a-zA-Z]*o|^--(output|files0-from)(=|$)/.test(a)) return false;
+      if (/^(-[ktTS]|--(key|field-separator|temporary-directory|buffer-size))$/.test(a)) {
+        k++;
+        continue;
+      }
+      if (/^-/.test(a)) continue;
+      return false;
+    }
+    return true;
+  }
+  if (p === 'uniq') {
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k].alt;
+      if (/^(-[fsw]|--(skip-fields|skip-chars|check-chars))$/.test(a)) {
+        k++;
+        continue;
+      }
+      if (/^-/.test(a)) continue;
+      return false;
+    }
+    return true;
+  }
+  if (p === 'wc') {
+    for (const w of args) {
+      if (/^--files0-from(=|$)/.test(w.alt)) return false;
+      if (!/^-/.test(w.alt)) return false;
+    }
+    return true;
+  }
+  if (p === 'cut') {
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k].alt;
+      if (/^(-[bcfd]|--(bytes|characters|fields|delimiter|output-delimiter))$/.test(a)) {
+        k++;
+        continue;
+      }
+      if (/^-/.test(a)) continue;
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function unitReadsNoFiles(u, funcs, isPs) {
+  for (const r of u.redirects || []) {
+    if (r.mode === 'read') return false;
+    if (r.mode === 'write' && !NULL_DEVICE.test(r.word.alt)) return false;
+  }
+  if (u.funcDecl) return true;
+  if (u.assign) {
+    // PowerShell `$x = <rhs>`: if rhs invokes a command (e.g. `$d = Get-Content config.json`), check that command too
+    let right = [];
+    if (u.args[0] && u.args[0].alt === '=') right = u.args.slice(1);
+    else if (/^\$[A-Za-z_][A-Za-z0-9_]*=/.test(u.first || '')) {
+      const head = u.first.slice(u.first.indexOf('=') + 1);
+      right = [{ text: head, alt: head, quoted: false }, ...u.args];
+    }
+    if (!right.length) return true;
+    const w0 = right[0];
+    if (w0.quoted || /^\$|^@|^\u0000/.test(w0.text)) return true;
+    if (right.length === 1 && !/^[A-Za-z][\w.-]*$/.test(w0.alt)) return true;
+    const rhsProg = progNameOf(w0.alt) || progNameOf(w0.text);
+    return unitReadsNoFiles({ prog: rhsProg, first: w0.text, firstQuoted: !!w0.quoted, args: right.slice(1), redirects: [], piped: false, pipeFrom: [], callOp: false, src: u.src }, funcs, isPs);
+  }
+  const p = u.prog;
+  if (!p) return true;
+  if (LISTS.has(p) || PIPE_FILTERS.has(p)) return true;
+  if (p === 'find') return !(u.args || []).some((w) => FIND_UNSAFE.test(w.alt));
+  if (p === 'read') return !!(u.piped || (u.pipeFrom || []).length);
+  if (STDIN_ONLY_FILTERS.has(p)) return !!(u.piped || (u.pipeFrom || []).length) && stdinFilterHasNoFiles(u);
+  if (funcs && funcs.has(p)) return true;
+  if (isPs && !u.callOp) {
+    if (/^\$/.test(u.first || '') && !/::|\b(ReadAll|OpenRead|StreamReader|Get-Content)\b/i.test(u.src || '')) return true;
+    if (u.firstQuoted && (!(u.args || []).length || u.args[0].alt === '-f')) return true;
+  }
+  return false;
+}
+
+function readsNoFileContents(parsed, dialect, command) {
+  if (!parsed || !parsed.units || !parsed.units.length) return false;
+  const isPs = dialect === 'pwsh' || PS_LOOK.test(String(command || ''));
+  for (const o of parsed.opaque || []) {
+    if (o.code || o.heredoc || !o.line) return false;
+    if (o.unit && !unitReadsNoFiles(o.unit, parsed.funcs, isPs)) return false;
+  }
+  return parsed.units.every((u) => unitReadsNoFiles(u, parsed.funcs, isPs));
 }
 // the key files (server/keyfiles.js): a file read or written, or a command that names one → a hit, or null.
 // A read of a folder that holds them (a search: Claude Code's Grep) counts, except our own grep (op.skipsKeys:
-// it never reads them). A command whose every part only lists names (ls, dir, Get-ChildItem, tree, du, stat, cd)
-// reads no file: it is not one. (exported for the recorded warnings' checks: scripts/lib/warnings-checks.mjs)
+// it never reads them). A command whose every part only lists names/sizes or filters piped metadata reads no file
+// contents: it is not one. (exported for the recorded warnings' checks: scripts/lib/warnings-checks.mjs)
 export function keyHit(op) {
   const hit = (p, extra = {}) => ({ id: 'builtin:keys', text: builtinText('builtin:keys'), builtin: true, kind: 'path', ...extra, pattern: extra.pattern || p });
   if (op.kind === 'write' || op.kind === 'read') {
@@ -296,8 +427,18 @@ export function keyHit(op) {
     return null;
   }
   if (op.kind !== 'command' || !op.command) return null;
-  const t = touchesKeys(op.command, op.cwd || null);
-  if (!t || onlyLists(op.command, op.dialect, op.cwd)) return null;
+  const dialect = op.dialect || 'both';
+  let parsed = op.parsed || null;
+  if (!parsed) {
+    try {
+      parsed = parseCommand(op.command, dialect, op.cwd || null, { followVars: true, vars: op.vars || null });
+    } catch {
+      parsed = null;
+    }
+  }
+  if (parsed && readsNoFileContents(parsed, dialect, op.command)) return null;
+  const t = parsed ? touchesKeysFromParsed(parsed, op.command, op.cwd || null) : touchesKeys(op.command, op.cwd || null, { dialect, vars: op.vars });
+  if (!t) return null;
   return hit(t.word, { unit: { text: t.word, via: '' } });
 }
 // the person's own skills (server/skills/guard.js) → a hit, or null. unplaced: a command whose text names the folder
@@ -316,12 +457,14 @@ export function gmFolderHit(op) {
   return { id: 'builtin:gamemaster', text: builtinText('builtin:gamemaster'), builtin: true, kind: 'path', pattern: first, path: first, ...(op.kind === 'command' && g.why !== 'path' ? { unplaced: true } : {}) };
 }
 
-// O6 (docs/internal/outcome-guard.md 7): in a session whose commands the outcome guard watches, in EDIT and FULL, a
-// write whose place the command's text does not tell is left to the guard (it sees what really changed): a path
-// matched only as text inside code or a line it could not place (opaque), the home skills' or GameMaster's folder named
-// but not placed (unplaced). Kept: command shapes (git push …), what stops reading, and the key files.
+// O6 (docs/internal/outcome-guard.md 7, 15): in a session whose commands the outcome guard watches, in EDIT and FULL,
+// a work-folder path write whose place the command's text does not tell (opaque, not reads) is left to the guard
+// (it sees what really changed and can restore it). Kept before the command runs: command shapes (git push …), read
+// prohibitions, the key files, and builtin:skills / builtin:gamemaster (outcome.js only logs data-folder changes
+// outside key files, so unplaced writes there must still stop before running).
+const KEEP_UNPLACED = new Set(['builtin:keys', 'builtin:skills', 'builtin:gamemaster']);
 export function dropUnplaced(hits) {
-  return (hits || []).filter((h) => h.id === 'builtin:keys' || !(h.unplaced || (h.kind === 'path' && h.opaque && !h.reads)));
+  return (hits || []).filter((h) => KEEP_UNPLACED.has(h.id) || !(h.unplaced || (h.kind === 'path' && h.opaque && !h.reads)));
 }
 const leavesToGuard = (watched, mode) => !!watched && (mode === 'edit' || mode === 'full');
 // gm: the operation is GameMaster's own (its folder is its own: builtin:gamemaster is not matched for it)

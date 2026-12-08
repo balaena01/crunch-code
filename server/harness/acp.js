@@ -24,6 +24,7 @@ import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
+import { PS_LOOK } from '../write-cmds.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { skillsText } from '../skills/index.js';
 import { usage } from '../skills/usage.js';
@@ -243,8 +244,9 @@ async function describePermission(u, workspace, scratch = null) {
   const diffs = (u.content || []).filter((c) => c && c.type === 'diff');
   if (u.kind === 'execute') {
     const command = String(raw.command || raw.cmd || (Array.isArray(raw.argv) ? raw.argv.join(' ') : '') || u.title || '');
-    const details = await describeForApproval('run_command', { command }, workspace, { roots: scratch ? [scratch] : [] });
-    if (details.op) details.op.dialect = 'both';
+    const ps = PS_LOOK.test(command);
+    const details = await describeForApproval('run_command', { command }, workspace, { roots: scratch ? [scratch] : [], ...(ps ? { dialect: 'pwsh' } : {}) });
+    if (details.op) details.op.dialect = ps ? 'pwsh' : 'both';
     if (raw.description) details.why = String(raw.description).slice(0, 600);
     return { tool: 'run_command', details };
   }

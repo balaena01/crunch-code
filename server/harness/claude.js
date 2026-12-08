@@ -302,8 +302,8 @@ async function approvalOf(name, input, workspace, extra = null) {
   const inScratch = !!file && roots.some((r) => within(r, abs));
   const rel = inScratch ? abs : file ? path.relative(workspace, abs) : '';
   const outside = !!file && !inScratch && !within(workspace, abs);
-  // Bash (bash) and PowerShell read ' as a quote, like sh
-  const opts = { roots, dialect: 'posix' };
+  // PowerShell uses its own quoting/escape dialect ('pwsh'); Bash and other tools use POSIX sh
+  const opts = { roots, dialect: name === 'PowerShell' ? 'pwsh' : 'posix' };
   // the file tools' operation, also for a file outside the folder and for a notebook
   const op = file && TOOL_AS[name] && TOOL_AS[name] !== 'run_command' ? { kind: 'write', paths: [abs], cwd: workspace, change: changeOf(name, input) } : null;
   try {

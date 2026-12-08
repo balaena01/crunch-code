@@ -211,11 +211,13 @@ export async function rulesUnitChecks({ check, sleep }) {
     const { GM_ROOT } = await import('../../server/tools.js');
     const g = GM_ROOT.replace(/\\/g, '/');
     const gmAsks = (c) => !!gmFolderWrite({ kind: 'command', command: c, dialect: 'posix', cwd: root });
-    const gmReads = [`P=/tmp/x; cat ${g}/notes.md > $P/out.txt`, `P=/tmp/x && git diff --no-index -- ${g}/a.md b.md > $P/d.patch`, `for L in ja en; do cat ${g}/notes.md > /tmp/out-$L.txt; done`];
-    const gmWrites = [`cat ${g}/notes.md > $OUT`, `G=${g}; echo x > "$G/notes.md"`, `S=${g}; cp a.md $S/`, `echo x > ${g}/notes.md`];
+    const gmReads = [`P=/tmp/x; cat ${g}/notes.md > $P/out.txt`, `P=/tmp/x && git diff --no-index -- ${g}/a.md b.md > $P/d.patch`, `for L in ja en; do cat ${g}/notes.md > /tmp/out-$L.txt; done`, `cat ${g}/notes.md; Write-Host "exit $LASTEXITCODE"`];
+    const gmWrites = [`cat ${g}/notes.md > $OUT`, `G=${g}; echo x > "$G/notes.md"`, `S=${g}; cp a.md $S/`, `echo x > ${g}/notes.md`, `S=$(ls -d "${g}"); rm -rf "$S"`];
     const gmFalse = gmReads.filter(gmAsks).map((c) => c.slice(0, 60));
     const gmMissed = gmWrites.filter((c) => !gmAsks(c)).map((c) => c.slice(0, 60));
-    check(!gmFalse.length && !gmMissed.length, `GameMaster's folder read next to a write to a variable given a plain value elsewhere is not a write there; a variable not given or given the folder still asks (false: ${gmFalse.join(' | ') || 'none'}; missed: ${gmMissed.join(' | ') || 'none'})`);
+    const gmUnp = ap.gmFolderHit({ kind: 'command', command: `S=$(ls -d "${g}"); rm -rf "$S"`, dialect: 'posix', cwd: root });
+    const gmKept = ap.dropUnplaced([gmUnp].filter(Boolean));
+    check(!gmFalse.length && !gmMissed.length && !!gmUnp && gmUnp.unplaced === true && gmKept.length === 1, `GameMaster's folder read next to a write to a variable given a plain value elsewhere is not a write there; a variable not given or given the folder still asks and survives dropUnplaced (false: ${gmFalse.join(' | ') || 'none'}; missed: ${gmMissed.join(' | ') || 'none'})`);
   }
   // 2026-12-06 (two commands stopped a session): a folder's git shapes ("commit and push only when asked", "no git add
   // -A") are for that folder's repository. A git command that acts on another one (git init in a scratch folder, also
@@ -255,6 +257,11 @@ export async function rulesUnitChecks({ check, sleep }) {
       [commitItem, `Push-Location ${o1}; git commit -m x; Pop-Location`],
       // PowerShell's escape ` in the message, with no closing ` after it (read as sh it was an open `…`: the whole line text)
       [commitItem, `Push-Location ${o1}; node --check web/js/main.js; git commit -q -m "Split: move main.js's \`$ to dom.js (#8)"; git show --stat HEAD`],
+      // 2026-12-08 (w113, w153): PowerShell $r='…' (no spaces) + git -C $r + @'…'@ here-string; git add --dry-run / -n
+      [commitItem, `$r='${o1}'; git -C $r commit -q -m @'\nSplit: main.js's HUD\n'@; git -C $r status --short`],
+      [addItem, 'git add -A --dry-run'],
+      [addItem, 'git add -n -A'],
+      [addItem, 'git add -An'],
     ];
     const stopsGit = [
       [commitItem, 'git commit -m x', gitRoot],
@@ -262,6 +269,10 @@ export async function rulesUnitChecks({ check, sleep }) {
       [commitItem, `git -C ${R} push`, os.tmpdir()],
       [commitItem, 'cd $X && git commit -m x', gitRoot],
       [addItem, 'git add -A', gitRoot],
+      [addItem, 'git add -A -- -n', gitRoot],
+      [commitItem, `$r='${gitRoot}'; git -C $r commit -q -m @'\nmsg\n'@`, gitRoot],
+      [commitItem, `false && $r='${o1}'; git -C $r commit -m x`, gitRoot],
+      [commitItem, `echo @"\n$(git commit -m x)\n"@`, gitRoot],
       [commitItem, `cd ${fwd(wt)} && git commit -m x`, gitRoot],
       [commitItem, `cd ${fwd(clone)} && git push origin HEAD`, gitRoot],
       [commitItem, `false && D=${O}; cd $D && git commit -m x`, gitRoot],
@@ -272,7 +283,7 @@ export async function rulesUnitChecks({ check, sleep }) {
     ];
     // (cd $D read as cmd.exe too: there D=… is no assignment and $D a folder named so in the folder: it hits, the
     // careful side. The variable forms are sh's: Claude Code's and Codex's commands)
-    const gitFalse = passesGit.filter(([it, c]) => gitHits(c, it) || (!/\$[A-Z]\b/.test(c) && gitHits(c, it, gitRoot, 'both'))).map(([, c]) => c.slice(0, 60));
+    const gitFalse = passesGit.filter(([it, c]) => gitHits(c, it) || (!/\$[A-Za-z]\b/.test(c) && gitHits(c, it, gitRoot, 'both'))).map(([, c]) => c.slice(0, 60));
     const gitMissed = stopsGit.filter(([it, c, cwd]) => !gitHits(c, it, cwd) || !gitHits(c, it, cwd, 'both')).map(([, c]) => c.slice(0, 60));
     fs.rmSync(scratch, { recursive: true, force: true });
     fs.rmSync(gitRoot, { recursive: true, force: true });
@@ -329,6 +340,36 @@ export async function rulesUnitChecks({ check, sleep }) {
   const kMiss = ['npx kill-port 3939', 'taskkill //IM node.exe //F', 'taskkill /F /IM node.exe', 'Get-Process | Stop-Process -n node', 'Remove-Item x -Recurse', 'rm -rf x', 'kill -Name node'].filter((c) => !hits(c, k3939, 'both'));
   const kFalse = ['Remove-Item x -Force', 'taskkill /PID 4242'].filter((c) => hits(c, k3939, 'both'));
   check(!kMiss.length && !kFalse.length, `PowerShell aliases and shortened names, Windows switches (missed: ${kMiss.join(' | ') || 'none'}; false: ${kFalse.join(' | ') || 'none'})`);
+  // 2026-12-08 (w132): PowerShell PascalCase switch (-NoElement) is not a POSIX short-flag cluster holding -e
+  {
+    const idxItem = { id: 'p-idx', text: 'no import server/index.js', commands: ['node -e *server/index.js*'], paths: [] };
+    const noHit = hits(`pwsh.exe -Command "rg -n 'foo' server/index.js; Get-CimInstance Win32_Process -Filter \\"Name = 'node.exe'\\" | Where-Object { \$_.CommandLine -match 'x' } | Group-Object -NoElement"`, idxItem, 'posix');
+    const yesHit = hits(`node -e "import('./server/index.js')"`, idxItem, 'both');
+    check(!noHit && yesHit, `PascalCase PowerShell option (-NoElement) does not match POSIX -e in opaque text; real node -e server/index.js still hits (${noHit}, ${yesHit})`);
+  }
+  // 2026-12-08 mid-term overhaul: dedicated 'pwsh' dialect, inline data-string stripping (w053/w146),
+  // wsl.exe wrapper descent (w083), and crunch-sh Phase 1B pre-parsed entrypoints
+  {
+    const { parseCommand, commandWritesFromParsed, matchOperationFromParsed } = await import('../../server/prohibit-match.js');
+    const idxItem = { id: 'p-idx', text: 'no import server/index.js', commands: ['node -e *server/index.js*'], paths: [] };
+    const dataKeyPass = !hits(`node -e "const app={'server/index.js':33,'server/tools.js':10}; console.log(JSON.stringify(app))"`, idxItem, 'posix');
+    const loaderHits = [
+      `node -e "import('./server/index.js')"`,
+      `node -e "require('./server/index.js')"`,
+      `node -e "const p='./server/index.js'; import(p)"`,
+    ].every((c) => hits(c, idxItem, 'posix'));
+    const testArrPass = !hits(`node -e "for (const c of ['git commit -m x', 'node -e \\"require(\\'child_process\\').execSync(\\'git commit -m x\\')\\"']) console.log(c)"`, gitItem, 'posix');
+    const realExecHits = [
+      `node -e "require('child_process').execSync('git commit -m x')"`,
+      `node -e "const cp=require('child_process'); cp['exec']('git push')"`,
+    ].every((c) => hits(c, gitItem, 'posix'));
+    const wslCatHit = hits(`wsl.exe -e bash -c 'cat > ~/crunch-ci/scripts/server-test.js'`, catItem, 'posix');
+    const psParsed = parseCommand(`$p = 'C:\\work\\a''b'; Set-Content -Path "C:\\work\\AGENTS.md" -Value "hi"`, 'pwsh', root);
+    const psHit = matchOperationFromParsed({ kind: 'command', command: `Set-Content -Path "${root}\\AGENTS.md" -Value "hi"`, dialect: 'pwsh', cwd: root }, parseCommand(`Set-Content -Path "${root}\\AGENTS.md" -Value "hi"`, 'pwsh', root), [agents], { root }).length > 0;
+    const psWrites = commandWritesFromParsed(psParsed, root);
+    const psCall = parseCommand(`& $installer -y`, 'pwsh', root);
+    check(dataKeyPass && loaderHits && testArrPass && realExecHits && wslCatHit && psHit && psWrites.paths.some((p) => /AGENTS\.md$/i.test(p)) && psCall.units[0] && psCall.units[0].callOp === true, `mid-term: inline code data strings pass (w053/w146) while real loaders/execs hit; wsl.exe descends (w083); pwsh dialect & pre-parsed entrypoints work (${JSON.stringify({ dataKeyPass, loaderHits, testArrPass, realExecHits, wslCatHit, psHit, callOp: psCall.units[0] && psCall.units[0].callOp })})`);
+  }
   check(sameAs('git add -A').includes('git add --all') && sameAs('rm -r x').includes('remove-item -r x'), `the editor says what else a shape matches: ${sameAs('git add -A')}`);
 
   // the file: written for people and git (two spaces, one shape per line), read back, mended or refused
