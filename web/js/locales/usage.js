@@ -67,7 +67,7 @@ export default {
     'usage.state.notLoggedIn': 'ログインしていません。OPTIONS の「連携ハーネス」でログインすると読めます。',
     'usage.state.notInstalled': '入っていません。',
     'usage.state.old': 'Claude Code {version} からは読みません（古い版では /usage がモデルへの質問として送られることがあるため）。{min} 以降に更新すると読めます。',
-    'usage.state.local': 'このパソコンの中で動いています。使用量の上限はありません。',
+    'usage.state.local': 'この PC の中で動いています。使用量の上限はありません。',
     'usage.state.noneHarness': 'このツールには、外から使用量を読む公式の方法が見つかりません。',
     'usage.state.noneApi': 'この提供元には、使用量を読む公式の API がありません。このアプリで1回答えを受け取ると、答えに上限の情報（x-ratelimit）が付いていればここに出します。',
     'usage.state.noNumbers': '読めましたが、出せる数字がありませんでした。',

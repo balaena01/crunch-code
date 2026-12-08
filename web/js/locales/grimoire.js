@@ -30,16 +30,16 @@ export default {
     'gm.env.workspace': '作業フォルダ',
     // TOOLS
     'gm.tools.equip': '🎒 毎ターン AI が読む装備の一覧（{w} tok）。ツールの説明は、使うときに equipment_tools で読みます。',
-    'gm.tools.help': 'API の tools パラメータで渡すツール。🔒 は毎回 BOSS ENCOUNTER で承認。',
+    'gm.tools.help': 'AI に渡すツールの一覧（API の tools）。🔒 は毎回 BOSS ENCOUNTER で承認します。',
     // footer
     'gm.foot.total': '会話以外で毎ターン読む量 ≈ {n} tok（推定）',
     'gm.foot.keys': 'Esc で閉じる · Alt+I',
     'gm.hx.added': '足している文',
     'gm.hx.title': '{harness} に足している文',
-    'gm.hx.help': 'このセッションは {harness} が自分の system prompt・ツール・指示ファイル（CLAUDE.md / AGENTS.md）で動きます。Crunch Code が足すのは、下の返答のルールだけです。',
-    'gm.hx.caption': '{harness} の system prompt の後ろに足す文',
+    'gm.hx.help': 'このセッションは {harness} が自分のシステムプロンプト・ツール・指示ファイル（CLAUDE.md / AGENTS.md）で動きます。Crunch Code が足すのは、下の返答のルールだけです。',
+    'gm.hx.caption': '{harness} のシステムプロンプトの後ろに足す文',
     'gm.hx.session': '{harness} のセッション ID',
-    'gm.hx.foot': '{harness} 本体の system prompt とツールは {harness} 側にあります',
+    'gm.hx.foot': '{harness} 本体のシステムプロンプトとツールは {harness} 側にあります',
     // text blocks
     'gm.pre.lines': '{n} 行',
     'gm.copy': 'コピー',

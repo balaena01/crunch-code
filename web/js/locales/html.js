@@ -2,15 +2,15 @@
 export default {
   ja: {
     'html.perm.title': '許可モード（Alt+P）',
-    'html.sound.aria': 'サウンド切替',
-    'html.sound.title': 'ミュート切替',
+    'html.sound.aria': '音の ON / OFF',
+    'html.sound.title': 'ミュートの切り替え',
     'html.usage.title': '各エージェントの使用量と上限（公式のコマンドと API で読みます）',
     'html.records.title': '記録：達成目標（GOALS）・これまでの数（STATS）・使ったツールのカード（TOOL DEX）',
     'html.sessions.aria': 'セッション',
     'html.stage': 'COLOR', // the COMBO box's game words stay in English (the colour stage names too: main.stage.*)
     'html.m.menu': 'メニュー',
-    'html.m.openMenu': 'メニューを開く（セッション・オプション）',
-    'html.m.openSide': 'ステータスを開く（アリーナ・くじら・コンボ・クエストログ）',
+    'html.m.openMenu': 'メニューを開く（SESSIONS・OPTIONS）',
+    'html.m.openSide': 'ステータスを開く（ARENA・くじら・COMBO・QUEST LOG）',
     'html.m.closeMenu': 'メニューを閉じる',
     'html.m.status': 'ステータス',
     'html.kujira.aria': '夜汐くじら（仮のドット絵）。今の状態を表情で知らせます',

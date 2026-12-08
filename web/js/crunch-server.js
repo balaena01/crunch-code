@@ -255,11 +255,13 @@ export function crunchServerSection(menu, box) {
     return b;
   };
 
+  // "Add an autonomous agent": its title on a line of its own, then the fields (short samples, so they are never cut
+  // on a phone), and the id's rule on a line under them
   const addForm = () => {
     const f = el('div', 'pv-add cs-add');
-    f.appendChild(el('span', '', t('opt.cs.add')));
+    f.appendChild(el('span', 'cs-add-title', t('opt.cs.add')));
     const id = el('input', 'opt-text short');
-    Object.assign(id, { type: 'text', placeholder: t('opt.cs.id'), maxLength: 32, spellcheck: false, autocomplete: 'off' });
+    Object.assign(id, { type: 'text', placeholder: t('opt.cs.idShort'), maxLength: 32, spellcheck: false, autocomplete: 'off' });
     id.setAttribute('aria-label', t('opt.cs.id'));
     const name = el('input', 'opt-text short');
     Object.assign(name, { type: 'text', placeholder: t('opt.cs.name'), maxLength: 40 });
@@ -270,7 +272,7 @@ export function crunchServerSection(menu, box) {
     vis.append(vbox, el('span', '', t('opt.cs.vision')));
     const go = el('button', 'chip mini', t('opt.cs.addBtn'));
     go.addEventListener('click', () => act(() => api('POST', '/api/crunch-server/partners', { id: id.value.trim().toLowerCase(), label: name.value.trim(), vision: vbox.checked })));
-    f.append(id, name, vis, go);
+    f.append(id, name, vis, go, el('small', 'cs-add-help', t('opt.cs.idHelp')));
     return f;
   };
 
