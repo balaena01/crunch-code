@@ -74,9 +74,9 @@ const DEFER = 'It is deferred: the tool answers at once ("Deferred (d…)") and 
 
 // ── the definitions (MCP tools/list; our loop gets them as function tools) ──
 export const DEFS = [
-  { name: 'sessions_list', level: 'read', description: 'Every session: number, id, title, folder, model, permission, state (working, blocked = waits for the user, done, error, idle), what it does now, its last turn, whether you made or watch it. Filters are optional.', properties: { state: { type: 'string', enum: ['working', 'blocked', 'done', 'error', 'idle'] }, folder: str, archived: { type: 'boolean', description: 'Include archived sessions (default false).' } } },
+  { name: 'sessions_list', level: 'read', description: 'Every session: number, id, title, group, folder, model, permission, state (working, blocked = waits for the user, done, error, idle), what it does now, its last turn, whether you made or watch it. Filters are optional.', properties: { state: { type: 'string', enum: ['working', 'blocked', 'done', 'error', 'idle'] }, folder: str, group: { type: 'string', description: 'Filter by group name.' }, archived: { type: 'boolean', description: 'Include archived sessions (default false).' } } },
   { name: 'session_read', level: 'read', description: "A session's latest turns (1-5, default 1; a RAID's or SWARM's turn also says its result in numbers: tasks done, failed, left, the merge and its files, the BOSS answered): the prompt, the last answer, the files it changed, how many commands it ran, its approvals, its choice cards, errors. A running turn: what it did so far.", properties: { id, turns: { type: 'integer', minimum: 1, maximum: 5 } }, required: ['id'] },
-  { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first, deferred: the tool answers at once and the session is made when the user allows it; unless you are in FULL ACCESS yourself: then creating is not asked). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing. title is required: the session's name for the work it will do.", properties: { title: { type: 'string', description: "Required: the session's name for the work it will do, short, in the user's language." }, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party }, required: ['title'] },
+  { name: 'session_create', level: 'normal', description: "Create a session. folder: one of the user's folders (OPTIONS → FOLDERS; default: the user's default folder; never your own folder). permission: read, ask, edit (default edit), or full (the user is asked first, deferred: the tool answers at once and the session is made when the user allows it; unless you are in FULL ACCESS yourself: then creating is not asked). It does not start a turn: send it a task with session_send. party: its PARTY lever from the start (see session_send); it starts nothing. group: optional session group name (created if it does not exist). title is required: the session's name for the work it will do.", properties: { title: { type: 'string', description: "Required: the session's name for the work it will do, short, in the user's language." }, folder: str, model: { type: 'string', description: 'A model ref from models_list (default: yours).' }, effort: str, permission: { type: 'string', enum: PERMS }, party, group: { type: 'string', description: 'Optional: session group name (created if it does not exist).' } }, required: ['title'] },
   { name: 'session_send', level: 'normal', description: "Send a task to a session: it starts a turn now, or waits in its queue when a turn runs (a task with party starts only when no turn runs). You watch it from now on. Without party it is a normal turn; while the session's PARTY lever is on (sessions_list: party), a task without party is refused: say the form each time. A queued task starts in the form it was sent with. title is required (refused without): the session's name for the work you send now; more of the same work: its current title as it is (nothing changes); another kind of work: a new short title (the session is renamed). A task with party auto or swarm is asked of the user first, every time. " + DEFER, properties: { id, text: { type: 'string', description: 'The task, complete (see your rules on what a task says).' }, title: { type: 'string', description: "Required: the session's name for this work, short, in the user's language. The same as now changes nothing; another one renames it." }, party }, required: ['id', 'text', 'title'] },
   { name: 'folder_add', level: 'danger', description: "Register a folder as one of the user's folders (OPTIONS → FOLDERS), the same as the user does there: then session_create can make sessions in it and folder_read can read it at once; your own file tools get it from your next turn. Use it only when the user asks for work in a folder that is not registered yet, with the folder the user named. Never register a wide folder on your own (a drive, the home folder, a folder that holds many projects). The user is asked first, every time. Refused: a path that is not there or not a folder, a drive's top, the home folder, the system's folders (Windows, Program Files…), Crunch Code's data folder and what is in it or holds it, your own folder. A folder already registered is not asked again (already: true). " + DEFER, properties: { path: { type: 'string', description: 'The folder\'s full path (as the user gave it).' } }, required: ['path'] },
   // its TODO (server/gm/todo.js): a list on the user's screen beside its chat. Writing it asks nothing (level read: it
@@ -106,7 +106,7 @@ export const DEFS = [
   { name: 'session_rename', level: 'normal', description: "Change a session's title.", properties: { id, title: str }, required: ['id', 'title'] },
   { name: 'session_archive', level: 'normal', description: 'Archive a session (archived: true, the default) or bring it back (false). A running session cannot be archived.', properties: { id, archived: { type: 'boolean' } }, required: ['id'] },
   { name: 'session_delete', level: 'danger', description: 'Delete sessions for good: their LOG, conversation and scratch folder. id: one session; ids: several at once, and the user is asked once for all of them (the card lists each). The user is asked first, every time. A running session (or a skill session still making its skill) is not deleted: it comes back in refused with the reason, and the others are deleted. ' + DEFER, properties: { id, ids: { type: 'array', items: { type: 'string' }, description: 'Several sessions (ids, or numbers written as "#3"), up to 50.' } } },
-  { name: 'session_set', level: 'normal', description: "Change a session's model, effort or permission (read, ask, edit, full). Setting full asks the user first (unless you are in FULL ACCESS yourself: then it is not asked); lowering never asks. " + DEFER, properties: { id, model: str, effort: str, permission: { type: 'string', enum: PERMS } }, required: ['id'] },
+  { name: 'session_set', level: 'normal', description: 'Change a session\'s model, effort, permission (read, ask, edit, full) or group (group name, created if it does not exist; "" removes it from its group). Setting full asks the user first (unless you are in FULL ACCESS yourself: then it is not asked); lowering never asks. ' + DEFER, properties: { id, model: str, effort: str, permission: { type: 'string', enum: PERMS }, group: { type: 'string', description: 'Session group name (created if it does not exist), or "" to remove from its group.' } }, required: ['id'] },
   { name: 'session_watch', level: 'normal', description: 'Watch a session you did not make (on: true, the default) or stop watching it: you get a notice when it ends a turn, waits for the user, or fails.', properties: { id, on: { type: 'boolean' } }, required: ['id'] },
   { name: 'boss_list', level: 'read', description: 'Everything the sessions wait for: approvals (BOSS), prohibition warnings, gates such as PARTY SELECT, choice cards. Never answer them: explain them to the user.', properties: {} },
   { name: 'boss_detail', level: 'read', description: 'One waiting item in full: the whole command, the preview of what it writes, why it asks, the prohibition it hit; for a choice card, its questions; for PARTY SELECT, the plan that waits (each task, what it waits for, the worker proposed). Read only: you never answer it.', properties: { id, item: { type: 'string', description: 'The waiting item\'s id (from boss_list).' } }, required: ['id', 'item'] },
@@ -286,7 +286,7 @@ export function handlers(deps) {
   };
   const brief = (s) => {
     const m = store.meta(s);
-    return { n: m.seq, id: m.id, title: m.title, folder: m.workspace, branch: m.branch || '', model: m.modelLabel, modelRef: m.modelRef, permission: m.permission, state: m.state, now: m.activity || '', lastTurn: m.lastTurn ? { outcome: m.lastTurn.outcome, endedAt: m.lastTurn.endedAt } : null, waiting: m.pendingCount || 0, archived: m.archived, byYou: !!s.gmBy, watched: host.watching(s.id), kind: m.kind, party: leverOf(s) };
+    return { n: m.seq, id: m.id, title: m.title, group: m.group ? store.groups.nameOf(m.group) : null, folder: m.workspace, branch: m.branch || '', model: m.modelLabel, modelRef: m.modelRef, permission: m.permission, state: m.state, now: m.activity || '', lastTurn: m.lastTurn ? { outcome: m.lastTurn.outcome, endedAt: m.lastTurn.endedAt } : null, waiting: m.pendingCount || 0, archived: m.archived, byYou: !!s.gmBy, watched: host.watching(s.id), kind: m.kind, party: leverOf(s) };
   };
   const ask = (level, name, details) => permit(level, name, details);
   // ref: a path or a folder's name; empty: the user's default folder
@@ -468,7 +468,8 @@ export function handlers(deps) {
 
   return {
     sessions_list: async (a = {}) => {
-      const list = [...store.sessions.values()].filter((s) => s.id !== gm.id && (a.archived || !s.archived)).map(brief).filter((b) => (!a.state || b.state === a.state) && (!a.folder || String(b.folder || '').toLowerCase().includes(String(a.folder).toLowerCase())));
+      const grpFilter = a.group != null ? String(a.group).trim().toLowerCase() : '';
+      const list = [...store.sessions.values()].filter((s) => s.id !== gm.id && (a.archived || !s.archived)).map(brief).filter((b) => (!a.state || b.state === a.state) && (!a.folder || String(b.folder || '').toLowerCase().includes(String(a.folder).toLowerCase())) && (!grpFilter || String(b.group || '').toLowerCase() === grpFilter));
       list.sort((x, y) => x.n - y.n);
       for (const entry of list) {
         const session = store.sessions.get(entry.id);
@@ -514,14 +515,15 @@ export function handlers(deps) {
       // asked when a task is sent)
       const pt = partyOf(a.party, folder, modelRef);
       if (pt.err) return fail(pt.err);
+      const groupName = typeof a.group === 'string' ? a.group.trim() : '';
       const lever = leverFrom(pt, modelRef);
       const level = permission === 'full' ? 'danger' : 'normal';
-      const d = await ask(level, 'session_create', { target: `${title} · ${folder} · ${modelRef} · ${permission}${lever ? ` · ${partyLine(lever, folder, true)}` : ''}`, note: permission === 'full' ? say('gmAsk.createFull') : '' });
+      const d = await ask(level, 'session_create', { target: `${title}${groupName ? ` · [${short(groupName, 40)}]` : ''} · ${folder} · ${modelRef} · ${permission}${lever ? ` · ${partyLine(lever, folder, true)}` : ''}`, note: permission === 'full' ? say('gmAsk.createFull') : '' });
       if (d === 'deny') return fail('The user refused to create this session.', 'refused');
-      const s = store.create({ title, workspace: folder, modelRef, effort: a.effort ? String(a.effort) : undefined, permission, quiet: true });
+      const s = store.create({ title, workspace: folder, modelRef, effort: a.effort ? String(a.effort) : undefined, permission, quiet: true, ...(groupName ? { groupName } : {}) });
       host.adopt(s);
       if (lever) store.patch(s.id, { orch: pt.orch });
-      return ok({ id: s.id, n: s.seq, title: s.title, folder: s.workspace, model: modelRef, permission: s.permission, party: lever, ...(lever ? { partyNote: `Its PARTY lever is ${partyLine(lever, folder)}. Every task you send to it must say its form: party { mode: "${lever.mode}" } (or "off" for a normal turn); a task without party is refused while the lever is on.${pt.mode === 'swarm' ? ` ${PARTY_NOTE.swarm}` : ''}` } : {}) }, `#${s.seq} created`);
+      return ok({ id: s.id, n: s.seq, title: s.title, group: s.group ? store.groups.nameOf(s.group) : null, folder: s.workspace, model: modelRef, permission: s.permission, party: lever, ...(lever ? { partyNote: `Its PARTY lever is ${partyLine(lever, folder)}. Every task you send to it must say its form: party { mode: "${lever.mode}" } (or "off" for a normal turn); a task without party is refused while the lever is on.${pt.mode === 'swarm' ? ` ${PARTY_NOTE.swarm}` : ''}` } : {}) }, `#${s.seq} created`);
     },
 
     session_send: async (a = {}) => {
@@ -753,7 +755,8 @@ export function handlers(deps) {
     },
 
     session_set: async (a = {}) => {
-      const f = find(a.id, { forWork: true });
+      const forWork = !!(a.model || a.effort || a.permission != null);
+      const f = find(a.id, { forWork });
       if (f.err) return fail(f.err);
       const s = f.s;
       const body = {};
@@ -766,15 +769,20 @@ export function handlers(deps) {
         if (!PERMS.includes(String(a.permission))) return fail(`permission is one of ${PERMS.join(', ')}.`);
         body.permission = String(a.permission);
       }
-      if (!Object.keys(body).length) return fail('Nothing to change: give model, effort or permission.');
+      if (a.group !== undefined) {
+        const g = a.group === null ? '' : String(a.group).trim();
+        if (g) body.groupName = g;
+        else body.group = null;
+      }
+      if (!Object.keys(body).length) return fail('Nothing to change: give model, effort, permission or group.');
       const up = body.permission && PERMS.indexOf(body.permission) > PERMS.indexOf(s.permission || 'ask');
-      const level = body.permission === 'full' && s.permission !== 'full' ? 'danger' : up || body.modelRef || body.effort ? 'normal' : null;
+      const level = body.permission === 'full' && s.permission !== 'full' ? 'danger' : up || body.modelRef || body.effort || body.groupName !== undefined || body.group !== undefined ? 'normal' : null;
       if (level) {
         const d = await ask(level, 'session_set', { target: `#${s.seq} ${s.title} · ${JSON.stringify(body)}`, note: body.permission === 'full' ? say('gmAsk.setFull') : '' });
         if (d === 'deny') return fail('The user refused this change.', 'refused');
       }
       const m = store.patch(s.id, { ...body, quiet: true });
-      return ok({ n: m.seq, model: m.modelLabel, effort: m.effort, permission: m.permission }, `#${m.seq} set`);
+      return ok({ n: m.seq, model: m.modelLabel, effort: m.effort, permission: m.permission, group: m.group ? store.groups.nameOf(m.group) : null }, `#${m.seq} set`);
     },
 
     session_watch: async (a = {}) => {

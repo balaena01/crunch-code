@@ -62,6 +62,7 @@ import { quietAnswer } from './gm/notify.js';
 import { reminder } from './prompt.js';
 import { noteHarnessSession } from './media.js';
 import { carryConversation } from './carry.js';
+import { GroupStore } from './groups.js';
 
 // key + vars (server/i18n.js) let the response be written in the requester's language
 export class HttpError extends Error {
@@ -456,6 +457,11 @@ export class SessionStore {
     this.subs = new Set();
     this.timers = new Map();
     this.writing = new Map(); // session id → its file write on its way (persist)
+    this.groups = new GroupStore({ file: path.join(path.dirname(dir), 'groups.json'), tell: (ev) => this.tell(ev), httpError });
+    onRestore(this.groups.file, () => {
+      this.groups.save();
+      return true;
+    });
     // a session's file a command changed or removed: the outcome guard puts it back from the list (server/outcome.js)
     onRestore(
       this.dir,
@@ -640,6 +646,7 @@ export class SessionStore {
       createdAt: s.createdAt,
       updatedAt: s.updatedAt,
       archived: !!s.archived,
+      group: s.kind !== 'gm' && s.group && this.groups.has(s.group) ? s.group : null,
       state,
       unseen: !!s.unseen,
       turns: s.turns.length,
@@ -819,10 +826,20 @@ export class SessionStore {
 
   // kind 'gm': GameMaster (server/gm/host.js start; never from POST /api/sessions). quiet: the user's defaults (the
   // last folder, model and permission) stay as they are (a session GameMaster makes)
-  create({ title, workspace, modelRef, effort, permission, orch, register = true, kind = null, quiet = false, partner = null } = {}) {
+  create({ title, workspace, modelRef, effort, permission, orch, register = true, kind = null, quiet = false, partner = null, group = null, groupName = null } = {}) {
     const orchSet = orch && kind !== 'gm' ? cleanOrch(ORCH_OFF, orch) : { ...ORCH_OFF };
     const ws = workspace ? (register && !quiet ? this.settings.addWorkspace(workspace, { last: true }) : path.resolve(workspace)) : this.settings.lastWorkspace;
     if (!dirOk(ws)) throw httpError(400, 'err.folderNotFound', { path: ws });
+    let groupId = null;
+    if (kind !== 'gm') {
+      if (typeof groupName === 'string' && groupName.trim()) {
+        const g = this.groups.ensure(groupName);
+        groupId = g ? g.id : null;
+      } else if (typeof group === 'string' && group.trim()) {
+        if (!this.groups.has(group.trim())) throw httpError(400, 'err.group.notFound');
+        groupId = group.trim();
+      }
+    }
     const picked = modelRef && this.settings.resolve(modelRef) ? modelRef : null;
     if (picked && !quiet) this.settings.setDefaultModel(picked, effort);
     if (PERMISSION_MODES.includes(permission) && !quiet) this.settings.setDefaultPermission(permission); // FULL is not remembered
@@ -854,6 +871,7 @@ export class SessionStore {
       createdAt: now,
       updatedAt: now,
       archived: false,
+      group: groupId,
       unseen: false,
       lastOutcome: null,
       lastSummary: '',
@@ -883,6 +901,7 @@ export class SessionStore {
       if (body.workspace !== undefined) throw httpError(400, 'err.gm.folder');
       // a CrunchServer partner is not one of GameMaster's own models at first (docs/internal/crunch-server.md)
       if (typeof body.modelRef === 'string' && isPartnerRef(body.modelRef)) throw httpError(400, 'err.gm.partnerModel');
+      if ((body.group !== undefined && body.group !== null && body.group !== '') || (typeof body.groupName === 'string' && body.groupName.trim())) throw httpError(400, 'err.gm.group');
     }
     // a CrunchServer partner's own session (server/crunch-server/home.js): never archived, named as the partner, its
     // model that partner, no PARTY lever (as GameMaster's: a lever turned on is refused; one left off changes nothing,
@@ -905,6 +924,22 @@ export class SessionStore {
     if (typeof body.archived === 'boolean') {
       if (body.archived && this.runs.has(id)) throw httpError(409, 'err.archiveRunning');
       s.archived = body.archived;
+    }
+    if (body.groupName !== undefined) {
+      if (typeof body.groupName === 'string' && body.groupName.trim()) {
+        const g = this.groups.ensure(body.groupName);
+        s.group = g ? g.id : null;
+      } else {
+        s.group = null;
+      }
+    } else if (body.group !== undefined) {
+      if (body.group === null || body.group === '') {
+        s.group = null;
+      } else if (typeof body.group === 'string' && this.groups.has(body.group.trim())) {
+        s.group = body.group.trim();
+      } else {
+        throw httpError(400, 'err.group.notFound');
+      }
     }
     // seen: a turn that ended while nobody watched it pays its loot now, once (server/progress.js collect)
     let loot = null;
@@ -958,6 +993,17 @@ export class SessionStore {
     this.save(s);
     this.broadcast(s);
     return loot ? { ...this.meta(s), loot } : this.meta(s);
+  }
+
+  // delete a group and move all its sessions (archived too) out of the group without deleting them
+  removeGroup(id) {
+    this.groups.remove(id);
+    for (const s of this.sessions.values()) {
+      if (s.group !== id) continue;
+      s.group = null;
+      this.save(s, true);
+      this.broadcast(s);
+    }
   }
 
   // a stored turn by its id (the session id is its first part): server/progress.js pays a turn's result from it
@@ -2327,6 +2373,7 @@ export class SessionStore {
 
   feed(res) {
     sseHead(res);
+    writeSSE(res, { type: 'groups', groups: this.groups.list() });
     writeSSE(res, { type: 'sessions', sessions: this.list() });
     if (this.battle) writeSSE(res, { type: 'battle', battle: this.battle.snapshot() });
     if (this.progress) writeSSE(res, { type: 'progress', progress: this.progress.view({ full: true }) });

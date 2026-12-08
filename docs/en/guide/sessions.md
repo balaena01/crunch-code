@@ -25,6 +25,7 @@ Open **NEW SESSION** with `Alt`+`N` or `＋`, pick a working folder and a model,
     - The chosen model's row shows its level, such as "◎ high". When no level is set, the levels' row says "Not set: the AI runs at its own default level".
     - Keyboard: `Enter` on a model's row opens its levels, and `↓` moves to the current level. Pick with `←`/`→` and choose with `Enter`; `↑` goes back to the model's row. `Enter` in the search field (the first model that can run) works the same way.
 - **Quick start**: `Enter` starts with the same folder and model as last time (`Alt`+`N` → `Enter`). If the current session is still empty, no new tab is made; that session's settings change instead.
+- **Group (optional)**: when creating a new session, you can place it in an existing group or choose "+ Create new group…" to make a new group and add it there.
 - **The chips under the input box**: `📁 folder ⎇ branch` and `🤖 model ▾`. Click the model chip or press `Alt`+`M` to change the model at any time; it is used from the next turn. The model you pick also becomes the default for new sessions.
   - **Switch to another CLI**. A CLI used for the first time in a session, such as Codex after Claude Code, gets the earlier conversation from the LOG. When you return to a CLI, it gets the turns since its last answer. Changing models within the same CLI continues its own conversation.
   - Crunch Code copies the user's prompts, the AI's name and final reply, and the names of changed files recorded in the LOG. It selects the newest turns up to about 10,000 tokens and shortens long messages. The CLI gets this as a record. The LOG says “Earlier conversation passed to this AI (N turns)”.
@@ -191,6 +192,12 @@ Sessions run on the server. Switch tabs or close the browser, and the sessions i
 - **Session number**: shown like "#34" at the start of the tab's second line and on each row of SESSION SELECT. It is a number in the order sessions were made, and changing the title does not change it. When GameMaster writes "#34", you can find the session by this number. Type "34" or "#34" in the search box of SESSION SELECT and that session shows. The small number at the top left of a tab (1–9) is the `Alt`+number order and has no "#".
 - **The GM mark**: a session GameMaster made or watches gets a "GM" mark at the bottom right of its sigil ([gamemaster.md](gamemaster.md#screen)).
 - **The RAID mark**: a session running a RAID gets a "RAID" mark in the same place. When it also has the "GM" mark, the two take turns every 3 seconds. When motion is reduced (the OS setting, or CALM effects), they do not take turns, and only the "RAID" mark shows. The list in MENU on a phone does the same.
+- **Session groups**: you can group session tabs. The list of groups and each session's group are saved on the server (`~/.crunch-code/groups.json`); whether a group is collapsed is saved per browser.
+  - **Collapse and expand**: click a group's header to collapse it (click again to expand). A collapsed group tab shows its name, count, and marks for sessions inside it that are working (spinner), waiting for you (☠ / ☣ / ❓), failed (⚠), or done and unread (🎁).
+  - **Drag and drop**: drag a session tab onto an existing group to put it in. Drop it outside any group (or on the "Drop here to remove from group" area shown while dragging) to remove it from its group.
+  - **Right-click (long-press on phone) menu**: on a normal session tab, "Put in group", "Create new group and add…", "Remove from group", "Rename session", and "Close (archive)". On a group header, "Rename group…" and "Delete group…" (its sessions are not deleted; they move outside the group).
+  - **GameMaster and archive**: GameMaster's tab is never put in a group (it stays at the left end). Archived sessions remember their group.
+  - **SESSION SELECT (`Ctrl`+`K`)**: when groups exist, sessions are shown under group headings (and search matches group names too). Archived rows show the group they belonged to.
 
 **2. Moving between them is easy**
 

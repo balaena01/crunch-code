@@ -472,6 +472,11 @@ const DICT = {
     'swarm.sp.titanKeep': '書き戻さない: AI の作業の間に変わった ({n}):',
     'swarm.sp.titanNote': '書き戻す {n} · 削除 {d} · 残す {k}',
     'orch.report.crashed': 'RAID が途中で止まりました: {message}',
+    'err.group.name': 'グループの名前を1〜40文字で入れてください',
+    'err.group.notFound': 'そのグループが見つかりません',
+    'err.group.exists': '「{name}」というグループがもうあります',
+    'err.group.limit': 'グループは {n} 個までです',
+    'err.gm.group': 'GameMaster はグループに入れられません',
   },
   en: {
     unset: '(not set)',
@@ -935,6 +940,11 @@ const DICT = {
     'swarm.sp.titanKeep': 'Not written back: changed while the agents worked ({n}):',
     'swarm.sp.titanNote': 'write {n} · remove {d} · keep {k}',
     'orch.report.crashed': 'The RAID stopped part-way: {message}',
+    'err.group.name': 'Enter a group name (1 to 40 characters)',
+    'err.group.notFound': 'Group not found',
+    'err.group.exists': 'A group named “{name}” already exists',
+    'err.group.limit': 'You can keep up to {n} groups',
+    'err.gm.group': 'GameMaster cannot be placed in a group',
   },
 };
 

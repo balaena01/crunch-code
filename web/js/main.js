@@ -7,6 +7,7 @@ import { Arena } from './arena.js';
 import { Transcript, flushText } from './transcript.js';
 import { api, readSSE } from './api.js';
 import { SessionHub, SessionBar, Switcher, STATES, isRunning } from './sessions.js';
+import { GroupMenu } from './group-menu.js';
 import { OptionsMenu } from './settings.js';
 import { NewSessionDialog, ModelMenu } from './newsession.js';
 import { GmUi, kidsLine, heldLine } from './gm.js';
@@ -2556,11 +2557,21 @@ async function newSession() {
     if (cur && !cur.turns && !isRunning(cur)) {
       const body = { workspace: res.workspace, modelRef: res.modelRef, effort: res.effort, permission: res.permission, orch: res.orch };
       if (res.title) body.title = res.title;
+      if (res.groupName) body.groupName = res.groupName;
+      else if (res.group) body.group = res.group;
       meta = await api('PATCH', `/api/sessions/${cur.id}`, body);
+      if (res.groupName) {
+        const gr = await api('GET', '/api/groups').catch(() => null);
+        if (gr && Array.isArray(gr.groups)) hub.setGroups(gr.groups);
+      }
       hub.upsert(meta);
       await focusSession(cur.id, { force: true });
     } else {
       meta = await api('POST', '/api/sessions', res);
+      if (res.groupName) {
+        const gr = await api('GET', '/api/groups').catch(() => null);
+        if (gr && Array.isArray(gr.groups)) hub.setGroups(gr.groups);
+      }
       hub.upsert(meta);
       await focusSession(meta.id);
     }
@@ -3029,6 +3040,18 @@ async function renameSession(id, title) {
   }
 }
 
+async function setSessionGroup(id, groupId) {
+  try {
+    const meta = await api('PATCH', `/api/sessions/${id}`, { group: groupId || null });
+    hub.upsert(meta);
+    sfx.tick();
+    const gName = groupId ? hub.groupName(groupId) : null;
+    toast(gName ? t('grp.toast.added', { name: gName }) : t('grp.toast.removed'), C.mint);
+  } catch (err) {
+    toast(err.message, C.red);
+  }
+}
+
 async function archiveSession(id, archived) {
   if (archived) return closeSession(id);
   try {
@@ -3332,6 +3355,10 @@ async function exportSession(id) {
 
 const hub = new SessionHub({
   onChange: (meta, prev, initial) => onSessionChange(meta, prev, initial),
+  onGroups: () => {
+    bar.render();
+    switcher.refresh();
+  },
   onBattle: (v) => onBattle(v),
   onRemove: (id) => {
     bar.render();
@@ -3395,6 +3422,18 @@ if ($('m-gm')) {
   $('m-gm').innerHTML = ic('gm');
   $('m-gm').addEventListener('click', () => gmUi.open());
 }
+const groupMenu = new GroupMenu({
+  hub,
+  onRenameSession: (id) => bar.rename(id),
+  onCloseSession: (id) => closeSession(id),
+  onAfterChange: () => {
+    bar.render();
+    switcher.refresh();
+  },
+  toast,
+  colors: C,
+  tick: () => sfx.tick(),
+});
 const bar = new SessionBar($('sessions'), {
   hub,
   focused: () => focusId,
@@ -3407,6 +3446,9 @@ const bar = new SessionBar($('sessions'), {
   hasDraft: (id) => drafts.has(id),
   onGm: () => gmUi.open(),
   onGmMenu: (anchor) => gmUi.menu(anchor),
+  onSessionMenu: (id, anchor) => groupMenu.openSession(id, anchor),
+  onGroupMenu: (gid, anchor) => groupMenu.openGroup(gid, anchor),
+  onSetGroup: (id, gid) => setSessionGroup(id, gid),
 });
 // (on a phone a pick turns to the LOG page, as a pick in the MENU does: mobile.js. GameMaster's row too, once it
 // exists; before, it opens its start screen and stays, as "+ NEW" does)

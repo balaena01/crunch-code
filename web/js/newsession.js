@@ -139,12 +139,14 @@ export class NewSessionDialog {
         </div>
         <div class="ns-perm"></div>
         <div class="ns-orch"></div>
+        <div class="ns-group"></div>
         <div class="ns-foot"><input class="ns-name" maxlength="40" placeholder="${t('ns.name')}" spellcheck="false"><span class="ns-hint">${t('ns.hint')}</span><button class="ns-start">START ▶</button></div>
       </div>`;
     this.wsBox = root.querySelector('.ns-ws');
     this.modelBox = root.querySelector('.ns-models');
     this.permBox = root.querySelector('.ns-perm');
     this.orchBox = root.querySelector('.ns-orch');
+    this.groupBox = root.querySelector('.ns-group');
     root.querySelector('.ns-close').addEventListener('click', () => this.finish(null));
     root.querySelector('.ns-start').addEventListener('click', () => this.start());
     root.addEventListener('pointerdown', (e) => {
@@ -163,7 +165,7 @@ export class NewSessionDialog {
         e.preventDefault();
         e.stopPropagation();
         this.start();
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !this.browser && !e.target.matches('input') && this.mode !== 'gm') {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !this.browser && !e.target.matches('input, select') && this.mode !== 'gm') {
         e.preventDefault();
         const list = this.ws.list.filter((w) => w.exists);
         const i = list.findIndex((w) => w.path === this.sel.workspace);
@@ -194,12 +196,18 @@ export class NewSessionDialog {
     this.root.querySelector('.ns-name').hidden = mode === 'setup' || mode === 'gm';
     this.permBox.hidden = mode === 'gm';
     this.orchBox.hidden = mode === 'gm' || noParty(session); // (a partner's own session has no PARTY either)
+    this.groupBox.hidden = mode !== 'new';
     this.root.hidden = false;
     this.closeBrowser();
     this.wsBox.innerHTML = `<div class="ns-loading">${t('ns.loading')}</div>`;
     this.modelBox.innerHTML = '';
-    const [ws, models] = await Promise.all([api('GET', '/api/workspaces'), api('GET', '/api/models')]);
+    const [ws, models, grpRes] = await Promise.all([
+      api('GET', '/api/workspaces'),
+      api('GET', '/api/models'),
+      mode === 'new' ? api('GET', '/api/groups').catch(() => ({ groups: [] })) : Promise.resolve({ groups: [] }),
+    ]);
     this.ws = ws;
+    this.groups = Array.isArray(grpRes && grpRes.groups) ? grpRes.groups : [];
     // GameMaster: no CrunchServer partner among its models at first (the server refuses one too: err.gm.partnerModel);
     // a partner's own session: that partner only (err.partnerSession.model)
     this.models = modelsFor(models, session, mode);
@@ -225,6 +233,7 @@ export class NewSessionDialog {
     this.renderModels();
     this.renderPerm();
     this.renderOrch();
+    if (mode === 'new') this.renderGroup();
     this.root.querySelector('.ns-start').focus();
     return new Promise((r) => (this.resolve = r));
   }
@@ -244,7 +253,42 @@ export class NewSessionDialog {
       this.modelBox.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'none' }], { duration: 180 });
       return;
     }
-    this.finish({ workspace: this.sel.workspace, modelRef: this.sel.modelRef, effort: m.efforts ? this.sel.effort : null, permission: this.sel.permission, orch: orchPatch(this.sel.orch), title: this.root.querySelector('.ns-name').value.trim() });
+    const selVal = this.mode === 'new' && this.groupSel ? this.groupSel.value : '';
+    const newGroup = selVal === '__new__' && this.groupInput ? this.groupInput.value.trim() : '';
+    const groupFields = newGroup ? { groupName: newGroup } : selVal && selVal !== '__new__' ? { group: selVal } : {};
+    this.finish({ workspace: this.sel.workspace, modelRef: this.sel.modelRef, effort: m.efforts ? this.sel.effort : null, permission: this.sel.permission, orch: orchPatch(this.sel.orch), title: this.root.querySelector('.ns-name').value.trim(), ...groupFields });
+  }
+
+  // optional session group: existing group, or create a new one inline
+  renderGroup() {
+    this.groupBox.innerHTML = '';
+    this.groupBox.appendChild(el('span', 'ns-perm-label', t('grp.ns.label')));
+    const sel = el('select', 'ns-group-sel');
+    sel.setAttribute('aria-label', t('grp.ns.label'));
+    const addOpt = (value, text) => {
+      const o = document.createElement('option');
+      o.value = value;
+      o.textContent = text;
+      sel.appendChild(o);
+    };
+    addOpt('', t('grp.ns.none'));
+    for (const g of this.groups || []) addOpt(g.id, g.name);
+    addOpt('__new__', t('grp.ns.newOpt'));
+    const input = el('input', 'ns-group-new');
+    input.type = 'text';
+    input.maxLength = 40;
+    input.placeholder = t('grp.ns.newPlaceholder');
+    input.hidden = true;
+    sel.addEventListener('change', () => {
+      const isNew = sel.value === '__new__';
+      input.hidden = !isNew;
+      if (isNew) input.focus();
+      else input.value = '';
+      this.tick();
+    });
+    this.groupSel = sel;
+    this.groupInput = input;
+    this.groupBox.append(sel, input);
   }
 
   // how much the agent may do without asking

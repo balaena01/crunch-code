@@ -9,6 +9,7 @@ import { readSSE } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { waitCount } from './gm-todo.js';
+import { groupHue } from './group-menu.js';
 
 export const STATES = {
   blocked: { label: t('ses.state.blocked'), tag: 'NEEDS YOU', glyph: '☠', color: '#ff4f5e', rank: 0 },
@@ -69,8 +70,10 @@ export class SessionHub {
   // onBattle(view): the shared battle of every session (server/battle.js), on connecting and as it changes.
   // onProgress(view): Cr, levels, the SHOP, STREAK (server/progress.js), on connecting and as it changes.
   // onGoal(goal): a GOAL step reached ({ id, step, threshold, next, reward })
-  constructor({ onChange, onRemove, onStatus, onNote, onBattle, onProgress, onGoal }) {
+  constructor({ onChange, onRemove, onStatus, onNote, onBattle, onProgress, onGoal, onGroups }) {
     this.map = new Map();
+    this.groups = [];
+    this.groupMap = new Map();
     this.onChange = onChange || (() => {});
     this.onRemove = onRemove || (() => {});
     this.onStatus = onStatus || (() => {});
@@ -78,6 +81,7 @@ export class SessionHub {
     this.onBattle = onBattle || (() => {});
     this.onProgress = onProgress || (() => {});
     this.onGoal = onGoal || (() => {});
+    this.onGroups = onGroups || (() => {});
     this.online = false;
     this.attempt = 0;
     this.ready = new Promise((r) => (this.resolveReady = r));
@@ -119,6 +123,10 @@ export class SessionHub {
   }
 
   onEvent(ev) {
+    if (ev.type === 'groups' && Array.isArray(ev.groups)) {
+      this.setGroups(ev.groups);
+      return;
+    }
     if (ev.type === 'sessions') {
       const prev = this.map;
       this.map = new Map(ev.sessions.map((s) => [s.id, s]));
@@ -153,6 +161,25 @@ export class SessionHub {
     }
   }
 
+  setGroups(list) {
+    this.groups = Array.isArray(list) ? list.slice() : [];
+    this.groupMap = new Map(this.groups.map((g) => [g.id, g]));
+    this.onGroups(this.groups);
+  }
+
+  groupList() {
+    return this.groups;
+  }
+
+  group(id) {
+    return (id && this.groupMap.get(id)) || null;
+  }
+
+  groupName(id) {
+    const g = this.group(id);
+    return g ? g.name : null;
+  }
+
   upsert(meta) {
     const prev = this.map.get(meta.id) || null;
     this.map.set(meta.id, meta);
@@ -183,10 +210,27 @@ export class SessionHub {
   }
 
   // the numbered tabs: GameMaster (kind 'gm') has its own place at the left end, outside them. The CrunchServer
-  // partners' own sessions (meta.partner) come first, pinned (they are never archived)
+  // partners' own sessions (meta.partner) come first, pinned (they are never archived); then grouped sessions in
+  // group order; then ungrouped sessions
   open() {
     const open = this.all().filter((s) => !s.archived && s.kind !== 'gm');
-    return [...open.filter((s) => s.partner), ...open.filter((s) => !s.partner)];
+    const partners = open.filter((s) => s.partner);
+    const rest = open.filter((s) => !s.partner);
+    if (!this.groups.length) return [...partners, ...rest];
+    const byGroup = new Map();
+    const ungrouped = [];
+    for (const s of rest) {
+      if (s.group && this.groupMap.has(s.group)) {
+        if (!byGroup.has(s.group)) byGroup.set(s.group, []);
+        byGroup.get(s.group).push(s);
+      } else ungrouped.push(s);
+    }
+    const grouped = [];
+    for (const g of this.groups) {
+      const members = byGroup.get(g.id);
+      if (members) grouped.push(...members);
+    }
+    return [...partners, ...grouped, ...ungrouped];
   }
 
   // GameMaster's session (server/gm/), or null
@@ -247,12 +291,80 @@ function stateNode(s) {
   return s.state === 'working' ? '<i class="spin"></i>' : st.glyph;
 }
 
+const COLLAPSED_KEY = 'adhd-herness:collapsed-groups';
+
+function loadCollapsed() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || '[]');
+    return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsed(set) {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...set]));
+  } catch {
+    /* non-persistent */
+  }
+}
+
+// Right-click (mouse) or 500 ms long-press (touch): opens the element's menu and swallows the following click so a
+// touch long-press neither selects the tab nor flips mobile.js back to the LOG page
+function bindContext(el, onMenu) {
+  let press = 0;
+  let touch = false;
+  let held = false;
+  let sx = 0;
+  let sy = 0;
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    clearTimeout(press);
+    if (touch) {
+      if (held) return; // the long press opened it already (some phones send both)
+      held = true;
+    }
+    onMenu(el);
+  });
+  el.addEventListener('pointerdown', (e) => {
+    held = false;
+    touch = e.pointerType !== 'mouse';
+    if (!touch) return;
+    sx = e.clientX;
+    sy = e.clientY;
+    press = setTimeout(() => {
+      held = true;
+      onMenu(el);
+    }, 500);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!press) return;
+    if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) {
+      clearTimeout(press);
+      press = 0;
+    }
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) {
+    el.addEventListener(ev, () => {
+      clearTimeout(press);
+      press = 0;
+    });
+  }
+  return () => {
+    if (!held) return false;
+    held = false;
+    return true;
+  };
+}
+
 // ── the tab strip ───────────────────────────────────────────────────────
 export class SessionBar {
   // hasDraft(id): the session has a draft in the input (main.js drafts): a pencil on the corner of its sigil
   // onGm(): GameMaster's tab was pressed (open it, or start it); onGmMenu(anchor): its menu (right-click / long press)
-  constructor(el, { hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft = () => false, onGm = () => {}, onGmMenu = () => {} }) {
-    Object.assign(this, { el, hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft, onGm, onGmMenu });
+  // onSessionMenu(id, anchor) / onGroupMenu(gid, anchor): right-click / long-press menus; onSetGroup(id, gid): drag & drop
+  constructor(el, { hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft = () => false, onGm = () => {}, onGmMenu = () => {}, onSessionMenu = () => {}, onGroupMenu = () => {}, onSetGroup = () => {} }) {
+    Object.assign(this, { el, hub, focused, onSelect, onNew, onClose, onRename, onSwitcher, onJump, hasDraft, onGm, onGmMenu, onSessionMenu, onGroupMenu, onSetGroup });
     el.innerHTML = `
       <button class="gmaster-tab" type="button" title="${t('gmaster.tab.title')}"><span class="gmaster-ic">${ic('gm')}</span><span class="gmaster-body"><b>GameMaster</b><small class="gmaster-act"></small></span><span class="stab-state gmaster-state"></span><span class="gmaster-badges"><em class="gmaster-wait" hidden></em><em class="gmaster-badge" hidden></em></span><i class="stab-bar"></i></button>
       <div class="stabs" role="tablist" aria-label="${t('ses.bar.aria')}"></div>
@@ -264,40 +376,58 @@ export class SessionBar {
     this.list = el.querySelector('.stabs');
     this.attn = el.querySelector('.attn');
     this.gmTab = el.querySelector('.gmaster-tab');
-    // a long press (a finger) opens its menu, and the click that follows the press is no pick: it neither opens
-    // GameMaster nor, on a phone, turns to the LOG page (mobile.js listens for the click on the MENU)
-    let press = 0;
-    let touch = false;
-    let held = false;
+    const gmHeld = bindContext(this.gmTab, () => this.onGmMenu(this.gmTab));
     this.gmTab.addEventListener('click', (e) => {
-      if (held) {
-        held = false;
+      if (gmHeld()) {
         e.stopPropagation();
         return;
       }
       this.onGm();
     });
-    this.gmTab.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      clearTimeout(press);
-      if (touch) {
-        if (held) return; // the long press opened it already (some phones send both)
-        held = true;
-      }
-      this.onGmMenu(this.gmTab);
-    });
-    this.gmTab.addEventListener('pointerdown', (e) => {
-      held = false;
-      touch = e.pointerType !== 'mouse';
-      if (!touch) return;
-      press = setTimeout(() => {
-        held = true;
-        this.onGmMenu(this.gmTab);
-      }, 500);
-    });
-    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) this.gmTab.addEventListener(ev, () => clearTimeout(press));
     this.tabs = new Map();
+    this.groupEls = new Map(); // groupId → { wrap, head, items, statesHtml }
+    this.collapsed = loadCollapsed();
+    this.draggingId = null;
     this.lastFocus = null;
+    // Drop target shown while dragging a grouped session, so you can drag it out even when no ungrouped tab exists
+    this.ungroupDrop = document.createElement('div');
+    this.ungroupDrop.className = 'stab-ungroup-drop';
+    this.ungroupDrop.textContent = t('grp.drop.ungroup');
+    this.ungroupDrop.hidden = true;
+    this.ungroupDrop.addEventListener('dragover', (e) => {
+      if (!this.draggedId(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      this.ungroupDrop.classList.add('drop-over');
+    });
+    this.ungroupDrop.addEventListener('dragleave', () => this.ungroupDrop.classList.remove('drop-over'));
+    this.ungroupDrop.addEventListener('drop', (e) => {
+      const sid = this.draggedId(e);
+      if (!sid) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.clearDropOver();
+      const s = this.hub.get(sid);
+      if (s && s.group) this.onSetGroup(sid, null);
+    });
+    // Dropping a grouped tab onto the strip outside any group also removes it from its group
+    this.list.addEventListener('dragover', (e) => {
+      if (e.target.closest('.stab-group') || e.target.closest('.stab-ungroup-drop')) return;
+      const sid = this.draggedId(e);
+      const s = sid && this.hub.get(sid);
+      if (!s || !s.group) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+    });
+    this.list.addEventListener('drop', (e) => {
+      if (e.target.closest('.stab-group') || e.target.closest('.stab-ungroup-drop')) return;
+      const sid = this.draggedId(e);
+      const s = sid && this.hub.get(sid);
+      if (!s || !s.group) return;
+      e.preventDefault();
+      this.clearDropOver();
+      this.onSetGroup(sid, null);
+    });
     el.querySelector('.stab-new').addEventListener('click', () => this.onNew());
     el.querySelector('.sbar-all').addEventListener('click', () => this.onSwitcher());
     this.attn.addEventListener('click', () => this.onJump());
@@ -310,6 +440,28 @@ export class SessionBar {
     setInterval(() => this.tick(), 1000);
   }
 
+  draggedId(e) {
+    if (this.draggingId) return this.draggingId;
+    try {
+      const id = e.dataTransfer && (e.dataTransfer.getData('text/crunch-session') || e.dataTransfer.getData('text/plain'));
+      return id && this.hub.get(id) ? id : null;
+    } catch {
+      return null;
+    }
+  }
+
+  clearDropOver() {
+    this.ungroupDrop.classList.remove('drop-over');
+    for (const g of this.groupEls.values()) g.wrap.classList.remove('drop-over');
+  }
+
+  toggleGroup(gid) {
+    if (this.collapsed.has(gid)) this.collapsed.delete(gid);
+    else this.collapsed.add(gid);
+    saveCollapsed(this.collapsed);
+    this.render();
+  }
+
   setOnline(on) {
     this.el.querySelector('.sbar-offline').hidden = on;
   }
@@ -319,12 +471,20 @@ export class SessionBar {
     tab.className = 'stab';
     tab.dataset.id = s.id;
     tab.setAttribute('role', 'tab');
+    tab.draggable = !s.partner;
     // stab-no: the session's number (#34, the one GameMaster writes), before what it does; stab-raid: the RAID mark on
     // the sigil's corner, where GameMaster's mark is (both: they take turns, see tick)
     tab.innerHTML = `<span class="stab-key"></span><span class="stab-sigil"></span><i class="stab-draft" aria-hidden="true">${ic('✎')}</i><i class="stab-gmaster" aria-hidden="true">${ic('gm')}</i><i class="stab-raid" aria-hidden="true">RAID</i><span class="stab-body"><span class="stab-title"></span><span class="stab-line"><b class="stab-no"></b><span class="stab-act"></span></span></span><span class="stab-state"></span><button class="stab-x" title="${t('ses.tab.close')}" aria-label="${t('ses.tab.closeAria')}">×</button><i class="stab-bar"></i>`;
     // (a partner's own session is never closed: its × is hidden, and the middle click does nothing there)
     const pinned = () => !!(this.hub.get(s.id) || s).partner;
+    const held = bindContext(tab, () => {
+      if (!pinned()) this.onSessionMenu(s.id, tab);
+    });
     tab.addEventListener('click', (e) => {
+      if (held()) {
+        e.stopPropagation();
+        return;
+      }
       if (e.target.closest('.stab-x')) {
         if (!pinned()) this.onClose(s.id);
       } else this.onSelect(s.id);
@@ -339,7 +499,117 @@ export class SessionBar {
       e.stopPropagation();
       this.rename(s.id);
     });
+    tab.addEventListener('dragstart', (e) => {
+      if (pinned()) {
+        e.preventDefault();
+        return;
+      }
+      const cur = this.hub.get(s.id) || s;
+      this.draggingId = s.id;
+      tab.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/crunch-session', s.id);
+        e.dataTransfer.setData('text/plain', s.id);
+      }
+      this.ungroupDrop.hidden = !cur.group;
+    });
+    tab.addEventListener('dragend', () => {
+      this.draggingId = null;
+      tab.classList.remove('dragging');
+      this.ungroupDrop.hidden = true;
+      this.clearDropOver();
+    });
     return tab;
+  }
+
+  makeGroup(g) {
+    const wrap = document.createElement('div');
+    wrap.className = 'stab-group';
+    wrap.dataset.group = g.id;
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'sgrp-head';
+    head.innerHTML = `<span class="sgrp-caret"></span><span class="sgrp-name"></span><span class="sgrp-count"></span><span class="sgrp-states"></span><i class="stab-bar"></i>`;
+    const items = document.createElement('div');
+    items.className = 'sgrp-items';
+    wrap.append(head, items);
+    const held = bindContext(head, () => this.onGroupMenu(g.id, head));
+    head.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (held()) return;
+      this.toggleGroup(g.id);
+    });
+    wrap.addEventListener('dragover', (e) => {
+      const sid = this.draggedId(e);
+      const s = sid && this.hub.get(sid);
+      if (!s || s.partner) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      wrap.classList.add('drop-over');
+    });
+    wrap.addEventListener('dragleave', (e) => {
+      if (!wrap.contains(e.relatedTarget)) wrap.classList.remove('drop-over');
+    });
+    wrap.addEventListener('drop', (e) => {
+      const sid = this.draggedId(e);
+      const s = sid && this.hub.get(sid);
+      if (!s || s.partner) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.clearDropOver();
+      if (s.group !== g.id) this.onSetGroup(sid, g.id);
+    });
+    return { wrap, head, items, statesHtml: '' };
+  }
+
+  fillGroup(rec, g, members, fid) {
+    const collapsed = this.collapsed.has(g.id);
+    const { wrap, head, items } = rec;
+    wrap.style.setProperty('--ghue', groupHue(g.id));
+    wrap.classList.toggle('is-collapsed', collapsed);
+    wrap.classList.toggle('is-open', !collapsed);
+    items.hidden = collapsed;
+    head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    head.querySelector('.sgrp-caret').textContent = collapsed ? '▸' : '▾';
+    const nameEl = head.querySelector('.sgrp-name');
+    if (nameEl.textContent !== g.name) nameEl.textContent = g.name;
+    const countEl = head.querySelector('.sgrp-count');
+    const cnt = String(members.length);
+    if (countEl.textContent !== cnt) countEl.textContent = cnt;
+
+    const blocked = members.filter((s) => s.state === 'blocked');
+    const errors = members.filter((s) => s.state === 'error');
+    const dones = members.filter((s) => s.state === 'done');
+    const working = members.filter((s) => s.state === 'working');
+    const topState = blocked.length ? 'blocked' : errors.length ? 'error' : dones.length ? 'done' : working.length ? 'working' : 'idle';
+    head.dataset.state = topState;
+    head.classList.toggle('has-active', members.some((s) => s.id === fid));
+
+    let html = '';
+    if (collapsed) {
+      const parts = [];
+      if (blocked.length) {
+        const icon = blocked.every((x) => x.pending && x.pending.prohibited) ? '☣' : blocked.every((x) => x.pending && x.pending.kind === 'question') ? '❓' : '☠'; // i18n-ok
+        parts.push(`<span class="sgrp-st sgrp-st-blocked">${icon}${blocked.length}</span>`);
+      }
+      if (errors.length) parts.push(`<span class="sgrp-st sgrp-st-error">⚠${errors.length}</span>`);
+      if (dones.length) parts.push(`<span class="sgrp-st sgrp-st-done">🎁${dones.length}</span>`);
+      if (working.length) parts.push(`<span class="sgrp-st sgrp-st-working"><i class="spin"></i>${working.length}</span>`);
+      html = parts.join('');
+    }
+    if (rec.statesHtml !== html) {
+      rec.statesHtml = html;
+      head.querySelector('.sgrp-states').innerHTML = html;
+    }
+
+    const summary = [
+      blocked.length ? t('grp.tab.blocked', { n: blocked.length }) : '',
+      errors.length ? t('grp.tab.error', { n: errors.length }) : '',
+      dones.length ? t('grp.tab.done', { n: dones.length }) : '',
+      working.length ? t('grp.tab.working', { n: working.length }) : '',
+    ].filter(Boolean);
+    head.title = `${g.name} (${members.length})${summary.length ? `\n${summary.join(' · ')}` : ''}\n${collapsed ? t('grp.tab.expand') : t('grp.tab.collapse')} · ${t('grp.tab.menuHint')}`;
   }
 
   rename(id) {
@@ -420,6 +690,14 @@ export class SessionBar {
   render() {
     const open = this.hub.open();
     const fid = this.focused();
+    // Focusing a session inside a collapsed group expands that group so the active tab is visible
+    if (fid !== this.lastFocus) {
+      const fs = this.hub.get(fid);
+      if (fs && fs.group && this.collapsed.has(fs.group)) {
+        this.collapsed.delete(fs.group);
+        saveCollapsed(this.collapsed);
+      }
+    }
     this.renderGm(fid);
     this.multiFolder = new Set(open.map((s) => s.workspace)).size > 1;
     const ids = open.map((s) => s.id);
@@ -434,12 +712,55 @@ export class SessionBar {
       if (!tab) {
         tab = this.make(s);
         this.tabs.set(s.id, tab);
-        this.list.appendChild(tab);
         tab.animate([{ transform: 'translateY(-14px) scale(0.85)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'cubic-bezier(.2,1.5,.4,1)' });
       }
       this.fill(tab, s, i, s.id === fid);
     });
-    if ([...this.list.children].map((x) => x.dataset.id).join() !== ids.join()) ids.forEach((id) => this.list.appendChild(this.tabs.get(id)));
+
+    const partners = open.filter((s) => s.partner);
+    const rest = open.filter((s) => !s.partner);
+    const byGroup = new Map();
+    const ungrouped = [];
+    for (const s of rest) {
+      if (s.group && this.hub.group(s.group)) {
+        if (!byGroup.has(s.group)) byGroup.set(s.group, []);
+        byGroup.get(s.group).push(s);
+      } else ungrouped.push(s);
+    }
+    const activeGroups = this.hub.groupList().filter((g) => byGroup.has(g.id));
+    const activeGids = new Set(activeGroups.map((g) => g.id));
+    for (const [gid, rec] of this.groupEls) {
+      if (!activeGids.has(gid)) {
+        rec.wrap.remove();
+        this.groupEls.delete(gid);
+      }
+    }
+
+    const desiredTop = [];
+    for (const s of partners) desiredTop.push(this.tabs.get(s.id));
+    for (const g of activeGroups) {
+      let rec = this.groupEls.get(g.id);
+      if (!rec) {
+        rec = this.makeGroup(g);
+        this.groupEls.set(g.id, rec);
+      }
+      const members = byGroup.get(g.id);
+      this.fillGroup(rec, g, members, fid);
+      const wantKids = members.map((s) => this.tabs.get(s.id));
+      const curKids = [...rec.items.children];
+      if (curKids.length !== wantKids.length || curKids.some((n, idx) => n !== wantKids[idx])) {
+        wantKids.forEach((n) => rec.items.appendChild(n));
+      }
+      desiredTop.push(rec.wrap);
+    }
+    for (const s of ungrouped) desiredTop.push(this.tabs.get(s.id));
+    desiredTop.push(this.ungroupDrop);
+
+    const curTop = [...this.list.children];
+    if (curTop.length !== desiredTop.length || curTop.some((n, idx) => n !== desiredTop[idx])) {
+      desiredTop.forEach((n) => this.list.appendChild(n));
+    }
+
     // attention pill: what needs you, by kind
     const att = this.hub.attention();
     const n = (k) => att.filter((s) => s.state === k).length;
@@ -454,7 +775,7 @@ export class SessionBar {
     this.el.querySelector('.sbar-all small').textContent = archived ? ` +${archived}` : '';
     if (fid !== this.lastFocus) {
       this.lastFocus = fid;
-      const tab = this.tabs.get(fid);
+      const tab = this.visibleEl(fid);
       // scroll only the tab strip: scrollIntoView would also move the page around it (the phone pager)
       const strip = tab && tab.closest('.stabs');
       if (strip) {
@@ -464,6 +785,16 @@ export class SessionBar {
         else if (b.right > a.right) strip.scrollLeft += b.right - a.right;
       }
     }
+  }
+
+  // Visible tab element for a session: its own tab when shown, or its collapsed group header when hidden inside one
+  visibleEl(id) {
+    const s = this.hub.get(id);
+    if (s && s.group && this.collapsed.has(s.group)) {
+      const rec = this.groupEls.get(s.group);
+      if (rec) return rec.head;
+    }
+    return this.tabs.get(id) || null;
   }
 
   tick() {
@@ -480,7 +811,7 @@ export class SessionBar {
   }
 
   ping(id) {
-    const tab = this.tabs.get(id);
+    const tab = this.visibleEl(id);
     if (!tab) return;
     tab.animate(
       [{ transform: 'translateY(0)' }, { transform: 'translateY(-7px) rotate(-2deg)' }, { transform: 'translateY(0) rotate(2deg)' }, { transform: 'translateY(-3px)' }, { transform: 'none' }],
@@ -490,7 +821,7 @@ export class SessionBar {
 
   // the session's work just counted in the shared battle: its tab lights up for a moment (style.css .stab-hit)
   hit(id) {
-    const tab = this.tabs.get(id);
+    const tab = this.visibleEl(id);
     if (!tab) return;
     tab.classList.remove('stab-hit');
     void tab.offsetWidth;
@@ -498,7 +829,7 @@ export class SessionBar {
   }
 
   rect(id) {
-    const tab = this.tabs.get(id);
+    const tab = this.visibleEl(id);
     return tab ? tab.getBoundingClientRect() : null;
   }
 }
@@ -579,13 +910,29 @@ export class Switcher {
     const q = this.q.value.trim().toLowerCase();
     // "34" or "#34": the session numbered 34 (the number GameMaster writes), besides any whose words have it
     const num = /^#?(\d+)$/.exec(q);
-    const match = (s) => !q || (num && String(s.seq) === num[1]) || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel}`.toLowerCase().includes(q);
+    const match = (s) => !q || (num && String(s.seq) === num[1]) || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel} ${this.hub.groupName(s.group) || ''}`.toLowerCase().includes(q);
     const all = this.hub.all();
-    const openIds = all.filter((s) => !s.archived && s.kind !== 'gm').map((s) => s.id);
+    const openIds = this.hub.open().map((s) => s.id);
     const g = this.hub.gm();
     const withGm = !q || 'gamemaster'.includes(q) || (g && match(g));
-    const groups = GROUPS.map((gr) => [gr, all.filter((s) => gr.test(s) && match(s))]).filter(([, items]) => items.length);
-    const layout = JSON.stringify([withGm, g ? g.id : null, groups.map(([gr, items]) => [gr.key, items.map((s) => `${s.id}:${s.archived ? 1 : 0}`)])]);
+    const userGroups = this.hub.groupList();
+    let sections;
+    if (userGroups.length) {
+      const openNonGm = all.filter((s) => !s.archived && s.kind !== 'gm' && match(s));
+      const sortByState = (arr) => arr.sort((a, b) => (STATES[a.state] || STATES.idle).rank - (STATES[b.state] || STATES.idle).rank || a.seq - b.seq);
+      sections = [];
+      for (const ug of userGroups) {
+        const items = sortByState(openNonGm.filter((s) => s.group === ug.id));
+        if (items.length) sections.push([{ key: `ug-${ug.id}`, title: ug.name, userGroup: ug }, items]);
+      }
+      const ungrouped = sortByState(openNonGm.filter((s) => !s.group || !this.hub.group(s.group)));
+      if (ungrouped.length) sections.push([{ key: 'ungrouped', title: t('grp.sw.ungrouped') }, ungrouped]);
+      const archived = all.filter((s) => s.archived && s.kind !== 'gm' && match(s));
+      if (archived.length) sections.push([{ key: 'archived', title: t('ses.group.archived') }, archived]);
+    } else {
+      sections = GROUPS.map((gr) => [gr, all.filter((s) => gr.test(s) && match(s))]).filter(([, items]) => items.length);
+    }
+    const layout = JSON.stringify([withGm, g ? g.id : null, sections.map(([gr, items]) => [gr.key, gr.title, items.map((s) => `${s.id}:${s.archived ? 1 : 0}:${s.group || ''}`)])]);
     if (layout === this.layout && this.rows.length) {
       for (const r of this.rows) {
         if (r.gm) this.fillGm(r, g);
@@ -614,10 +961,18 @@ export class Switcher {
       this.listEl.appendChild(row);
       this.rows.push(r);
     }
-    for (const [gr, items] of groups) {
+    for (const [gr, items] of sections) {
       const h = document.createElement('div');
-      h.className = `sw-group g-${gr.key}`;
-      h.textContent = `${gr.title} · ${items.length}`;
+      if (gr.userGroup) {
+        h.className = 'sw-group g-user';
+        h.style.setProperty('--ghue', groupHue(gr.userGroup.id));
+        const dot = document.createElement('i');
+        dot.className = 'sw-group-dot';
+        h.append(dot, document.createTextNode(`${gr.title} · ${items.length}`));
+      } else {
+        h.className = `sw-group g-${gr.key}`;
+        h.textContent = `${gr.title} · ${items.length}`;
+      }
       this.listEl.appendChild(h);
       for (const s of items) {
         const row = document.createElement('div');
@@ -679,7 +1034,8 @@ export class Switcher {
     if (!row.querySelector('.sw-title input')) text('.sw-title', s.title); // (not over a rename being typed)
     text('.sw-no', s.seq ? `#${s.seq}` : '');
     text('.sw-act', activityText(s));
-    text('.sw-meta', `📁 ${s.folder} · 🤖 ${s.modelLabel} · ${t('ses.sw.turns', { n: s.turns })} · ${ago(s.updatedAt)}`);
+    const gName = s.archived ? this.hub.groupName(s.group) : null;
+    text('.sw-meta', `${gName ? `${t('grp.sw.archivedGroup', { name: gName })} · ` : ''}📁 ${s.folder} · 🤖 ${s.modelLabel} · ${t('ses.sw.turns', { n: s.turns })} · ${ago(s.updatedAt)}`);
     row.querySelector('.sw-meta').title = s.workspace || '';
   }
 
