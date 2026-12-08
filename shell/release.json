@@ -1,6 +1,19 @@
 {
   "repo": "balaena01/crunch-code",
-  "tag": null,
-  "source": null,
-  "files": {}
+  "tag": "sh-v0.1.2",
+  "source": "ab76db32e73a04212aeaa48286a9dad818c2d02383e4d23a252c7f8813f55d4f",
+  "files": {
+    "darwin-arm64": {
+      "name": "crunch-sh-darwin-arm64",
+      "sha256": "834f6ced4a75ac8ac35f40099060555944f45b182b8a6171d1996d773bf208a5"
+    },
+    "linux-x64": {
+      "name": "crunch-sh-linux-x64",
+      "sha256": "0d63e8976fb932992fe98b29623e39c4ea62a5c1cfc1e849321802a1ea533e71"
+    },
+    "win32-x64": {
+      "name": "crunch-sh-win32-x64.exe",
+      "sha256": "ae359800b32a7d6968956aaeec9ef7ba94ace4703b4a64022e41be16f561d901"
+    }
+  }
 }
