@@ -19,6 +19,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveShBinary } from '../server/sh/release.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DEFAULT_OUT = path.join(ROOT, 'desktop', 'staged');
@@ -205,6 +206,8 @@ function findCrunchSh(explicit = null) {
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
+  const resolved = resolveShBinary();
+  if (resolved && resolved.path && fs.existsSync(resolved.path)) return resolved.path;
   return null;
 }
 
