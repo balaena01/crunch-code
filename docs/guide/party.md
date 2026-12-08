@@ -176,7 +176,7 @@ PARTY が作業している間も、セッションの AI に話しかけられ�
 
 ### Claude Code・Codex・Grok Build
 
-- Claude Code・Codex・Grok Build の AI は、Swarm の操作（swarm_board・swarm_claim など）を、Crunch Code の MCP サーバー `crunch` のツールとして使う（`POST /api/swarm/mcp`）。Grok Build は `search_tool` で探し、`use_tool` で `crunch__swarm_board` のように呼ぶ。AI ごとに合言葉があり、その AI としてしか操作できない。合言葉は、画面・ログ・作業ログ・記録に出さない。Swarm が終わると使えなくなる。
+- Claude Code・Codex・Grok Build の AI は、Swarm の操作（swarm_board・swarm_claim など）を、Crunch Code の MCP サーバー `crunch` のツールとして使う（`POST /api/swarm/mcp`）。Grok Build は `search_tool` で探し、`use_tool` で `crunch__swarm_board` のように呼ぶ。AI ごとにトークンがあり、その AI としてしか操作できない。トークンは、画面・ログ・作業ログ・記録に出さない。Swarm が終わると使えなくなる。
 - Swarm の操作には BOSS を出さない。ファイルの書き込みとコマンドは、セッションの許可モード・BOSS・禁則事項のとおり。
 - **書く前の確認**: Claude Code の Write・Edit、Codex のファイルの変更、Grok Build の編集は、書く前に、そのパスをその AI のタスクが押さえているかをカーネルに聞く。押さえていなければ断る。断られた理由の届き方:
   - Claude Code: 断るときに理由の文が付く。
@@ -185,7 +185,7 @@ PARTY が作業している間も、セッションの AI に話しかけられ�
   - 断った記録は、その AI の作業ログに出る。ほかの AI のフォルダ・元のフォルダへの書き込みも断る。
 - **作業中の知らせ**: Claude Code には、動いているプロセスの入力に1行で書く。Codex には、動いているターンに足す（turn/steer）。Grok Build には作業中に届ける道がない。次の swarm_* の結果の後ろに付くか、次のターンの始めに届く（規則の文で「区切りごとに swarm_board を読む」と伝える）。
 - **起こす**: 前のターンの会話の続きで起こす（Claude Code は `--resume`、Codex はスレッドの resume、Grok Build は `session/load`）。
-- **ポート**: Claude Code と Grok Build のコマンドは、プロセスの環境変数（`PORT` など）を受け継ぐ。Codex のコマンドには、`shell_environment_policy.set` で `PORT` などを渡し、合言葉の変数は空にする。Grok Build の合言葉は環境変数に入れない（`session/new` の中だけ）。
+- **ポート**: Claude Code と Grok Build のコマンドは、プロセスの環境変数（`PORT` など）を受け継ぐ。Codex のコマンドには、`shell_environment_policy.set` で `PORT` などを渡し、トークンの変数は空にする。Grok Build のトークンは環境変数に入れない（`session/new` の中だけ）。
 - **裏の作業**:
   - Claude Code: Bash の `run_in_background` で動かす。答えのあとも裏の作業が動いている間、プロセスは残り、その AI は「手が空いた」と数える。起こすときは、そのプロセスの入力に書く。Swarm が終わるとき（マージの前）に、プロセスごと止める。
   - Codex・Grok Build: ターンが終わると、そのプロセスを閉じる。ターンをまたいで動かし続けることはできない（規則の文で伝える）。
