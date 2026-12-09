@@ -85,8 +85,15 @@ The model used for small jobs (GUILD → SETTINGS; `server/backstage.js`). It se
 
 `server/kernel/index.js`. If there is no usable kernel at startup, the server tries once to fetch the version in `kernel/release.json`. It uses a locally built kernel when its version matches.
 
-- The current download source is the public `balaena01/crunch-code-kernel` repository. Older manifests without `repo` use `balaena01/crunch-code`. The server tries `gh release download` first (using the `gh` login), then the public HTTPS URL if that fails.
-- The server checks the source fingerprint and the executable's SHA-256 against `kernel/release.json`. OPTIONS → DATA → Kernel shows the status.
+- The current download source is the public `balaena01/crunch-code-kernel` repository. Older manifests without `repo` use `balaena01/crunch-code`. The repository is public, so no GitHub login is needed.
+- Where to: github.com only (the file itself comes from GitHub's download host `*.githubusercontent.com`).
+- The order (`server/release-fetch.js`). The next way is used only when the one before got no file.
+  1. Node's HTTPS, from the public URL. No other program runs.
+  2. The OS `curl` (`curl.exe` on Windows), run without a shell. curl uses `HTTPS_PROXY` / `HTTP_PROXY` and the OS's certificates. On a PC behind a company proxy, or with a company root certificate (SSL inspection), this way gets the file.
+  3. `gh release download`. `--repo` names the host too (`github.com/<repo>`), and `GH_HOST` / `GH_REPO` are not passed to gh. Even when gh's default host is a company GitHub Enterprise server, it downloads from github.com.
+- With `CRUNCH_KERNEL_BASE_URL=<URL>` set, the server downloads from `<URL>/<file name>` instead of GitHub, with ways 1 and 2 (for a company mirror; gh is not used).
+- When all three fail, the server log shows each way's reason and how to place the file by hand (the URL, the SHA-256, `CRUNCH_KERNEL=<path>`). In the reasons, proxy host names and e-mail addresses are replaced with `<host>` / `<email>` first.
+- The server checks the source fingerprint and the executable's SHA-256 against `kernel/release.json`, whichever way the file came. OPTIONS → DATA → Kernel shows the status.
 - How to stop it: `CRUNCH_KERNEL_FETCH=off`. **`CRUNCH_KERNEL=off` alone does not stop the download at start** (it only stops using the kernel).
 
 ### CI after a push (GitHub Actions, gh)

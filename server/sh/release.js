@@ -9,15 +9,14 @@
 //   4. DATA_DIR/sh/<tag>/<platform>/crunch-sh(.exe) -> verified against shell/release.json
 //      (both sourceHash() and SHA-256 must match)
 //   5. Otherwise -> null (safe fallback to legacy Node shell)
+// fetchShBinary downloads with Node HTTPS, then the OS curl, then gh with github.com named (server/release-fetch.js);
+// CRUNCH_SH_BASE_URL names a mirror folder instead of GitHub.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import http from 'node:http';
-import https from 'node:https';
-import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DATA_DIR } from '../settings.js';
+import { makeDownloader, releaseUrl, mirrorUrl, notDownloadedWhy } from '../release-fetch.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SH_DIR = path.join(ROOT, 'shell');
@@ -114,60 +113,18 @@ export function verifyFetched({
   }
 }
 
-export function downloadUrl(url, hops = 0) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(url);
-    const lib = u.protocol === 'http:' ? http : https;
-    lib
-      .get(url, { headers: { 'User-Agent': 'crunch-code-sh-fetch', Accept: 'application/octet-stream' }, timeout: 60000 }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 5) {
-          res.resume();
-          resolve(downloadUrl(new URL(res.headers.location, url).toString(), hops + 1));
-          return;
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`HTTP ${res.statusCode}`));
-          return;
-        }
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve(Buffer.concat(chunks)));
-        res.on('error', reject);
-      })
-      .on('error', reject)
-      .on('timeout', function () {
-        this.destroy(new Error('timed out'));
-      });
-  });
-}
-
-async function defaultDownload(url, { repo, tag, name }) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-sh-fetch-'));
-  try {
-    const buf = await new Promise((resolve) => {
-      execFile('gh', ['release', 'download', tag, '--repo', repo, '--pattern', name, '--dir', tmp], { windowsHide: true, timeout: 120000 }, (err) => {
-        if (err) return resolve(null);
-        try {
-          resolve(fs.readFileSync(path.join(tmp, name)));
-        } catch {
-          resolve(null);
-        }
-      });
-    });
-    return buf || (await downloadUrl(url).catch(() => null));
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-}
+// The public release needs no sign-in: Node HTTPS, then the OS curl, then gh with github.com named.
+const defaultDownload = makeDownloader({ userAgent: 'crunch-code-sh-fetch' });
 
 // Download and verify the pinned release binary for this platform into DATA_DIR/sh/<tag>/<platform>/.
+// download(url, { repo, tag, name, gh }) gives the bytes, or null / an Error with the reasons.
+// baseUrl (CRUNCH_SH_BASE_URL): a mirror folder with the release's files under their own names; same SHA-256 check.
 export async function fetchShBinary({
   release = readRelease(),
   dataDir = DATA_DIR,
   platform = PLATFORM,
   expectedSource = null,
-  baseUrl = null,
+  baseUrl = process.env.CRUNCH_SH_BASE_URL || null,
   download = null,
   log = () => {},
 } = {}) {
@@ -176,13 +133,19 @@ export async function fetchShBinary({
 
   const want = release.files[platform];
   const dest = fetchedPath(release, { dataDir, platform });
-  const url = baseUrl
-    ? `${String(baseUrl).replace(/\/+$/, '')}/${encodeURIComponent(want.name)}`
-    : `https://github.com/${release.repo}/releases/download/${encodeURIComponent(release.tag)}/${encodeURIComponent(want.name)}`;
-  const fetcher = download || (baseUrl ? (u) => downloadUrl(u).catch(() => null) : defaultDownload);
-  const buf = await fetcher(url, { repo: release.repo, tag: release.tag, name: want.name });
+  const github = releaseUrl(release.repo, release.tag, want.name);
+  const mirror = baseUrl ? mirrorUrl(baseUrl, want.name) : null;
+  if (baseUrl && !mirror) return { path: null, why: 'CRUNCH_SH_BASE_URL is not an http(s) URL' };
+  let buf = null;
+  let reason = '';
+  try {
+    buf = await (download || defaultDownload)(mirror || github, { repo: release.repo, tag: release.tag, name: want.name, gh: !mirror });
+  } catch (err) {
+    reason = err && err.message ? err.message : String(err);
+  }
   if (!buf || !Buffer.isBuffer(buf)) {
-    return { path: null, why: `could not download ${want.name} from ${release.repo} ${release.tag}` };
+    const from = mirror ? 'the mirror in CRUNCH_SH_BASE_URL' : `${release.repo} ${release.tag}`;
+    return { path: null, why: notDownloadedWhy({ name: want.name, from, reason, url: github, sha256: want.sha256, envName: 'CRUNCH_SH' }) };
   }
   const actual = sha256(buf);
   if (actual !== want.sha256.toLowerCase()) {

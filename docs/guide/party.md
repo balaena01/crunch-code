@@ -91,12 +91,12 @@ PARTY が作業している間も、セッションの AI に話しかけられ�
   6. 持ち主の期限（lease）が過ぎたタスクは、だれでも todo に戻せる。タスクの現在の epoch と違う epoch を持つ操作は受け付けない
   7. 1つのタスクの claim 回数は、投稿時に決めた上限以下
 - **拒否しすぎないことの証明**: 依存が満たされた claimed のタスク2つは、続けて両方 start できる。互いを依存先にしていない操作は、どちらの順でも両方受け付けられ、同じ結果になる。依存の追加を拒否するのは、追加すると同じタスクに戻る経路ができるときだけ。
-- **Lean は要らない**: ビルド済みのカーネル（Windows・Linux・Mac）を GitHub Release から自動でダウンロードし、ハッシュを確かめてから使う（`npm run kernel:fetch` でもダウンロードできる）。`gh` が使えれば `gh` で、使えなければ HTTPS で取る。リポジトリは公開なので、ログインは要らない。
+- **Lean は要らない**: ビルド済みのカーネル（Windows・Linux・Mac）を GitHub Release から自動でダウンロードし、ハッシュを確かめてから使う（`npm run kernel:fetch` でもダウンロードできる）。リポジトリは公開なので、ログインは要らない。まず Node の HTTPS で取る。取れなければ OS の `curl`（社内のプロキシと証明書を使える）、それでも取れなければ `gh`（ホストに github.com を指定）で取る。取れなかったときは、サーバーのログに理由と、手で置く方法が出る。順番の詳細は [privacy.md](privacy.md#カーネルの取得github-releases)。
 - **RAID で**: 2つのモード（GUILD → SETTINGS の `kernelMode`）。
   - **記録のみ（shadow、既定）**: RAID の各操作をカーネルにも送る。終わると QUEST LOG に `KERNEL ✓ カーネルが確認した操作 24 · 定理 16`（確認した操作の数と定理の数）。拒否された操作があれば `KERNEL REJECT` とその操作が出る。RAID の動きは変えない。カーネルがなくても RAID は動く。
   - **強制（enforced）**: 各操作でカーネルの応答を待ち、拒否された操作は実行しない（ワーカーを始めない・結果を受け取らない・書き込まない・マージしない）。カーネルがない、または途中で止まったら RAID を止める。`kernelLeaseMs` の間ワーカーから何も届かなければ、そのタスクを todo に戻してワーカーを止める。
 - **GUILD → KERNEL**: 定理ごとにカードを表示する（名前・定理名・成り立つ条件・その条件で拒否した操作の数）。数えるのは RAID と、AI が自分で操作を選ぶ Swarm の操作（台本のモックの Swarm は数えない）。カーネルが操作を拒否すると、アリーナに盾のアイコンと拒否の理由が出て、QUEST LOG に `KERNEL REFUSED` と出る。
-- **設定**: `CRUNCH_KERNEL=off` で使わない。`CRUNCH_KERNEL=<パス>` で別のカーネルを使う。`CRUNCH_KERNEL_MODE=enforced` で強制モード。`CRUNCH_KERNEL_FETCH=off` で自動ダウンロードしない。自分でビルドするなら Lean（https://lean-lang.org の elan）を入れて `npm run kernel`。
+- **設定**: `CRUNCH_KERNEL=off` で使わない。`CRUNCH_KERNEL=<パス>` で別のカーネルを使う。`CRUNCH_KERNEL_MODE=enforced` で強制モード。`CRUNCH_KERNEL_FETCH=off` で自動ダウンロードしない。`CRUNCH_KERNEL_BASE_URL=<URL>` で、GitHub の代わりに `<URL>/<ファイル名>` から取る（社内のミラー用。SHA-256 の照合は同じ）。自分でビルドするなら Lean（https://lean-lang.org の elan）を入れて `npm run kernel`。
 - 各定理の前提と、保証しないことの一覧は [docs/kernel.md](../kernel.md)。
 
 ## Swarm

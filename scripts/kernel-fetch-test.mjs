@@ -5,9 +5,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { releaseFetchChecks } from './lib/release-fetch-checks.mjs';
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-fetch-test-'));
+const work = fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH || os.tmpdir(), 'kernel-fetch-test-'));
 process.env.CRUNCH_DATA_DIR = path.join(work, 'data');
+delete process.env.CRUNCH_KERNEL_BASE_URL;
 const { PLATFORM, expectedKernelVersion, fetched, fetchKernel, kernelPath, readRelease, selectKernel, sha256, sourceHash } =
   await import('../server/kernel/index.js');
 const current = readRelease();
@@ -74,6 +76,22 @@ try {
     console.log('- kernel: local binary unavailable for the version selection checks');
   }
   console.log('ok   kernel: new and legacy release locations, verified cache, rejected hash and source');
+
+  // the download order: Node HTTPS, then curl, then gh with github.com named (server/release-fetch.js)
+  await releaseFetchChecks({
+    check: (ok, msg) => {
+      assert.ok(ok, msg);
+      console.log(`ok   ${msg}`);
+    },
+    label: 'kernel',
+    fetchOne: ({ tag, download, baseUrl }) => fetchKernel({ release: { ...moved, tag }, download, baseUrl: baseUrl || '' }),
+    bytes,
+    repo: moved.repo,
+    name,
+    sha: manifest.files[PLATFORM].sha256,
+    envName: 'CRUNCH_KERNEL',
+    tmpRoot: work,
+  });
 } finally {
   await new Promise((resolve) => server.close(resolve));
   fs.rmSync(work, { recursive: true, force: true });

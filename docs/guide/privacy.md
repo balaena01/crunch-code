@@ -85,8 +85,15 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 `server/kernel/index.js`。サーバーの起動時に使えるカーネルがなければ、`kernel/release.json` に書いた版を 1 回だけ取りにいく。手元で作ったものは、版が合うときだけ使う。
 
-- 現在の取得先は公開リポジトリ `balaena01/crunch-code-kernel`。`repo` のない旧形式では `balaena01/crunch-code`。まず `gh release download`（gh のログインを使う）を試し、取得できなければ公開の HTTPS URL を使う。
-- ソースの指紋と実行ファイルのハッシュ（SHA-256）が `kernel/release.json` と一致したものを使う。状態は OPTIONS → DATA の「カーネル」に表示する。
+- 現在の取得先は公開リポジトリ `balaena01/crunch-code-kernel`。`repo` のない旧形式では `balaena01/crunch-code`。公開リポジトリなので、GitHub のログインは要らない。
+- 先: github.com だけ（ファイルの本体は、GitHub の配布用のホスト `*.githubusercontent.com` から届く）。
+- 取得の順番（`server/release-fetch.js`）。前の方法で取れなかったときだけ、次の方法を使う。
+  1. Node の HTTPS で、公開の URL から取る。ほかのプログラムは動かさない。
+  2. OS の `curl`（Windows は `curl.exe`）を、シェルを通さずに動かす。curl は `HTTPS_PROXY`・`HTTP_PROXY` と OS の証明書を使う。社内のプロキシや、社内のルート証明書（SSL の検査）がある PC では、この方法で取れる。
+  3. `gh release download`。`--repo` に `github.com/<repo>` とホスト名まで書き、`GH_HOST`・`GH_REPO` を gh に渡さない。gh の既定のホストが社内の GitHub Enterprise でも、github.com から取る。
+- `CRUNCH_KERNEL_BASE_URL=<URL>` を設定したときは、GitHub の代わりに `<URL>/<ファイル名>` から、1 と 2 の方法で取る（社内のミラー用。gh は使わない）。
+- 3 つとも取れなかったときは、サーバーのログに、方法ごとの失敗の理由と、手で置く方法（URL、SHA-256、`CRUNCH_KERNEL=<パス>`）を出す。理由の中のプロキシのホスト名とメールアドレスは、`<host>`・`<email>` に置き換えてから出す。
+- ソースの指紋と実行ファイルのハッシュ（SHA-256）が `kernel/release.json` と一致したものを使う。どの方法で取っても同じ。状態は OPTIONS → DATA の「カーネル」に表示する。
 - 止め方: `CRUNCH_KERNEL_FETCH=off`。**`CRUNCH_KERNEL=off` だけでは、起動時のダウンロードは止まらない**（使わないだけ）。
 
 ### プッシュのあとの CI（GitHub Actions、gh）
