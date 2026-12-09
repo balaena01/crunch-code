@@ -23,6 +23,8 @@ import { ArenaBoss } from './arena-boss.js';
 import { ArenaStage } from './arena-stage.js';
 import { ArenaActors } from './arena-actors.js';
 import { ArenaPartyDraw } from './arena-party-draw.js';
+import { ArenaPartyFx } from './arena-party-fx.js';
+import { ArenaPartyWaves } from './arena-party-waves.js';
 // the constants and small drawing helpers live in arena-common.js (Issue #8); the names other files import from
 // arena.js (scripts/simulate.js) are exported from here as before
 import {
@@ -44,7 +46,7 @@ export { skillRarity, SCENES, WAIT_AFTER, RUSH, rushStage, CAST_STEP, CAST_GRAZE
 // in the scene on screen (tapHint). When the AI sends nothing for a few seconds the scene says so (WAITING,
 // the seconds, a soft tick), and a tool that runs long ticks and is marked at 10 s / 30 s / 1:00 ….
 export class Arena {
-  constructor(canvas, { sfx, econ, onReward, onScene, onLoot, onCelebrate, onPartyClick }) {
+  constructor(canvas, { sfx, econ, onReward, onScene, onLoot, onCelebrate, onPartyClick, onPartyPayout }) {
     this.c = canvas;
     this.g = canvas.getContext('2d');
     // the world every scene stands on, and the old monitor every frame is shown through
@@ -57,7 +59,7 @@ export class Arena {
     loadSponsors();
     this.sprites = new Map(); // character id → Sprite, or null (loading, or it has no arena sheet)
     if (typeof document !== 'undefined') this.loadHero('kujira');
-    Object.assign(this, { sfx, econ, onReward, onScene, onLoot, onCelebrate, onPartyClick });
+    Object.assign(this, { sfx, econ, onReward, onScene, onLoot, onCelebrate, onPartyClick, onPartyPayout });
     this.t = 0;
     this.pm = null; // party mode (orchestrator turn) state, see "party mode" below
     this.pmQuiet = false; // true while a joined session's RAID is rebuilt from its backlog
@@ -155,7 +157,12 @@ export class Arena {
     this.pm = null;
     this.quiet = 0;
     this.wt = { n: 0, beatAt: -9 };
-    if (this.scene === 'party') this.setScene('idle');
+    // a Swarm board leaves with the turn (its music stops: swarm.js dispose)
+    if (this.swarmBoard) {
+      this.swarmBoard.dispose();
+      this.swarmBoard = null;
+    }
+    if (this.scene === 'party' || this.scene === 'swarm') this.setScene('idle');
   }
 
   // a phone (mobile.js sets html.is-mobile): taps instead of clicks, no wheel or keys
@@ -398,6 +405,7 @@ export class Arena {
     // during a raid every keystroke is thrown at the boss (in party mode: at a working lane's monster)
     if (this.raidAlive()) this.typeAttack(key, crit);
     else if (this.pmFighting()) this.pmType(key, crit);
+    else if (this.scene === 'swarm' && this.swarmBoard) this.swarmBoard.typeAttack(key, crit);
     const I = this.idle;
     I.kick = Math.min(1.6, I.kick + 0.1 + intensity * 0.25 + (crit ? 0.6 : 0));
     if (this.scene === 'idle') {
@@ -449,6 +457,8 @@ export class Arena {
       }
       case 'boss':
         return { tap: 'arena.tap.boss', hold: null };
+      case 'swarm':
+        return this.swarmBoard ? this.swarmBoard.tapHint() : strike;
       default:
         return strike;
     }
@@ -520,6 +530,9 @@ export class Arena {
         break;
       case 'party':
         hit = this.pmClick(x, y, crit, repeat);
+        break;
+      case 'swarm':
+        hit = this.swarmBoard ? this.swarmBoard.click(x, y, crit, repeat) : repeat ? null : { base: this.tapBase() };
         break;
       default:
         if (repeat) return;
@@ -608,6 +621,7 @@ export class Arena {
     const R = this.rush;
     if (R.n < 3 || this.t - R.at > RUSH_WINDOW) return;
     if (this.scene === 'workflow' || (this.scene === 'party' && this.pmFighting())) return; // RAID counts its own hits
+    if (this.scene === 'swarm' && this.swarmBoard) return; // the Swarm board shows it top right (its core is in the middle)
     const s = R.stage;
     const left = 1 - (this.t - R.at) / RUSH_WINDOW;
     const col = stepColor(s, this.t);
@@ -703,7 +717,7 @@ export class Arena {
     this.flashAll = Math.max(0, this.flashAll - dt * 4);
 
     // holding the mouse = rapid repeat
-    if (this.hold && (this.scene === 'workflow' || this.scene === 'prefill' || (this.scene === 'party' && this.pmFighting()))) {
+    if (this.hold && (this.scene === 'workflow' || this.scene === 'prefill' || (this.scene === 'party' && this.pmFighting()) || (this.scene === 'swarm' && this.swarmBoard))) {
       this.hold.t -= dt;
       if (this.hold.t <= 0) {
         this.hold.t = this.scene === 'prefill' ? 0.11 : 0.085;
@@ -720,6 +734,7 @@ export class Arena {
     if (this.wr) this.updateWrite(dt);
     if (this.wf) this.updateRaid(simDt);
     if (this.pm) this.pmUpdate(simDt, dt);
+    if (this.swarmBoard) this.swarmBoard.update(simDt);
     if (this.enc) this.updateEncounter(dt);
     this.updateTools(dt);
     if (this.spells.length) this.updateSpells(simDt);
@@ -807,6 +822,7 @@ export class Arena {
     this.drawImpacts(g);
     this.drawRush(g);
     if (this.scene === 'party') this.drawPartyTop(g);
+    if (this.scene === 'swarm' && this.swarmBoard) this.swarmBoard.drawTop(g);
     this.drawShield(g); // over every scene: a kernel refusal can come at any time
     g.restore();
 
@@ -866,4 +882,4 @@ export class Arena {
     return !this.waitShown();
   }
 }
-mixin(Arena, ArenaIdle, ArenaPrefill, ArenaThink, ArenaWrite, ArenaCards, ArenaSpells, ArenaSolo, ArenaParty, ArenaPartyFight, ArenaBoss, ArenaStage, ArenaActors, ArenaPartyDraw);
+mixin(Arena, ArenaIdle, ArenaPrefill, ArenaThink, ArenaWrite, ArenaCards, ArenaSpells, ArenaSolo, ArenaParty, ArenaPartyFight, ArenaBoss, ArenaStage, ArenaActors, ArenaPartyDraw, ArenaPartyFx, ArenaPartyWaves);

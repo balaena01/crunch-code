@@ -371,7 +371,6 @@ export class ArenaStage {
       g.fillStyle = vg;
       g.fillRect(0, 0, W, H);
     }
-    if (P.finale) this.drawFinale(g);
     for (const L of this.pmLanes()) {
       if (!L.rank || !L.hero) continue;
       const age = t - L.rank.at;
@@ -393,6 +392,9 @@ export class ArenaStage {
       g.fillText(txt, 0, 0);
       g.restore();
     }
+    this.drawPartyFinalBoss(g);
+    if (P.finale) this.drawFinale(g);
+    this.drawPartyCutin(g);
     if (P.slam) {
       const age = t - P.slam.at;
       if (age > 1.4) P.slam = null;
@@ -417,6 +419,7 @@ export class ArenaStage {
   }
 
   drawFinale(g) {
+    if (this.drawPartyTally(g)) return;
     const P = this.pm;
     const F = P.finale;
     const W = this.w;

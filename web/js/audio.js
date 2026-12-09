@@ -1,6 +1,8 @@
 // Procedural ASMR sound engine. Everything is synthesized with WebAudio —
 // no sample files. Each sound = short filtered-noise transients (texture)
 // + sine/triangle partials on a major pentatonic scale (so it never clashes).
+// The Swarm's music and sounds are in audio-swarm.js (sfx.swarm).
+import { SwarmSfx } from './audio-swarm.js';
 
 const PENTA = [0, 2, 4, 7, 9];
 const BASE = 261.63; // C4
@@ -231,6 +233,12 @@ export class Sfx {
       this.tone({ t: 0.2, f: hz(19), type: 'triangle', dur: 0.35, vol: 0.14, wet: 0.25 });
     }
     return this.soundState();
+  }
+
+  // the Swarm's music and sounds (audio-swarm.js), made on first use
+  get swarm() {
+    if (!this._swarm) this._swarm = new SwarmSfx(this);
+    return this._swarm;
   }
 
   // Only schedule while the context is actually running; otherwise sounds
