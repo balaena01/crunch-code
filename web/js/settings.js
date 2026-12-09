@@ -14,6 +14,7 @@ import { updateUi } from './update.js';
 import { loadSponsors, SPONSORS_URL } from './sponsors.js';
 import { fmtBytes } from './storage-bar.js';
 import { crunchServerSection } from './crunch-server.js';
+import { trajectorySection } from './trajectory.js';
 
 export const KEYMAP = [
   [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
@@ -66,6 +67,7 @@ export class OptionsMenu {
       { id: 'input', icon: '🎙', label: 'INPUT', build: () => this.buildInput() },
       { id: 'keys', icon: '⌨', label: 'KEYS', build: () => this.buildKeys() },
       { id: 'data', icon: '💾', label: 'DATA', build: () => this.buildData() },
+      { id: 'trajectory', icon: '📊', label: 'TRAJECTORY', build: () => this.buildTrajectory() },
       { id: 'credits', icon: '⭐', label: 'CREDITS', build: () => this.buildCredits() },
     ];
     for (const s of this.sections) {
@@ -1615,6 +1617,10 @@ export class OptionsMenu {
         row.remove();
         state.remove();
       });
+  }
+
+  buildTrajectory() {
+    trajectorySection(this, this.body);
   }
 
   // ── CREDITS: who made it, what it uses, the sponsors ────────────────
