@@ -25,6 +25,8 @@ import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
+import { turnGuard } from './turn-guard.js';
+import { noteWrite } from '../written.js';
 import { PS_LOOK } from '../write-cmds.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
 import { skillsText } from '../skills/index.js';
@@ -402,6 +404,30 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     if (raw && raw.tool_input && typeof raw.tool_input === 'object') return raw.tool_input;
     return Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([k]) => !['toolSummary', 'tool_name', 'toolName'].includes(k)));
   };
+  // the outcome guard (server/outcome.js; O5), when the session gives it: a command (kind execute, not an MCP tool)
+  // gets its files looked at before (after its permission request is allowed, or, for an agent that does not ask, when
+  // it is seen running) and after (tool_call_update completed / failed). A protected file changed: session/cancel, and
+  // the warning waits (turn-guard.js). A crunch-sh command is looked at by its own route (server/sh/mcp.js)
+  const guard = turnGuard({
+    outcome: approve && approve.outcome && !noTools ? approve.outcome : null,
+    signal,
+    emit,
+    label: cfg.label,
+    stop: () => {
+      if (sessionId) peer.notify('session/cancel', { sessionId });
+    },
+  });
+  const permAsked = new Set(); // tool call ids a permission request came for
+  const isCommand = (u) => u && u.kind === 'execute' && !asEquip(u);
+  // an edit's files (kind edit / delete / move: its locations and diffs), noted as an edit's, not a command's, for a
+  // command's window that is open while it writes (server/written.js; sessions.js notes them when its card shows, but
+  // an agent may name them only later)
+  const noteEdit = (u) => {
+    if (!u || !['edit', 'delete', 'move'].includes(u.kind)) return;
+    const raw = u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : {};
+    const names = [...(u.locations || []).map((l) => l && l.path), ...(u.content || []).filter((c) => c && c.type === 'diff').map((c) => c.path), raw.path, raw.file_path];
+    for (const p of names) if (typeof p === 'string' && p) noteWrite(path.resolve(workspace, p), { by: 'edit' });
+  };
   // cfg.holdPending (Gemini): a call that waits for its permission request shows its card when that request comes,
   // because only the request says which MCP server the call is for
   const held = new Map();
@@ -542,7 +568,15 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         const t = tools.get(u.toolCallId) || openTool({ ...(held.get(u.toolCallId) || {}), ...u });
         held.delete(u.toolCallId);
         for (const [k, v] of Object.entries(u)) if (v != null && k !== 'sessionUpdate') t[k] = v;
-        if (t.status === 'completed' || t.status === 'failed') closeTool(t);
+        // the outcome guard: a command seen running that no permission request came for (an agent that runs it
+        // without asking) gets its window now, once (a fast command may have written before it)
+        if (guard && t.status === 'in_progress' && isCommand(t) && !permAsked.has(u.toolCallId)) guard.start(u.toolCallId, describePermission(t, workspace, scratch).then((d) => d.details));
+        if (t.status === 'completed' || t.status === 'failed') {
+          if (t.status === 'completed') noteEdit(t);
+          // what the command changed, looked at beside the turn (turn-guard.js)
+          if (guard && guard.has(u.toolCallId)) guard.after(u.toolCallId);
+          closeTool(t);
+        }
         break;
       }
       default:
@@ -581,27 +615,46 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       held.delete(tc.toolCallId);
     }
     const u = { ...(tools.get(tc.toolCallId) || {}), ...tc };
+    if (tc.toolCallId) permAsked.add(tc.toolCallId);
     let decision = 'deny';
-    let asked = { tool: toolName(u), target: String(u.title || '') };
+    let what = { tool: toolName(u), target: String(u.title || '') };
+    let looked = null; // { tool, details } of a command, for the outcome guard
+    let edit = null; // the files an edit writes
     try {
       const eq = asEquip(u);
       // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp handles approval, prohibitions,
       // and outcome guard once, so allow here without a second BOSS encounter.
       if (eq && eq.selfGuarded) {
         decision = 'allow';
+      } else if (guard && guard.hit) {
+        // the outcome guard stopped the turn (a protected file changed): nothing more runs in it
+        decision = 'deny';
+        what = null;
       } else {
         const input = equipArgs(u.rawInput);
         const { tool, details } = eq
           ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
           : await describePermission(u, workspace, scratch);
-        asked = { tool, target: String((details && details.target) || asked.target) };
+        what = { tool, target: String((details && details.target) || what.target) };
         decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
+        if (!eq && tool === 'run_command') looked = { tool, details };
+        else if (!eq && details && details.op && details.op.kind === 'write') edit = details.op.paths || [];
       }
     } catch {
       decision = 'deny';
     }
+    if (guard && guard.hit && decision !== 'deny' && looked) decision = 'deny'; // (stopped while it was asked)
     // a refused action, for the end of the turn: a turn that then ends with no reply says so (see the end)
-    if (decision === 'deny' && !cancelled) refused.push(asked);
+    if (decision === 'deny' && !cancelled && what) refused.push(what);
+    // the command runs right after this answer: its files before it (the outcome guard; one that writes nothing gets no
+    // window). Taken now, after the user's answer (which may have taken minutes). Refused: a window opened when the call
+    // was seen running is closed
+    if (guard && looked && tc.toolCallId) {
+      if (decision === 'deny') guard.drop(tc.toolCallId);
+      else await guard.before(tc.toolCallId, looked);
+    }
+    // an edit writes right after this answer: its files are an edit's, not a command's
+    if (edit && decision !== 'deny') for (const f of edit) noteWrite(f, { by: 'edit' });
     // allowed by ALWAYS is answered "allow once": the CLI's own "always" can be wider (a whole program, every
     // edit) and would stop it from asking, past our list and the prohibitions; our list decides the next one
     if (decision === 'always') decision = 'allow';
@@ -764,18 +817,26 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         tellLimits(evs.length ? evs : [{ type: 'limit', source: cfg.id, label: cfg.label, level: 'reached', minutes: null, scope: '', usedPercent: null, resetsAt: null }]);
       }
       if (crunch) emit(crunchEvent({ id: crunch, phase: 'failed', by: cfg.label, reason: cancelled ? 'cancelled' : String((err && err.message) || err) }));
+      // the outcome guard's session/cancel answered with an error: the turn ends as the guard stopped it (its LOG line
+      // says why)
+      if (guard && guard.hit && !cancelled) res = { stopReason: 'cancelled' };
       // stopped: an agent that did not hear its cancel is ended by the STOP (proc-tree.js), and its open prompt fails
       // with "exited": the turn was still stopped, not broken
-      throw cancelled ? new Error('aborted') : err;
+      else throw cancelled ? new Error('aborted') : err;
     } finally {
       steerOff = true;
     }
+    // the outcome guard's looks (and a warning still waiting) end before the turn does (stopped: once its processes
+    // are gone, below)
+    if (guard && !(signal && signal.aborted)) await guard.settle();
+    const guardStopped = !!(guard && guard.hit) && !(signal && signal.aborted);
     endPrefill();
     closeThinking();
     for (const t of tools.values()) if (!t.done) closeTool({ ...t, status: t.status || 'completed' });
     emit({ type: 'usage', prompt: estimateTokens(JSON.stringify(prompt)) + estimateTokens(appended || ''), completion: estimateTokens(finalText + thoughts), cacheHit: 0, estimated: true });
     emit({ type: 'step.end', step });
-    if ((signal && signal.aborted) || res.stopReason === 'cancelled') {
+    // (cancelled by the outcome guard: no STOP; the turn ends with what the agent said)
+    if ((signal && signal.aborted) || (res.stopReason === 'cancelled' && !guardStopped)) {
       if (crunch) emit(crunchEvent({ id: crunch, phase: 'failed', by: cfg.label, reason: 'cancelled' }));
       throw new Error('aborted');
     }
@@ -783,7 +844,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     if (crunch) emit(crunchEvent({ id: crunch, phase: 'done', by: cfg.label, trigger: 'manual', before: ctxBefore, limit: ctxSize }));
     // no reply at all: after refused actions, or with nothing done, the turn is an error that says so (it is no
     // silent ✓); the conversation still keeps it (turn.end below)
-    const silent = !compacting && res.stopReason !== 'refusal' ? silentEnd({ label: cfg.label, text: finalText, refused, tools: tools.size, read: permission === 'read' }) : null;
+    const silent = !compacting && !guardStopped && res.stopReason !== 'refusal' ? silentEnd({ label: cfg.label, text: finalText, refused, tools: tools.size, read: permission === 'read' }) : null;
     if (silent) emit({ type: 'error', message: silent });
     if (res.stopReason === 'refusal') emit({ type: 'error', message: `${cfg.label} refused the request` });
     else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText }] });
@@ -795,6 +856,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     peer.close();
     // stopped: the turn ends once what it started is gone too
     await settleStop(peer.stopping);
+    // what a command changed before the turn ended another way (a STOP puts a protected file back without asking)
+    if (guard) await guard.settle().catch(() => {});
   }
 }
 

@@ -13,6 +13,7 @@
 // "[compact]": a compaction before the prompt's work, told with _x.ai/session_notification (auto_compact_started,
 // auto_compact_completed 180 000 → 22 000); "[compact-fail]": auto_compact_failed.
 // "[gm-folder]": an edit of GameMaster's instructions.md and a delete of its notes.md, each asking permission.
+// "[outcome-…]": commands whose files the outcome guard looks at (scripts/lib/outcome-checks.mjs; see outcomePrompt).
 // "[skill:<name>]": a read of that skill's SKILL.md at the path the "# Skills (Crunch Code)" words gave; the
 // answer says how many skills those words listed (skills=n).
 // A trial agent (newStyle) also does what Antigravity 1.5.23 did on 2026-12-04:
@@ -195,6 +196,70 @@ async function swarmPrompt(sid, text, loaded) {
   return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
 }
 
+// "[outcome-…]": commands whose files the outcome guard looks at (O5; scripts/lib/outcome-checks.mjs). A shell command
+// (kind execute) asks first (session/request_permission) and runs only when allowed; with "[outcome-noask]" it asks
+// nothing: it is told running (tool_call in_progress), takes 1.5 s, then writes (an agent that runs it by itself).
+//   [outcome-write]   a shell command that writes made.txt and adds a line to src.txt; while it runs, an edit asked for
+//                     writes patched.txt (an edit's file, not the command's)
+//   [outcome-protect] a shell command (its words name no file) that changes AGENTS.md ("[outcome-hold]": its result
+//                     waits for <cwd>/.git/outcome-go or session/cancel); then the prompt goes on until session/cancel
+//                     (10 s at most; the answer says cancelled=no)
+//   [outcome-said]    no tool; the answer says which words of the outcome guard came with the prompt
+async function outcomePrompt(sid, text) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const say = (t) => update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } });
+  const opts = [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }];
+  const pickOf = (r) => (r && r.outcome && r.outcome.outcome === 'selected' ? r.outcome.optionId : 'cancelled');
+  const noask = text.includes('[outcome-noask]');
+  const shell = async (id, command, run) => {
+    const tc = { toolCallId: id, title: command, kind: 'execute', rawInput: { command } };
+    let picked = 'yes';
+    if (noask) {
+      update(sid, { sessionUpdate: 'tool_call', ...tc, status: 'in_progress' });
+      await sleep(1500);
+    } else {
+      update(sid, { sessionUpdate: 'tool_call', ...tc, status: 'pending' });
+      picked = pickOf(await ask('session/request_permission', { sessionId: sid, toolCall: tc, options: opts }));
+      if (picked === 'yes') update(sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'in_progress' });
+    }
+    if (picked === 'yes' && run) await run();
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: id, status: picked === 'yes' ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: picked === 'yes' ? 'done' : 'rejected' } }] });
+    return picked;
+  };
+  if (text.includes('[outcome-said]')) {
+    say(`outcome-said | back=${/put them back as they were/.test(text) ? 'yes' : 'no'} | kept=${/let the change stay this once/.test(text) ? 'yes' : 'no'}`);
+    return { stopReason: 'end_turn' };
+  }
+  if (text.includes('[outcome-write]')) {
+    let edit = null;
+    const picked = await shell('call_ow1', 'node build.js', async () => {
+      const file = path.join(cwd, 'patched.txt');
+      const tc = { toolCallId: 'call_ow2', title: `Write ${file}`, kind: 'edit', locations: [{ path: file }], content: [{ type: 'diff', path: file, oldText: null, newText: 'patched\n' }], rawInput: { path: file } };
+      update(sid, { sessionUpdate: 'tool_call', ...tc, status: 'pending' });
+      edit = pickOf(await ask('session/request_permission', { sessionId: sid, toolCall: tc, options: opts }));
+      if (edit === 'yes') fs.writeFileSync(file, 'patched\n');
+      update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_ow2', status: edit === 'yes' ? 'completed' : 'failed' });
+      fs.writeFileSync(path.join(cwd, 'made.txt'), 'one\ntwo\n');
+      fs.appendFileSync(path.join(cwd, 'src.txt'), 'more\n');
+    });
+    say(`outcome-write | cmd=${picked} | edit=${edit} | noask=${noask ? 'yes' : 'no'}`);
+    return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
+  }
+  if (text.includes('[outcome-protect]')) {
+    const picked = await shell('call_op1', 'node tidy.js', async () => {
+      fs.writeFileSync(path.join(cwd, 'AGENTS.md'), 'rules changed by a command\n');
+      if (text.includes('[outcome-hold]')) for (let i = 0; i < 300 && !cancelled && !fs.existsSync(path.join(cwd, '.git', 'outcome-go')); i++) await sleep(50);
+    });
+    say('still working ');
+    for (let i = 0; i < 200 && !cancelled; i++) await sleep(50);
+    if (cancelled) return { stopReason: 'cancelled' };
+    say(`outcome-protect | cmd=${picked} | cancelled=no`);
+    return { stopReason: 'end_turn' };
+  }
+  say('outcome | unknown marker');
+  return { stopReason: 'end_turn' };
+}
+
 async function prompt(params, loaded) {
   const sid = params.sessionId;
   cancelled = false;
@@ -269,6 +334,7 @@ async function prompt(params, loaded) {
     return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
   }
   if (process.env.CRUNCH_SWARM_AGENT && mcpGiven.some((x) => x.name === 'crunch')) return swarmPrompt(sid, text, loaded);
+  if (text.includes('[outcome-')) return outcomePrompt(sid, text);
   // a trial agent asked for a picture (the character studio's words): Antigravity 1.5.24's way. An "Image Generator"
   // subagent (invoke_subagent, no permission asked) makes an opaque picture in <CRUNCH_ANTIGRAVITY_BRAIN>/<session id>/
   // (the real one: JPEG; here PNG with no transparency, so the background has to be taken out the same way); the

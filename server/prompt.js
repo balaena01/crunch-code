@@ -61,9 +61,16 @@ const PERMISSION_LINES = {
 // AUTO EDIT where the outcome guard looks at the commands (watched, server/outcome.js): commands that change files go
 // through too
 const EDIT_WATCHED = "- Permission mode: AUTO EDIT. write_file, edit_file and run_command run without asking, except a high-risk run_command (deleting folders, git reset --hard, force pushes …) and one that names Crunch Code's data folder: those need the user's approval. Say in one short sentence why before calling them. If the user denies an action, do not retry it.";
-// how files are changed where the outcome guard looks at the commands (our own loop and Claude Code): the editing tools
-// as usual, a command or a script when that is simpler; what a command changes is recorded, and a protected file
-// changed stops the turn
+// how files are changed where the outcome guard looks at the commands (our own loop, Claude Code, Codex, the ACP CLIs):
+// the editing tools as usual, a command or a script when that is simpler; what a command changes is recorded, and a
+// protected file changed stops the turn
+// each harness's editing tools and shell, by the names its model knows (docs/internal/outcome-guard.md 8.1): Claude
+// Code's, Codex's, and an ACP agent's (each agent names its own: ACP kinds edit and execute)
+const WATCHED_TOOLS = {
+  'claude-code': { edit: 'your file editing tools (Edit, MultiEdit and Write)', shell: 'your shell tool (Bash or PowerShell)' },
+  codex: { edit: 'apply_patch', shell: 'your shell tool' },
+  acp: { edit: 'your file editing tools', shell: 'the tool that runs your shell commands' },
+};
 const WATCHED_LINES = (edit, shell) => [
   `- Usually change files with ${edit}. You may also change files with ${shell} (a command or a script) when that is simpler.`,
   "- Crunch Code records every file a command changes (the user sees them in the LOG). A command that changes a protected file (AGENTS.md, CLAUDE.md, .crunch-code/prohibitions.json, a file a prohibition covers) stops the turn until the user decides whether to put it back. A key file of Crunch Code's data folder is put back without asking. The rest of the data folder outside your scratch folder is only recorded; still, do not change it.",
@@ -135,20 +142,23 @@ export function scratchRules(scratch) {
   return scratch ? ['# Scratch folder', ...scratchLines(scratch)] : [];
 }
 
-// How an external harness (Claude Code, Codex, Grok Build, Gemini CLI) changes files: with its editing tools, which
+// How an external harness (Claude Code, Codex, Grok Build, Gemini CLI, a trial ACP agent) changes files where the
+// outcome guard does not look at its commands (GameMaster, a RAID worker, a Swarm agent): with its editing tools, which
 // follow the session's permission mode ("edit" lets them through), never with a command, which asks every time.
 // v2 (docs/internal/outcome-guard.md 8.2): small or per-file changes with the editing tools, the same change in 3+
 // places or 3+ files with one script file in the scratch folder, reading in batches. Only with
 // CRUNCH_TEST_EDIT_RULES=v2 (tests and the measurement of the spec's chapter 10); sessions keep v1 until O6
 export const editRulesVersion = () => (process.env.CRUNCH_TEST_EDIT_RULES === 'v2' ? 'v2' : 'v1');
-// watched: the outcome guard looks at the commands (index.js runTurn: Claude Code in a session); the others (Codex, an
-// ACP CLI, GameMaster, a RAID worker, a Swarm agent) keep the rule "with the editing tools, never a command"
-export function editRules(version = editRulesVersion(), { watched = false } = {}) {
+// watched: the outcome guard looks at the commands (index.js runTurn: Claude Code, Codex or an ACP CLI in a session);
+// the others (GameMaster, a RAID worker, a Swarm agent) keep the rule "with the editing tools, never a command".
+// harness: whose tool names the watched rules use (docs/internal/outcome-guard.md 8.1); none: Claude Code's
+export function editRules(version = editRulesVersion(), { watched = false, harness = 'claude-code' } = {}) {
   if (version === 'v2') return editRulesV2({ edit: 'your file editing tools (Edit, MultiEdit and Write in Claude Code; apply_patch in Codex)', write: 'your file writing tool (Write in Claude Code)', shell: 'your shell tool (Bash or PowerShell in Claude Code; the shell in Codex)', read: 'Read calls in parallel (Claude Code)', grep: 'git grep -n, rg -n, or Grep in Claude Code' });
   if (watched) {
+    const t = WATCHED_TOOLS[harness] || WATCHED_TOOLS.acp;
     return [
       '# Changing files',
-      ...WATCHED_LINES('your file editing tools (Edit, MultiEdit and Write)', 'your shell tool (Bash or PowerShell)'),
+      ...WATCHED_LINES(t.edit, t.shell),
       "- In Crunch Code's AUTO EDIT mode such commands run without asking, except high-risk ones (deleting folders, git reset --hard, force pushes …) and ones that name Crunch Code's data folder: those need the user's approval.",
       '- Use shell commands to run programs, tests and builds, and to read files.',
     ];

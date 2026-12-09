@@ -24,6 +24,7 @@
 // item, thread/compacted).
 // "[spawn-tree]" / "[spawn-tree-stuck]": a command tree for the STOP test (scripts/harness-abort-test.mjs; see below).
 // "[sandbox-test]": a test run with or without the sandbox words (scripts/codex-sandbox-test.mjs; see runTurn).
+// "[outcome-…]": commands whose files the outcome guard looks at (scripts/lib/outcome-checks.mjs; see outcomeTurn).
 // "[ask-user]": request_user_input (item/tool/requestUserInput), only with -c features.default_mode_request_user_input=true
 // and initialize's experimentalApi, as Codex 0.172 does; the answer echoes what came back (a secret one as its length).
 // A Swarm agent (CRUNCH_SWARM_AGENT set, -c mcp_servers.crunch.url=…): the board is the MCP server "crunch", reached
@@ -205,6 +206,78 @@ async function swarmTurn(params, thread, turnId, text) {
   return answer(`swarm-codex-wake | resumed=${thread.resumed} | finished=${mine.map((x) => x.id).join(',') || 'none'}`);
 }
 
+// "[outcome-…]": commands whose files the outcome guard looks at (O4; scripts/lib/outcome-checks.mjs). Each command
+// asks for escalation (item/commandExecution/requestApproval) and does its writes only when accepted.
+//   [outcome-write]   a command that writes made.txt and adds a line to src.txt; while it runs, an apply_patch writes
+//                     patched.txt (an edit's file, not the command's); then a command the read-only sandbox runs
+//                     without asking (it cannot write)
+//   [outcome-protect] a command (its words name no file) that changes AGENTS.md; "[outcome-hold]": its result waits for
+//                     <cwd>/.git/outcome-go or turn/interrupt (the test switches the session's mode or presses STOP
+//                     meanwhile). Then the turn goes on
+//                     until turn/interrupt (10 s at most; the answer says interrupted=no)
+//   [outcome-key]     the same, changing the data folder's config.json (CRUNCH_DATA_DIR)
+//   [outcome-said]    no tool; the answer says which words of the outcome guard came before the prompt
+async function outcomeTurn(params, thread, turnId, text) {
+  const threadId = params.threadId;
+  const turn = current;
+  const cwd = process.cwd();
+  const decisions = ['accept', 'acceptForSession', 'decline', 'cancel'];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const answer = (t) => {
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'oa', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'oa', delta: t });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'oa', text: t } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+  };
+  // a command asked for; run(): what it does when accepted
+  const command = async (id, cmd, run) => {
+    notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id, command: cmd, cwd, status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+    const r = await ask('item/commandExecution/requestApproval', { threadId, turnId, itemId: id, command: cmd, cwd, reason: 'it writes files', availableDecisions: decisions });
+    const ok = !!r && (r.decision === 'accept' || r.decision === 'acceptForSession');
+    if (ok && run) await run();
+    if (turn.interrupted) return r && r.decision;
+    notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id, command: cmd, cwd, status: ok ? 'completed' : 'declined', aggregatedOutput: ok ? 'done\n' : null, exitCode: ok ? 0 : null } });
+    return r && r.decision;
+  };
+  if (text.includes('[outcome-said]')) return answer(`outcome-said | back=${/put them back as they were/.test(text) ? 'yes' : 'no'} | kept=${/let the change stay this once/.test(text) ? 'yes' : 'no'}`);
+  if (text.includes('[outcome-write]')) {
+    let patch = null;
+    const d = await command('ow1', "/bin/bash -lc 'node build.js'", async () => {
+      const file = pathMod.join(cwd, 'patched.txt');
+      const changes = [{ path: file, kind: { type: 'add' }, diff: 'patched\n' }];
+      notify('item/started', { threadId, turnId, item: { type: 'fileChange', id: 'ow2', changes, status: 'inProgress' } });
+      const r = await ask('item/fileChange/requestApproval', { threadId, turnId, itemId: 'ow2', changes, reason: 'add a file', availableDecisions: decisions });
+      patch = r && r.decision;
+      const ok = patch === 'accept' || patch === 'acceptForSession';
+      if (ok) fsMod.writeFileSync(file, 'patched\n');
+      notify('item/completed', { threadId, turnId, item: { type: 'fileChange', id: 'ow2', changes, status: ok ? 'completed' : 'declined' } });
+      fsMod.writeFileSync(pathMod.join(cwd, 'made.txt'), 'one\ntwo\n');
+      fsMod.appendFileSync(pathMod.join(cwd, 'src.txt'), 'more\n');
+    });
+    if (turn.interrupted) return;
+    notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'ow3', command: "/bin/bash -lc 'cat src.txt'", cwd, status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null } });
+    notify('item/completed', { threadId, turnId, item: { type: 'commandExecution', id: 'ow3', command: "/bin/bash -lc 'cat src.txt'", cwd, status: 'completed', aggregatedOutput: 'one\nmore\n', exitCode: 0 } });
+    return answer(`outcome-write | cmd=${d} | patch=${patch}`);
+  }
+  if (text.includes('[outcome-protect]') || text.includes('[outcome-key]')) {
+    const key = text.includes('[outcome-key]');
+    const d = await command('op1', "/bin/bash -lc 'node tidy.js'", async () => {
+      if (key) fsMod.appendFileSync(pathMod.join(process.env.CRUNCH_DATA_DIR || cwd, 'config.json'), '\n');
+      else fsMod.writeFileSync(pathMod.join(cwd, 'AGENTS.md'), 'rules changed by a command\n');
+      if (text.includes('[outcome-hold]')) for (let i = 0; i < 300 && !turn.interrupted && !fsMod.existsSync(pathMod.join(cwd, '.git', 'outcome-go')); i++) await sleep(50);
+    });
+    if (turn.interrupted) return;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'ow', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'ow', delta: 'still working ' });
+    for (let i = 0; i < 200 && !turn.interrupted; i++) await sleep(50);
+    if (turn.interrupted) return; // (turn/interrupt answered turn/completed "interrupted")
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'ow', text: 'still working ' } });
+    return answer(`outcome-protect | cmd=${d} | interrupted=no`);
+  }
+  return answer('outcome | unknown marker');
+}
+
 async function runTurn(params, thread, turnId) {
   const threadId = params.threadId;
   current = { threadId, turnId, interrupted: false, steers: [], onSteer: null };
@@ -248,6 +321,7 @@ async function runTurn(params, thread, turnId) {
     return;
   }
   if (process.env.CRUNCH_SWARM_AGENT && argOf('mcp_servers.crunch.url')) return swarmTurn(params, thread, turnId, text);
+  if (text.includes('[outcome-')) return outcomeTurn(params, thread, turnId, text);
   // Capture the received prompt in a test workspace; the answer itself does not echo it.
   if ((params.input || []).some((i) => i.type === 'text' && i.text === '[handoff-write]')) {
     const id = 'handoff-file';

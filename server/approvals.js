@@ -26,8 +26,9 @@
 //         inside the work folder and its scratch folder, goes through (readsInsideOnly: list, search, show files)
 //   ask   every request waits for the user (BOSS ENCOUNTER) — the default
 //   edit  file edits and commands that only read (readsOnlyCommand) go through automatically; other commands ask.
-//         A watched session (watched: the outcome guard looks at its commands, server/outcome.js — our own loop and
-//         Claude Code, not GameMaster, a RAID worker, a Swarm agent, Codex or an ACP CLI): every command goes through
+//         A watched session (watched: the outcome guard looks at its commands, server/outcome.js — our own loop,
+//         Claude Code, Codex and the ACP CLIs in a session; not GameMaster, a RAID worker, a Swarm agent or the
+//         mock): every command goes through
 //         too, except a high-risk one and one that names the data folder; and a write whose place the text does not
 //         tell is left to the guard (dropUnplaced, in EDIT and FULL)
 //   full  everything goes through automatically (AUTO PARRY): only a prohibition (the warning) and a fence stop it
@@ -910,7 +911,8 @@ function waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, 
 const lastWarning = new Map();
 
 // the prohibitions alone → null (nothing matches) | 'allow' | 'deny'
-// watched: the session's commands are looked at by the outcome guard (sessions.js: our own loop, Claude Code); in EDIT
+// watched: the session's commands are looked at by the outcome guard (sessions.js: our own loop, Claude Code, Codex,
+// the ACP CLIs); in EDIT
 // and FULL a write it cannot place is left to the guard (dropUnplaced)
 export function checkProhibited({ id, tool, emit, signal, details = {}, scope = '', mode = 'ask', cap = null, autoReason = null, onBlocked = null, watched = false }) {
   details = details || {};
@@ -935,7 +937,9 @@ export function checkProhibited({ id, tool, emit, signal, details = {}, scope = 
 // once") waits for the user; READ and a key file (builtin:keys) put the files back without asking. A STOP of the turn
 // puts them back too. paths: the work folder's changed files and the data folder's key files only (the rest of the
 // data folder is recorded in the LOG and never asked about: server/outcome.js)
-export function askChanged({ id, tool = 'run_command', emit, signal, scope = '', mode = 'ask', cap = null, paths = [], cwd = '', command = '', diff = '', why = '' }) {
+// onHit({ files }): told once a protected file is found, before the files are put back or the warning waits (a harness
+// that cannot wait for the warning stops its turn there: Codex turn/interrupt, an ACP CLI session/cancel)
+export function askChanged({ id, tool = 'run_command', emit, signal, scope = '', mode = 'ask', cap = null, paths = [], cwd = '', command = '', diff = '', why = '', onHit = null }) {
   const hits = [];
   const prot = [];
   let root = null;
@@ -956,6 +960,13 @@ export function askChanged({ id, tool = 'run_command', emit, signal, scope = '',
   const key = scope ? `${scope}:${id}` : String(id);
   const eff = narrow(mode, cap);
   const hidden = hidesFile(hits);
+  if (typeof onHit === 'function') {
+    try {
+      onHit({ files: prot.map(rel) });
+    } catch {
+      /* the warning goes on */
+    }
+  }
   if (eff === 'read' || hidden) {
     emit({ type: 'approval.auto', id: key, tool, reason: hidden ? 'outcome:keys' : `outcome:${eff}`, mode: eff, decision: 'deny', ...publicOf(details, hidden), prohibited: { hits: hits.map(({ item, ...h }) => h), outcome: details.outcome } }); // eslint-disable-line no-unused-vars
     return Promise.resolve({ decision: 'restore', hits, paths: prot });

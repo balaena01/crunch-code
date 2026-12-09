@@ -26,6 +26,8 @@ import { keepToolImages, pictureFromFile, imageFields } from '../tool-images.js'
 import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv, keyShapeOf } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
+import { turnGuard } from './turn-guard.js';
+import { noteWrite } from '../written.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, codexAnswers } from '../questions.js';
 import { crunchEvent } from '../crunch.js';
@@ -421,6 +423,19 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let done = null;
   const items = new Map(); // item id → item (fileChange diffs for their approval card)
   const turnOver = new Promise((resolve) => (done = resolve));
+  // the outcome guard (server/outcome.js; O4), when the session gives it: a command Codex asks to run (escalated out of
+  // its read-only sandbox) gets its files looked at before (after the approval) and after (item/completed). A command
+  // the sandbox runs without asking cannot write, so it gets no window. A protected file changed: turn/interrupt, and
+  // the warning waits (turn-guard.js)
+  const guard = turnGuard({
+    outcome: approve && approve.outcome && !noTools ? approve.outcome : null,
+    signal,
+    emit,
+    label: 'Codex',
+    stop: () => {
+      if (threadId && turnId) s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+    },
+  });
 
   // instructions during the turn → turn/steer, one at a time, once the turn has its id
   const steerInbox = inbox && !jsonSchema && !noTools ? inbox : null;
@@ -541,6 +556,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         } else if (item.type === 'reasoning') {
           closeThinking();
         } else if (toolCallFor(merged)) {
+          // the outcome guard: what the command changed, looked at beside the turn (turn-guard.js)
+          if (guard && merged.type === 'commandExecution' && guard.has(item.id)) guard.after(item.id);
           if (!called.has(item.id)) {
             endPrefill();
             closeThinking();
@@ -555,6 +572,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
             summary = merged.status === 'declined' ? 'denied by user' : merged.exitCode != null ? `exit ${merged.exitCode}` : merged.status;
           } else if (merged.type === 'fileChange') {
             const n = (merged.changes || []).length;
+            // (written: an edit's files, for a command's window that is open now; see the approval)
+            if (merged.status === 'completed') for (const c of merged.changes || []) if (c && c.path) noteWrite(path.resolve(workspace, String(c.path)), { by: 'edit' });
             summary = merged.status === 'declined' ? 'denied by user' : `${n} file${n === 1 ? '' : 's'} ${merged.status === 'completed' ? 'changed' : merged.status}`;
             // a change to one of the app's key files is shown without its diff (its lines are the file's)
             output = (merged.changes || []).map((c) => (c && c.path && keyShapeOf(path.resolve(workspace, String(c.path))) ? `${c.path}: (not shown: a key file)` : c.diff || c.path)).join('\n');
@@ -616,7 +635,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         const turn = p.turn || {};
         steerOff = true;
         if (turn.status === 'failed') failed = failed || String((turn.error && turn.error.message) || 'Codex turn failed');
-        if (turn.status === 'interrupted' && !(signal && signal.aborted)) failed = failed || 'Codex stopped the turn';
+        // (the outcome guard's own interrupt is no failure: its LOG line says why, turn-guard.js)
+        if (turn.status === 'interrupted' && !(signal && signal.aborted) && !(guard && guard.hit)) failed = failed || 'Codex stopped the turn';
         done(turn.status || 'completed');
         break;
       }
@@ -629,6 +649,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     const p = msg.params || {};
     if (msg.method === 'item/commandExecution/requestApproval' || msg.method === 'item/fileChange/requestApproval') {
       const isCmd = msg.method === 'item/commandExecution/requestApproval';
+      // the outcome guard stopped the turn (a protected file changed): nothing more runs in it
+      if (guard && guard.hit) return s.respond(msg.id, { decision: 'decline' });
       const item = items.get(p.itemId) || {};
       let details;
       let tool;
@@ -672,6 +694,13 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       // one, not Codex's session memory
       let answer = DECISION[decision] || 'decline';
       if (offered && !offered.includes(answer)) answer = answer === 'acceptForSession' && offered.includes('accept') ? 'accept' : 'decline';
+      // the command runs right after this answer: its files before it (the outcome guard; one that writes nothing gets
+      // no window). Taken now, after the user's answer (which may have taken minutes)
+      if (guard && guard.hit) answer = 'decline'; // (stopped while it was asked)
+      if (guard && isCmd && answer !== 'decline' && p.itemId) await guard.before(p.itemId, { tool, details });
+      // an apply_patch writes right after this answer: its files are an edit's, not a command's (its card noted them
+      // when it started, maybe minutes ago; written.js keeps a write for a command window only around its time)
+      if (!isCmd && answer !== 'decline') for (const f of (details.op && details.op.paths) || []) noteWrite(f, { by: 'edit' });
       s.respond(msg.id, { decision: answer });
       return;
     }
@@ -769,6 +798,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     turnId = started.turn && started.turn.id;
     writeSteer(); // instructions that came before the turn had its id
     const status = await Promise.race([turnOver, s.exited.then((code) => (failed = failed || `Codex stopped (exit ${code}) ${s.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()), 'failed')]);
+    // the outcome guard's looks (and a warning still waiting) end before the turn does (stopped: once its processes
+    // are gone, below)
+    if (guard && !(signal && signal.aborted)) await guard.settle();
     endPrefill();
     closeThinking();
     if (usage) emit({ type: 'usage', prompt: usage.inputTokens || 0, completion: usage.outputTokens || 0, cacheHit: usage.cachedInputTokens || 0, reasoning: usage.reasoningOutputTokens || null });
@@ -783,6 +815,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     s.close();
     // stopped: the turn ends once what it started is gone too
     await settleStop(s.stopping);
+    // what a command changed before the turn ended another way (a STOP puts a protected file back without asking)
+    if (guard) await guard.settle().catch(() => {});
     // a steer still on its way: its answer (or the process's end) puts it back in the inbox before the turn ends
     await steering;
     for (const f of tempFiles) fs.rmSync(f, { force: true });

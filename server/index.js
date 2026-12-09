@@ -336,8 +336,9 @@ settings.crunchServer = crunchServer;
 // folders: more folders the AI works in besides its own (GameMaster: the user's folders, server/gm/host.js): Claude
 // Code gets them with --add-dir, our loop's file tools may use them. Each write there is asked as the mode says
 // sessionId: the session the turn belongs to (a CrunchServer partner keeps its memory per conversation: relayFor)
-// watched: the outcome guard looks at this turn's commands (sessions.js: our own loop and Claude Code in a session):
-// the rules for changing files allow commands and scripts, and AUTO EDIT lets them through (approvals.js O6)
+// watched: the outcome guard looks at this turn's commands (sessions.js: our own loop, Claude Code, Codex and the ACP
+// CLIs in a session): the rules for changing files allow commands and scripts (with the harness's own tool names), and
+// AUTO EDIT lets them through (approvals.js O6)
 async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false }) {
   const m = model || settings.resolve(settings.defaultModel);
   const useSh = settings.crunchSh && shHost.isAvailable();
@@ -350,7 +351,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       ...(system ? [system, ''] : []),
       ...(scratch ? [...scratchRules(scratch), ''] : []),
       ...(canShMcp ? [...crunchShRules(), ''] : []),
-      ...editRules(undefined, { watched: watched && m.harness === 'claude-code' }),
+      ...editRules(undefined, { watched, harness: m.harness }),
       '',
       ...prohibitionRules(promptMaterial(workspace)),
       '',
@@ -376,9 +377,10 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
           return permission;
         }
       };
-      // Reuse Claude Code's turn outcome guard when present; for Codex and ACP (which lack synchronous native shell
-      // hooks), attach a per-turn outcome guard inside POST /api/sh/mcp so protected-file changes are detected and
-      // restored synchronously before the MCP tool result returns.
+      // Reuse the session's outcome guard when present (a session's turn: Claude Code, Codex, an ACP CLI; the guard
+      // then sees each crunch-sh command once, here, and the harness opens no second window for it); for a turn without
+      // one (a RAID worker, a Swarm agent), attach a per-turn outcome guard inside POST /api/sh/mcp so protected-file
+      // changes are detected and restored synchronously before the MCP tool result returns.
       let shOutcome = approve && approve.outcome ? approve.outcome : null;
       if (!shOutcome && !isGmTurn && workspace) {
         ownOutcome = outcomeGuard({

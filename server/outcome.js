@@ -740,6 +740,11 @@ function overlapping(key, scope, from, to) {
   return [...out];
 }
 
+// the sessions whose commands the guard looks at (sessions.js startTurn and context): our own loop and every harness
+// (Claude Code; Codex and the ACP CLIs through server/harness/turn-guard.js); not the mock, and not GameMaster (its
+// folder is in the data folder; its approvals are its own). A RAID's and a Swarm's turns take another way in sessions.js
+export const watchedSession = (s, model) => !!s && s.kind !== 'gm' && !!model && model.provider !== 'mock';
+
 // ── the guard of one session's turn ──────────────────────────────────────
 // scope: the session; workspace; scratch (a new file a command made goes to <scratch>/outcome-trash when it is put
 // back); emit: the turn's events; askChanged({ id, tool, paths, diff, command, signal }) → null (no prohibition) |
@@ -757,7 +762,8 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
   // asks about protected files. → words for the AI ('' when nothing to say)
   // pl / before / after: the work folder (null when it is not watched); trees: the copies of skills/ and gamemaster/
   // from before the command (the data folder is looked at either way)
-  async function report({ id, tool, by, pl, before, after, start, end, command = '', signal = null, later = false, taken = null, trees: treesBefore = null }) {
+  // onHit: told when a protected file is found, before the warning waits (askChanged)
+  async function report({ id, tool, by, pl, before, after, start, end, command = '', signal = null, later = false, taken = null, trees: treesBefore = null, onHit = null }) {
     const t0 = performance.now();
     let list = pl && before && after ? await changesBetween(pl, before, after) : [];
     // an edit tool is noted when it is called, just before it writes; the app's own write before the window is in the
@@ -786,7 +792,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
     let words = '';
     const asking = all.filter((x) => !x.outside || x.c.kind === 'key');
     if (askChanged && asking.length) {
-      const asked = await askChanged({ id: `outcome-${id}`, tool, paths: asking.map((x) => x.c.abs), cwd: pl ? pl.top : DATA_DIR, command, diff: Object.entries(diffs).map(([p, l]) => [`── ${p}`, ...l].join('\n')).join('\n').slice(0, 16000), signal });
+      const asked = await askChanged({ id: `outcome-${id}`, tool, paths: asking.map((x) => x.c.abs), cwd: pl ? pl.top : DATA_DIR, command, diff: Object.entries(diffs).map(([p, l]) => [`── ${p}`, ...l].join('\n')).join('\n').slice(0, 16000), signal, ...(onHit ? { onHit } : {}) });
       if (asked) {
         // only the files a prohibition or a built-in item covers (askChanged matches them one by one)
         const protKeys = new Set((asked.paths || []).map((p) => folderKey(p)));
@@ -860,8 +866,18 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
     has(id) {
       return wins.has(id);
     },
-    // after it ran → words for the AI ('' when there is nothing to say)
-    async after(id, { signal = null } = {}) {
+    // a window whose command will not run after all (an ACP permission request refused after the call was seen
+    // running): closed without a look
+    drop(id) {
+      const w = wins.get(id);
+      if (!w) return;
+      wins.delete(id);
+      openWins.delete(w);
+      holdWrites();
+    },
+    // after it ran → words for the AI ('' when there is nothing to say). onHit({ files }): told once a protected file
+    // is found, before the warning waits (Codex and the ACP CLIs stop their turn there: they cannot wait for it)
+    async after(id, { signal = null, onHit = null } = {}) {
       const w = wins.get(id);
       if (!w) return '';
       wins.delete(id);
@@ -872,7 +888,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       openWins.delete(w);
       closedWins.push(w);
       while (closedWins.length && Date.now() - closedWins[0].end > RECENT_MS) closedWins.shift();
-      const r = await report({ id, tool: w.tool, by: 'command', pl: snap ? w.pl : null, before: w.before, after: snap, start: w.start, end: w.end, command: w.command, signal, trees: w.trees });
+      const r = await report({ id, tool: w.tool, by: 'command', pl: snap ? w.pl : null, before: w.before, after: snap, start: w.start, end: w.end, command: w.command, signal, trees: w.trees, onHit });
       holdWrites(); // (after its report: the writes of its time were still needed there)
       w.changed = new Set(r.changed);
       // a command that goes on in the background: what it changes later is looked at from here (patrol, end)

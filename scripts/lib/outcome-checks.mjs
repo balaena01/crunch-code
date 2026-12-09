@@ -5,14 +5,18 @@
 //                       that only reads (no window), a file an edit tool wrote, background work, a protected file
 //                       (the warning: put back, keep, READ), and our own loop with a fake OpenAI server
 //   outcomeServerChecks on the test server with the fake Claude Code (scripts/fixtures/fake-claude.mjs [outcome…]):
-//                       the PostToolUse hook, the record and the warning through a real session
+//                       the PostToolUse hook, the record and the warning through a real session; then the fake Codex
+//                       and the fake Grok Build ([outcome-…]: O4 / O5, server/harness/turn-guard.js): the record, the
+//                       turn stopped on a protected file, put back / keep, the next turn's words, EDIT, an ACP agent
+//                       that does not ask, READ, a key file, STOP
 // No real model is called. Nothing is written outside the temp folders (CRUNCH_DATA_DIR is a test folder).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { placeOf, snapshot, changesBetween, diffOf, restoreChange, outcomeGuard, outcomeStats, noteWrite, dataWatchOn, keyFixOf } from '../../server/outcome.js';
+import { placeOf, snapshot, changesBetween, diffOf, restoreChange, outcomeGuard, outcomeStats, noteWrite, dataWatchOn, keyFixOf, watchedSession } from '../../server/outcome.js';
+import { turnGuard } from '../../server/harness/turn-guard.js';
 import { askChanged, answerApproval, setWorkspaceOf, readsOnlyCommand, writesNothingCommand, requestApproval, checkProhibited } from '../../server/approvals.js';
 import { noteTurn, onRestore, recordAppWrites, writtenBy, writesKeptFrom } from '../../server/written.js';
 import { addItem } from '../../server/prohibitions.js';
@@ -58,6 +62,7 @@ export async function outcomeUnitChecks({ check: check0 }) {
     recordAppWrites(); // (as the server does at its start: this process's writes are the app's from here on)
     await guardChecks(check, root);
     await protectChecks(check, root);
+    await turnGuardChecks(check, root);
     await loopChecks(check, root);
     rulesSwitchChecks(check);
     appWriteChecks(check, root);
@@ -229,6 +234,98 @@ async function protectChecks(check, root) {
   gitIn(repo, 'checkout', '--', 'AGENTS.md');
   const r3 = await run('oc-s4', 'read', null, { 'AGENTS.md': 'in READ\n' });
   check(!r3.ask && r3.auto && r3.auto.reason === 'outcome:read' && read(path.join(repo, 'AGENTS.md')) === 'rules\n' && r3.ev && r3.ev.files[0].restored, `READ: the change is put back without asking (${r3.auto && r3.auto.reason})`);
+}
+
+// ── a harness that cannot wait for the warning (server/harness/turn-guard.js: Codex O4, the ACP CLIs O5) ──
+async function turnGuardChecks(check, root) {
+  const repo = path.join(root, 'repo');
+  setWorkspaceOf(() => repo);
+  // which sessions the guard looks at (server/outcome.js watchedSession, used by sessions.js)
+  const H = (harness) => ({ provider: 'harness', harness });
+  check(['claude-code', 'codex', 'grok', 'gemini', 'antigravity'].every((h) => watchedSession({ kind: '' }, H(h))) && watchedSession({}, { provider: 'openai' }) && !watchedSession({}, { provider: 'mock' }) && !watchedSession({ kind: 'gm' }, H('codex')) && !watchedSession({ kind: 'gm' }, { provider: 'openai' }) && !watchedSession({}, null), 'the guard looks at our own loop, Claude Code, Codex and every ACP CLI in a session; not the mock, not GameMaster');
+  // the rules each harness gets, with its own tool names (docs/internal/outcome-guard.md 8.1)
+  const rx = editRules('v1', { watched: true, harness: 'codex' }).join('\n');
+  const ra = editRules('v1', { watched: true, harness: 'grok' }).join('\n');
+  const rc = editRules('v1', { watched: true }).join('\n');
+  check(/Usually change files with apply_patch\. You may also change files with your shell tool/.test(rx) && /Usually change files with your file editing tools\. You may also change files with the tool that runs your shell commands/.test(ra) && /Edit, MultiEdit and Write/.test(rc) && ![rx, ra, rc].some((t) => /Do not change files with shell commands/.test(t)), 'the watched rules name each harness\'s own tools: apply_patch for Codex, "your file editing tools" for an ACP CLI, Edit / MultiEdit / Write for Claude Code');
+  check(turnGuard({ outcome: null, emit: () => {}, label: 'Codex', stop: () => {} }) === null, 'no guard (GameMaster, a RAID worker, a Swarm agent, the mock): nothing is wired');
+  const setup = (scope, answer) => {
+    const evs = [];
+    const later = [];
+    const log = [];
+    const emit = (e) => {
+      evs.push(e);
+      log.push(e.type);
+      if (e.type === 'approval.request' && e.prohibited && e.prohibited.outcome && answer) setTimeout(() => answerApproval(e.id, answer), 30);
+    };
+    const outcome = outcomeGuard({ scope, workspace: repo, scratch: path.join(root, 'scratch'), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope, mode: 'ask' }), onLater: (w) => later.push(w), patrolMs: 0 });
+    const tg = turnGuard({ outcome, emit, label: 'Codex', stop: () => log.push('stop') });
+    return { evs, later, log, outcome, tg };
+  };
+  const changedOf = (evs, id) => {
+    const e = evs.find((x) => x.type === 'files.changed' && x.id === id);
+    return e ? e.files.filter((f) => !f.outside).map((f) => `${f.status} ${f.path}`).sort().join(',') : '';
+  };
+  // a command that only reads: no window; one that writes a free file: recorded, the turn goes on
+  const a = setup('oc-tg1', 'deny');
+  await a.tg.before('r1', { details: await cmdDetails('git status', repo) });
+  await a.tg.before('c1', { details: await cmdDetails('node build.mjs', repo) });
+  cmd([[path.join(repo, 'free.txt'), 'free\n']]);
+  a.tg.after('r1');
+  a.tg.after('c1');
+  await a.tg.settle();
+  check(!a.tg.has('r1') && !a.evs.some((e) => e.type === 'files.changed' && e.id === 'r1') && changedOf(a.evs, 'c1') === 'A free.txt' && !a.log.includes('stop') && !a.tg.hit && !a.later.length, `a command that only reads gets no window; one that writes a free file is recorded and the turn goes on (${changedOf(a.evs, 'c1')})`);
+  fs.rmSync(path.join(repo, 'free.txt'), { force: true });
+  // a protected file: the turn is stopped at once (before the warning is answered), with a LOG line; "put back"; the
+  // words wait for the next turn
+  await a.tg.before('c2', { details: await cmdDetails('node tidy.mjs', repo) });
+  cmd([[path.join(repo, 'AGENTS.md'), 'changed by a command\n']]);
+  a.tg.after('c2');
+  await a.tg.settle();
+  const n = a.evs.find((e) => e.type === 'notice' && e.key === 'srv.notice.guardStop');
+  const stopAt = a.log.indexOf('stop');
+  const askAt = a.log.indexOf('approval.request');
+  const answerAt = a.log.indexOf('approval.resolved');
+  check(stopAt >= 0 && askAt > stopAt && answerAt > askAt && a.log.filter((x) => x === 'stop').length === 1 && n && n.vars.label === 'Codex' && n.vars.files === 'AGENTS.md' && a.tg.hit && read(path.join(repo, 'AGENTS.md')) === 'rules\n' && a.later.length === 1 && /put them back/.test(a.later[0]), `a protected file: the turn is stopped once, before the warning waits; a LOG line names the file; "put back" restores it; the words wait for the next turn (${a.log.filter((x) => x !== 'files.changed').join(' → ')})`);
+  // start(): a call seen running without asking gets one window; after() waits for it to open
+  const b = setup('oc-tg2', 'deny');
+  const w0 = outcomeStats.windows;
+  b.tg.start('s1', cmdDetails('node run.mjs', repo));
+  b.tg.start('s1', cmdDetails('node run.mjs', repo));
+  b.tg.after('s1'); // (its result came before the window had opened: the look waits for it)
+  await b.tg.settle();
+  const w1 = outcomeStats.windows;
+  b.tg.start('s2', cmdDetails('node run.mjs', repo));
+  await b.tg.before('s2', { details: await cmdDetails('node run.mjs', repo) }); // (its permission came after all: looked at again)
+  cmd([[path.join(repo, 'ran.txt'), 'ran\n']]);
+  b.tg.after('s2');
+  await b.tg.settle();
+  check(w1 - w0 === 1 && !b.evs.some((e) => e.type === 'files.changed' && e.id === 's1') && changedOf(b.evs, 's2') === 'A ran.txt', `a call seen running opens one window, once per id; a permission request for it after all takes its "before" again (${w1 - w0} window, ${changedOf(b.evs, 's2')})`);
+  fs.rmSync(path.join(repo, 'ran.txt'), { force: true });
+  // drop(): a call whose permission was refused after it was seen running: closed without a look
+  b.tg.start('d1', cmdDetails('node run.mjs', repo));
+  b.tg.drop('d1');
+  await b.tg.settle();
+  cmd([[path.join(repo, 'other.txt'), 'by someone else\n']]);
+  b.tg.after('d1');
+  await b.tg.settle();
+  // (the same once its window has opened: a change made after the refusal is not put on it either)
+  b.tg.start('d2', cmdDetails('node run.mjs', repo));
+  for (let i = 0; i < 300 && !b.outcome.has('d2'); i++) await new Promise((r) => setTimeout(r, 10));
+  const d2Open = b.outcome.has('d2');
+  b.tg.drop('d2');
+  cmd([[path.join(repo, 'other2.txt'), 'by someone else\n']]);
+  b.tg.after('d2');
+  await b.tg.settle();
+  check(d2Open && !b.outcome.has('d1') && !b.outcome.has('d2') && !b.evs.some((e) => e.type === 'files.changed' && (e.id === 'd1' || e.id === 'd2')), `a refused call: its window is closed without a look, while it opens and after it opened (another change in the folder is not put on it; window open before the refusal: ${d2Open})`);
+  fs.rmSync(path.join(repo, 'other.txt'), { force: true });
+  fs.rmSync(path.join(repo, 'other2.txt'), { force: true });
+  // settle(): a command whose result never came (a stop) is looked at when the turn ends
+  await b.tg.before('e1', { details: await cmdDetails('node long.mjs', repo) });
+  cmd([[path.join(repo, 'late.txt'), 'late\n']]);
+  await b.tg.settle();
+  check(changedOf(b.evs, 'e1') === 'A late.txt' && !b.outcome.has('e1'), `a command whose result never came is looked at when the turn ends (${changedOf(b.evs, 'e1')})`);
+  fs.rmSync(path.join(repo, 'late.txt'), { force: true });
 }
 
 // ── our own loop (server/agent.js) with a fake OpenAI server ──
@@ -650,19 +747,147 @@ export async function outcomeServerChecks({ check: check0, request, sessionTurn,
     await t6.st.done;
     const a6 = t6.evs.find((e) => e.type === 'approval.auto' && /toolu_ow1$/.test(e.id));
     check(!t6.evs.some((e) => e.type === 'approval.request') && a6 && a6.reason === 'mode:edit:watched' && /how=ran/.test(said(t6)), `EDIT: Claude Code's command that writes goes through (${a6 && a6.reason}); the files it changed are recorded`);
-    // the rules a harness gets: Claude Code (watched) may use commands; Codex keeps "never a command"
+    // the rules a harness gets: Claude Code (watched) may use commands; the mock (no guard) keeps "never a command"
     const ctxC = (await request('GET', `/api/sessions/${S.id}/context`)).json;
-    const X = (await request('POST', '/api/sessions', { workspace: repo, modelRef: 'codex/fake-codex' })).json;
-    const ctxX = (await request('GET', `/api/sessions/${X.id}/context`)).json;
+    const M = (await request('POST', '/api/sessions', { workspace: repo, modelRef: 'mock/mock-agent' })).json;
+    const ctxM = (await request('GET', `/api/sessions/${M.id}/context`)).json;
     const textC = String(ctxC && ctxC.system && ctxC.system.text);
-    const textX = String(ctxX && ctxX.system && ctxX.system.text);
-    check(/You may also change files with your shell tool/.test(textC) && !/Do not change files with shell commands/.test(textC) && /Do not change files with shell commands/.test(textX) && !/You may also change files/.test(textX), 'the rules for changing files: Claude Code (watched) may change files with commands; Codex keeps the old rule');
-    await request('DELETE', `/api/sessions/${X.id}`);
+    const textM = String(ctxM && ctxM.system && ctxM.system.text);
+    check(/You may also change files with your shell tool/.test(textC) && !/Do not change files with shell commands/.test(textC) && /Do not change files with run_command/.test(textM) && !/You may also change files/.test(textM), 'the rules for changing files: Claude Code (watched) may change files with commands; the mock (no guard) keeps the old rule');
+    await request('DELETE', `/api/sessions/${M.id}`);
     void wait;
     // (a session's permission is also the default of new sessions: put back the default these checks found)
     if (['read', 'ask', 'edit'].includes(defaultWas)) await request('PATCH', `/api/sessions/${S.id}`, { permission: defaultWas });
     await request('DELETE', `/api/sessions/${S.id}`);
   } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+  await harnessOutcomeChecks({ check: check0, request, sessionTurn, said });
+}
+
+// ── on the test server: Codex (O4) and Grok Build (O5, an ACP CLI) through real sessions, with the fake CLIs
+// ([outcome-…]: scripts/fixtures/fake-codex.mjs outcomeTurn, fake-acp.mjs outcomePrompt) ──
+async function harnessOutcomeChecks({ check: check0, request, sessionTurn, said }) {
+  const check = (ok, what) => {
+    outcomeCheckStats.checks++;
+    if (!ok) outcomeCheckStats.failed++;
+    check0(ok, `outcome (Codex / ACP): ${what}`);
+  };
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-outcome-hx-'));
+  const agents = path.join(repo, 'AGENTS.md');
+  const defaultWas = ((await request('GET', '/api/settings')).json || {}).defaultPermission;
+  const made = [];
+  const turn = async (id, text, answer) => {
+    const t = await sessionTurn(id, text, answer);
+    await t.st.done;
+    return t;
+  };
+  // "put back" / "keep" for the outcome warning, allow for every other BOSS
+  const onOutcome = (d) => (ev) => (ev.prohibited && ev.prohibited.outcome ? d : 'allow');
+  const reset = () => {
+    gitIn(repo, 'checkout', '--', '.');
+    for (const f of ['made.txt', 'patched.txt', path.join('.git', 'outcome-go')]) fs.rmSync(path.join(repo, f), { force: true });
+  };
+  const changed = (t, id) => {
+    const e = t.evs.filter((x) => x.type === 'files.changed');
+    return { n: e.length, id: e[0] && e[0].id, files: e[0] ? e[0].files.filter((f) => !f.outside).map((f) => `${f.status} ${f.path}`).sort().join(',') : '', mine: e.filter((x) => x.id === id).length };
+  };
+  const stopped = (t) => {
+    const n = t.evs.find((e) => e.type === 'notice' && e.key === 'srv.notice.guardStop');
+    const w = t.evs.find((e) => e.type === 'approval.request' && e.prohibited && e.prohibited.outcome);
+    const auto = t.evs.find((e) => e.type === 'approval.auto' && e.prohibited && e.prohibited.outcome);
+    return { n, w, auto, before: !!n && (!w || t.evs.indexOf(n) < t.evs.indexOf(w)), errors: t.evs.filter((e) => e.type === 'error').map((e) => e.message), ended: t.evs.some((e) => e.type === 'turn.end') };
+  };
+  try {
+    gitIn(repo, 'init', '-q');
+    gitIn(repo, 'config', 'core.autocrlf', 'false');
+    fs.writeFileSync(agents, 'rules\n');
+    fs.writeFileSync(path.join(repo, 'src.txt'), 'one\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'base');
+    const ids = {};
+    for (const [label, ref, w, p] of [['Codex', 'codex/fake-codex', 'ow1', 'op1'], ['Grok Build', 'grok/grok-fake-mini', 'call_ow1', 'call_op1']]) {
+      const S = (await request('POST', '/api/sessions', { workspace: repo, modelRef: ref, permission: 'ask' })).json;
+      made.push(S.id);
+      ids[label] = S.id;
+      // a command asked for: what it changed is recorded; an edit that wrote inside its window is not counted
+      const t1 = await turn(S.id, 'go [outcome-write]', () => 'allow');
+      const c1 = changed(t1, w);
+      check(c1.n === 1 && c1.id === w && c1.files === 'A made.txt,M src.txt' && /cmd=(accept|yes)/.test(said(t1)) && /(patch=accept|edit=yes)/.test(said(t1)), `${label}: a command asked for → files.changed of that command (${c1.files}); the edit that wrote patched.txt inside its window${label === 'Codex' ? ' and the command the sandbox ran' : ''} are not counted (${said(t1)})`);
+      const turns1 = (await request('GET', `/api/sessions/${S.id}?last=1`)).json.turns || [];
+      const diff = (await request('GET', `/api/sessions/${S.id}/diff?turn=${encodeURIComponent(turns1.length ? turns1[turns1.length - 1].id : '')}&tool=${w}`)).json;
+      check(diff && Array.isArray(diff.lines) && diff.lines.includes('── made.txt') && diff.lines.some((l) => l === '+ two'), `${label}: the DIFF panel shows the command's files (${diff && diff.file}, +${diff && diff.add})`);
+      reset();
+      // a protected file: the turn is stopped, the warning waits; "put back"
+      const t2 = await turn(S.id, 'go [outcome-protect]', onOutcome('deny'));
+      const s2 = stopped(t2);
+      check(s2.n && s2.w && s2.before && s2.n.vars.files === 'AGENTS.md' && read(agents) === 'rules\n' && !s2.errors.length && s2.ended && !/(interrupted|cancelled)=no/.test(said(t2)), `${label}: a command that changed AGENTS.md stops the turn (${label === 'Codex' ? 'turn/interrupt' : 'session/cancel'}) with a LOG line before the warning; "put back" restores it; the turn ends without an error (${said(t2).slice(0, 80)}${s2.errors.length ? `; errors: ${s2.errors.join(' / ')}` : ''})`);
+      const t3 = await turn(S.id, 'go [outcome-said]', () => 'allow');
+      check(/back=yes/.test(said(t3)) && /kept=no/.test(said(t3)), `${label}: the next turn hears that the file was put back (${said(t3)})`);
+      // "keep this once"
+      const t4 = await turn(S.id, 'go [outcome-protect]', onOutcome('allow'));
+      const s4 = stopped(t4);
+      const t4b = await turn(S.id, 'go [outcome-said]', () => 'allow');
+      check(s4.w && s4.n && read(agents) === 'rules changed by a command\n' && /kept=yes/.test(said(t4b)) && /back=no/.test(said(t4b)), `${label}: "keep this once": the change stays; the next turn hears it (${said(t4b)})`);
+      reset();
+      // EDIT: the command goes through without a BOSS (watched), and is still looked at
+      await request('PATCH', `/api/sessions/${S.id}`, { permission: 'edit' });
+      const t5 = await turn(S.id, 'go [outcome-write]', () => 'deny');
+      const a5 = t5.evs.find((e) => e.type === 'approval.auto' && e.id === `${S.id}:${w}`);
+      check(!t5.evs.some((e) => e.type === 'approval.request') && a5 && a5.reason === 'mode:edit:watched' && changed(t5, w).mine === 1, `${label}: EDIT lets the command through (${a5 && a5.reason}); its files are recorded`);
+      await request('PATCH', `/api/sessions/${S.id}`, { permission: 'ask' });
+      reset();
+      // the rules: the harness's own tool names, commands allowed
+      const ctx = (await request('GET', `/api/sessions/${S.id}/context`)).json;
+      const text = String(ctx && ctx.system && ctx.system.text);
+      check((label === 'Codex' ? /Usually change files with apply_patch\./ : /Usually change files with your file editing tools\./).test(text) && !/Do not change files with shell commands/.test(text), `${label}: the rules for changing files allow commands and name its own editing tool`);
+      void p;
+    }
+    // an ACP agent that runs a command without asking: the window opens when the call is seen running
+    const G = ids['Grok Build'];
+    const t7 = await turn(G, 'go [outcome-write] [outcome-noask]', () => 'allow');
+    const c7 = changed(t7, 'call_ow1');
+    check(c7.n === 1 && c7.id === 'call_ow1' && c7.files === 'A made.txt,M src.txt' && /noask=yes/.test(said(t7)) && !t7.evs.some((e) => e.type === 'approval.request' && e.id.endsWith(':call_ow1')), `Grok Build without a permission request: the call seen running gets its window; its files are recorded (${c7.files})`);
+    reset();
+    const t8 = await turn(G, 'go [outcome-protect] [outcome-noask]', onOutcome('deny'));
+    const s8 = stopped(t8);
+    check(s8.n && s8.w && s8.before && read(agents) === 'rules\n' && !s8.errors.length && s8.ended, `Grok Build without a permission request: AGENTS.md changed → session/cancel, the warning, put back (${said(t8).slice(0, 80)})`);
+    reset();
+    // Codex: a key file of the data folder: put back without asking, whatever the mode. (Not right after a change of the
+    // session's mode: that saves config.json as the app's own write, and an app write just before the window hides a
+    // change to the same file)
+    const X = ids.Codex;
+    const t10 = await turn(X, 'go [outcome-key]', onOutcome('allow'));
+    const s10 = stopped(t10);
+    const k10 = t10.evs.filter((e) => e.type === 'files.changed').flatMap((e) => e.files).find((f) => f.outside === 'key' && /config\.json$/.test(f.path));
+    check(s10.n && !s10.w && s10.auto && s10.auto.reason === 'outcome:keys' && k10 && k10.protected, `Codex: a command that changed the data folder's config.json: put back without asking (${s10.auto && s10.auto.reason}, ${JSON.stringify(k10 && { restored: k10.restored, how: k10.how })})`);
+    reset();
+    // Codex in READ (the mode switched while the command ran): put back without asking
+    const t9 = await sessionTurn(X, 'go [outcome-protect] [outcome-hold]', onOutcome('allow'));
+    for (let i = 0; i < 400 && !t9.evs.some((e) => e.type === 'approval.resolved' && e.id === `${X}:op1`); i++) await sleep(50);
+    await request('PATCH', `/api/sessions/${X}`, { permission: 'read' });
+    fs.writeFileSync(path.join(repo, '.git', 'outcome-go'), '');
+    await t9.st.done;
+    const s9 = stopped(t9);
+    check(s9.n && !s9.w && s9.auto && s9.auto.reason === 'outcome:read' && read(agents) === 'rules\n', `Codex in READ: AGENTS.md is put back without asking (${s9.auto && s9.auto.reason}), the turn stopped`);
+    await request('PATCH', `/api/sessions/${X}`, { permission: 'ask' });
+    reset();
+    // STOP while a command that changed AGENTS.md runs: when the turn has ended, its change is recorded and put back
+    // without asking (the guard's last look, after the CLI's processes are gone)
+    for (const [label, id, call] of [['Codex', X, 'op1'], ['Grok Build', G, 'call_op1']]) {
+      const t = await sessionTurn(id, 'go [outcome-protect] [outcome-hold]', onOutcome('allow'));
+      for (let i = 0; i < 400 && read(agents) === 'rules\n'; i++) await sleep(50);
+      const changedNow = read(agents) !== 'rules\n';
+      await request('POST', `/api/sessions/${id}/abort`, {});
+      await t.st.done;
+      const c = t.evs.find((e) => e.type === 'files.changed' && e.id === call);
+      const f = c && c.files.find((x) => x.path === 'AGENTS.md');
+      check(changedNow && read(agents) === 'rules\n' && f && f.protected && f.restored === true && !t.evs.some((e) => e.type === 'notice' && e.key === 'srv.notice.guardStop'), `${label}: STOP while a command that changed AGENTS.md runs: the change is recorded and put back without asking when the turn ends (${JSON.stringify(f || null)})`);
+      reset();
+    }
+    if (['read', 'ask', 'edit'].includes(defaultWas)) await request('PATCH', `/api/sessions/${X}`, { permission: defaultWas });
+  } finally {
+    for (const id of made) await request('DELETE', `/api/sessions/${id}`).catch(() => {});
     fs.rmSync(repo, { recursive: true, force: true });
   }
 }

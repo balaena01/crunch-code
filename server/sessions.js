@@ -41,7 +41,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { estimateTokens, contentText } from './tokens.js';
 import { requestApproval, checkProhibited, askChanged, writesNothingCommand, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setGameMasterOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
-import { outcomeGuard, noteWrite } from './outcome.js';
+import { outcomeGuard, noteWrite, watchedSession } from './outcome.js';
 import { noteTurn, onRestore } from './written.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
@@ -239,8 +239,10 @@ function keepAlive(res) {
 // What is still open (a tool without its result, an approval waiting) is sent whole: the ARENA and the BOSS use it.
 const LEAN_OUTPUT = 200;
 const LEAN_ARG = 300;
-// the tools whose file writes are noted for the outcome guard (onEvent → server/outcome.js noteWrite)
-const EDIT_TOOL_NAMES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file', 'apply_patch']);
+// the tools whose file writes are noted for the outcome guard (onEvent → server/outcome.js noteWrite): Claude Code's,
+// our own loop's and an ACP edit's (edit_file, delete_file, move_file: acp.js KIND_NAME), Codex's apply_patch. (Codex
+// and the ACP CLIs note an edit's files again when it is allowed and when it is done: harness/codex.js, harness/acp.js)
+const EDIT_TOOL_NAMES = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file', 'apply_patch', 'delete_file', 'move_file']);
 const labelText = (v) => typeof v === 'string' && !!v.trim() && !/^(true|false)$/i.test(v.trim());
 function leanArgs(args) {
   if (typeof args !== 'string' || args.length <= LEAN_ARG) return args;
@@ -767,12 +769,12 @@ export class SessionStore {
     const equip = this.equipments ? this.equipments.kit(this.equippedOf(s), { workspace: s.workspace }) : null;
     const scratch = scratchDirOf(s.id); // (shown as it will be; made when a turn starts)
     const model = this.settings.resolve(s.modelRef);
-    // as a turn gets it: the rules for a session whose commands the outcome guard looks at (startTurn: our own loop and
-    // Claude Code, not GameMaster)
-    const watched = !!model && s.kind !== 'gm' && (model.provider === 'harness' ? model.harness === 'claude-code' : model.provider !== 'mock');
+    // as a turn gets it: the rules for a session whose commands the outcome guard looks at (startTurn: our own loop,
+    // Claude Code, Codex and the ACP CLIs; not GameMaster)
+    const watched = watchedSession(s, model);
     const base = inspect({ workspace: s.workspace, messages: s.messages, replyLang, permission: s.permission || 'ask', equip, scratch, watched });
     if (!model || model.provider !== 'harness') return base;
-    const appended = [...scratchRules(scratch), '', ...editRules(undefined, { watched }), '', ...prohibitionRules(promptMaterial(s.workspace)), '', ...replyRules(replyLang)].join('\n');
+    const appended = [...scratchRules(scratch), '', ...editRules(undefined, { watched, harness: model.harness }), '', ...prohibitionRules(promptMaterial(s.workspace)), '', ...replyRules(replyLang)].join('\n');
     return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
   }
 
@@ -1206,8 +1208,9 @@ export class SessionStore {
       if (!run.blocked.includes(line)) run.blocked.push(line);
       if (opts && typeof opts.onBlocked === 'function') opts.onBlocked(r, info);
     };
-    // watched: the outcome guard looks at this turn's commands (approve.outcome, set below for our own loop and Claude
-    // Code): EDIT lets their commands through, and a write the text cannot place is left to the guard (approvals.js O6)
+    // watched: the outcome guard looks at this turn's commands (approve.outcome, set below for our own loop, Claude
+    // Code, Codex and the ACP CLIs): EDIT lets their commands through, and a write the text cannot place is left to the
+    // guard (approvals.js O6)
     const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts), watched: !!approve.outcome });
     approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts), watched: !!approve.outcome });
     // our loop's file tools reach the app's data folder (except its key files) while the session is in FULL
@@ -1298,11 +1301,11 @@ export class SessionStore {
             return earlier.text;
           } : null;
           // the outcome guard (server/outcome.js, docs/internal/outcome-guard.md): the files each command really changed,
-          // looked at before and after it runs; a protected file changed waits on the warning. Only where it can look
-          // before and after a command: our own loop and Claude Code (not the mock, Codex or an ACP CLI yet: O4/O5);
-          // not GameMaster (its folder is in the data folder; its approvals are its own)
-          const watchedRunner = model.provider === 'harness' ? model.harness === 'claude-code' : model.provider !== 'mock';
-          const outcome = !gmSet && s.workspace && watchedRunner ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: s.permission || 'ask' }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
+          // looked at before and after it runs; a protected file changed waits on the warning. Our own loop, Claude Code,
+          // Codex and the ACP CLIs (Codex and the ACP CLIs stop their turn there: server/harness/turn-guard.js); not the
+          // mock, and not GameMaster (its folder is in the data folder; its approvals are its own). A RAID's and a
+          // Swarm's turns take another way (above)
+          const outcome = !gmSet && s.workspace && watchedSession(s, model) ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: s.permission || 'ask' }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
           approve.outcome = outcome;
           try {
             await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
