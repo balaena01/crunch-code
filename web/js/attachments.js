@@ -68,6 +68,21 @@ export class Attachments {
     return 'added';
   }
 
+  // a TODO item's tag off the input (its id) → true when it was on
+  removeTodo(id) {
+    const i = this.items.findIndex((it) => it.kind === 'todo' && it.id === id);
+    if (i < 0) return false;
+    this.remove(i);
+    return true;
+  }
+
+  // the TODO item pressed in GameMaster's list (gm-todo.js): on the input → off it; off → on it.
+  // → 'added', 'removed', or 'full'
+  toggleTodo(x) {
+    if (x && this.removeTodo(x.id)) return 'removed';
+    return this.addTodo(x);
+  }
+
   // the TODO tags as the prompt's display.todos (server/sessions.js sanitizeDisplay)
   todoTags(items = this.items) {
     return items.filter((i) => i.kind === 'todo').map((i) => ({ id: i.id, kind: i.todoKind, text: i.name }));

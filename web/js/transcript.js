@@ -5,7 +5,7 @@ import { typeInfo, typeLabel, authOf } from './orch.js';
 import { refusalText } from './relics.js';
 import { RANK_COLORS } from './radar.js';
 import { ic, equipGlyph, skillGlyph } from './icons.js';
-import { imagesInArgs, imagesInMarkdown, addThumbs } from './media.js';
+import { imagesInArgs, imagesInMarkdown, addThumbs, textLinkOf } from './media.js';
 import { scanCard } from './rules-review.js';
 import { makerLine, makerNowLine } from './skill-smith.js';
 import { questionCard, questionDone } from './question.js';
@@ -144,6 +144,50 @@ const ANSWER_MEDIA = '.log-media, .log-img-ext';
 // tools that change a file: their rows get "± 差分" (the DIFF panel; server/diffs.js makes the lines). Claude Code's
 // file tools, our agent loop's (and an ACP CLI's edit: edit_file), Codex's patches
 const DIFF_TOOLS = /^(Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|apply_patch)$/;
+// tools that read or write one named file: a text file's row gets "開く" (the side panel's FILE view, the file as it is
+// now: diffview.js showFile). Claude Code's, our agent loop's and an ACP CLI's (read_file, edit_file)
+const FILE_TOOLS = /^(Read|Write|Edit|MultiEdit|read_file|write_file|edit_file)$/;
+// the file a tool call names (file_path, path, notebook_path), when it is a text file (media.js textLinkOf)
+function textFileOfArgs(args) {
+  let obj = args;
+  if (typeof args === 'string') {
+    try {
+      obj = JSON.parse(args);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const p = [obj.file_path, obj.path, obj.notebook_path].find((v) => typeof v === 'string' && v.trim());
+  return p ? textLinkOf(p.trim()) : null;
+}
+
+// ── when a message was written: the bottom right corner of a YOU row (its prompt sent) and an AGENT row (its turn
+// ended) ──
+// at (ms since 1970, or a date string) → "14:05" today, "12/08 14:05" another day; '' when it is missing or not a time
+// (never "NaN:NaN"). now: the day it is compared with
+export function stampOf(at, now = Date.now()) {
+  const ms = typeof at === 'number' ? at : typeof at === 'string' && at.trim() ? (Number.isFinite(Number(at)) ? Number(at) : Date.parse(at)) : NaN;
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const d = new Date(ms);
+  const today = new Date(now);
+  if (Number.isNaN(d.getTime()) || Number.isNaN(today.getTime())) return '';
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const same = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+  return same ? hm : `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${hm}`;
+}
+// the time's element (its whole date and time on hover), or null when there is no time to show
+function timeEl(at) {
+  const text = stampOf(at);
+  if (!text) return null;
+  const d = new Date(typeof at === 'number' ? at : Number.isFinite(Number(at)) ? Number(at) : Date.parse(at));
+  const el = document.createElement('time');
+  el.className = 'msg-time';
+  el.dateTime = d.toISOString();
+  el.textContent = text;
+  el.title = d.toLocaleString();
+  return el;
+}
 
 // Whether a LOG is on screen (Transcript.onScreen): one observer for every LOG. A WORKER LOG makes a new Transcript
 // on the same element each time it opens; the element then belongs to the newest one (one observation per element,
@@ -192,9 +236,18 @@ export class Transcript {
     // each turn's work (thinking, tools, commands…) folded under one line (AssistantView.paintWork); a WORKER LOG
     // shows its worker's steps as they are (main.js sets it off)
     this.foldWork = true;
+    // ({ path, from, to, now }) → a text file opens in the side panel (main.js → diffview.js showFile): a reply's link
+    // to one (markdown.js makes it a button), a tool row's "開く"
+    this.onOpenFile = null;
     watchOnScreen(this, el);
     if (el && el.addEventListener) {
       el.addEventListener('scroll', () => this.onScroll(), { passive: true });
+      el.addEventListener('click', (e) => {
+        const b = e.target && e.target.closest ? e.target.closest('.md-file') : null;
+        if (!b || !this.onOpenFile) return;
+        e.preventDefault();
+        this.onOpenFile({ path: b.dataset.path || '', from: Number(b.dataset.from) || 0, to: Number(b.dataset.to) || 0 });
+      });
       // ▼ NEWEST: shown when something new came while you read further up
       const b = document.createElement('button');
       b.type = 'button';
@@ -342,7 +395,8 @@ export class Transcript {
   // the items, worded here in the page's language instead of the text written for the model)
   // 'partner' (a CrunchServer partner's own message: partner = its name, files = what it sent with it, each with its
   // place: a picture shows itself, any other file has SAVE, a text file or a PDF also OPEN)
-  addUser(text, info, attachments = [], { queued = false, from = null, notices = null, partner = '', files = [] } = {}) {
+  // at: when it was sent (ms): its time in the row's bottom right corner (stampOf; none when it is not known)
+  addUser(text, info, attachments = [], { queued = false, from = null, notices = null, partner = '', files = [], at = null } = {}) {
     if (from === 'notice' && noticeLines(notices).length) text = noticeLines(notices).join('\n');
     const div = document.createElement('div');
     div.className = 'msg user';
@@ -418,6 +472,8 @@ export class Transcript {
       }
       div.appendChild(row);
     }
+    const when = timeEl(at);
+    if (when) div.appendChild(when);
     this.el.appendChild(div);
     this.scroll(true);
     return div;
@@ -1011,8 +1067,27 @@ class AssistantView {
     }
     d.args = ev.args;
     if (DIFF_TOOLS.test(String(ev.name)) && this.tr.onDiff) this.diffButton(d, ev, tname);
+    // a text file it read or wrote: "開く" shows the file as it is now; Claude Code's plan (ExitPlanMode): "開く" shows it
+    const file = FILE_TOOLS.test(String(ev.name)) && this.tr.onOpenFile ? textFileOfArgs(ev.args) : null;
+    if (file) this.openButton(d, () => this.tr.onOpenFile && this.tr.onOpenFile({ path: file.path, now: true }), 'tr.view.openTitle');
+    else if (ev.name === 'ExitPlanMode' && this.tr.onDiff) this.openButton(d, () => this.tr.onDiff && this.turnId && this.tr.onDiff({ turnId: this.turnId, toolId: ev.id, name: 'ExitPlanMode', label: '' }), 'tr.view.planTitle');
     this.tools.set(ev.id, d);
     this.push(d, 'tool');
+  }
+
+  // "開く" on a tool row (before its status): open(); the rest of the row opens its output as before
+  openButton(d, open, titleKey) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tdiff topen';
+    b.textContent = t('tr.view.open');
+    b.title = t(titleKey);
+    b.addEventListener('click', (e) => {
+      e.preventDefault(); // not a press on the row (its output stays as it is)
+      e.stopPropagation();
+      open();
+    });
+    d.querySelector('summary').insertBefore(b, d.querySelector('.tstat'));
   }
 
   // a tool that changes a file: "± 差分" on its row opens the DIFF panel (main.js → diffview.js); the rest of the row
@@ -2325,6 +2400,9 @@ class AssistantView {
     const scoreBit = sc ? ` <span class="score" title="POWER × MULT × BATTLE × RANK × STREAK">${esc(`${fmt(sc.power)} × ${sc.mult.toFixed(2)} × ${sc.resumed ? '+' : ''}${sc.battle.toFixed(2)} × ${sc.rank}${sc.rankMult}${streakBit} = ${fmt(sc.score)}`)}</span>` : '';
     const gain = (stats.dopa || 0) + (stats.scoreBonus || 0);
     this.foot.innerHTML = `${bits.map(esc).join(' · ')} <b class="rank r-${esc(stats.rank)}">${esc(stats.rank)}</b>${scoreBit}${gain > 0 ? ` <span class="gain">+${fmt(gain)} ◆</span>` : ''}`;
+    // stats.at: when the turn ended (ms): its time at the right end of the line (stampOf)
+    const when = timeEl(stats.at);
+    if (when) this.foot.appendChild(when);
     // the turn's id on its element, and whoever listens (web/js/gm-cards.js: the buttons under GameMaster's reports)
     if (this.turnId && this.extras) {
       this.root.dataset.turn = this.turnId;

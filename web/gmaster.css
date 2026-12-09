@@ -403,6 +403,8 @@ button.todo-text:hover { text-decoration: underline dotted; text-underline-offse
 .todo-go:focus-visible, button.todo-text:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
 .todo-memo.picked { border-left-color: var(--lemon); background: color-mix(in srgb, var(--lemon) 8%, transparent); }
 .todo-memo.picked .todo-text { color: var(--lemon); }
+/* an item on the input: "添付中" after its words (pressed again, it comes off: gm-todo.js) */
+.todo-on { margin-left: 6px; padding: 0 5px; border: 1px solid var(--lemon); border-radius: 4px; color: var(--lemon); font: 700 10px/1.5 var(--body); white-space: nowrap; }
 /* Working items have a cyan stripe and a badge that opens their session. */
 .todo-memo.working { border-left-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 7%, transparent); }
 .todo-working { flex: none; align-self: center; padding: 0 6px; border: 1px solid color-mix(in srgb, var(--cyan) 60%, var(--line)); background: none; color: var(--cyan); font: 11px/1.6 var(--mono); white-space: nowrap; }

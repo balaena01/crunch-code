@@ -68,6 +68,9 @@ export async function mediaChecks({ check, request, rawGet, tmp, dataDir, sid })
     put(path.join(tmp, 'art', 'big.png'), Buffer.alloc(26 * 1024 * 1024));
     const m = await pic(sid, 'art/big.png');
     check(m.status === 413, `a picture over 25 MB is refused (got ${m.status})`);
+
+    // text files for the LOG's file view (textChecks, below), with the same two sessions
+    await textChecks({ check, rawGet, tmp, dataDir, sid, wide, made });
   } finally {
     if (link) {
       try {
@@ -83,6 +86,110 @@ export async function mediaChecks({ check, request, rawGet, tmp, dataDir, sid })
     for (const f of made) fs.rmSync(f, { force: true });
     if (wide) await request('DELETE', `/api/sessions/${wide}`);
   }
+}
+
+// Text files for the LOG's file view (server/media.js resolveText, readText; the /api/sessions/:id/text route; web/js
+// diffview.js showFile). Called from mediaChecks with its session on `tmp` (sid) and its session on the folder that
+// holds the data folder (wide); every file made goes into `made` (removed by mediaChecks). No key file is written and
+// no answer's text is printed: a refusal is checked by its status only
+//   - a .md in the work folder and a .txt in the session's scratch: their text, name and place; a relative path
+//   - refused (403): outside the session's folders, another session's scratch, a key file's place (browser-profiles/,
+//     the data folder's config.json when there is one), the rest of the data folder, a junction into it, and names
+//     that may hold a secret (secrets.json, credentials.yaml, client_secret.json, auth.json, a file under .ssh/)
+//   - refused (415): no text extension (.env, .pem, .exe), a NUL byte, mostly not UTF-8. A UTF-16 file with its BOM is
+//     read; a few bytes that are not UTF-8 show as U+FFFD (lossy)
+//   - a large file: its first 512 KB, never a character cut in half, and how much was left out (cut)
+//   - in this process: the links the page makes buttons (web/js/media.js textLinkOf, web/js/markdown.js) and Claude
+//     Code's plan through the diff route (server/diffs.js toolDiff, kind 'text')
+export async function textChecks({ check, rawGet, tmp, dataDir, sid, wide, made }) {
+  const J = JSON.stringify;
+  const { MAX_TEXT_BYTES } = await import('../../server/media.js');
+  const put = (file, bytes) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+    made.push(file);
+    return file;
+  };
+  const get = async (id, p) => {
+    const r = await rawGet(`/api/sessions/${id}/text?path=${encodeURIComponent(p)}`);
+    let json = null;
+    try {
+      json = JSON.parse(r.body.toString('utf8'));
+    } catch {
+      /* not JSON: the checks say so */
+    }
+    return { status: r.status, json: json || {}, type: r.headers['content-type'] || '' };
+  };
+
+  // the work folder and the session's scratch
+  const md = '# Plan\n\n- one\n- two\n';
+  put(path.join(tmp, 'notes', 'x-post.md'), md);
+  const own = put(path.join(dataDir, 'scratch', sid, 'out', 'readme.txt'), 'hello\r\nworld\r\n');
+  const [a, b, a2] = await Promise.all([get(sid, path.join(tmp, 'notes', 'x-post.md')), get(sid, own), get(sid, 'notes/x-post.md')]);
+  check(a.status === 200 && a.json.text === md && a.json.name === 'x-post.md' && a.json.shown === path.join('notes', 'x-post.md') && a.json.cut === 0 && a.json.lossy === false && /json/.test(a.type), `text: a .md in the work folder is sent as JSON with its text, name and place below the work folder (got ${a.status} ${J({ name: a.json.name, shown: a.json.shown, cut: a.json.cut })})`);
+  check(b.status === 200 && b.json.text === 'hello\r\nworld\r\n' && a2.status === 200 && a2.json.text === md, `text: a .txt in the session's scratch and a path relative to the work folder are sent (got ${b.status}, ${a2.status})`);
+
+  // places refused: outside, another session's scratch, a key file's place, the rest of the data folder
+  const outside = put(path.join(os.tmpdir(), `crunch-text-outside-${process.pid}.md`), 'x');
+  const theirs = put(path.join(dataDir, 'scratch', sid, 'theirs.md'), 'x');
+  const keyPlace = put(path.join(dataDir, 'browser-profiles', 'chrome', '1', 'prefs.json'), '{}');
+  const stray = put(path.join(dataDir, 'sessions', 'stray.md'), 'x');
+  const mine = put(path.join(dataDir, 'scratch', wide, 'mine.md'), 'mine');
+  const [c, d, e, f, g] = await Promise.all([get(sid, outside), get(wide, theirs), get(wide, keyPlace), get(wide, stray), get(wide, mine)]);
+  check(c.status === 403 && d.status === 403 && e.status === 403 && f.status === 403 && g.status === 200 && g.json.text === 'mine', `text: outside the session's folders, another session's scratch, a key file's place and the rest of the data folder are refused; the wide session's own scratch is sent (got ${c.status}, ${d.status}, ${e.status}, ${f.status}, ${g.status})`);
+  // the data folder's own config.json (the model providers' keys), when the test server made one: refused, never read here
+  const config = path.join(dataDir, 'config.json');
+  if (fs.existsSync(config)) {
+    const k = await get(wide, config);
+    check(k.status === 403 && !('text' in k.json), `text: the data folder's config.json (a key file) is refused (got ${k.status})`);
+  }
+  // a junction from the work folder into the data folder: judged where it leads
+  const link = path.join(tmp, `peek-text-${process.pid}`);
+  fs.symlinkSync(dataDir, link, 'junction');
+  try {
+    const h = await get(sid, path.join(path.basename(link), 'browser-profiles', 'chrome', '1', 'prefs.json'));
+    check(h.status === 403, `text: a junction into the data folder is judged where it leads (got ${h.status})`);
+  } finally {
+    try {
+      fs.unlinkSync(link); // the junction only, never what it leads to
+    } catch {
+      fs.rmdirSync(link);
+    }
+  }
+
+  // names that may hold a secret, and files that are not text
+  const secrets = ['secrets.json', 'credentials.yaml', 'client_secret.json', 'auth.json', path.join('.ssh', 'notes.md')].map((n) => put(path.join(tmp, 'keys', n), '{"k":"v"}'));
+  const notText = ['.env', 'server.pem', 'tool.exe'].map((n) => put(path.join(tmp, 'keys', n), 'K=V'));
+  const s1 = await Promise.all(secrets.map((p) => get(sid, p)));
+  const s2 = await Promise.all(notText.map((p) => get(sid, p)));
+  check(s1.every((r) => r.status === 403 && !('text' in r.json)), `text: names that may hold a secret are refused (secrets.json, credentials.yaml, client_secret.json, auth.json, .ssh/ → ${s1.map((r) => r.status).join(', ')})`);
+  check(s2.every((r) => r.status === 415), `text: no text extension is refused (.env, .pem, .exe → ${s2.map((r) => r.status).join(', ')})`);
+
+  // binary, UTF-16, not UTF-8
+  put(path.join(tmp, 'notes', 'blob.txt'), Buffer.from([0x61, 0x62, 0x00, 0x63]));
+  put(path.join(tmp, 'notes', 'wide.txt'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('日本語 ok', 'utf16le')]));
+  put(path.join(tmp, 'notes', 'sjis.txt'), Buffer.from(Array.from({ length: 200 }, (_, i) => (i % 2 ? 0x82 : 0xa0))));
+  put(path.join(tmp, 'notes', 'one-bad.txt'), Buffer.concat([Buffer.from('fine text '.repeat(20)), Buffer.from([0xff]), Buffer.from(' end')]));
+  const [n1, n2, n3, n4] = await Promise.all(['blob.txt', 'wide.txt', 'sjis.txt', 'one-bad.txt'].map((n) => get(sid, `notes/${n}`)));
+  check(n1.status === 415 && n2.status === 200 && n2.json.text === '日本語 ok' && n3.status === 415 && n4.status === 200 && n4.json.lossy === true && n4.json.text.includes('\uFFFD'), `text: a NUL byte → 415; UTF-16 with its BOM is read; mostly not UTF-8 → 415; one byte that is not UTF-8 → U+FFFD (lossy) (got ${n1.status}, ${n2.status} ${J(n2.json.text)}, ${n3.status}, ${n4.status} ${n4.json.lossy})`);
+
+  // a large file: the first 512 KB; a 3-byte character is never cut in half
+  const big = Buffer.from('あ'.repeat(200000)); // 600,000 bytes
+  put(path.join(tmp, 'notes', 'big.log'), big);
+  const L = await get(sid, 'notes/big.log');
+  const keptBytes = L.json.text ? Buffer.byteLength(L.json.text) : 0;
+  check(L.status === 200 && keptBytes <= MAX_TEXT_BYTES && keptBytes > MAX_TEXT_BYTES - 3 && !L.json.text.includes('\uFFFD') && L.json.cut === big.length - keptBytes && L.json.size === big.length && MAX_TEXT_BYTES === 512 * 1024, `text: a large file sends its first ${MAX_TEXT_BYTES / 1024} KB, no character cut in half, and says how much was left out (got ${L.status}, ${keptBytes} bytes, cut ${L.json.cut})`);
+
+  // in this process: the links the page makes buttons, and Claude Code's plan
+  const { textLinkOf } = await import('../../web/js/media.js');
+  const { renderMarkdown } = await import('../../web/js/markdown.js');
+  const links = ['file:///C:/a/x-post.md#L10-L20', 'src/a.js#L5', 'C:\\a\\b.json', 'https://example.com/a.md', 'javascript:alert(1)//.md', 'data:text/plain,a.md', '//host/a.md', 'file://otherhost/a.md', 'a.png', '.env'].map((x) => textLinkOf(x));
+  check(J(links) === J([{ path: 'C:/a/x-post.md', from: 10, to: 20 }, { path: 'src/a.js', from: 5, to: 5 }, { path: 'C:\\a\\b.json', from: 0, to: 0 }, null, null, null, null, null, null, null]), `text: the page's links to text files (file:///, a path, #L10-L20); never a web URL, javascript:, data:, another computer, a picture or .env (${J(links)})`);
+  const html = renderMarkdown('[x-post.md](file:///C:/a/x-post.md#L2-L4) [js](javascript:alert(1)) [w](https://example.com/a.md)');
+  check(/<button type="button" class="md-file" data-path="C:\/a\/x-post\.md" data-from="2" data-to="4"/.test(html) && !/javascript:/.test(html.replace(/\[js\]\(javascript:alert\(1\)\)/, '')) && (html.match(/md-file"/g) || []).length === 1 && /class="md-link"[^>]*href="https:\/\/example\.com\/a\.md"/.test(html), `text: a reply's link to a text file is a button with its path and lines; javascript: stays text; a web link stays a web link (${html.replace(/<svg[\s\S]*?<\/svg>/g, '').slice(0, 300)})`);
+  const { toolDiff } = await import('../../server/diffs.js');
+  const plan = toolDiff([{ type: 'tool.call', id: 'p1', name: 'ExitPlanMode', args: J({ plan: '## Steps\n1. a' }) }], 'p1');
+  check(plan && plan.kind === 'text' && plan.text === '## Steps\n1. a' && plan.file === 'plan.md', `text: Claude Code's plan (ExitPlanMode) comes through the diff route as text (${J(plan)})`);
 }
 
 // Videos in the LOG (server/media.js VIDEO_TYPES, rangeOf, sendMedia; the /api/sessions/:id/file route). No video file

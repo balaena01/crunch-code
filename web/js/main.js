@@ -130,6 +130,7 @@ const workerLog = new WorkerLog($('worker-log'), {
     const tr = new Transcript(body);
     tr.sid = focusId; // a worker's pictures come from the same session's folders
     tr.foldWork = false; // (a worker's steps are what its log is opened for: not folded under one line)
+    tr.onOpenFile = (x) => diffView.showFile({ sid: tr.sid, ...x }); // (its text files too: the side panel's FILE view)
     return tr.startAssistant(label);
   },
 });
@@ -326,7 +327,7 @@ const studio = new Studio($('studio'), {
     if (id !== focusId || turn) return;
     transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
     const info = { power: 0, mult: 1, lines: 0 };
-    transcript.addUser(label, info, []);
+    transcript.addUser(label, info, [], { at: Date.now() });
     setBusy(true);
     mobile.turnStarted({ auto: !!settings.autoArena });
     attachRun(id, { turnId, startedAt: Date.now(), display: { text: label, info }, model: { label: 'STUDIO' } }, { own: true, info });
@@ -412,6 +413,8 @@ if ($('m-pager')) $('m-pager').addEventListener('scroll', () => arena.checkSeen(
 // the STATUS page's place (diffview.js). It closes for a BOSS (openEncounter) and for another session (focusSession)
 const diffView = new DiffView({ mobile, arena });
 transcript.onDiff = (x) => diffView.show({ sid: transcript.sid, ...x });
+// a reply's link to a text file, a tool row's "開く": the same panel's FILE view (diffview.js showFile)
+transcript.onOpenFile = (x) => diffView.showFile({ sid: transcript.sid, ...x });
 // iPhone: tapping the arena fast must not zoom the page. touch-action: manipulation (style.css) is not enough
 // there: WebKit still zooms on a double tap over an absolutely positioned element, which the arena canvas is. A
 // second touchend within 350 ms is cancelled (the arena already took the tap on pointerdown). Two fingers (pinch)
@@ -1290,7 +1293,7 @@ async function runTurn(text, info) {
   const content = attachments.buildContent(text);
   const display = { text, info, attachments: await displayAttachments(sent), ...todoTagsOf(sent) };
   transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
-  transcript.addUser(userText(text, sent), info, sent);
+  transcript.addUser(userText(text, sent), info, sent, { at: Date.now() });
   attachments.clear();
   setBusy(true);
   mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
@@ -1623,7 +1626,7 @@ async function queueAct(row, act) {
 
 // dev: play web/dev/replay.json instead of talking to the server
 async function runReplay(text, info, sent) {
-  transcript.addUser(text || '(attachments)', info, sent);
+  transcript.addUser(text || '(attachments)', info, sent, { at: Date.now() });
   attachments.clear();
   setBusy(true);
   arena.resetTurn();
@@ -1666,7 +1669,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   const sm = hub.get(id);
   // a turn the server started from the queue (run / meta.running origin, or this page's own SEND NOW)
   const fromQueue = run.origin === 'queue' || (!!sm && !!sm.running && sm.running.turnId === run.turnId && sm.running.origin === 'queue') || (!!resumeTurnId && resumeTurnId === run.turnId);
-  const userEl = own ? null : transcript.addUser(d.text || (d.todos && d.todos.length ? '' : (d.files || []).length ? '' : '(attachments)'), d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments, d.todos), { queued: fromQueue, from: d.from || null, notices: d.notices || null, partner: d.partner || '', files: d.files || [] });
+  const userEl = own ? null : transcript.addUser(d.text || (d.todos && d.todos.length ? '' : (d.files || []).length ? '' : '(attachments)'), d.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(d.attachments, d.todos), { queued: fromQueue, from: d.from || null, notices: d.notices || null, partner: d.partner || '', files: d.files || [], at: run.startedAt });
   arena.resetTurn();
   const T = newTurn({ view: transcript.startAssistant((run.model && run.model.label) || (sm && sm.modelLabel) || model), info: info || d.info, startWall: run.startedAt, turnId: run.turnId, sessionId: id, live: own });
   T.view.turnId = run.turnId;
@@ -2087,7 +2090,8 @@ function finishTurn(end = {}) {
   const battleAtEnd = end.battle || (REPLAY ? heat.localEnd(outcome) : null);
   // the turn keeps the colour it ended at (without the server's battle: the screen's own stage now)
   T.view.palette(battleAtEnd && battleAtEnd.color != null ? battleAtEnd.color : Number(root.dataset.tier || 0));
-  const base = { time, ttft, tokIn: promptSum, tokOut: T.tokOut, tokThink: T.tokThink, cacheRate: promptKnown ? cacheSum / promptKnown : null, tools: T.tools, raid: T.raid, failed: T.failed, aborted: T.aborted };
+  // (at: when it ended, the server's time of stream.end: its time in the AGENT row's bottom right corner)
+  const base = { time, ttft, tokIn: promptSum, tokOut: T.tokOut, tokThink: T.tokThink, cacheRate: promptKnown ? cacheSum / promptKnown : null, tools: T.tools, raid: T.raid, failed: T.failed, aborted: T.aborted, at: Number(end.t) || Date.now() };
   const guess = localResult(T, battleAtEnd);
   setTurn(null);
   // The result (rank, STREAK, SCORE and the Cr it pays) is the server's, once per turn whatever page asks
@@ -2245,7 +2249,7 @@ function renderHistory(d) {
 function drawTurns(turns) {
   for (const rec of turns) {
     const disp = rec.display || {};
-    transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : (disp.files || []).length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null, partner: disp.partner || '', files: disp.files || [] });
+    transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : (disp.files || []).length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null, partner: disp.partner || '', files: disp.files || [], at: rec.startedAt });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
     v.stored = true; // a turn that ended: a partner's waiting time is not counted on (transcript.js partner)
@@ -2256,7 +2260,7 @@ function drawTurns(turns) {
     } else if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
     else if (rec.outcome === 'aborted') v.error('aborted');
     v.palette(rec.battle ? rec.battle.color : 0); // the colour stage kept with the stored turn (older turns: the lowest colour stage)
-    v.finish(turnStats(rec));
+    v.finish({ ...turnStats(rec), at: rec.endedAt }); // (at: its time in the row's bottom right corner)
   }
 }
 
@@ -3530,13 +3534,13 @@ const gmTodo = new GmTodo({
   toLog: () => mobile.on && mobile.go(1, false),
   toast: (text) => toast(text, C.red),
   wakeNow: () => gmUi.wakeNow(),
-  // an item's words pressed: it goes on GameMaster's input as a tag (attachments.js addTodo). A phone goes to the
-  // LOG page, where the input is, so the tag shows at once
+  // an item's words pressed: it goes on GameMaster's input as a tag (attachments.js toggleTodo); pressed again, the tag
+  // comes off the input. A phone goes to the LOG page when the tag is put on, where the input is, so it shows at once
   pickTodo: (x) => {
-    const r = attachments.addTodo(x);
-    if (r === 'there') toast(t('gmaster.todo.tag.there'), C.cyan);
+    const r = attachments.toggleTodo(x);
+    if (r === 'removed') toast(t('gmaster.todo.tag.removed'), C.cyan);
     else if (r === 'full') toast(t('gmaster.todo.tag.full'), C.red);
-    if (mobile.on) mobile.go(1, false);
+    if (r === 'added' && mobile.on) mobile.go(1, false);
   },
   picked: () => new Set(attachments.todoTags().map((x) => x.id)),
 });

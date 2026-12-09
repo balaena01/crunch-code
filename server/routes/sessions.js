@@ -1,7 +1,8 @@
-// /api/sessions/:id/…: a session's pictures, a CrunchServer partner's files, its rules and prohibitions (the GRIMOIRE page, the warning), the queue
+// /api/sessions/:id/…: a session's pictures and text files (the LOG's file view), a CrunchServer partner's files, its rules and prohibitions (the GRIMOIRE page, the warning), the queue
 // and steer, the choice card, a waiting item, and the session itself (Issue #8: moved from server/index.js as they
 // were). server/index.js calls sessionRoute with deps (store, settings, gm, studio, readJson, sendJson, rulesFolder,
 // rulesView); this file does not import server/index.js. → NEXT when none of these paths matched.
+import path from 'node:path';
 import { answerApproval, recheckProhibited, warningOfPending } from '../approvals.js';
 import { rootOf, writeRules, addItem, updateItem, removeItem, saveFileText, LIMITS as RULE_LIMITS, builtinsOf, builtinPatch, rootKey } from '../prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from '../prohibit-match.js';
@@ -9,7 +10,7 @@ import { suggestNow, stopScan, reviewOf, answerReview, jobNow } from '../rules-s
 import { HttpError, httpError, acceptsGzip } from '../sessions.js';
 import { reqLang } from '../i18n.js';
 import { WORKTREES_DIR } from '../orchestrator/worktree.js';
-import { resolveMedia, sendMedia, codexImageDir, harnessPictureDirs } from '../media.js';
+import { resolveMedia, sendMedia, codexImageDir, harnessPictureDirs, resolveText, readText } from '../media.js';
 import { scratchDirOf, OFF_LIMITS } from '../tools.js';
 import { TOOL_IMAGE_DIR } from '../tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from '../harness/grok.js';
@@ -55,6 +56,23 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     // (a file over the size limit: its limit too, the LOG says it: web/js/media.js)
     if (hit.status) return sendJson(res, hit.status, { error: hit.error, ...(hit.maxBytes ? { maxBytes: hit.maxBytes } : {}) });
     return sendMedia(req, res, hit);
+  }
+  // ── a text file for the LOG's file view (web/js/diffview.js): a reply's link to a .md / .txt / .json / source file, a
+  // tool row's file. The session's own folders as for a picture (not the picture folders of Codex, Grok, the equipment
+  // and the tools), never a key file or a file that may hold a secret, never a binary file; the first 512 KB
+  // (server/media.js resolveText, readText) → { name, path, shown, size, text, cut, lossy } ──
+  const tm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/text$/);
+  if (tm && m === 'GET') {
+    const s = store.get(tm[1]);
+    const scratch = scratchDirOf(s.id);
+    const hit = resolveText(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])], guard: { dataDirs: OFF_LIMITS } });
+    if (hit.status) return sendJson(res, hit.status, { error: hit.error });
+    const got = readText(hit);
+    if (got.status) return sendJson(res, got.status, { error: got.error });
+    // the place shown in the panel: below the work folder when it is there, else the whole path
+    const rel = s.workspace ? path.relative(s.workspace, hit.file) : '';
+    const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : hit.file;
+    return sendJson(res, 200, { name: hit.name, path: hit.file, shown, size: hit.size, text: got.text, cut: got.cut, lossy: got.lossy });
   }
   // ── a file a CrunchServer partner sent, for the LOG's open and save buttons: only from a partner/ folder of the
   // session's own scratch folder (server/crunch-server/files.js) ──
