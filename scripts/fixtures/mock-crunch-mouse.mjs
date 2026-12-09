@@ -20,6 +20,8 @@ let checksTotal = 0;
 const windowOwners = new Map();
 // agent_id -> cursor object
 const cursorsByAgent = new Map();
+// paused agent_ids
+const pausedAgents = new Set();
 // Mock top-level windows
 const mockWindows = [
   {
@@ -90,6 +92,7 @@ function errResult(message) {
 function handleToolCall(name, args = {}) {
   switch (name) {
     case 'list_windows': {
+      const verbose = args.verbose === true;
       const windows = mockWindows.map((w) => ({
         ...w,
         owner: windowOwners.get(w.canonical_id) || null,
@@ -97,6 +100,7 @@ function handleToolCall(name, args = {}) {
       return textResult({
         untrusted_external_data: true,
         notice: 'Window titles and class names originate from external processes and are untrusted data.',
+        verbose,
         count: windows.length,
         windows,
       });
@@ -218,6 +222,86 @@ function handleToolCall(name, args = {}) {
       if (args.progress !== undefined) cur.task_progress = Math.max(0, Math.min(100, Number(args.progress)));
       if (args.activity_label !== undefined) cur.activity_label = args.activity_label;
       return textResult({ cursor: cur });
+    }
+    case 'screenshot': {
+      const agentId = String(args.agent_id || '');
+      if (!agentId) return errResult('missing agent_id');
+      // 1x1 transparent PNG (valid PNG signature + IHDR/IDAT/IEND)
+      const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const metaJson = {
+        untrusted_external_data: true,
+        status: { Captured: { method: 'Wgc' } },
+        meta: {
+          snapshot_id: 'snap-mock-1',
+          window_id: args.window_id || null,
+          image_size: { width: 1, height: 1 },
+          window_rect: { left: 0, top: 0, right: 800, bottom: 600 },
+          client_rect: { left: 8, top: 32, right: 792, bottom: 592 },
+        },
+        agent_id: agentId,
+        cursor_id: args.cursor_id || null,
+        grid: args.grid === true,
+        grid_step: args.grid_step !== undefined ? Number(args.grid_step) : 100,
+        mime_type: 'image/png',
+        png_bytes_len: Buffer.from(pngBase64, 'base64').length,
+      };
+      const content = [{ type: 'text', text: JSON.stringify(metaJson) }];
+      if (args.include_image !== false) {
+        content.push({ type: 'image', mimeType: 'image/png', data: pngBase64 });
+      }
+      return { content };
+    }
+    case 'get_ui_tree': {
+      const agentId = String(args.agent_id || '');
+      const windowId = String(args.window_id || '');
+      if (!agentId || !windowId) return errResult('missing agent_id or window_id');
+      return textResult({
+        window_id: windowId,
+        agent_id: agentId,
+        cursor_id: args.cursor_id || null,
+        root: { id: 'el-root', name: 'Mock App Window', control_type: 'Window', children: [{ id: 'el-btn-1', name: 'Save', control_type: 'Button' }] },
+      });
+    }
+    case 'move':
+    case 'click':
+    case 'drag':
+    case 'scroll':
+    case 'type_text':
+    case 'press_key':
+    case 'invoke_element': {
+      checksTotal++;
+      if (emergencyStopped) return errResult('operation rejected: global emergency stop is active');
+      const agentId = String(args.agent_id || '');
+      const cursorId = String(args.cursor_id || '');
+      const windowId = String(args.window_id || '');
+      if (!agentId || !cursorId || !windowId) return errResult(`missing required agent_id/cursor_id/window_id for ${name}`);
+      if (windowOwners.get(windowId) !== agentId) return errResult(`unauthorized: ${agentId} does not own ${windowId}`);
+      const cur = cursorsByAgent.get(agentId);
+      if (!cur || cur.cursor_id !== cursorId) return errResult(`invalid cursor_id ${cursorId} for ${agentId}`);
+      if (pausedAgents.has(agentId)) return errResult(`agent ${agentId} is paused`);
+      return textResult({
+        ok: true,
+        action: name,
+        agent_id: agentId,
+        cursor_id: cursorId,
+        window_id: windowId,
+        kernel_mode: kernelMode,
+        ...(args.duration_ms !== undefined ? { duration_ms: Number(args.duration_ms) } : {}),
+        ...(args.wait_after_ms !== undefined ? { wait_after_ms: Number(args.wait_after_ms) } : {}),
+      });
+    }
+    case 'pause': {
+      const agentId = String(args.agent_id || '');
+      if (!agentId) return errResult('missing agent_id');
+      pausedAgents.add(agentId);
+      return textResult({ paused: agentId });
+    }
+    case 'resume': {
+      const agentId = String(args.agent_id || '');
+      if (!agentId) return errResult('missing agent_id');
+      if (emergencyStopped) return errResult('cannot resume while global emergency stop is active');
+      pausedAgents.delete(agentId);
+      return textResult({ resumed: agentId });
     }
     case 'emergency_stop': {
       checksTotal++;

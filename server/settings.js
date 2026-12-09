@@ -193,6 +193,7 @@ export class Settings {
     if (envOf('MAX_STEPS')) out.locks.maxSteps = envKey('MAX_STEPS');
     if (envOf('USAGE_AUTO')) out.locks.usageAuto = envKey('USAGE_AUTO');
     if (envOf('SH')) out.locks.crunchSh = envKey('SH');
+    if (envOf('COMPUTER_USE_MCP')) out.locks.computerUseMcp = envKey('COMPUTER_USE_MCP');
     if (envOf('BG_LIMIT_MIN')) out.locks.bgLimitMin = envKey('BG_LIMIT_MIN');
     return out;
   }
@@ -398,6 +399,19 @@ export class Settings {
     this.save();
   }
 
+  // Shared crunch-mouse Streamable HTTP MCP auto-attach (server/computer-use-mcp.js): OFF by default.
+  get computerUseMcp() {
+    const e = envOf('COMPUTER_USE_MCP');
+    if (e !== undefined) return /^(on|1|true|yes)$/i.test(e.trim());
+    return this.file.computerUseMcp === true;
+  }
+
+  setComputerUseMcp(v) {
+    if (this.env.locks.computerUseMcp) throw keyed('err.computerUseMcpLocked');
+    this.file.computerUseMcp = !!v;
+    this.save();
+  }
+
   // the time an agent's background work may go on after its last answer, in minutes (server/harness/claude.js):
   // 0 = no limit, the default. A long job (training a model, a long test run) is never stopped by itself: the tab
   // says it works in the background, and the user stops it (STOP). CRUNCH_BG_LIMIT_MIN locks it
@@ -526,6 +540,7 @@ export class Settings {
       maxSteps: this.maxSteps,
       usageAuto: this.usageAuto,
       crunchSh: this.crunchSh,
+      computerUseMcp: this.computerUseMcp,
       bgLimitMin: this.bgLimitMin,
       bgLimits: BG_LIMITS,
       cleanupDays: this.cleanupDays,

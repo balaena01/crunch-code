@@ -18,6 +18,11 @@ export default {
     'cu.stopDone': 'crunch-mouse を緊急停止しました',
     'cu.resetDone': 'crunch-mouse の緊急停止を解除しました',
     'cu.err': '状態を取得できませんでした: {detail}',
+    'cu.mcpLabel': 'AI セッションへ自動接続（crunch-mouse MCP）',
+    'cu.mcpHelp': 'ON にすると、全セッションと GameMaster から 1 つの共有 crunch-mouse を MCP 経由で使えます（初期値 OFF・この PC のみ変更可能）',
+    'cu.mcpLocked': '環境変数 CRUNCH_COMPUTER_USE_MCP で固定されています',
+    'cu.mcpOnDone': 'crunch-mouse MCP の自動接続を ON にしました',
+    'cu.mcpOffDone': 'crunch-mouse MCP の自動接続を OFF にしました',
   },
   en: {
     'cu.heading': 'COMPUTER USE (crunch-mouse)',
@@ -38,5 +43,10 @@ export default {
     'cu.stopDone': 'crunch-mouse emergency stop triggered',
     'cu.resetDone': 'crunch-mouse emergency stop reset',
     'cu.err': 'Could not read status: {detail}',
+    'cu.mcpLabel': 'Auto-connect to AI sessions (crunch-mouse MCP)',
+    'cu.mcpHelp': 'When ON, all sessions and GameMaster share one crunch-mouse engine over local MCP (default OFF, local PC only)',
+    'cu.mcpLocked': 'Fixed by CRUNCH_COMPUTER_USE_MCP environment variable',
+    'cu.mcpOnDone': 'crunch-mouse MCP auto-connect turned ON',
+    'cu.mcpOffDone': 'crunch-mouse MCP auto-connect turned OFF',
   },
 };

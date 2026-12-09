@@ -130,6 +130,17 @@ export function crunchShRules() {
   ];
 }
 
+export function computerUseMcpRules() {
+  return [
+    '# Windows GUI automation (crunch-mouse MCP)',
+    '- Shared `crunch-mouse` MCP tools are connected (`list_windows`, `get_state`, `get_kernel_status`, `screenshot`, `get_ui_tree`, `assign_window`, `unassign_window`, `update_task_progress`, `move`, `click`, `drag`, `scroll`, `type_text`, `press_key`, `invoke_element`, `resume`, `emergency_stop`).',
+    '- All actions run in `STRICT_ISOLATED` mode (non-interfering virtual cursors, no physical mouse/focus theft, gated by the shared Lean 4 formal kernel).',
+    '- Before interacting with a window, call `assign_window({ window_id, task_id? })`. Your `agent_id`, character cursor avatar, and `cursor_id` are managed automatically by Crunch Code.',
+    '- Use `screenshot({ window_id, grid: true })` for coordinate ticks, `duration_ms` / `wait_after_ms` on `move`/`click` for smooth motion or UI settle waits, and `resume()` if paused by human intervention.',
+    '- Always call `unassign_window({ window_id })` when you finish so the window lock and virtual cursor are released.',
+  ];
+}
+
 function scratchLines(scratch) {
   return [
     `- Scratch folder: ${scratch}`,

@@ -394,7 +394,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   const tempFiles = [];
   // the session's equipment as MCP servers Codex runs itself, asking before every use (prompt)
   const cx = equipKit && !noTools ? equipKit.codexConfig() : null;
-  const asEquip = (server, tool) => (cx && cx.ids.includes(server) ? equipKit.resolve(`${server}/${tool}`) : null);
+  const asEquip = (server, tool) => (cx && (cx.ids.includes(server) || (server === 'crunch-mouse' && cx.ids.includes('crunch_mouse')) || (server === 'crunch-sh' && cx.ids.includes('crunch_sh'))) ? equipKit.resolve(`${server}/${tool}`) : null);
   // its request_user_input, only where someone answers (CAPS)
   const asks = !!ask && !noTools && !jsonSchema;
   // (CRUNCH_SCRATCH: the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test
@@ -726,8 +726,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const meta = p._meta || {};
       if (meta.codex_approval_kind !== 'mcp_tool_call') return s.respond(msg.id, { action: 'decline', content: null, _meta: null });
       const eq = asEquip(p.serverName, meta.tool_name);
-      // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp handles approval, prohibitions,
-      // and outcome guard once, so accept here without a second BOSS encounter.
+      // Self-guarded built-in MCP servers (crunch-sh, crunch-mouse): their HTTP MCP endpoints handle approval,
+      // prohibitions, and outcome guard once, so accept here without a second BOSS encounter.
       if (eq && eq.selfGuarded) return s.respond(msg.id, { action: 'accept', content: {}, _meta: null });
       const full = eq ? eq.full : `${p.serverName || 'mcp'}/${meta.tool_name || 'tool'}`;
       const details = { target: full, preview: `${full}\n${JSON.stringify(meta.tool_params || {}, null, 2)}`.slice(0, 2000), risk: 'medium', ...(eq ? { equip: eq.equip } : { note: String(p.message || '').slice(0, 200) }) };
