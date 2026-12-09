@@ -12,9 +12,9 @@ GUILD → **CHARACTERS** → 「＋ 新しいキャラ」。名前を入れる�
 | 2 試し描き | 待機アニメとカットイン1枚だけ描いて、絵柄を確かめる。描ける AI が2つ以上あれば「描き比べ」で1枚ずつ描かせて並べ、気に入った方を選べる |
 | 3 本番 | 残りを全部描く（2枚ずつ） |
 | 4 確認 | 全部の絵・AI の自己チェック・お手本と並べた比べ用の画像を見る。カットインは描いた後に、比べ用の画像で「1つの中の数」（1組の縞の本数、1つのワッペンの輪、1つのトグルのひも）を AI が数え直す（お手本とちがえば黄色。`details` に「数は少し変わってよい」と書いた物は数えない）。「数を数え直す」でいつでもやり直せる。直したい絵は、ひとこと書いて「描き直す」 |
-| 5 完成 | アプリ用に整えて「マスコットにする」。カットイン・入力欄の横の顔・アリーナのヒーローが、そのキャラになる |
+| 5 完成 | 「アプリに取り込む」で整え、「マスコットにする」で切り替える。カットイン・入力欄の横の顔・アリーナのヒーローが、そのキャラになる |
 
-- **描く AI**: GUILD → CHARACTERS の上に、使える AI が出る（HEROES でもペンの印）。
+- **画像生成 AI（工房では「描く AI」）**: GUILD → CHARACTERS の上に、使える AI が出る（HEROES でもペンの印）。
   - Codex: ChatGPT のプランでログインしていれば使える。
   - Grok Build: ログインと SuperGrok / X Premium+ が必要。Grok は JPEG で保存するので、アプリが PNG に変えて取り込む。
   - Antigravity（試用）: ログインしていれば使える（`agy`）。`generate_image` で描き、JPEG を `~/.gemini/antigravity-cli/brain/<会話の id>/` に保存する。アプリが返事の `FINAL:` の行（ないときはその会話のフォルダの新しい絵）を見つけ、PNG に変えて取り込む。参照画像は添付と、ファイルのパス（`generate_image` の `image_paths`。多くて 3 枚）の両方で渡す。本物の agy 1.5.24 で確かめた（2026-12-04）。
@@ -97,14 +97,14 @@ GUILD → **CHARACTERS** → 「＋ 新しいキャラ」。名前を入れる�
 | `notes` | そのキャラだけの注意（英語）。例: 口が隠れているなら「目と眉で表情を出す」 |
 | `poses`（なくてよい） | カットインの表情を変えたいとき `{ "go": "…" }` |
 
-### 3-2. Codex に描かせる
+### 3-2. AI に描かせる
 
 ```
 node scripts/character.mjs gen <id>                    # 全部（カットイン4枚 + アニメ8枚）
 node scripts/character.mjs gen <id> cutin-go arena-idle # 一部だけ
 node scripts/character.mjs gen <id> arena-run --note "足をもっと大きく動かす"  # 一言足して描き直し
-node scripts/character.mjs gen <id> cutin-go --backend grok   # 描く AI を変える（codex / grok / gemini）
-node scripts/character.mjs locate <id>                 # 前に作ったカットインで、比べる場所を Codex に探させる
+node scripts/character.mjs gen <id> cutin-go --backend grok   # 描く AI を変える（codex / grok / antigravity / gemini）
+node scripts/character.mjs locate <id>                 # 前に作ったカットインで、比べる場所を探させる
 node scripts/character.mjs count <id> [cutin-go ...]   # カットインの縞・輪・トグルの数を、お手本と details で数え直す
 ```
 
@@ -176,12 +176,12 @@ art/characters/prompts/arena.txt    アニメの指示文テンプレート
 art/characters/prompts/portrait.txt 顔アイコンの指示文テンプレート
 art/characters/<id>/character.json  キャラの設定
 art/characters/<id>/ref/            参照画像
-art/characters/<id>/raw/            Codex が描いた元の絵（描き直すと -v2, -v3 …）
+art/characters/<id>/raw/            AI が描いた元の絵（描き直すと -v2, -v3 …）
 art/characters/<id>/preview.png     確認用の一覧
 art/characters/<id>/compare/        お手本と並べた比べ用の画像（カットインごと）
 web/assets/characters/<id>/         アプリが読む形（import が作る）
 web/js/cutin.js · sprites.js        アプリでの表示（カットイン・アリーナのスプライト）
 scripts/character.mjs               描かせる（gen）・整える（import）のコマンド
-server/characters/                  中身（pipeline.js・backends.js・studio.js）。アプリの工房も同じものを使う
+server/characters/                  中身（pipeline.js・backends.js・studio.js・image.js・png.js・jpeg.js・share.js）。アプリの工房も同じものを使う。crunch-sh が有効なときは Rust の crunch-img を使い、CRUNCH_IMG=off またはバイナリ不在時は JS で処理する
 <データフォルダ>/characters/<id>/   アプリの工房で作ったキャラ
 ```

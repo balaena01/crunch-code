@@ -50,7 +50,7 @@ Tool successes, BOSS approvals, AI replies and taps on the ARENA raise the battl
 
 ### ARENA: a scene for each step of the AI's work
 
-The ARENA changes with each step of the AI's work: waiting for the model, thinking, writing, using a tool. Each tool call becomes a card. Tap the ARENA in any scene to earn Cr.
+The ARENA changes with each step of the AI's work: waiting for the model, thinking, writing, using a tool. Each tool call becomes a card. In RAID and Swarm, heroes sweep through waves of enemies and finish with a final boss burst and dedicated boss sound effects. Tap the ARENA in any scene to earn Cr.
 
 [ARENA taps](docs/en/guide/game.md#arena-taps-clicks) · [More →](docs/en/guide/game.md#arena-effects-for-each-phase-of-the-agent)
 
@@ -64,7 +64,7 @@ The ARENA changes with each step of the AI's work: waiting for the model, thinki
 
 ### Approvals are BOSS ENCOUNTERs
 
-File writes and commands wait until you allow them. Choose PARRY (allow), ALWAYS (always allow in this session) or DODGE (refuse). ALWAYS on a command allows only commands that start the same way.
+File writes and commands wait until you allow them. Choose PARRY (allow), ALWAYS (always allow in this session) or DODGE (refuse). ALWAYS on a command allows only commands that start the same way. Four permission modes (`Read-only`, `Ask`, `Auto edit`, `Full access`) control what asks first, and changed-file recording and protected-file guards cover Crunch Code's own loop, Claude Code, Codex and ACP normal sessions.
 
 [Permission modes](docs/en/guide/approvals.md#permission-modes) · [More →](docs/en/guide/approvals.md#approvals-boss-encounter)
 
@@ -108,11 +108,11 @@ Give one instruction. The session's AI writes a plan, and several AIs split the 
 
 Ask GameMaster, and it creates sessions, sends them tasks, watches them and reads their reports. When a session ends, fails or waits for you, GameMaster wakes up by itself.
 
-It can send a task as a RAID, with a workflow when one fits. By default the RAID starts after you check the team in PARTY SELECT. For work in a folder you have not registered, it registers the folder. It keeps the earlier conversation, also after you switch it to another AI.
+It can send a task as a RAID, with a workflow when one fits, and it can read, create, update and delete RAID workflows. By default the RAID starts after you check the team in PARTY SELECT. For work in a folder you have not registered, it registers the folder. It keeps the earlier conversation, also after you switch it to another AI.
 
 You always answer yourself. BOSSes, LOOT and skill candidates of the sessions GameMaster runs show up in its chat as cards. A BOSS card carries GameMaster's reading in one to three lines. Answer on the card, without going to that session.
 
-Adding a folder, restarting the server, and a PARTY on AUTO or SWARM ask you every time, in every mode. Deleting sessions asks once for all of them. Its ALL button lets the other deletions of that turn through, until the turn ends.
+Adding a folder, restarting the server, deleting a workflow, and a PARTY on AUTO or SWARM ask you every time, in every mode. Deleting sessions asks once for all of them. Its ALL button lets the other deletions of that turn through, until the turn ends.
 
 [Chat cards](docs/en/guide/gamemaster.md#chat-cards-answer-what-waits-here) · [RAID](docs/en/guide/gamemaster.md#sending-as-a-party-raid-swarm) · [More →](docs/en/guide/gamemaster.md)
 
@@ -216,22 +216,24 @@ Lines you type, AI output, tool successes and ARENA taps earn Cr. Spend Cr in th
 Each name links to its part of the user guide.
 
 - **[USAGE](docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside)**: The usage and limits of Claude Code, Codex, Grok Build, Antigravity (trial), Ollama Cloud, DeepSeek and OpenRouter on one screen, with a graph of the last 7 days and the time each limit will run out.
-- **[Sessions](docs/en/guide/sessions.md#sessions)**: Sessions run on the server. They keep working after you close the browser. Marks on the tabs and sounds tell you about waiting approvals, errors and finished turns.
+- **[Sessions and groups](docs/en/guide/sessions.md#sessions)**: Sessions run on the server and keep working after you close the browser. Organize session tabs into named groups that open as a list under the group button, with status marks and sounds for waiting approvals, errors and finished turns.
 - **[Cards from other sessions](docs/en/guide/approvals.md#approvals-boss-encounter)**: Answer an approval in a session you are not looking at, without going to that session.
 - **[What the AI reads](docs/en/guide/sessions.md#what-the-ai-reads-system-prompt-agentsmd-environment)**: 📜 GRIMOIRE shows the system prompt, AGENTS.md, environment and tools given to the AI, at any time.
 - **[Input: files, images, voice](docs/en/guide/sessions.md#input-files-pictures-voice)**: Drop or paste files and images into the input box. For voice, use 🎙 VOICE or `Alt`+`V`.
 - **[Characters](docs/en/guide/sessions.md#making-characters-guild--characters)**: Have an AI (Codex, Grok Build, Antigravity, Gemini CLI) draw a new character for the cut-ins and the ARENA hero.
-- **[Images in the LOG](docs/en/guide/sessions.md#images-in-the-log)**: Images the AI made or read show small in the LOG. Click one to see it large.
-- **[Kernel](docs/en/guide/party.md#kernel-a-program-with-the-rules-for-tasks-and-resources-proved-in-lean)**: A program with the rules for tasks and resources, written and proved in Lean. It checks every RAID and Swarm operation, one at a time.
-- **[Swarm](docs/en/guide/party.md#swarm)**: No planner: several AIs post tasks, take them and finish them. The kernel checks every operation.
-- **[CrunchServer](docs/en/guide/crunch-server.md)**: Autonomous agents: an autonomous agent that has its own machine becomes one of your models. It comes for its work over Tailscale (never the LAN or the internet), with a token of its own, and its tools run by the same permission switch, BOSS and prohibitions as any model's. HTTP API and MCP.
+- **[One-line work fold in the LOG](docs/en/guide/sessions.md#sessions)**: Each turn's thinking, tool calls and commands fold under one expandable summary line, so the prompt, one work line and the final answer stay easy to read (WORKER LOG stays unfolded).
+- **[Images and videos in the LOG](docs/en/guide/sessions.md#images-in-the-log)**: Images and videos (`mp4`, `webm`, `mov`, up to 500 MB) the AI made or read show as thumbnails in the LOG. Click to view full size or play.
+- **[Dedicated shell (`crunch-sh`)](docs/en/guide/start.md#start)**: Optional Rust shell binary for running commands, parallel batches, background sessions, command guards and fast file/image helpers (`node scripts/sh-release.mjs fetch`). Falls back cleanly to Node.js when absent or `CRUNCH_SH=off`.
+- **[Kernel](docs/en/guide/party.md#kernel-a-program-with-the-rules-for-tasks-and-resources-proved-in-lean)**: A program with the rules for tasks and resources, written and proved in Lean. It checks every RAID and Swarm operation, one at a time. Prebuilt binaries (`crunch-kernel` and `crunch-sh`) download via direct HTTPS first, falling back to OS `curl` (proxy and OS CA certificates) and `gh`, or a mirror URL (`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`), always with SHA-256 verification.
+- **[Swarm](docs/en/guide/party.md#swarm)**: No planner: several AIs post tasks, take them and finish them. The kernel checks every operation. A normal server restart keeps its branch and record so it can resume afterward.
+- **[CrunchServer](docs/en/guide/crunch-server.md)**: Autonomous agents: an autonomous agent that has its own machine becomes one of your models. It comes for its work over Tailscale (never the LAN or the internet), with a token of its own, and its tools run by the same permission mode, BOSS and prohibitions as any model's. HTTP API and MCP.
 - **[CRUNCH](docs/en/guide/sessions.md#when-a-conversation-gets-long-crunch)**: For AIs on Crunch Code's own loop, when a conversation comes near the model's limit, the old turns become one summary. The turn goes on. `/compact` does it at once. When a linked harness compacts on its own, the LOG shows the same line.
 - **[Maths in the LOG](docs/en/guide/sessions.md#maths-in-the-log)**: LaTeX in a reply (`$$ … $$`, `$ … $`) shows as maths in the LOG, drawn by the browser on a PC or a phone. `$5` and `$HOME` stay as text.
 - **[Links in the LOG](docs/en/guide/sessions.md#links-in-the-log)**: URLs in an agent's answer (http and https) open in a new tab. URLs inside code stay text.
 - **[New-version notice](docs/en/guide/start.md#when-a-new-version-is-out)**: Once a day the server reads crunchcode.app/latest.json (only that file is requested) and shows a bar when a newer Crunch Code is out. Turn it off in OPTIONS → DATA or with `CRUNCH_UPDATE_CHECK=off`.
 - **[Screen language](docs/en/guide/sessions.md#screen-language-日本語--english)**: The screen is in Japanese and English. The language of the AI's replies is a separate choice, from 20 major languages.
 - **[ARENA taps](docs/en/guide/game.md#arena-taps-clicks)**: Taps less than one second apart raise the tap count, and each step pays more Cr per tap.
-- **[Cr games](docs/en/guide/game.md#the-arena-while-no-ai-is-working-tap-double-up-holdem-ship-it)**: When no AI is working, the ARENA has DOUBLE UP, HOLD'EM and the slot game SHIP IT, dealt by the mascot. Cr can go below zero (debt). You cannot bet while in debt, and the next turn that ends successfully clears the debt.
+- **[Cr games](docs/en/guide/game.md#the-arena-while-no-ai-is-working-tap-double-up-holdem-ship-it)**: When no AI is working, the ARENA has DOUBLE UP, HOLD'EM and the slot game SHIP IT, dealt by the mascot. Cr can go below zero (debt). You cannot bet while in debt, and the next turn that ends successfully pays off the debt.
 
 ## Supported AI
 
@@ -255,6 +257,8 @@ npm run tailnet      # also open it from phones and tablets (Tailscale; prints t
 ```
 
 You need Node.js 16.17 or newer. There are no dependencies (no `npm install`).
+
+Windows desktop packaging (`desktop/`, Tauri v2 + NSIS `.exe` installer bundling Node 22 LTS, `crunch-sh.exe`, and the optional Lean kernel) is also included for running Crunch Code as a Windows desktop app.
 
 The first time you open it, the SETUP screen appears. It checks which AIs are installed and logged in, then sets the default model, the backstage model and the screen effects in three steps. You can skip any step. See [First-run setup](docs/en/guide/start.md#first-run-setup-setup).
 

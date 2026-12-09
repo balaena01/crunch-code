@@ -48,7 +48,7 @@
 
 ### ARENA: AI の作業ごとの画面
 
-AI がモデルの返事を待つ・考える・書く・ツールを使う、の段階ごとに、ARENA の画面が変わる。ツールの呼び出しはカードになる。どの場面でも、ARENA をタップすると Cr が入る。
+AI がモデルの返事を待つ・考える・書く・ツールを使う、の段階ごとに ARENA の画面が変わる。ツールの呼び出しはカードになる。RAID と Swarm では、敵ウェーブの掃討から最終ボス撃破まで専用の効果音つきで動く。どの場面でも、ARENA をタップすると Cr が入る。
 
 [ARENA のタップ](docs/guide/game.md#arena-のタップクリック) · [詳しく →](docs/guide/game.md#arena-エージェントのフェーズごとの演出)
 
@@ -62,7 +62,7 @@ AI がモデルの返事を待つ・考える・書く・ツールを使う、�
 
 ### 承認は BOSS ENCOUNTER
 
-ファイルの書き込みとコマンドは、許可するまで動かない。PARRY（許可）・ALWAYS（このセッションでは常に許可）・DODGE（拒否）から選ぶ。コマンドの ALWAYS は、先頭が同じコマンドだけを許可する。
+ファイルの書き込みとコマンドは、許可するまで動かない。PARRY（許可）・ALWAYS（このセッションでは常に許可）・DODGE（拒否）から選ぶ。コマンドの ALWAYS は、先頭が同じコマンドだけを許可する。4 つの許可モード（読み取り専用・毎回確認・自動編集・フルアクセス）で確認する範囲を切り替えられ、変わったファイルの記録と守るファイルの保護は自前のループ・Claude Code・Codex・ACP の通常セッションで動く。
 
 [許可モード](docs/guide/approvals.md#許可モード) · [詳しく →](docs/guide/approvals.md#承認-boss-encounter)
 
@@ -106,11 +106,11 @@ AI がモデルの返事を待つ・考える・書く・ツールを使う、�
 
 GameMaster に頼むと、セッションを作り、指示を送り、見張り、報告を読む。セッションが終わる・失敗する・ユーザーを待つと、GameMaster は自分で起きる。
 
-指示は RAID でも送れる。合うワークフローがあれば、それも使う。既定では、PARTY SELECT でユーザーがチームを確かめてから始まる。登録していないフォルダの仕事なら、そのフォルダを登録する。別の AI に切り替えても、前の会話を引き継ぐ。
+指示は RAID でも送れる。合うワークフローがあればそれも使い、RAID のワークフローの読み取り・作成・更新・削除もできる。既定では、PARTY SELECT でユーザーがチームを確認してから始まる。登録していないフォルダの仕事なら、そのフォルダを登録する。別の AI に切り替えても、前の会話を引き継ぐ。
 
 答えるのは、いつもユーザー。GameMaster が動かすセッションの BOSS・LOOT・スキルの候補は、GameMaster のチャットにカードで出る。BOSS のカードには、GameMaster の見立てが 1〜3 行付く。そのセッションへ移らずに、カードで答える。
 
-フォルダの登録・サーバーの再起動・PARTY の AUTO と SWARM は、どのモードでも毎回聞く。セッションの削除は、まとめて 1 回だけ聞く。その ALL を押すと、そのターンが終わるまで、ほかの削除も聞かずに通す。
+フォルダの登録・サーバーの再起動・ワークフローの削除・PARTY の AUTO と SWARM は、どのモードでも毎回確認する。セッションの削除は、まとめて 1 回だけ確認する。その ALL を押すと、そのターンが終わるまで、ほかの削除も確認せずに通す。
 
 [チャットのカード](docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える) · [RAID](docs/guide/gamemaster.md#partyraidswarmで送る) · [詳しく →](docs/guide/gamemaster.md)
 
@@ -212,22 +212,24 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 ## ほかにも
 
 - **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Grok Build・Antigravity（試用）・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
-- **[セッション](docs/guide/sessions.md#セッション)**: セッションはサーバーで動く。ブラウザを閉じても作業を続け、承認待ち・エラー・完了をタブの印と音で知らせる。
+- **[セッションとグループ](docs/guide/sessions.md#セッション)**: セッションはサーバーで動き、ブラウザを閉じても作業を続ける。タブを名前付きのグループにまとめてボタンの下に一覧で開け、承認待ち・エラー・完了を印と音で知らせる。
 - **[別のセッションのカード](docs/guide/approvals.md#承認-boss-encounter)**: 見ていないセッションの承認に、そのセッションへ移らずに答えられる。
 - **[AI が読むもの](docs/guide/sessions.md#ai-が読むもの-system-promptagentsmd環境)**: AI に渡す system prompt・AGENTS.md・環境・ツールを、📜 GRIMOIRE でいつでも見られる。
 - **[入力: ファイル・画像・音声](docs/guide/sessions.md#入力-ファイル画像音声)**: ファイルと画像は、入力欄にドロップするか貼り付ける。音声は 🎙 VOICE か `Alt`+`V`。
 - **[キャラ作り](docs/guide/sessions.md#キャラ作りguild--characters)**: カットインと ARENA のヒーローに出るキャラを、AI（Codex・Grok Build・Antigravity・Gemini CLI）に描かせて足す。
-- **[LOG に出る画像](docs/guide/sessions.md#log-に出る画像)**: AI が作った画像と読んだ画像を、LOG に小さく出す。クリックで大きく表示する。
-- **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。
-- **[Swarm](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。
-- **[CrunchServer](docs/guide/crunch-server.md)**: 自律型エージェント連携。自分のマシンを持つ自律型エージェントを、モデルの 1 つにする。エージェントは Tailscale を通って（LAN とインターネットには開かない）自分のトークンで頼みを取りに来る。ツールは、ふつうのモデルと同じ許可のつまみ・BOSS・禁則事項のとおりに動く。HTTP API と MCP。
+- **[LOG の作業過程の 1 行折りたたみ](docs/guide/sessions.md#セッション)**: 各ターンの思考・ツール・コマンドを 1 行の「作業過程」にたたみ、指示・作業過程 1 行・最終回答を読みやすく並べる（WORKER LOG は展開したまま）。
+- **[LOG に出る画像と動画](docs/guide/sessions.md#log-に出る画像)**: AI が作った・読んだ画像と動画（`mp4`・`webm`・`mov`、500 MB まで）を LOG に小さく出し、クリックで拡大表示・再生する。
+- **[専用シェル（`crunch-sh`）](docs/guide/start.md#起動)**: Rust 製の専用シェルバイナリ。コマンド実行・並列バッチ・バックグラウンドセッション・禁則ガード・ファイルや画像の処理を速く行う（`node scripts/sh-release.mjs fetch` で取得）。バイナリがない場合や `CRUNCH_SH=off` では Node.js にフォールバックする。
+- **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。配布バイナリ（カーネル・`crunch-sh`）は直接 HTTPS を試し、OS の `curl`（プロキシと OS の CA 証明書に対応）と `gh` にフォールバックする。社内ミラー（`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`）も指定でき、すべて SHA-256 で照合する。
+- **[Swarm](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。通常のサーバー再起動ではブランチと記録を保ち、再起動後に途中から再開できる。
+- **[CrunchServer](docs/guide/crunch-server.md)**: 自律型エージェント連携。自分のマシンを持つ自律型エージェントを、モデルの 1 つにする。エージェントは Tailscale を通って（LAN とインターネットには開かない）自分のトークンで頼みを取りに来る。ツールは、ふつうのモデルと同じ許可モード・BOSS・禁則事項のとおりに動く。HTTP API と MCP。
 - **[CRUNCH](docs/guide/sessions.md#会話が長くなったとき-crunch)**: 自前のループの AI で、会話がモデルの上限に近づくと、古いターンを要約 1 つにまとめる。ターンはそのまま続く。`/compact` で、すぐにまとめることもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ 1 行が出る。
 - **[LOG の数式](docs/guide/sessions.md#log-の数式)**: 返答の LaTeX（`$$ … $$`・`$ … $`）を、LOG に数式で出す。PC でもスマホでも、ブラウザが描く。`$5` や `$HOME` は文字のまま出る。
 - **[LOG のリンク](docs/guide/sessions.md#log-のリンク)**: AI の返事の中の URL（http・https）を押すと、新しいタブで開く。コードの中の URL はリンクにしない。
 - **[新しい版の知らせ](docs/guide/start.md#新しい版が出たとき)**: サーバーが 1 日 1 回 crunchcode.app/latest.json を読み（送るのはそのファイルの要求だけ）、新しい版が出たら帯で知らせる。OPTIONS → DATA か `CRUNCH_UPDATE_CHECK=off` で止められる。
 - **[画面の言語](docs/guide/sessions.md#画面の言語日本語--english)**: 画面は日本語と English。AI の返答の言語は、主要 20 言語から別に選べる。
 - **[ARENA のタップ](docs/guide/game.md#arena-のタップクリック)**: 1 秒以内に続けて叩くと連打の数が増え、段階ごとに 1 回あたりの Cr が増える。
-- **[Cr のゲーム](docs/guide/game.md#ai-が止まっているときの-arena-tapdouble-upholdemship-it)**: AI が動いていないとき、ARENA で DOUBLE UP・HOLD'EM と、スロットの SHIP IT ができる。ディーラーはマスコット。Cr はマイナス（借金）にもなる。借金の間は賭けられず、次にターンが成功して終わると借金は消える。
+- **[Cr のゲーム](docs/guide/game.md#ai-が止まっているときの-arena-tapdouble-upholdemship-it)**: AI が動いていないとき、ARENA で DOUBLE UP・HOLD'EM と、スロットの SHIP IT ができる。ディーラーはマスコット。Cr はマイナス（借金）にもなる。借金の間は賭けられず、次にターンが成功して終わると借金は完済になる。
 
 ## 使える AI
 
@@ -252,7 +254,9 @@ npm run tailnet      # スマホ・タブレットからも開く（Tailscale。
 
 要るもの: Node.js 16.17 以上。依存パッケージはない（`npm install` は要らない）。
 
-初めて開くと、SETUP の画面が出る。入っている AI とログインの状態を確かめ、既定のモデル・裏方モデル・画面の演出を 3 つのステップで決める。どのステップも飛ばせる。詳しくは [初回セットアップ](docs/guide/start.md#初回セットアップsetup)。
+Windows 向けのデスクトップ版（`desktop/`。Tauri v2 + NSIS の `.exe` インストーラ。Node 22 LTS・`crunch-sh.exe`・任意の Lean カーネルを同梱）のパッケージ構成も用意している。
+
+初めて開くと、SETUP の画面が出る。入っている AI とログインの状態を確認し、既定のモデル・裏方モデル・画面の演出を 3 つのステップで決める。どのステップも飛ばせる。詳しくは [初回セットアップ](docs/guide/start.md#初回セットアップsetup)。
 
 コードを新しくしたあとは、⚙ OPTIONS → DATA の「サーバーを再起動」か、GameMaster に頼んで、画面からサーバーを起動し直せる。新しいコードが起動できないときは、今のサーバーが動き続ける。詳しくは [サーバーを再起動する](docs/guide/start.md#サーバーを再起動するoptions--data)。
 

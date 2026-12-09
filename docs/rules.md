@@ -2,11 +2,11 @@
 
 作業フォルダのリポジトリの `.crunch-code/` に置く、作業のやり方（ルール）と、やってはいけないこと（禁則事項）。リポジトリでないフォルダでは、作業フォルダの `.crunch-code/` に置く。同じフォルダに、そのリポジトリのスキル（`.crunch-code/skills/`、[skills.md](skills.md)）とワークフロー（`.crunch-code/workflows/`）も置く。
 
-- 前の置き場所 `.crunch/`: `.crunch/prohibitions.json`・`.crunch/rules.md` があって、`.crunch-code/` に同じ名前のファイルがないときは、サーバーが最初に読むときに `.crunch-code/` へ移す。中身（`sources`・`items` など）は1バイトも変えない。`.crunch-code/` にもうあるファイルは上書きしない（古いほうはそのまま残る）。空になった `.crunch/` は消す。git の上では、消えたファイルと新しいファイルに見えるので、コミットのときに `git mv .crunch .crunch-code` として入れる。
+- 前の置き場所 `.crunch/`: `.crunch/prohibitions.json`・`.crunch/rules.md` があって、`.crunch-code/` に同じ名前のファイルがないときは、サーバーが最初に読むときに `.crunch-code/` へ移す。中身（`sources`・`items` など）は1バイトも変えない。`.crunch-code/` にもうあるファイルは上書きしない（古いほうはそのまま残る）。空になった `.crunch/` は削除する。git の上では、削除されたファイルと新しいファイルに見えるので、コミットのときに `git mv .crunch .crunch-code` として入れる。
 
-- 画面: 📜 GRIMOIRE の RULES のページで、見る・足す・直す・消す・有効と無効を切り替える。
-- AI へ: 全部のハーネス（自前のループ、Claude Code、Codex、Gemini CLI、Grok、偽の AI）に、同じ文で前もって渡す。CLAUDE.md・AGENTS.md の中身は写さない（ハーネスが自分で読むため）。
-- 仕組み: `server/prohibitions.js`（読み書き）、`server/prohibit-match.js`（当てはめ）、`server/approvals.js`（止める場所）、`web/js/hazard.js`（警告の場面）、`server/rules-suggest.js`・`web/js/rules-review.js`（CLAUDE.md・AGENTS.md からの候補）、`server/backstage.js`（裏方モデル）。
+- 画面: 📜 GRIMOIRE の RULES のページで、確認・追加・編集・削除・有効と無効の切り替えができる。
+- AI へ: 全部のハーネス（自前のループ、Claude Code、Codex、Gemini CLI、Grok Build、試用の ACP AI、偽の AI）に、同じ文で前もって渡す。CLAUDE.md・AGENTS.md の中身は写さない（ハーネスが自分で読むため）。
+- 仕組み: `server/prohibitions.js`（読み書き）、`server/prohibit-match.js`（パターン照合。`crunch-sh` が有効なときは Rust 製 `crunch-guard` も同じ規則で判定し、無効・不在時は JS にフォールバック）、`server/approvals.js`（止める場所）、`server/outcome.js`・`server/harness/turn-guard.js`（コマンド後のファイル変化検査）、`web/js/hazard.js`（警告の場面）、`server/rules-suggest.js`・`web/js/rules-review.js`（CLAUDE.md・AGENTS.md からの候補）、`server/backstage.js`（裏方モデル）。
 
 ## ルール: `.crunch-code/rules.md`
 
@@ -52,9 +52,9 @@ Markdown。中身をそのまま AI に渡す。当てはめはしない。
 | 欄 | 中身 |
 |---|---|
 | `text` | 禁則事項の文。そのまま AI に渡し、警告の場面に出す（500 文字まで） |
-| `commands` | コマンドの形（下）。1つに1つ |
-| `paths` | 場所の形（下）。1つに1つ |
-| `reads` | `true` なら、読むことも禁止（場所の形のとき）。ふだんは書き込み・編集・削除・名前の変更だけに当たる |
+| `commands` | コマンドのパターン（下）。1つに1つ |
+| `paths` | パスのパターン（下）。1つに1つ |
+| `reads` | `true` なら、読み取りも禁止（パスのパターンのとき）。ふだんは書き込み・編集・削除・名前の変更だけに当たる |
 | `stopGameMaster` | `true` なら、GameMaster のコマンドとファイル操作も止める。画面の「GameMaster も止める」。ないときは、GameMaster には指示として渡すだけ（止めない）。ほかのセッションは、どちらでも止める。`false` のときは欄ごと書かない。組み込みの禁則事項は、いつも GameMaster も止める（変えられない） |
 | `examples` | 当たる操作の例。`$ ` で始まればコマンド、そうでなければ「その場所に書く」操作。GRIMOIRE で、当たるか（✓ / ✗）を出す |
 | `enabled` | `false` なら当てはめず、AI にも渡さない |
@@ -116,7 +116,7 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 |---|---|---|
 | `builtin:prohibitions` | 禁則事項のファイルを書き換えない | そのリポジトリの `.crunch-code/prohibitions.json`（移す前の `.crunch/prohibitions.json` も） |
 | `builtin:instructions` | AGENTS.md・CLAUDE.md を書き換えない | 名前が `AGENTS.md`・`CLAUDE.md` のファイル（どのフォルダでも。大文字・小文字は見ない） |
-| `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）・`signin.json`（LAN のサインインのトークン）・`page-pass.json`（画面の通行証の元）・`crunch-server.json`（CrunchServer のパートナーの合言葉のハッシュ）。読むことにも当たる |
+| `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）・`signin.json`（LAN のサインインのトークン）・`page-pass.json`（画面の通行証の元）・`crunch-server.json`（CrunchServer の自律型エージェントのトークンのハッシュ）。読み取りにも当たる |
 | `builtin:skills` | ホームのスキルを書き換えない・消さない・名前を変えない | データフォルダの `skills/`・`skill-links/`（`server/skills/guard.js`）。読むこととスクリプトを動かすことには当たらない |
 | `builtin:gamemaster` | GameMaster のフォルダを書き換えない・消さない・名前を変えない（GameMaster のほかのセッション） | データフォルダの `gamemaster/`（メモと `instructions.md`）、そのフォルダ自身、データフォルダ自身（消す・動かすとフォルダも一緒に動くため）。テスト用のサーバーでは、`~/.crunch-code/gamemaster/` も（`server/gm/folder-guard.js`）。読むことには当たらない |
 
@@ -237,8 +237,8 @@ Crunch Code は、セッションのコマンドに環境変数を渡す。そ�
   4. `want` を `pass` にする。まだ直していなければ `"open": true` と、なぜ誤検知かを `note` に書く。
   5. 直したら `open` を外す。そのあとは、また当たると落ちる。
   - 当たるべき警告も、`want: "hit"` で足せる。
-- 置き換えのあとも判定が同じかは、本物のコマンドを本物のデータフォルダで判定した結果と比べて確かめた（2026-12-07、154 件すべて同じ）。
-- 子プロセスは、もう1つの判定（`watched`）も返す: 結果を見る守りがあるセッションの、編集は自動とフルアクセスでの判定（下の「結果を見る守りとの分担」）。`scripts/lib/outcome-checks.mjs` が数を出し、本当に当たるべきもの（`want: "hit"`）が外れていないことを確かめる。2026-12-07 の数: 今日止まる 17 件 → 13 件（止まらなくなったのはホームのスキルの誤検知 4 件: w089・w100・w133・w134）。新しく止まるものは 0 件。
+- 置き換えのあとも判定が同じかは、本物のコマンドを本物のデータフォルダで判定した結果と比べて確かめた（2026-12-07、154 件すべて同じ。その後 156 件に拡張し、Rust `crunch-guard` とも一致を検査）。
+- 子プロセスは、もう1つの判定（`watched`）も返す: 結果を見る守りがあるセッションの、自動編集とフルアクセスでの判定（下の「結果を見る守りとの分担」）。`scripts/lib/outcome-checks.mjs` が数を出し、本当に当たるべきもの（`want: "hit"`）が外れていないことを確かめる。2026-12-07 の数: 今日止まる 17 件 → 13 件（止まらなくなったのはホームのスキルの誤検知 4 件: w089・w100・w133・w134）。新しく止まるものは 0 件。
 
 ## 場所の形
 
@@ -259,8 +259,8 @@ Crunch Code は、セッションのコマンドに環境変数を渡す。そ�
 
 全部のハーネスと RAID の作業役の許可の問い合わせは、`server/approvals.js` の `requestApproval` を通る。その一番最初で当てはめる。
 
-1. 読むだけのモードで、操作が書き込みかコマンド → 今までどおり断る（警告は出さない）。AI には、どの禁則事項に当たったかを伝える。
-2. 禁則事項に当たる → 警告の場面。許可のモード（フルアクセス・編集は自動）、ALWAYS、保存した ALWAYS、`CRUNCH_AUTO_APPROVE` は見ない。ALWAYS で答えても「今回だけ」として扱い、一覧に覚えない。
+1. 読み取り専用モードで、操作が書き込みか対象外コマンド → 今までどおり断る（警告は出さない）。AI には、どの禁則事項に当たったかを伝える。
+2. 禁則事項に当たる → 警告の場面。許可モード（フルアクセス・自動編集）、ALWAYS、保存した ALWAYS、`CRUNCH_AUTO_APPROVE` は見ない。ALWAYS で答えても「今回だけ」として扱い、一覧に覚えない。
 3. 当たらない → 今までどおり（BOSS、ALWAYS、モード）。フルアクセスで止まるのは、2 と、スキル作りのセッションの書き込みの柵（`fenceRefusal`）だけ。
 
 （スキル作りの柵は、1 より前に見る。決めたフォルダの外への書き込みは、モードに関係なく断る。）
@@ -321,14 +321,15 @@ Claude Code には、Agent SDK と同じやり方で、`initialize` のときに
 
 ### 結果を見る守りとの分担
 
-自前のループと Claude Code のふつうのセッションでは、コマンドの前と後でフォルダを見比べて、実際に変わったファイルを調べる（`server/outcome.js`、設計は `docs/internal/outcome-guard.md`）。守るファイル（場所の形・組み込みの禁則事項・データフォルダの、そのセッションのものでない所）が変わっていたら、同じ警告の場面で止める（「元に戻す」「このまま（今回だけ）」）。そのセッションでは（`approvals.js` の `watched`）:
+通常のセッション（自前のループ、Claude Code、Codex、ACP の Grok Build・Gemini CLI・試用の AI。モックを除く `watchedSession`）では、コマンドの前と後でフォルダを見比べて、実際に変わったファイルを調べる（`server/outcome.js`、設計は `docs/internal/outcome-guard.md`）。守るファイル（パスのパターン・組み込みの禁則事項・データフォルダの、そのセッションのものでない所）が変わっていたら、同じ警告の場面で止める（「元に戻す」「このまま（今回だけ）」）。そのセッションでは（`approvals.js` の `watched`）:
 
-- 編集は自動: 読むだけでないコマンドも通す。高危険と、データフォルダを名指しするものは聞く。
-- 編集は自動とフルアクセス: 書き先がコマンドの文字から決まらない書き込みには、先に警告を出さない（`dropUnplaced`）。
-  - 外すもの: 場所の形の当たりで、コードの中や変数のあとの名前で当てたもの（`opaque`。読むことの禁則事項は除く）、ホームのスキル・GameMaster のフォルダを名指しするが書き先が分からないもの（`unplaced`）。
-  - 残すもの: コマンドの形、読むことの禁則事項、鍵のファイル。
-- 毎回聞く・読むだけ・ほかのハーネス（Codex・Gemini CLI・Grok・試用）・GameMaster・RAID の作業役・Swarm の AI では、今までどおり。
+- 自動編集: 読むだけでないコマンドも通す。高危険と、データフォルダを名指しするものは聞く。
+- 自動編集とフルアクセス: 書き先がコマンドの文字から決まらない書き込みには、先に警告を出さない（`dropUnplaced`）。
+  - 外すもの: パスのパターンの当たりで、コードの中や変数のあとの名前で当てたもの（`opaque`。読み取り禁止は除く）、ホームのスキル・GameMaster のフォルダを名指しするが書き先が分からないもの（`unplaced`）。
+  - 残すもの: コマンドのパターン、読み取り禁止、鍵のファイル。
+- 毎回確認・読み取り専用・モック・GameMaster・RAID の作業役・Swarm の AI では、監視対象外（従来どおり。自動編集でも読むだけのコマンドだけを通す）。
 - Claude Code には、PreToolUse に加えて PostToolUse と PostToolUseFailure のフックを登録する（`hooks_applied` は同じ）。コマンドのあと、モデルが結果を読む前に調べ、決めたことを `additionalContext` で渡す。
+- Codex と ACP の通常セッションでは、共通ヘルパー（`server/harness/turn-guard.js`）がコマンド承認〜完了（または `in_progress`〜`tool_call_update`）の間を監視し、守るファイルに変化があればターンを中断（Codex は `turn/interrupt`、ACP は `session/cancel`）して警告を出す。専用シェル `crunch-sh` の MCP 呼び出しは `POST /api/sh/mcp` 側で同じ検査を行うため二重に開かない。
 - Crunch Code 自身の書き込み（サーバーのプロセスの `node:fs` の全部の書き込み、`server/written.js` の `recordAppWrites`）と、編集のツールの書き込みは、コマンドの変化に入れない。
 
 ### ALWAYS の答え
@@ -378,14 +379,14 @@ To ask for a change to a prohibition, call request_prohibition_change.
 | `DELETE /api/sessions/:id/prohibitions/:pid` | 消す（`?approval=` は `approvalId` と同じ）。組み込みは 403 |
 | `PUT /api/sessions/:id/prohibitions/file` | ファイル全体を書く（`{ text, approvalId? }`。警告の「中身を直して入れる」。`approvalId` の操作は通さず、AI に伝える） |
 | `POST /api/sessions/:id/prohibitions/test` | 書きかけの禁則事項（`{ item, approvalId? }`）: 待っている操作に当たるか、例が当たるか、同じ意味で当たる形。GameMaster の警告で `stopGameMaster` が `true` でなければ「当たらない」 |
-
-- `approvalId`（警告の場面から直すとき）: その警告が出たリポジトリの一覧を書き換える。GameMaster の警告では、GameMaster の作業フォルダではなく、操作したユーザーのフォルダの一覧になる。
-- `?folder=<フォルダ>`（GameMaster だけ。上の全部の道）: GameMaster の GRIMOIRE → RULES で選んだユーザーのフォルダ（OPTIONS → FOLDERS のどれか、か GameMaster のフォルダ）。ないときは、ユーザーの最初のフォルダ。ほかのフォルダは 400 `err.rules.folder`。ふつうのセッションでは使わない（自分の作業フォルダのまま）。
 | `POST /api/sessions/:id/rules/review` | 候補の確認の答え（`{ gateId, action: 'save' \| 'later', decisions }`）。最初の指示の答え待ちでも、GRIMOIRE で開いたものでも同じ |
 | `POST /api/sessions/:id/rules/scan-stop` | 待ち時間の表示の「やめる」。候補を出すことだけを止める |
 | `POST /api/sessions/:id/rules/suggest` | GRIMOIRE の「確認」。答えは `{ review }` か `{ outcome }`（`same`・`noModel` など）。リクエストを閉じるとモデルも止まる |
 | `GET /api/sessions/:id/rules/backstage` | 禁則事項の候補に、今どのモデルを使うか |
 | `GET /api/orchestrator/backstage` | 裏方モデルの設定、「自動」の今の選び先と理由、選べるモデル（GUILD → SETTINGS） |
+
+- `approvalId`（警告の場面から直すとき）: その警告が出たリポジトリの一覧を書き換える。GameMaster の警告では、GameMaster の作業フォルダではなく、操作したユーザーのフォルダの一覧になる。
+- `?folder=<フォルダ>`（GameMaster だけ。上の全部の道）: GameMaster の GRIMOIRE → RULES で選んだユーザーのフォルダ（OPTIONS → FOLDERS のどれか、か GameMaster のフォルダ）。ないときは、ユーザーの最初のフォルダ。ほかのフォルダは 400 `err.rules.folder`。ふつうのセッションでは使わない（自分の作業フォルダのまま）。
 
 追加・直す・消すのあとは、そのリポジトリで待っている警告を全部当てはめ直す。
 
@@ -408,7 +409,7 @@ To ask for a change to a prohibition, call request_prohibition_change.
 | 裏方モデルの「禁則事項の候補」が「使わない」 | 何もしない |
 | CLAUDE.md も AGENTS.md もない | 何もしない |
 | `.crunch-code/prohibitions.json` が読めない | 何もしない。LOG に1行 |
-| 今あるファイルが全部、`sources` に同じ印である（消えたファイルは数えない） | 何もしない |
+| 今あるファイルが全部、`sources` に同じ印である（削除済みのファイルは数えない） | 何もしない |
 | ファイルの組が、データフォルダの記録（「あとで」「やめる」「新しい候補なし」）と同じ | 何もしない |
 | 別のセッションが同じリポジトリで、候補を出している・確認の画面を出している | 何もしない。LOG に1行 |
 | 裏方モデルがない | 候補を出さない。LOG に1行 |
@@ -425,13 +426,13 @@ To ask for a change to a prohibition, call request_prohibition_change.
 3. 確認の画面。答えるまでセッションは NEEDS YOU（タブに 📜）。別のセッションのカードでは「開く」だけ。スマホの通知は BOSS と同じ切り替え。
 4. 保存してから AI の作業が始まる。入れた禁則事項は、最初のターンから AI に渡る。
 
-候補ごとに選ぶ（最初は全部「入れる」）:
+候補ごとに選ぶ（最初は全部「追加」）:
 
 | 選んだもの | 保存されるもの |
 |---|---|
-| 入れる | 候補のまま。`by: "suggested"`、`source`（ファイル・行・そのときの印）。`examples` は当たる例だけ |
-| 直して入れる | 直した中身（編集欄は警告の場面と同じもの）。`by: "suggested"`、`source` は元のまま |
-| 入れない | `declined` に残す |
+| 追加 | 候補のまま。`by: "suggested"`、`source`（ファイル・行・そのときの印）。`examples` は当たる例だけ |
+| 修正して追加 | 直した中身（編集欄は警告の場面と同じもの）。`by: "suggested"`、`source` は元のまま |
+| 追加しない | `declined` に残す |
 
 どれを選んでも、`sources` は今回読んだファイルの印で置き換える。書き込みは1回で、書く直前のファイルを読み直して足す。
 
@@ -446,25 +447,25 @@ To ask for a change to a prohibition, call request_prohibition_change.
 
 ## 裏方モデル
 
-小さな仕事に使うモデル。仕事は2つ: 禁則事項の候補（上の章）と、BOSS の1行説明（下の「BOSS の1行説明」）。仕組みは `server/backstage.js`。設定は GUILD → SETTINGS（`DATA_DIR/orchestrator/config.json` の `backstage`）。
+小さな補助作業に使うモデル。仕事は3つ: 禁則事項の候補（上の章）、BOSS の1行説明（下の「BOSS の1行説明」）、スキルの候補（[skills.md](skills.md)）。仕組みは `server/backstage.js`。設定は GUILD → SETTINGS（`DATA_DIR/orchestrator/config.json` の `backstage`）。
 
 ```json
-"backstage": { "model": "auto", "jobs": { "prohibitions": "same", "bossLine": "same" } }
+"backstage": { "model": "auto", "jobs": { "prohibitions": "same", "bossLine": "same", "skills": "same" } }
 ```
 
 | 欄 | 値 |
 |---|---|
 | `model` | `auto`（自動、最初の設定）・`off`（使わない）・`<provider>/<model>` |
-| `jobs.prohibitions`・`jobs.bossLine` | `same`（上と同じ）・`auto`・`off`・`<provider>/<model>` |
+| `jobs.prohibitions`・`jobs.bossLine`・`jobs.skills` | `same`（上と同じ）・`auto`・`off`・`<provider>/<model>` |
 
-- 「自動」の順番: 自前のループで動く小さいモデル（id か名前に small・mini・nano・lite・flash・haiku・tiny を1語として含む）→ Claude Code の Haiku → Codex の小さいモデル。USAGE で一番使った枠が 90% 以上のもの、上限で止まっているものは飛ばす。偽の AI は選ばない。どれもなければ、裏方の仕事をしない。
-- 仕事ごとに使う段: 禁則事項の候補は3段とも。BOSS の1行説明は1段目（API の小さいモデル）だけ。Claude Code・Codex は1回ごとにプログラムを起動するので数秒かかり、BOSS が開いている間に間に合わないため。決めたモデル（`auto` でない）は、どの仕事でもそのまま使う。
+- 「自動」の順番: 自前のループで動く小さいモデル（id か名前に small・mini・nano・lite・flash・haiku・tiny を1語として含む）→ Claude Code の Haiku → Codex の小さいモデル。USAGE で一番使った枠が 90% 以上のもの、上限で止まっているものは飛ばす。偽の AI と CrunchServer のエージェントは選ばない。どれもなければ、裏方の仕事をしない。
+- 仕事ごとに使う段: 禁則事項の候補とスキルの候補は3段とも。BOSS の1行説明は1段目（API の小さいモデル）だけ。Claude Code・Codex は1回ごとにプログラムを起動するので数秒かかり、BOSS が開いている間に間に合わないため。決めたモデル（`auto` でない）は、どの仕事でもそのまま使う。
 - 同じ段に使えるモデルが2つ以上あるときは、速いものを先に選ぶ。
   - 呼び出しのたびにかかった時間を `DATA_DIR/backstage/speed.json` に残す（モデルごとの平均。前の平均を 70%、新しい1回を 30% で混ぜるので、最近の速さに寄っていく）。時間切れは待った時間（上限）で数える。途中で止めた呼び出しは数えない。
   - まだ測っていないモデルは、測るために1回先に使う。そのあとは速い順。
   - GUILD → SETTINGS の選ぶ欄と「自動」の段の行に、平均の時間を出す。
 - 決めたモデルは、上限で止まっている間だけ使わない。
-- Gemini CLI・Grok（ACP）は選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れない）。
+- ACP ハーネス（Gemini CLI・Grok Build など）は原則選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れないため）。ただし `CAPS.backstage.chosen` が真のハーネス（現在は試用の Antigravity）は、GUILD → SETTINGS または SETUP で明示的に選んだときだけ使える（「自動」では選ばない）。CrunchServer の自律型エージェントも選べない。
 - モデルにはツールを渡さない。作業フォルダは空のフォルダ（`DATA_DIR/backstage/room/`）で、ハーネスがリポジトリの CLAUDE.md・設定を自分で読まない。仕事に要る文はプロンプトに入れる。
   - 自前のループ: もともとツールを渡さない。`response_format: json_object`。
   - Claude Code: `--tools ""`（組み込みのツールを全部切る）、`--strict-mcp-config`、`--no-session-persistence`、`--json-schema`。許可の問い合わせは全部断る。

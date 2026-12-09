@@ -49,7 +49,7 @@ You can write and send in the input box while the AI works. There are two ways t
     - If the turn ends before the AI reads it, it goes back to the top of the queue, as with TELL NOW at the input box.
   - "SEND NOW": shows only while no turn runs (after STOP, while the queue is not sending by itself, and so on). It sends that instruction at once.
 - The queue is kept on the server. Reload the page or open it on another device, and the same list shows.
-- When it cannot be sent (the working folder is gone, the model has no key and so on), the instruction goes back to the top. The reason shows under the list and in the LOG.
+- When it cannot be sent (the working folder is not found, the model has no key and so on), the instruction goes back to the top. The reason shows under the list and in the LOG.
 - If the turn has just ended when you press it, it is sent as a new turn.
 
 **TELL NOW**
@@ -64,8 +64,9 @@ You can write and send in the input box while the AI works. There are two ways t
 | Own loop (API models) | Yes | At the start of the next step. If it arrives while the AI writes its answer, one step is added to read it (within the maximum steps) |
 | Claude Code | Yes | With the next tool result, in the same turn. If Claude Code had already finished its answer, it goes on to answer the instruction (one more step) |
 | Codex | Yes | The next time Codex asks the model |
+| Antigravity (trial) | Yes | Sends a second `session/prompt` into the running turn; read before its next model call |
 | Mock | Yes | At the start of step 2 or 3. If it arrives after the answer, a step is added to read it |
-| Grok Build, Gemini CLI | No | The button does not show; it goes to the next turn (in Grok Build 1.0.100, `grok agent stdio` itself keeps a message that arrives during a turn for its next turn. Only Grok's own backend service can add one in the middle) |
+| Grok Build, Gemini CLI, other trial AIs (ACP) | No | The button does not show; it goes to the next turn (in Grok Build 1.0.100, `grok agent stdio` itself keeps a message that arrives during a turn for its next turn. Only Grok's own backend service can add one in the middle) |
 
 - During a PARTY (RAID) turn, the button in the same place is "ASK" (and so is `Ctrl`+`Shift`+`Enter`). The session's AI (the desk) answers from the PARTY's current state. The PARTY does not stop ([The desk](party.md#the-desk-ask-the-sessions-ai-during-a-raid)).
 - With an AI that cannot take it, `Ctrl`+`Shift`+`Enter` queues the instruction, as QUEUE does. It says "The current turn cannot take a message in its middle, so it was queued for the next turn".

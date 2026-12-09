@@ -9,7 +9,7 @@ GameMaster is a session that creates other sessions, sends them instructions, wa
 - Press "GameMaster" at the left end of the tab row (`Alt`+`0`). On a phone it is the top tab on the MENU page. While you look at another session, a "GM" button also shows in the top bar when GameMaster waits, has ended or has failed.
 - The first time, NEW SESSION opens for GameMaster. You pick only the model. The folder is fixed (see "GameMaster's folder" below).
   - A CrunchServer autonomous agent ([crunch-server.md](crunch-server.md)) cannot be GameMaster's model. It is not in this screen, nor in the model menu while GameMaster is open.
-- The permission mode starts as "Auto edit". Later, the 🛡 chip under the input box can make it Full access. It cannot be set to Read only or Ask.
+- The permission mode starts as "Auto edit". Later, the 🛡 chip under the input box can make it Full access. It cannot be set to Read-only or Ask.
 - There is only one GameMaster. It cannot be closed (archived) or deleted.
 - It can be hidden (right-click or press and hold the tab → "Hide the tab"). Press the top row of SESSION SELECT (`Ctrl`+`K`) to bring it back.
 - GameMaster itself has no PARTY (RAID, Swarm) lever. It can send PARTY turns to other sessions (see "Sending as a PARTY (RAID, Swarm)" below). The ARENA effects are the same as in other sessions.
@@ -21,10 +21,10 @@ GameMaster has the 45 tools below (the 6 for the character studio are under "Cha
 | Kind | Tools | Permission |
 |---|---|---|
 | Read | `sessions_list` (the list, with each session's group and PARTY lever), `session_read` (the report of recent turns), `boss_list` and `boss_detail` (BOSSes, warnings and cards that wait), `always_list` (the ALWAYS list), `usage_read` (USAGE), `models_list` (the list of models), `folder_read` (the list of files in your folders, and text files), `files_changed` (files not committed yet, and the sessions that changed them), `commit_plan` (makes patches that split the commits; your folder is not changed), `workflows_list` (the workflows a PARTY can use), `workflow_read` (one workflow in full), `party_read` (a running RAID's or Swarm's progress), `ci_watch` (watch a commit's CI; see "CI after a push" below), `todo_list`, `todo_add` and `todo_update` (read, write and change the TODO; not asked, as it is a note on your screen), `timer_add`, `timer_list` and `timer_remove` (set a time, read the schedule, take one off; see "Scheduled (timers)" below; not asked, as it is a note on your screen), `deferred_list` and `deferred_cancel` (the list of pending approvals, and taking one back; see "Pending approvals" below; not asked, as it only takes a card down) | Not asked |
-| Act | `session_create` (create; optional group), `session_send` (send an instruction; also as a PARTY in DRAFT or MANUAL), `session_tell` (tell a running turn), `session_stop` (stop), `session_rename` (rename), `session_archive` (close and restore), `session_set` (model, thinking level, permission mode, group), `session_watch` (watch and stop watching), `always_revoke` (take back an ALWAYS), `boss_note` (write its reading, 1–3 lines, on the card of something that waits), `notify_user` (send one message to your phone; see "How it tells you, and the quiet time" below), `workflow_save` (save a workflow, for every folder or for a repository) | Not asked in "Auto edit" and Full access (treated like editing a file) |
+| Act | `session_create` (create; optional group), `session_send` (send an instruction; also as a PARTY in DRAFT or MANUAL), `session_tell` (tell a running turn), `session_stop` (stop), `session_rename` (rename), `session_archive` (archive and restore), `session_set` (model, thinking level, permission mode, group), `session_watch` (watch and stop watching), `always_revoke` (revoke an ALWAYS), `boss_note` (write a note, 1–3 lines, on the card of something that waits), `notify_user` (send one message to your phone; see "How it tells you, and the quiet time" below), `workflow_save` (save a workflow, for all repositories or for this repository) | Not asked in "Auto edit" and Full access (treated like editing a file) |
 | Dangerous | `session_delete` (delete; several at once with `ids`), `server_restart` (restart the Crunch Code server), `folder_add` (register one of your folders), `party_cancel_task` (stop one RAID task), `workflow_delete` (delete a workflow), creating a session in Full access, putting a session in Full access, sending an instruction as a PARTY in AUTO or SWARM, the character studio's `full` (and an action that draws 5 pictures or more at once) | Asked every time, in every mode. The question becomes a pending approval: GameMaster does not wait for the answer (see "Pending approvals" below). Creating a session or putting one in Full access is not asked while GameMaster itself is in Full access (see "GameMaster in Full access" below) |
 
-- **GameMaster in Full access**: while GameMaster's own permission is Full access, `session_create` (also for a session in Full access) and `session_set` (also to put a session in Full access) go through without asking. GameMaster's LOG keeps the tool's line and its "allowed by the permission mode" line as usual. The other "asked every time" tools (`session_delete`, `server_restart`, `folder_add`, `party_cancel_task`, `workflow_delete`, the departures of AUTO and SWARM, the character studio's `full`) are still asked every time in Full access. While GameMaster is in "Ask every time" or "Auto edit", creating and putting a session in Full access are asked as before.
+- **GameMaster in Full access**: while GameMaster's own permission is Full access, `session_create` (also for a session in Full access) and `session_set` (also to put a session in Full access) go through without asking. GameMaster's LOG keeps the tool's line and its "allowed by the permission mode" line as usual. The other "asked every time" tools (`session_delete`, `server_restart`, `folder_add`, `party_cancel_task`, `workflow_delete`, the departures of AUTO and SWARM, the character studio's `full`) are still asked every time in Full access. While GameMaster is in "Ask" or "Auto edit", creating and putting a session in Full access are asked as before.
 
 ### Pending approvals
 
@@ -36,12 +36,12 @@ GameMaster's "asked every time" tools ("Dangerous" in the table above) do not wa
 - **When you allow it**: the server runs the tool on the card once, with the same arguments, and asks nothing more. The tool checks everything again as usual. When it cannot be done (the session is gone, it is working and cannot be deleted, the folder is not there…), nothing is done and the reason is told.
   - "Running" is written to the file before it runs, so a server that stops in the middle never does the same action twice.
   - It runs even while starting GameMaster is held (usage, 10 in a row, OFF…): it is your answer. The notice with the result waits in the inbox and comes as the hold allows.
-- **The notice**: your answer goes into the inbox, and GameMaster starts. The LOG shows "Done after you allowed it: session_delete #14 …", "Allowed, but it could not be done (GameMaster tells you why): …", "Denied, nothing was done: …" or "Its time ran out, nothing was done: …". GameMaster also gets the result (the tool's answer) or the reason.
-- **Time limit**: 24 hours. Then the card is taken down, and GameMaster is told its time ran out, which is not a refusal. The chat card folds to one line: "Its time ran out (nothing was done)".
+- **The notice**: your answer goes into the inbox, and GameMaster starts. The LOG shows "Ran the action you allowed: session_delete #14 …", "Allowed, but couldn't run the action (GameMaster will tell you why): …", "Denied; nothing was run: …" or "Approval expired; nothing was run: …". GameMaster also gets the result (the tool's answer) or the reason.
+- **Time limit**: 24 hours. Then the card is taken down, and GameMaster is told its time ran out, which is not a refusal. The chat card folds to one line: "Expired (nothing was done)".
 - **The same action again**: when GameMaster calls the same tool with the same arguments again, no new card is made (the tool answers "Already deferred (d1a2b3c)").
 - **With other notices**: when another notice starts GameMaster while approvals wait, the notice ends with the ones not answered yet ("d1a2b3c session_delete #14 … (3 h ago)"). If one is urgent, GameMaster mentions it to you.
 - **Limit**: 10 at once. Past that, the tool refuses and tells GameMaster to have you answer the older cards first.
-- **List and take back**: `deferred_list` (the waiting ones with the time left, and those that ended within a week with their result), `deferred_cancel { id }` (takes back one no longer needed: its card goes down and nothing is done; you are not asked; the chat card reads "Taken back by GameMaster (nothing was done)").
+- **List and take back**: `deferred_list` (the waiting ones with the time left, and those that ended within a week with their result), `deferred_cancel { id }` (takes back one no longer needed: its card goes down and nothing is done; you are not asked; the chat card reads "Withdrawn by GameMaster (nothing was done)").
 - **Restart**: kept in `gm-deferred.json` in the data folder (beside `gm.json`). After a restart the waiting cards come back (open the page again to see them; the phone is not notified a second time). One left "running" becomes "could not be done", so it is never done twice, and GameMaster is told to check the result.
 - **One card per call**: each call is its own card. To delete several sessions, `ids` in one `session_delete` (as its rules say) makes one card.
 - The AI running GameMaster is told to wait up to 30 minutes for a tool (Claude Code: `timeout` in its MCP config; Codex: `tool_timeout_sec`). Tools that make a pending approval answer at once, so this matters now only while `folder_read` waits on a prohibition warning.
@@ -86,11 +86,11 @@ GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a P
 | `off` | none | A normal turn (the lever goes off) | As "Act" |
 
 - **Workflows**: with a `workflows_list` id in `workflow`, the workflow's phases and tasks are the plan instead of the AI's (the same as "📜 Workflow" in the PARTY menu). Only with `draft` and `auto`. With `manual` or `swarm` it is refused (with `manual`, you can pick a workflow in PARTY SELECT).
-  - `workflows_list`: the workflows for every folder (`orchestrator/workflows/` in the data folder) and those of that folder's repository (`.crunch-code/workflows/*.json`; their id is `project:NAME`). Each with its id, title, description, where it is kept, the number of phases and tasks, and each task's type and title. With no folder given: your default folder. The files' contents are handed over as "data", like other sessions' text.
+  - `workflows_list`: the workflows for all repositories (`orchestrator/workflows/` in the data folder) and those of that folder's repository (`.crunch-code/workflows/*.json`; their id is `project:NAME`). Each with its id, title, description, where it is kept, the number of phases and tasks, and each task's type and title. With no folder given: your default folder. The files' contents are handed over as "data", like other sessions' text.
   - A repository's workflow works only for a session in that repository's folder. An unknown workflow is refused, with the ids of the folder's workflows.
   - `workflow_read { id, folder? }`: one workflow in full (id, title, description, where it is kept and its file, the phases, and each task's `key`, `type`, `title`, `count`, `spec`, `profile`, `dependsOn`), and the task types that can be used (`types`). Handed over as "data". A `project:NAME` one is read from the repository of `folder` (your default folder when left out). Not asked.
   - `workflow_save { id, scope, folder?, title?, description?, phases }`: saves a workflow, with the same saving and the same checks as GUILD → WORKFLOWS.
-    - `scope`: `global` (the data folder; for every folder) or `project` (`.crunch-code/workflows/<id>.json` in the repository of `folder`; your default folder when left out; a folder that is not registered is refused). An `id` written `project:NAME` means `project`.
+    - `scope`: `global` (the data folder; all repositories) or `project` (`.crunch-code/workflows/<id>.json` in the repository of `folder`; your default folder when left out; a folder that is not registered is refused). An `id` written `project:NAME` means `project`.
     - `id`: lowercase letters, numbers and hyphens (up to 40). A workflow with the same id is rewritten (the answer says `replaced`).
     - `phases`: 1 to 8, each `{ title, tasks }` (1 to 8 tasks, 12 in all at most). A task: `{ key, type, title, count (1 to 4), spec, profile, dependsOn }`. `{{objective}}` in `spec` becomes the instruction sent to the session.
     - One that is not valid (an unknown type, a `dependsOn` on a later task, the id's form…) is refused with the reason; nothing is asked and nothing is written then.
@@ -114,7 +114,7 @@ GameMaster can send a PARTY turn (a RAID or a Swarm) to another session. How a P
   - When you did not say the form, GameMaster picks a normal turn, several sessions or a RAID in DRAFT itself (in doubt, a normal turn or DRAFT: PARTY SELECT checks a DRAFT, so a wrong pick runs nothing). AUTO and Swarm only when you asked for them, or picked them on its choice card; both are asked again before they start.
   - A Swarm has 3 AIs as a rule; 2 when the goal is in one or two places, or every AI that could be picked is at 70 % or more; 4–5 when there are four or more separate places and every AI picked is under 50 %. The leader gets the strongest model. Never an AI at 90 % or more. Mix two or more companies' AIs when it can. An API model only when you said to use one.
   - Use `workflow` when a workflow fits.
-- **TODO**: while the Swarm's departure card waits, the TODO's "Needs action" shows "SWARM departure check" ("PARTY AUTO departure check" for AUTO). A session waiting in PARTY SELECT shows as "PARTY SELECT · a plan of N tasks (pick the team)" (see "TODO" below).
+- **TODO**: while the Swarm's confirmation card waits, the TODO's "Needs action" shows "Confirm SWARM start" ("Confirm PARTY AUTO start" for AUTO). A session waiting in PARTY SELECT shows as "PARTY SELECT · plan with N tasks (pick the heroes)" (see "TODO" below).
 
 ### Watching a PARTY
 
@@ -187,7 +187,7 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
 
 - The BOSS of a dangerous tool offers no ALWAYS. `CRUNCH_AUTO_APPROVE` does not pass it either. Cards for other sessions and the BOSS QUEUE offer only "Open". The BOSS of a delete shows, in one line, the number of turns, when it last ran, its folder, and that it cannot be undone (for example `12 turns · last 2026-12-03 14:05 · C:\work\app. Its LOG and conversation cannot come back.`).
 - **The BOSS's name and words**: the BOSS of GameMaster's tools is "OVERLORD". The tool shows by its name in the page's language (for example "OVERLORD · Delete sessions"), with the tool's own name (`gm:session_delete`) small beside it. The same on the BOSS screen, GameMaster's chat cards, the cards for other sessions, the BOSS QUEUE, the QUEST LOG and the LOG.
-  - The tools' names (Japanese / English): セッションを作る / Create a session, 指示を送る / Send a task, 動いているターンに伝える / Tell a running turn, ターンを止める / Stop a turn, セッションの名前を変える / Rename a session, セッションを閉じる・戻す / Archive or restore a session, セッションを消す / Delete sessions, セッションの設定を変える / Change a session's settings, セッションを見張る / Watch a session, ALWAYS を取り消す / Take back an ALWAYS, カードに見立てを書く / Write a note on a card, サーバーを再起動する / Restart the server, フォルダを登録する / Add a folder, TODO を読む / Read the TODO, TODO に書く / Add to the TODO, TODO を直す / Change the TODO, キャラを作る / Create a character, キャラの設定を変える / Change a character's settings, キャラ工房を動かす / Run the character studio.
+  - The tools' names (Japanese / English): セッションを作成する / Create a session, 指示を送る / Send a task, 実行中のターンに伝える / Tell a running turn, ターンを停止する / Stop a turn, セッションの名前を変更する / Rename a session, セッションをアーカイブ・復元する / Archive or restore a session, セッションを削除する / Delete sessions, セッションの設定を変更する / Change a session's settings, セッションを監視する / Watch a session, ALWAYS を取り消す / Revoke an ALWAYS, カードに所見を書く / Write a note on a card, サーバーを再起動する / Restart the server, フォルダを登録する / Add a folder, RAID・SWARM の進捗を読む / Read a RAID's or SWARM's progress, CI を監視する / Watch CI, RAID のタスクを停止する / Stop a RAID task, スマホに送る / Send to your phone, TODO を読む / Read the TODO, TODO に追加する / Add to the TODO, TODO を更新する / Update the TODO, キャラを作成する / Create a character, キャラの設定を変更する / Change a character's settings, キャラ工房を動かす / Run the character studio, ワークフローを保存する / Save a workflow, ワークフローを削除する / Delete a workflow.
   - The lines that explain it (a delete, the list, "Not deleted", Full access, the server's restart, a PARTY on AUTO or SWARM, drawing in the character studio) are written in the language of the page that started that GameMaster turn. Seen later on a page in the other language, they stay as written.
 - **Deleting several at once**: give `session_delete` `ids` (for example `["#14", "#15", "#16"]`, up to 50) and you are asked once (one pending-approval card). The card shows "3 sessions: #14 #15 #16" and every session to delete, one per line (number, title, kind, turns, when it last ran, the folder's name; for example `#14 old research · chat (archived) · 6 turns · last 2026-12-01 10:12 · app`. The folder is its name, not its path, so that a line can be read on a phone). Cards for other sessions and the BOSS QUEUE show the same list.
   - A running session (and a skill session still making its skill) is not deleted. Under the list it says "Not deleted: #3 (running now, or not found)", and GameMaster gets the reason in `refused`. The others are deleted. The answer is `{ deleted: [14, 15], refused: [{ n: 3, why }] }`.
@@ -223,21 +223,21 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
   - A topic past 8 KB, or an index past 60 lines: the older part moves to `notes/archive/<topic>-<year-month>.md`, with one line left where it was, pointing there. Notes are never deleted.
   - No tool was added: GameMaster reads and writes them with its own file tools (the same for every AI).
   - When its conversation starts anew, the earlier conversation handed to it also carries "what you told the user lately" (the newest 10 of its outbox `gm-outbox.json`), so it does not tell the same twice.
-- **Split my notes** (from the earlier single `notes.md`): while `notes.md` is there and `notes/index.md` is not, GameMaster's menu shows "Split my notes (now N KB)" (into an index and one file per topic).
+- **Split notes** (from the earlier single `notes.md`): while `notes.md` is there and `notes/index.md` is not, GameMaster's menu shows "Split notes (now N KB)" (into an index and one file per topic).
   - Pressed, the server first keeps a copy of `notes.md` in the same folder as `notes-backup-<date-time>.md` (never written over). Then it sends GameMaster fixed words, and GameMaster reads it 300 lines at a time and writes the topic files and the index.
   - Lines that look like your rules are not written to `instructions.md`: each goes into the TODO's questions as "Add to your standing instructions?", asked on one choice card at the end.
   - At the end, GameMaster renames `notes.md` to `notes-old.md` (not deleted). The copy stays too.
   - Until it is split, GameMaster reads `notes.md` 300 lines at a time and adds new notes at its end (its rules).
-- **The nightly tidy** (named "Summary work" in the settings): turned on with "Summary work" in GameMaster settings (**off at first**; its time is 03:00 at first and can be changed). Every day at that time, GameMaster starts and works the day into its notes.
+- **Summary work** (named "Summary work" in the settings): turned on with "Summary work" in GameMaster settings (**off at first**; its time is 03:00 at first and can be changed). Every day at that time, GameMaster starts and tidies the day into its notes.
   - What the server hands it: the prompts you sent GameMaster since the last tidy (a day at most) and what it told you (its outbox), as data.
   - What GameMaster does: reads the index and the topics it touches, adds the day to its topics, makes old parts shorter, moves the older part of a topic past 8 KB to `notes/archive/` (nothing is deleted), and fixes the index.
   - Rules you said that are not in `instructions.md`: it does not write them itself; each goes into the TODO's questions. The choice card comes when you are back, not in the night.
-  - Notes still a single `notes.md`: it adds a few lines at its end instead of splitting, and adds a "Split my notes" TODO item if there is none.
+  - Notes still a single `notes.md`: it adds a few lines at its end instead of splitting, and adds a "Split notes" TODO item if there is none.
   - In the chat, 3 lines at most (nothing changed: `[quiet]`, the one line "Checked: nothing to tell"). Nothing goes to your phone.
-  - On a day GameMaster's model's plan is used 70% or more, it rests. Under "Summary work" in the settings it then says "Last time it rested (plan used N%)".
-  - It shows in the TODO's "Scheduled" as "Nightly tidy (its notes)"; its × turns it off.
+  - On a day GameMaster's model's plan is used 70% or more, it is skipped. Under "Summary work" in the settings it then says "Skipped last time (plan usage N%)".
+  - It shows in the TODO's "Scheduled" as "Summary work (tidying its notes)"; its × turns it off.
 - **Kept from the other sessions** (the built-in prohibition `builtin:gamemaster`): when any session but GameMaster writes, deletes or renames something in this folder, you are asked every time (the prohibition's warning screen).
-  - With every AI (Claude Code, Codex, Grok Build, Gemini CLI, the trial ACP AIs, our own loop) and in every permission mode (FULL ACCESS too). READ ONLY refuses it without the warning.
+  - With every AI (Claude Code, Codex, Grok Build, Gemini CLI, the trial ACP AIs, our own loop) and in every permission mode (Full access too). Read-only refuses it without the warning.
   - File tools and commands (`rm`, `mv`, `>` and the like, also after a `cd`) both match. Reading (`cat`, Read, `ls`) is not stopped.
   - The warning shows the change (before and after). The answers are "Allow this once" or "Stop". ALWAYS counts once and is not kept.
   - It cannot be turned off (the built-in card in GRIMOIRE → RULES says why in a line). GameMaster itself writes there without asking, as before.
@@ -253,7 +253,7 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
 - A folder's prohibitions are given to GameMaster as instructions only; they do not stop it. GameMaster is stopped only by the built-in prohibitions and by prohibitions marked "Stop GameMaster too" (`"stopGameMaster": true`). The other sessions are stopped by all of them, as before. The built-in prohibitions, except the key files, can also be turned off per folder, or set not to stop GameMaster ("Built-in prohibitions" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)).
 - An action that matches a prohibition is tried only when you clearly asked for that action (for example "fix line 23 of AGENTS.md"). Then the warning shows and you decide. If you did not ask, GameMaster does not try it and tells you which prohibition it matches. It takes no way around it (every AI is told this in the same words in its rules text).
 - For "Stop GameMaster too" prohibitions, those of the folder of the file it touches apply (not those of GameMaster's working folder). Writing and reading a file use the prohibitions of your folder that holds the file (with a folder inside a folder, the deepest one). A command uses the prohibitions of all your folders (the warning is the first folder that matches).
-- Mark or unmark one in GameMaster's GRIMOIRE → RULES (pick the folder at the top), in another session's GRIMOIRE, or with "Fix the prohibition" on a warning ("Rules and prohibitions" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)). Fixing from a GameMaster warning changes the prohibitions of the folder acted on, not those of GameMaster's working folder.
+- Mark or unmark one in GameMaster's GRIMOIRE → RULES (pick the folder at the top), in another session's GRIMOIRE, or with "Edit prohibition" on a warning ("Rules and prohibitions" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)). Editing from a GameMaster warning changes the prohibitions of the folder acted on, not those of GameMaster's working folder.
 - Prohibitions made in an earlier version are read with the mark only on the dangerous ones ("GameMaster and `stopGameMaster`" in [docs/rules.md](../../rules.md) (Japanese)). The earlier version's "not for GameMaster" is the same as no mark.
 - `folder_read` is a tool every AI reads the same way: the list of files in your folders, and text files (the first 64 KB). Before reading, it checks that folder's prohibitions (on a match, the same warning screen as usual). Outside the folder (`../` or where a link leads), the data folder, and the key files are refused. What it reads is given as "data", like text from other sessions.
 
@@ -265,7 +265,7 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
 | The key files in the data folder | A prohibition warning | A prohibition warning |
 | Other folders | Claude Code: writes without asking (the same as a normal session writing outside its folder; no ALWAYS). Crunch Code's own loop: refused | Claude Code: writes without asking. Crunch Code's own loop: refused |
 
-Commands ask every time in "Auto edit" (Claude Code and the own loop in an ordinary session let them through, because the files they change are recorded; GameMaster does not have that record yet: [approvals.md](approvals.md), "Recording changed files, and protected files"). Full access stops only on the built-in prohibitions and on "Stop GameMaster too" prohibitions. git commands (`git commit`, `git push` and so on) too. A Claude Code GameMaster runs them with `Bash`, and a GameMaster on Crunch Code's own loop with `run_command`. A Codex or Grok Build GameMaster gets the same in the next stage.
+Commands other than read-only ones ask every time in "Auto edit" (ordinary sessions of the built-in loop, Claude Code, Codex and ACP harnesses let commands through because the files they change are recorded; GameMaster is excluded from that guard: [approvals.md](approvals.md), "Recording changed files, and protected files"). Full access stops only on the built-in prohibitions and on "Stop GameMaster too" prohibitions. git commands (`git commit`, `git push` and so on) too. A Claude Code GameMaster runs them with `Bash`, and a GameMaster on Crunch Code's own loop with `run_command`.
 - This folder, though inside the data folder, is not stopped as "the data folder" even when another AI names it (the same as `scratch/`).
 - A GameMaster that an earlier version started in a folder you picked moves to this folder when the server starts. The LOG and the conversation of Crunch Code's own loop stay. Claude Code and Codex keep conversations per folder, so theirs starts over.
 
@@ -302,11 +302,12 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
     - While the CI after a push is watched: a line "CI: test running · #3" (see "CI after a push" above).
   - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo). Done ones are dim, struck through, below the rest. Three days after being ticked they go.
 - **Remove an item**. Press × to see the item's text. Check it and choose **Remove**, or choose **Cancel** to keep the item.
+- **Time display**: planned times and working times show `14:05` for today, `12/04 14:05` for another day, and nothing when missing or unreadable (never `NaN:NaN`). Scheduled rows' times do not count up as elapsed timers.
 - **Press to go there** (Needs action, In progress): an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one goes to that session. On a phone this moves to the LOG page.
 - **Press to put it on the input** (Later, questions): pressing an item's words puts a "TODO tag" on GameMaster's input box. Nothing goes into the text box.
   - The tag shows in the same row as the 📎 file tags: a mark, the item's words (cut with "…" after 14 characters; the whole text is its tooltip), "TODO" ("Question" for a question), and ×. × takes it off.
   - Put on as many as you like (up to 20). The same item does not go on twice (pressing it again says "It is on the input already"). An item that is on the input shows in yellow in the TODO.
-  - **When sent**: GameMaster gets each tagged item's id and words, as data that "the user picked from the TODO", in front of the prompt. The server reads the words from the TODO (the page sends only the ids). An item that is gone is not sent.
+  - **When sent**: GameMaster gets each tagged item's id and words, as data that "the user picked from the TODO", in front of the prompt. The server reads the words from the TODO (the page sends only the ids). A deleted item is not sent.
   - Tags with no words mean "go on with this". Words you add come with them (for example a tag + "do it with Codex"). Words added to a question's tag answer that question.
   - The user's row in GameMaster's LOG shows the tags that came with it (tags alone when there were no words).
   - Sent while GameMaster runs, it is queued like any prompt (the items go when it starts). Sent with TELL NOW, they go into the running turn.
@@ -335,26 +336,26 @@ GameMaster puts a time on what it will check later, and starts at that time. The
   - Once (a follow-up): `in` (minutes from now, 1 at least) or `at` (`"18:00"`: today, or tomorrow once that time has passed; `"2026-12-07 09:00"`). Gone once it came.
   - Again and again (a schedule): `every` (`"daily 08:00"`, `"weekdays 09:00"`, `"weekly mon 09:00"`, `"hourly"`, `"every 2h"`). A gap shorter than an hour is refused. Its rules say: "a schedule only when the user asks for one".
   - `timer_list` (the list) and `timer_remove` (take one off). None is asked (a note on your screen).
-- **You set one**: press the clock button of an open item in the TODO's "Later": "Today 18:00" (while it is ahead), "Tomorrow 9:00", or pick a date and time and press "Set". The button shows the time set. Press it again to change it or "Remove the time".
-  - At that time GameMaster starts and picks that item up (its notice says "the time you set").
-  - Ticking or removing the item takes its time off too.
-- **Morning summary** (named "Daily report" in the settings): turn it ON with "Daily report" in GameMaster settings (OFF at first; its time is 08:00 at first and can be changed). Every day at that time GameMaster starts and sums up in 3–5 lines what happened since the last one (sessions that ended or failed, what waits for you, CI results, what is left in the TODO). The × in "Scheduled" turns it OFF too.
-- **How it starts GameMaster**: at its time it goes into the inbox ("The inbox" above) as a notice, and starts GameMaster as any notice does.
+- **You set one**: press the clock button ("Set a time") of an open item in the TODO's "Later": "Today 18:00" (while it is ahead), "Tomorrow 9:00", or pick a date and time and press "Set". The button shows the time set. Press it again to change it or "Clear the time".
+  - At that time GameMaster starts and picks that item up (its notice says "The time you set has come").
+  - Ticking or removing the item clears its time too.
+- **Daily report** (named "Daily report" in the settings): turn it ON with "Daily report" in GameMaster settings (OFF at first; its time is 08:00 at first and can be changed). Every day at that time GameMaster starts and sums up in 3–5 lines what happened since the last one (sessions that ended or failed, what waits for you, CI results, what is left in the TODO). The × in "Scheduled" turns it OFF too.
+- **How it starts GameMaster**: at its time it goes into the inbox ("The inbox" below) as a notice, and starts GameMaster as any notice does.
   - While starting is held (usage, 10 in a row, OFF and so on), it waits in the inbox and is counted in the bar's "notices". When the same schedule comes several times meanwhile, only the newest stays.
   - A start by a timer counts in the "10 in a row" too.
-  - The LOG says "A time GameMaster set came: …", "The time you set came: …" or "Time for the morning summary".
+  - The LOG says "The time GameMaster set has come: …", "The time you set has come: …" or "Time for the daily report".
 - **Time**: this PC's. The server looks every 30 seconds (up to 30 seconds after the time).
-- **Limit**: 20 (the morning summary is not counted). Past that the tool refuses, and the page says to take one off the schedule.
+- **Limit**: 20 (the daily report is not counted). Past that the tool refuses, and the page says to take one off the schedule.
 - **Kept and restarts**: `gm-timers.json` in the data folder (beside `gm.json`). It stays across a restart.
   - A one-time moment that passed while Crunch Code was not running comes once after the start (its notice says how many minutes later).
-  - A schedule's moment that passed comes once when it is within 2 hours; an older one is skipped to the next (a night off does not bring several morning summaries).
-- The page uses `PATCH /api/gm/todo/:id { at }` (an item's time; `null` takes it off), `DELETE /api/gm/timers/:id` (take a timer off) and `PATCH /api/gm { morning: { on } }` (the morning summary).
+  - A schedule's moment that passed comes once when it is within 2 hours; an older one is skipped to the next (a night off does not bring several daily reports).
+- The page uses `PATCH /api/gm/todo/:id { at }` (an item's time; `null` takes it off), `DELETE /api/gm/timers/:id` (take a timer off) and `PATCH /api/gm { morning: { on } }` (the daily report).
 
 ## Chat cards: answer what waits, here
 
 When a session GameMaster made or watches waits for a BOSS, a prohibition warning, a choice card, PARTY SELECT and so on, a card shows at the bottom of GameMaster's chat (LOG). You can answer it here, without moving to that session.
 
-- **What shows**: one card per thing that waits. The kind (BOSS, warning, choice, other), the risk, the session's number, name and model (press to go to that session), the target in full, a preview (a diff or a command), the backstage model's one line, and **GameMaster's reading** (the 1–3 lines written with `boss_note`).
+- **What shows**: one card per thing that waits. The kind (BOSS, warning, choice, other), the risk, the session's number, name and model (press to go to that session), the target in full, a preview (a diff or a command), the backstage model's one line, and **GameMaster's note** (the 1–3 lines written with `boss_note`).
 - **How to answer** (with the same guards as the original screen):
   - A normal BOSS: "Allow", "Deny". For 0.8 seconds after it shows, pressing does nothing (the same as cards for other sessions).
   - A high-risk BOSS: "Allow" takes a 0.9-second hold. "Deny" is a normal press.
@@ -362,13 +363,13 @@ When a session GameMaster made or watches waits for a BOSS, a prohibition warnin
   - A choice card: the same card as in that session's LOG. The answer goes to that session.
   - PARTY SELECT and the review of the prohibition candidates: only "Open" (answer on that session's screen).
   - "Install the skill?" (a skill session's review): answered on the card (see "Skill cards" below).
-  - ALWAYS and "Fix the prohibition" are not offered. When you need them, "Open" takes you to that session's BOSS or warning screen.
-  - GameMaster's pending approval (see "Pending approvals" above): as a high-risk BOSS ("Allow" takes a 0.9-second hold). This card is that approval's screen, so there is no "Open" and no session button; it shows "GameMaster's pending approval · until 12/07 14:05" instead. One whose time ran out folds to "Its time ran out (nothing was done)"; one GameMaster took back to "Taken back by GameMaster (nothing was done)".
+  - ALWAYS and "Edit prohibition" are not offered. When you need them, "Open" takes you to that session's BOSS or warning screen.
+  - GameMaster's pending approval (see "Pending approvals" above): as a high-risk BOSS ("Allow" takes a 0.9-second hold). This card is that approval's screen, so there is no "Open" and no session button; it shows "GameMaster's pending approval · until 12/07 14:05" instead. One whose time ran out folds to "Expired (nothing was done)"; one GameMaster took back to "Withdrawn by GameMaster (nothing was done)".
 - **The answer goes from the browser straight** to the server (`from: 'gm'` in `POST /api/approval`; a choice goes to `POST /api/sessions/:id/question`). It does not go through GameMaster's AI. The server accepts it only for sessions GameMaster made or watches, and for GameMaster's pending approvals.
 - **After answering**: the card folds to one line (see "One-line cards" below). One answered somewhere else (in that session, on another device, in the BOSS QUEUE) becomes a "Settled" line. Answered cards stay for 10 minutes (the last 12) even after the LOG is drawn again.
 - **When many wait**: with 3 or more waiting items of one kind, only the oldest shows as a full card; the others are "Waiting:" lines (see "One-line cards" below).
-- While GameMaster's chat is open, the "card for another session" (bottom right) for the same thing, and the sound and toast of a waiting notice, do not show (a sound plays when the card shows). The BOSS QUEUE shows it as before.
-- GameMaster's reading also shows on the BOSS screen of the original session.
+- While GameMaster's chat is open, the "Other sessions' approval card" (bottom right) for the same thing, and the sound and toast of a waiting notice, do not show (a sound plays when the card shows). The BOSS QUEUE shows it as before.
+- GameMaster's note also shows on the BOSS screen of the original session.
 
 ### One-line cards: answered cards, and many waiting ones
 
@@ -426,7 +427,7 @@ A skill candidate found in a session GameMaster made or watches, and the "Instal
 
 ## What it cannot do
 
-- Answer a BOSS, a prohibition warning or a choice card. GameMaster reads what is in it, writes its reading on the card, and explains it to you. You answer (with the chat card, or on that session's screen). It can take back a dangerous ALWAYS (`git push`, `rm` and so on).
+- Answer a BOSS, a prohibition warning or a choice card. GameMaster reads what is in it, writes a note on the card, and explains it to you. You answer (with the chat card, or on that session's screen). It can revoke a dangerous ALWAYS (`git push`, `rm` and so on).
 - Add an ALWAYS.
 - Stop or restart the Crunch Code server (port 3939) any way other than `server_restart` (a command, stopping a process, a script) (forbidden in its rules text). `server_restart` too is used only when you ask.
 - Use a tool on itself (send to itself, close itself and so on).
@@ -508,7 +509,7 @@ Chosen under "How it tells you" in GameMaster settings (right-click or press and
 - **Kept notices** (told together): they stay in the inbox without starting GameMaster. They are handed over, apart from the other notices, as "told together", and GameMaster tells them in 3–5 lines, not one by one, when:
   - a notice that starts it comes
   - you write to GameMaster (they go in front of your prompt)
-  - the daily report (the morning summary) comes (see "Scheduled (timers)" above)
+  - the daily report comes (see "Scheduled (timers)" above)
   - in normal and all, 20 kept notices have piled up (it is started once to tell them)
   - The notice lines in the LOG say "Told together: …". The tab's "N notices" counts them too.
 - **Nothing to tell**: GameMaster started by notices first decides whether you need to hear anything. If not, it writes only `[quiet]` and ends. The LOG shows that answer as one line, "Checked: nothing to tell", and so does its tab (it does not count as something new). What needs your answer, failures and the end of work you asked for are told (its rules).
@@ -518,7 +519,7 @@ Chosen under "How it tells you" in GameMaster settings (right-click or press and
   - The finished and failed turns of the sessions GameMaster made or watches are not sent (GameMaster tells them). While "Start on each session's end" is OFF or starting is held, they are sent as before.
   - GameMaster's turns started by notices send no "finished". The turns you sent it still do.
   - When GameMaster decides something should reach your phone, it sends one message with `notify_user { text, why }` (no count limit). Its rules say: only when your answer or decision is needed and you are away from the screen; never what reaches the phone by itself (a BOSS, its pending-approval cards). The notification's title is "From GameMaster", its body the 1–2 lines GameMaster wrote. Each device can turn it off with "GameMaster's choice" in OPTIONS → ALERTS.
-- **No phone notices in these hours (the quiet time): none / from–to** (none at first). Turning the switch on starts at 23:00–07:00, and From and To can be any times (across midnight too; not the same time). In it, nothing of GameMaster or of the sessions it made or watches goes to the phone (no BOSS, no finished turn, no pending-approval card, no `notify_user`). It stays in the chat. `notify_user` answers that it was not sent because of the quiet time. Other sessions' notifications do not change.
+- **Phone quiet hours: none / from–to** (none at first). Turning the switch on starts at 23:00–07:00, and From and To can be any times (across midnight too; not the same time). In it, nothing of GameMaster or of the sessions it made or watches goes to the phone (no BOSS, no finished turn, no pending-approval card, no `notify_user`). It stays in the chat. `notify_user` answers that it was not sent because of the quiet hours. Other sessions' notifications do not change.
 - **The outbox**: what GameMaster told when started by notices (its answer's first line), the turns it ended with `[quiet]`, and what it sent to the phone (the text, why, how many devices got it) are kept in `gm-outbox.json` in the data folder, the newest 200 (to check later what was told already). It is also used by "What it told you, and the weekly review" below.
 
 ### What it told you, and the weekly review
@@ -539,10 +540,10 @@ Whether GameMaster tells you too much, and whether its reports are right, is cou
   - how often it was started by notices (told you, nothing to tell), the answers within 30 minutes, what went to the phone
   - the buttons pressed (Useful, Noisy), shown once one was pressed
   - a table by kind (started, told, answered; once a button was pressed, also Useful and Noisy)
-  - the kinds kept for later, each with "Put back" (told as the level says again)
+  - the kinds kept for later, each with "Restore" (follows the reporting level again)
   - the report check counts (below) and the newest 5 that did not match
   - when the next review comes, and its rule
-- **The weekly review card**: once a week the server looks at the last 14 days (the first card comes a week after the counting started). If a kind meets one of these, a card "How it tells you: the weekly review" appears in GameMaster's chat. No model is used.
+- **The weekly review card**: once a week the server looks at the last 14 days (the first card comes a week after the counting started). If a kind meets one of these, a card "Weekly review: how it tells you" appears in GameMaster's chat. No model is used.
   - "Noisy" was pressed 2 times or more (whatever the counts and the share answered)
   - notices of that kind started GameMaster 5 times or more in the 14 days, and you answered within 30 minutes at most 20% of those times (once in 5)
   - But a kind with "Useful" pressed at least once, and at least as often as "Noisy", is not proposed.
@@ -550,10 +551,10 @@ Whether GameMaster tells you too much, and whether its reports are right, is cou
   - Only a session's success or failure, CI success or other ends, RAID or SWARM, and queued instructions stopped can be proposed. A BOSS or card waiting, a pending approval's answer, a timer and a skill candidate never are (they need your answer, or someone set the time).
   - Each row of the card shows how often it started and how often you answered. A kind proposed for "Noisy" shows that count first (for example `"Noisy" 2 · started 3 · answered 1`).
 - **Answering the card**: each kind has a tick, all ticked at first.
-  - "Keep the ticked kinds for later": from now on those kinds are kept, whatever the level (they do not start it; told when you next write to it, or with the morning summary).
-  - "Leave it as it is": nothing changes.
+  - "Keep ticked kinds for later": from now on those kinds are kept, whatever the level (they do not start it; told when you next write to it, or in the daily report).
+  - "Leave as is": nothing changes.
   - Nothing changes before you answer. A card not answered is replaced by the next week's.
-  - The kinds kept for later stay in `gm.json`; "Put back" in "What it told you" (GameMaster settings) undoes it any time.
+  - The kinds kept for later stay in `gm.json`; "Restore" in "What it told you" (GameMaster settings) undoes it any time.
 - **Report check**: each time a GameMaster turn ends, its answer is read line by line.
   - Lines not counted: a line that also says "failed", "error" and the like, or a negative word such as "not", "not found" or "missing"; a line about what was said ("I wrote", "said"). So a correction GameMaster makes is not taken as a new mismatch.
   - A line with a session number and "passed / finished / done" ("#12 passed"; not a number like "Issue #8"): if that session's last finished turn failed, it does not match. If the line says tests, it also does not match when the last test command of that turn (`npm test`, `node scripts/…test…`, `pytest`, …) did not pass.
@@ -561,7 +562,7 @@ Whether GameMaster tells you too much, and whether its reports are right, is cou
   - A session with no finished turn yet, no test command run, no git to look in: counted as "could not be checked".
   - What does not match shows in "What it told you" (GameMaster settings). Its rules say: in reports, name a session as #n and a commit by its short hash.
 - **Telling GameMaster what did not match**: each mismatch is also given to GameMaster as a kept notice (it does not start it).
-  - It goes with the other kept notices: the next time GameMaster is started (a notice that starts it), the next time you write to it, or with the morning summary.
+  - It goes with the other kept notices: the next time GameMaster is started (a notice that starts it), the next time you write to it, or with the daily report.
   - GameMaster is told the line it wrote and what the records say (that session's last turn failed, its last test command did not pass, or that commit is not in the git of the folders looked at), and is asked to read it again and correct in one line what it told you if it was not so.
   - The same fact (the same session's same last turn, or the same hash) is given once a day.
   - In the LOG, the notices line of the turn that was started shows `Told together: Report check: said #12 went well; its last turn failed · "…"`.
@@ -589,7 +590,7 @@ Then, in the first turn, the earlier conversation is given to the AI from the LO
 Its rules text also says:
 
 - At the start of a new conversation, read the TODO (`todo_list`) and `notes/index.md` in its own folder first (the index; before the notes are split, the start of `notes.md`). Open a topic file only when needed.
-- Work you asked for "later", "after the restart", "tomorrow" or "in the next version" goes into the TODO's "Later" at once (what, in which session or folder, when). Tick it when done. Its notes (`notes/`) are the history (what each session did, what you decided and why); the list of what is left is the TODO alone (see "TODO" below).
+- Work you asked for "later", "after the restart", "tomorrow" or "in the next version" goes into the TODO's "Later" at once (what, in which session or folder, when). Tick it when done. Its notes (`notes/`) are the history (what each session did, what you decided and why); the list of what is left is the TODO alone (see "TODO" above).
 - The text it is given ends with the TODO's open items ("Later" and the questions), as GameMaster wrote them, as data.
 
 ## Text from other sessions is data
@@ -607,9 +608,10 @@ An instruction GameMaster sends gets one line added for the AI: "An instruction 
 - **Menu** (right-click or press and hold the tab): five items at most.
   - **Open**
   - **Settings…**: opens the "GameMaster settings" screen below.
-  - **Split my notes (now N KB)**: only while its notes are still one `notes.md` (see "Notes" above).
-  - **Reset the conversation (the LOG, notes and TODO stay)**: the menu asks "Reset GameMaster's conversation?" first. "Reset" starts a new conversation (the earlier one is not given); "Cancel" goes back to the menu.
-  - **Hide the tab (SESSION SELECT brings it back)**
+  - **Split notes (now N KB)**: only while its notes are still one `notes.md` (see "Notes" above).
+  - **Reset the conversation (LOG, notes and TODO are kept)**: the menu asks "Reset GameMaster's conversation?" first. "Reset" starts a new conversation (the earlier one is not given); "Cancel" goes back to the menu.
+  - **Hide the tab (show it again from SESSION SELECT)**
+- **SESSION SELECT**: GameMaster's row at the top (`0`). When hidden: "hidden (click to show)". When not started yet: "not started (click to start)".
 
 ### GameMaster settings
 
@@ -617,20 +619,19 @@ A small screen opened with "Settings…" in the menu. Each item has its name, on
 
 | Part | Name | What it does | Choices (at first) |
 |---|---|---|---|
-| How it starts | Start on each session's end | When a session ends, waits for an approval or fails, GameMaster goes and reads it itself | ON / OFF (ON) |
-| How it starts | Start whatever the usage limit | Starts it even when its AI's usage is over 90%. OFF: the notices are kept for later | ON / OFF (OFF) |
-| How it tells you | How often it reports | Tell you at once, or keep notices and tell them together. The chosen level is explained under it | quiet / normal / all (normal) |
-| How it tells you | No phone notices in these hours | Nothing goes to your phone in these hours | none / from–to (none; turned on it starts at 23:00–07:00, and any times can be picked) |
-| How it tells you | What it told you | How much it told you in 7 days, and how often you answered. "Open" shows its page inside this screen (see "What it told you, and the weekly review" below) | — |
-| Work at set times | Daily report | Every day at its time, it tells you in 3–5 lines what ended, what waits and what is on its TODO | OFF / a time (OFF, 08:00) |
-| Work at set times | Summary work | Every day at its time, GameMaster tidies its own notes (nothing is deleted; rules are only proposed) | OFF / a time (OFF, 03:00) |
-| Watching | Watch CI after a push | After a push, it waits for the GitHub test results (GitHub Actions) and tells you | ON / OFF (OFF) |
+| How it starts | Start on each session's end | When a session ends, waits for approval or fails, GameMaster starts and checks it | ON / OFF (ON) |
+| How it starts | Start whatever the usage limit | Starts it even when its AI's usage is over 90%. When OFF, notices are kept for later | ON / OFF (OFF) |
+| How it tells you | How often it reports | Whether to tell you right away or collect notices and tell them together. The chosen level is explained under it | quiet / normal / all (normal) |
+| How it tells you | Phone quiet hours | No notices go to your phone during these hours | none / from–to (none; turned on it starts at 23:00–07:00, and any times can be picked) |
+| How it tells you | What it told you | How many times it told you in the last 7 days, and how often you answered. "Open" shows its page inside this screen (see "What it told you, and the weekly review" above) | — |
+| Scheduled work | Daily report | Every day at the set time, it sums up in 3–5 lines what finished, what is waiting and what is on its TODO | OFF / a time (OFF, 08:00) |
+| Scheduled work | Summary work | Every day at the set time, GameMaster tidies its own notes (nothing is deleted; rules are only proposed) | OFF / a time (OFF, 03:00) |
+| Monitoring | Watch CI after a push | After a push, waits for the GitHub test results (GitHub Actions) and tells you | ON / OFF (OFF) |
 
 - A time can be changed while the item is OFF (it is kept and used when it is turned ON). Changed while ON, the schedule moves to the new time.
 - When From and To of the phone hours are the same time, nothing is sent and the screen says "Pick different times for From and To".
-- Turning on "Watch CI after a push" first checks that the GitHub CLI (`gh`) is there and logged in. If not, it stays OFF and the reason shows under the switch.
+- Turning on "Watch CI after a push" first checks that the GitHub CLI (`gh`) is there and signed in. If not, it stays OFF and the reason shows under the switch.
 - The screen uses `PATCH /api/gm`: `{ wake: { on } }`, `{ wake: { overUsage } }`, `{ notify: { level } }`, `{ notify: { quiet: { from, to } | null } }`, `{ morning: { on?, at? } }`, `{ dream: { on?, at? } }`, `{ ci: { on } }`. A time is `HH:MM` (24 hours); anything else is refused.
-- **SESSION SELECT**: GameMaster's row at the top (`0`). When hidden: "hidden (click to show)". When there is none yet: "not there yet (click to start)".
 
 ## Record
 
