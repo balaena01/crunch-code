@@ -3377,26 +3377,43 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const instrFile = testPath(path.join(dataDir, 'gamemaster', 'instructions.md'));
     fs.mkdirSync(path.dirname(instrFile), { recursive: true });
     fs.writeFileSync(instrFile, '- Claude rule: rename a session when you send it new work.\n- Second rule.\n');
-    let ts;
+    const promptText = 'run it [gm-claude] steer-wait';
+    let t = null;
     try {
-      await turn(gmId, 'run it [gm-claude] steer-wait');
-      ts = await gmTurnsAfter(n0, 30000);
+      // If a delayed notice from an earlier subtest grabbed gmId right as we posted (409), wait for idle and retry.
+      let posted = null;
+      for (let tries = 0; tries < 5; tries++) {
+        await quiet();
+        posted = await turn(gmId, promptText);
+        if (posted.status === 202 && posted.json && posted.json.turnId) break;
+      }
+      const tid = posted && posted.json && posted.json.turnId;
+      // Match our exact prompt turn (not a stray notice wake that may have landed at turns[n0]) and wait until idle.
+      t = await until(async () => {
+        const r = await record(gmId);
+        if (r.session.state === 'working') return null;
+        return (
+          (tid && r.turns.find((x) => x.id === tid)) ||
+          r.turns.slice(n0).find((x) => x && x.display && typeof x.display.text === 'string' && x.display.text.includes('[gm-claude] steer-wait')) ||
+          null
+        );
+      }, 30000);
     } finally {
       fs.rmSync(instrFile, { force: true });
     }
-    const t = ts && ts[0];
     const ck = (await sessions()).find((s) => s.gmBy && s.title === 'gm child');
     if (ck) made.push(ck.id);
     const text = said(t);
     c(/rules=yes/.test(text) && /list=ran/.test(text) && /create=ran n=\d+/.test(text) && /send=ran/.test(text) && ck, `Claude Code gets its rules and uses the tools over MCP (asked through can_use_tool, let through) ${text.slice(0, 220)}`);
     c(/instr=- Claude rule: rename a session when you send it new work\. \|/.test(text), `Claude Code gets instructions.md at the end of its rules (${(text.match(/instr=[^|]*/) || [''])[0]})`);
-    c(/note=\[Crunch Code → GameMaster\] Notices/.test(text) && t.events.some((e) => e.type === 'steer' && e.from === 'notice' && Array.isArray(e.notices) && e.notices[0] && e.notices[0].k === 'boss'), 'a notice that comes while it works goes into its running turn, and its LOG shows it (with the items as data)');
-    c(['sessions_list', 'session_create', 'session_send'].every((nm) => t.events.some((e) => e.type === 'tool.call' && e.name === nm && !e.equip)), 'its MCP calls show under the tools\' own names (the LOG labels them)');
+    c(/note=\[Crunch Code → GameMaster\] Notices/.test(text) && t && t.events.some((e) => e.type === 'steer' && e.from === 'notice' && Array.isArray(e.notices) && e.notices[0] && e.notices[0].k === 'boss'), 'a notice that comes while it works goes into its running turn, and its LOG shows it (with the items as data)');
+    c(!!t && ['sessions_list', 'session_create', 'session_send'].every((nm) => t.events.some((e) => e.type === 'tool.call' && e.name === nm && !e.equip)), 'its MCP calls show under the tools\' own names (the LOG labels them)');
     // the child waits for a BOSS; denied, it ends, and its end wakes GameMaster (Claude Code reads the report)
     if (ck) {
       const n1 = (await record(gmId)).turns.length;
       await denyAll(ck.id);
-      const [w] = (await gmTurnsAfter(n1, 20000)) || [];
+      const ws = (await gmTurnsAfter(n1, 20000)) || [];
+      const w = ws.find((x) => /gm-claude notice \| read=ran \| wrapped=yes/.test(said(x))) || ws[0];
       c(w && /gm-claude notice \| read=ran \| wrapped=yes/.test(said(w)), `woken, Claude Code reads the child's report over MCP, wrapped as data ${said(w).slice(0, 160)}`);
     }
     // (its rules went in a file, --append-system-prompt-file: long, server/harness/claude.js PROMPT_ARG_MAX)
