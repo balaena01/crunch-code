@@ -2,7 +2,7 @@
 export default {
   ja: {
     'setup.title': 'SETUP',
-    'setup.sub': '最初の設定です（3 ステップ）。どのステップも飛ばせます。あとから OPTIONS で変更できます。',
+    'setup.sub': '最初の設定です（4 ステップ）。どのステップも飛ばせます。あとから OPTIONS で変更できます。',
     'setup.step': '{n} / {all}',
     'setup.lang': '画面の言語',
     'setup.later': 'あとで',
@@ -13,7 +13,7 @@ export default {
     'setup.doneToast': '設定を保存しました。あとから OPTIONS で変更できます',
     'setup.failed': '保存できませんでした: {error}',
     'setup.open': 'SETUP',
-    'setup.openTitle': '初回セットアップを開く（AI・モデル・画面の演出）',
+    'setup.openTitle': '初回セットアップを開く（AI・モデル・拡張機能・画面の演出）',
     // step 1: the harnesses
     'setup.hx.title': 'AI の接続',
     'setup.hx.help': 'この PC にインストールされている Claude Code・Codex・Grok Build・Antigravity（試用）などを、そのまま使います。インストールしてログインしていれば使えます。',
@@ -56,6 +56,8 @@ export default {
     'setup.bs.pickHelp': '常にこのモデルを使います。',
     'setup.bs.notReady': '利用不可',
     'setup.bs.more': '作業ごとに変える場合は GUILD → SETTINGS',
+    // step 3: optional extensions
+    'setup.ext.title': '拡張機能',
     // step 3: the screen effects (this device only)
     'setup.fx.title': '画面の演出',
     'setup.fx.help': 'プリセットでまとめて選ぶか、下の項目で個別に調整できます。',
@@ -88,7 +90,7 @@ export default {
   },
   en: {
     'setup.title': 'SETUP',
-    'setup.sub': 'Three quick settings to get started. You can skip any step and change everything later in OPTIONS.',
+    'setup.sub': 'Four quick settings to get started. You can skip any step and change everything later in OPTIONS.',
     'setup.step': '{n} / {all}',
     'setup.lang': 'Language',
     'setup.later': 'Later',
@@ -99,7 +101,7 @@ export default {
     'setup.doneToast': 'Settings saved. You can change them later in OPTIONS',
     'setup.failed': "Couldn't save: {error}",
     'setup.open': 'SETUP',
-    'setup.openTitle': 'Open the first-run setup (AI, models, screen effects)',
+    'setup.openTitle': 'Open the first-run setup (AI, models, extensions, screen effects)',
     'setup.hx.title': 'Connect your AI',
     'setup.hx.help': 'Crunch Code runs the coding agents already on this PC as they are, such as Claude Code, Codex, Grok Build and Antigravity (trial). Any agent that is installed and signed in is ready to use.',
     'setup.hx.checking': 'Checking…',
@@ -140,6 +142,7 @@ export default {
     'setup.bs.pickHelp': 'Always use this model.',
     'setup.bs.notReady': 'not ready',
     'setup.bs.more': 'To set it per job: GUILD → SETTINGS',
+    'setup.ext.title': 'Extensions',
     'setup.fx.title': 'Screen effects',
     'setup.fx.help': 'Pick a preset at once, or adjust each setting below.',
     'setup.fx.presets': 'Presets',

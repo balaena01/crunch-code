@@ -56,6 +56,8 @@ import { tailnetRoute } from './routes/tailnet.js';
 import { computerUseRoute } from './routes/computer-use.js';
 import { createComputerUseClient } from './computer-use.js';
 import { ComputerUseHost, computerUseKit } from './computer-use-mcp.js';
+import { ExtensionsManager } from './extensions.js';
+import { extensionsRoute } from './routes/extensions.js';
 import { NEXT } from './routes/next.js';
 import { Storage } from './storage.js';
 import { SCRATCH_ROOT } from './tools.js';
@@ -572,6 +574,8 @@ const computerUseHost = new ComputerUseHost({
   getStudio: () => store.characters,
   onTell: (ev) => store.tell(ev),
 });
+// optional extensions manager (server/extensions.js): Crunch Sh & Crunch Mouse install/uninstall/status
+const extensions = new ExtensionsManager({ settings, shHost, computerUse, dataDir: DATA_DIR });
 // a Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
 const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
@@ -1108,6 +1112,11 @@ async function route(req, res, url) {
     const tr = await tailnetRoute(req, res, p, m, deps);
     if (tr !== NEXT) return tr;
   }
+  // optional extensions (server/routes/extensions.js, server/extensions.js): loopback PC only
+  if (p === '/api/extensions' || p.startsWith('/api/extensions/')) {
+    const exr = await extensionsRoute(req, res, url, p, m, deps);
+    if (exr !== NEXT) return exr;
+  }
   // crunch-mouse Streamable HTTP MCP endpoint (server/computer-use-mcp.js): local PC + per-turn Bearer token
   if (p === '/api/computer-use/mcp') return computerUseHost.route(req, res);
   // crunch-mouse computer-use status & emergency stop (server/routes/computer-use.js): loopback PC only
@@ -1234,7 +1243,7 @@ const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), vers
 
 // what the route files (server/routes/, Issue #8) take from here, made once; each route takes the names it uses
 // (made here, after restarter and updates, and before server.listen: route() runs only after that)
-const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, crunchServer, tailnetDoor, computerUse, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
+const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, crunchServer, tailnetDoor, computerUse, extensions, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
 
 server.on('error', (err) => {
   // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port

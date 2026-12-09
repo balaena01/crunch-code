@@ -1,0 +1,10 @@
+{
+  "repo": "balaena01/crunch-mouse",
+  "tag": "mouse-v0.1.0",
+  "files": {
+    "win32-x64": {
+      "name": "crunch-mouse-win32-x64.exe",
+      "sha256": "8f2627c139d5e4f1d05380b9e6f999503abb0627691dd7b44d9eefe530b4a0ff"
+    }
+  }
+}

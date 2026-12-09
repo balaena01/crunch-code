@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { safeEnv } from './tools.js';
 import { DATA_DIR } from './settings.js';
 import { decodePNG, encodePNG } from './characters/png.js';
+import { readMouseRelease, verifyMouseFetched, PLATFORM as MOUSE_PLATFORM } from './mouse-release.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_NAME = process.platform === 'win32' ? 'crunch-mouse.exe' : 'crunch-mouse';
@@ -65,18 +66,26 @@ export function discoverCrunchMouseKernel({ env = process.env, kernel = null, bi
   return null;
 }
 
-export function discoverCrunchMouse({ env = process.env, binary = null, kernel = null, rootDir = ROOT } = {}) {
+export function discoverCrunchMouse({
+  env = process.env,
+  binary = null,
+  kernel = null,
+  rootDir = ROOT,
+  dataDir = DATA_DIR,
+  release = undefined,
+  platform = MOUSE_PLATFORM,
+} = {}) {
   const explicit = binary != null ? String(binary).trim() : String((env && env.CRUNCH_MOUSE_BIN) || '').trim();
   if (explicit) {
     if (DISABLED_VALUES.has(explicit.toLowerCase())) {
-      return { available: false, reason: 'disabled by CRUNCH_MOUSE_BIN', binaryPath: null, kernelPath: null, source: 'disabled' };
+      return { available: false, reason: 'disabled by CRUNCH_MOUSE_BIN', binaryPath: null, kernelPath: null, source: 'disabled', tag: null };
     }
     const resolved = path.resolve(explicit);
     if (!isExistingFile(resolved)) {
-      return { available: false, reason: `CRUNCH_MOUSE_BIN not found: ${resolved}`, binaryPath: null, kernelPath: null, source: 'env-missing' };
+      return { available: false, reason: `CRUNCH_MOUSE_BIN not found: ${resolved}`, binaryPath: null, kernelPath: null, source: 'env-missing', tag: null };
     }
     const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir });
-    return { available: true, reason: null, binaryPath: resolved, kernelPath, source: binary != null ? 'explicit' : 'env' };
+    return { available: true, reason: null, binaryPath: resolved, kernelPath, source: binary != null ? 'explicit' : 'env', tag: null };
   }
 
   const candidates = [
@@ -87,17 +96,26 @@ export function discoverCrunchMouse({ env = process.env, binary = null, kernel =
     if (isExistingFile(c.path)) {
       const resolved = path.resolve(c.path);
       const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir });
-      return { available: true, reason: null, binaryPath: resolved, kernelPath, source: c.source };
+      return { available: true, reason: null, binaryPath: resolved, kernelPath, source: c.source, tag: null };
     }
+  }
+
+  // Verified downloaded extension binary (DATA_DIR/extensions/crunch-mouse/<tag>/<platform>/crunch-mouse.exe)
+  const rel = release !== undefined ? release : readMouseRelease();
+  const fetched = verifyMouseFetched({ release: rel, dataDir, platform });
+  if (fetched.path) {
+    const resolved = path.resolve(fetched.path);
+    const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir });
+    return { available: true, reason: null, binaryPath: resolved, kernelPath, source: 'release', tag: (rel && rel.tag) || null };
   }
 
   const fromPath = findInPath(BIN_NAME, env);
   if (fromPath) {
     const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: fromPath, rootDir });
-    return { available: true, reason: null, binaryPath: fromPath, kernelPath, source: 'path' };
+    return { available: true, reason: null, binaryPath: fromPath, kernelPath, source: 'path', tag: null };
   }
 
-  return { available: false, reason: 'crunch-mouse binary not installed', binaryPath: null, kernelPath: null, source: 'none' };
+  return { available: false, reason: 'crunch-mouse binary not installed', binaryPath: null, kernelPath: null, source: 'none', tag: null };
 }
 
 function readJsonSafe(filePath) {

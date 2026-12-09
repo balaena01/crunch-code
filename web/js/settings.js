@@ -15,7 +15,7 @@ import { loadSponsors, SPONSORS_URL } from './sponsors.js';
 import { fmtBytes } from './storage-bar.js';
 import { crunchServerSection } from './crunch-server.js';
 import { trajectorySection } from './trajectory.js';
-import { computerUseSection } from './computer-use.js';
+import { extensionsSection } from './extensions.js';
 
 export const KEYMAP = [
   [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
@@ -65,6 +65,7 @@ export class OptionsMenu {
       { id: 'instructions', icon: '📜', label: 'AGENTS.md', build: () => this.buildInstructions() },
       { id: 'folders', icon: '📁', label: 'FOLDERS', build: () => this.buildFolders() },
       { id: 'safety', icon: '🛡', label: 'SAFETY', build: () => this.buildSafety() },
+      { id: 'extensions', icon: '📦', label: 'EXTENSIONS', build: () => this.buildExtensions() },
       { id: 'input', icon: '🎙', label: 'INPUT', build: () => this.buildInput() },
       { id: 'keys', icon: '⌨', label: 'KEYS', build: () => this.buildKeys() },
       { id: 'data', icon: '💾', label: 'DATA', build: () => this.buildData() },
@@ -1073,7 +1074,10 @@ export class OptionsMenu {
     }
     if (this.current !== 'safety') return;
     this.row(t('opt.safety.auto'), auto ? t('opt.safety.autoOn') : t('opt.safety.autoOff'), el('b', auto ? 'c-red' : 'c-mint', auto ? 'ON' : 'OFF'));
-    computerUseSection(this.body, { tick: () => this.tick(), flash: (m) => this.flash(m) });
+  }
+
+  buildExtensions() {
+    extensionsSection(this.body, { tick: () => this.tick(), flash: (m) => this.flash(m) });
   }
 
   async buildData() {
