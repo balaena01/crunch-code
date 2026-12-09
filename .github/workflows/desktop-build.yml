@@ -86,6 +86,7 @@ jobs:
         shell: pwsh
         env:
           CRUNCH_DESKTOP_REQUIRE: '1'
+          CRUNCH_DESKTOP_BIN: desktop/target/debug/crunch-desktop.exe
         run: node scripts/desktop-test.mjs
 
       - name: Ensure cargo-tauri CLI v2

@@ -449,18 +449,24 @@ try {
   console.log('\n[8] Compiled crunch-desktop E2E (bundled staged payload -> /api/health 200 -> quit & --stop-running)');
   {
     const deskExeName = WIN ? 'crunch-desktop.exe' : 'crunch-desktop';
-    const deskBin = [
-      path.join(ROOT, 'desktop', 'target', 'release', deskExeName),
-      path.join(ROOT, 'desktop', 'target', 'debug', deskExeName),
-    ].find((p) => fs.existsSync(p));
+    const envDeskBin = String(process.env.CRUNCH_DESKTOP_BIN || '').trim();
+    const deskBin = envDeskBin
+      ? (fs.existsSync(path.resolve(ROOT, envDeskBin)) ? path.resolve(ROOT, envDeskBin) : null)
+      : [
+          path.join(ROOT, 'desktop', 'target', 'release', deskExeName),
+          path.join(ROOT, 'desktop', 'target', 'debug', deskExeName),
+        ]
+          .filter((p) => fs.existsSync(p))
+          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
 
     if (!deskBin) {
       if (process.env.CRUNCH_DESKTOP_REQUIRE === '1') {
-        check(false, `crunch-desktop binary not found under desktop/target/{release,debug}/${deskExeName}`);
+        check(false, `crunch-desktop binary not found (${envDeskBin || `desktop/target/{release,debug}/${deskExeName}`})`);
       } else {
         check(true, `crunch-desktop binary not built (${deskExeName}): skipped [8] compiled E2E (set CRUNCH_DESKTOP_REQUIRE=1 to require)`);
       }
     } else {
+      console.log(`  using binary: ${deskBin}`);
       const spawnDesktopHeadless = (port, dataDir, extraEnv = {}) => {
         const child = spawn(deskBin, ['--headless-check'], {
           cwd: stagedRoot,
