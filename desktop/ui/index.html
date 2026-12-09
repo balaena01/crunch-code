@@ -16,7 +16,7 @@
       font: 15px/1.6 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     .card {
-      max-width: 460px;
+      max-width: 560px;
       padding: 28px 32px;
       border: 1px solid #26292e;
       border-radius: 10px;
@@ -30,7 +30,7 @@
     p { margin: 0; color: #b4bcc8; }
     #detail {
       margin-top: 12px;
-      font-size: 13px;
+      font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       color: #8f98a6;
       white-space: pre-wrap;
       word-break: break-word;
@@ -48,7 +48,10 @@
     window.__crunchDesktopStatus = function (msg, detail, isError) {
       var st = document.getElementById('status');
       var dt = document.getElementById('detail');
-      if (st) st.textContent = msg || '';
+      if (st) {
+        st.textContent = msg || '';
+        st.className = isError ? 'err' : '';
+      }
       if (dt) {
         dt.textContent = detail || '';
         dt.className = isError ? 'err' : '';

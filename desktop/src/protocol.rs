@@ -30,6 +30,13 @@ pub enum SupervisorEvent {
         pid: u32,
         boot_id: String,
     },
+    /// Synthetic supervisor event emitted when the supervised Node process exits unexpectedly.
+    Exited {
+        pid: u32,
+        code: i32,
+        stderr_summary: String,
+        log_file: String,
+    },
 }
 
 #[derive(Deserialize)]
