@@ -1,0 +1,483 @@
+// Integration & unit tests for Phase 3B crunch-mouse integration:
+//   - Binary & kernel auto-discovery + unavailable graceful fallback
+//   - Crunch Code character profile & PNG avatar resolution (kujira / elena / fallback)
+//   - Lazy stdio JSON-RPC 2.0 spawn, initialize, and full GM mouse_* tool lifecycle
+//   - Local-only 403 guard + page pass on /api/computer-use/* (on isolated non-3939 test server)
+//   - Clean child process teardown (zero orphaned processes)
+//   - Optional read-only real-binary check (mouse_status + mouse_windows ONLY) if crunch-mouse.exe exists
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  discoverCrunchMouse,
+  resolveSessionCharacter,
+  formatWindowId,
+  normalizeAssignedWindows,
+  ComputerUseClient,
+} from '../server/computer-use.js';
+import { COMPUTER_USE_DEFS, computerUseHandlers } from '../server/gm/computer-use.js';
+import { NAMES as GM_TOOL_NAMES, MCP_TOOLS as GM_MCP_TOOLS } from '../server/gm/tools.js';
+import { decodePNG } from '../server/characters/png.js';
+import { keeper, startServer } from './lib/testserver.mjs';
+import { fetchPass, passHeaders } from './lib/page-pass.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MOCK_BIN = path.join(ROOT, 'scripts', 'fixtures', 'mock-crunch-mouse.mjs');
+const SCRATCH_BASE = process.env.CRUNCH_SCRATCH || os.tmpdir();
+const TMP_DIR = path.join(SCRATCH_BASE, `cu-test-${Date.now().toString(36)}-${process.pid}`);
+fs.mkdirSync(TMP_DIR, { recursive: true });
+
+let passed = 0;
+let failed = 0;
+function check(ok, label) {
+  if (ok) {
+    passed++;
+    console.log(`ok   ${label}`);
+  } else {
+    failed++;
+    console.error(`FAIL ${label}`);
+  }
+}
+
+function reqJson({ host = '127.0.0.1', port, method = 'GET', reqPath = '/', body, headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const raw = body !== undefined ? JSON.stringify(body) : null;
+    const hdr = {
+      Host: headers.Host || headers.host || `${host}:${port}`,
+      ...(raw !== null ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(raw) } : {}),
+      ...headers,
+    };
+    const r = http.request({ host, port, method, path: reqPath, headers: hdr }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (text += c));
+      res.on('end', () => {
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    r.on('error', reject);
+    r.setTimeout(8000, () => r.destroy(new Error('timeout')));
+    if (raw !== null) r.write(raw);
+    r.end();
+  });
+}
+
+function findFreePort(host = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    const s = http.createServer();
+    s.listen(0, host, () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+    s.on('error', reject);
+  });
+}
+
+function pidAlive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return !!(err && err.code === 'EPERM');
+  }
+}
+
+const dummyKernel = path.join(TMP_DIR, 'dummy-kernel.exe');
+fs.writeFileSync(dummyKernel, 'mock-kernel');
+
+try {
+  // ── 1. Binary discovery & unavailable graceful fallback ─────────────────
+  {
+    const off = discoverCrunchMouse({ env: { CRUNCH_MOUSE_BIN: 'off' } });
+    check(off.available === false && off.source === 'disabled', 'discoverCrunchMouse respects CRUNCH_MOUSE_BIN=off');
+
+    const missing = discoverCrunchMouse({ env: { CRUNCH_MOUSE_BIN: path.join(TMP_DIR, 'no-such-binary.exe') } });
+    check(missing.available === false && missing.source === 'env-missing', 'discoverCrunchMouse reports missing explicit CRUNCH_MOUSE_BIN cleanly');
+
+    const found = discoverCrunchMouse({
+      env: { CRUNCH_MOUSE_BIN: MOCK_BIN, CRUNCH_MOUSE_KERNEL: dummyKernel },
+    });
+    check(found.available === true && found.binaryPath === MOCK_BIN && found.kernelPath === dummyKernel, 'discoverCrunchMouse discovers explicit binary + kernel');
+
+    const unavailClient = new ComputerUseClient({ env: { CRUNCH_MOUSE_BIN: 'off' } });
+    const st = await unavailClient.getStatus({ ensureRunning: true });
+    check(st.available === false && st.running === false && unavailClient.isRunning() === false, 'getStatus gracefully reports unavailable without spawning');
+    check(Object.keys(unavailClient.sessionEnv()).length === 0, 'sessionEnv returns empty object when unavailable');
+  }
+
+  // ── 2. Character profile & PNG avatar resolution ────────────────────────
+  {
+    const avatarCache = path.join(TMP_DIR, 'avatars');
+    const kujira = resolveSessionCharacter({ session: { id: 's1' }, cacheDir: avatarCache });
+    check(kujira.character_id === 'kujira' && kujira.character_name === '夜汐くじら', 'resolveSessionCharacter defaults to built-in kujira');
+    check(!!kujira.icon_path && fs.existsSync(kujira.icon_path), 'kujira avatar PNG icon_path exists on disk');
+    const kPng = decodePNG(fs.readFileSync(kujira.icon_path));
+    check(kPng.width === 48 && kPng.height === 48, 'kujira avatar extracts single 48x48 portrait face cell');
+
+    const elena = resolveSessionCharacter({ session: { id: 's2' }, characterId: 'elena', cacheDir: avatarCache });
+    check(elena.character_id === 'elena' && elena.character_name === 'エレナ', 'resolveSessionCharacter resolves built-in elena');
+    check(!!elena.icon_path && fs.existsSync(elena.icon_path), 'elena avatar PNG icon_path exists on disk');
+
+    const fallback = resolveSessionCharacter({ session: { id: 's3' }, characterId: 'nonexistent-chara', cacheDir: avatarCache });
+    check(fallback.character_id === 'kujira' && !!fallback.icon_path, 'unknown character_id falls back cleanly to kujira');
+  }
+
+  // ── 3. GM tool registration & full mock lifecycle ───────────────────────
+  {
+    const expectedTools = [
+      'mouse_status',
+      'mouse_windows',
+      'mouse_assign',
+      'mouse_handoff',
+      'mouse_progress',
+      'mouse_release',
+      'mouse_emergency_stop',
+    ];
+    check(COMPUTER_USE_DEFS.length === expectedTools.length, 'COMPUTER_USE_DEFS defines all 7 GM mouse_* tools');
+    check(expectedTools.every((n) => GM_TOOL_NAMES.has(n) && GM_MCP_TOOLS.some((t) => t.name === n)), 'all 7 mouse_* tools are registered in server/gm/tools.js');
+
+    const client = new ComputerUseClient({
+      env: { CRUNCH_MOUSE_BIN: MOCK_BIN, CRUNCH_MOUSE_KERNEL: dummyKernel },
+      noOverlay: true,
+      noHotkey: true,
+      noHumanMonitor: true,
+    });
+    check(client.isRunning() === false, 'ComputerUseClient is lazy-started (not running before first call)');
+    const envHints = client.sessionEnv();
+    check(envHints.CRUNCH_MOUSE_BIN === MOCK_BIN && envHints.CRUNCH_MOUSE_KERNEL === dummyKernel, 'sessionEnv exposes CRUNCH_MOUSE_BIN and CRUNCH_MOUSE_KERNEL');
+
+    const sessions = new Map([
+      ['sess-alpha', { id: 'sess-alpha', seq: 1, title: 'Alpha Worker', character: 'kujira' }],
+      ['sess-beta', { id: 'sess-beta', seq: 2, title: 'Beta Reviewer', character: 'elena' }],
+    ]);
+    const permitCalls = [];
+    const H = computerUseHandlers({
+      store: { sessions, characters: null, tell: () => {} },
+      computerUse: client,
+      permit: async (level, name, details) => {
+        permitCalls.push({ level, name, target: details && details.target });
+        return 'allow';
+      },
+      find: (ref) => {
+        const r = String(ref || '').trim();
+        const m = /^#?(\d+)$/.exec(r);
+        const s = m ? [...sessions.values()].find((x) => x.seq === Number(m[1])) : sessions.get(r);
+        return s ? { s } : { err: `No session "${r}"` };
+      },
+      ok: (value, summary = 'done') => ({ ok: true, summary, output: typeof value === 'string' ? value : JSON.stringify(value) }),
+      fail: (output, summary = 'refused') => ({ ok: false, summary, output }),
+      data: (value) => `<session-output>\n${typeof value === 'string' ? value : JSON.stringify(value)}\n</session-output>`,
+    });
+
+    // mouse_status -> lazy spawn + initialize + lean4 kernel status
+    const stRes = await H.mouse_status({});
+    check(stRes.ok === true && client.isRunning() === true, 'mouse_status lazily spawns client and succeeds');
+    const stJson = JSON.parse(stRes.output);
+    check(stJson.available === true && stJson.kernel_mode === 'lean4' && stJson.emergency_stopped === false, 'mouse_status returns lean4 kernel_mode and initial state');
+    const spawnedPid = client.pid;
+    check(Number.isInteger(spawnedPid) && spawnedPid > 0, 'spawned mock child PID is tracked');
+
+    // mouse_windows
+    const winRes = await H.mouse_windows({});
+    check(winRes.ok === true && winRes.output.includes('<session-output>'), 'mouse_windows wraps untrusted window titles in <session-output>');
+    const winInner = JSON.parse(winRes.output.replace(/^<session-output>\n|\n<\/session-output>$/g, ''));
+    check(winInner.count === 3 && winInner.windows[0].canonical_id.startsWith('win:'), 'mouse_windows returns operable windows with canonical window_id');
+    const targetWinId = winInner.windows[0].canonical_id;
+
+    // mouse_assign with automatic character PNG avatar resolution
+    const assignRes = await H.mouse_assign({
+      session: '#1',
+      window_id: targetWinId,
+      task_id: 'task-edit-doc',
+      allowed_ops: ['move', 'click', 'type_text', 'screenshot'],
+    });
+    check(assignRes.ok === true, 'mouse_assign succeeds for session #1');
+    const assignJson = JSON.parse(assignRes.output);
+    check(
+      assignJson.assigned === true &&
+      assignJson.agent_id === 'sess-alpha' &&
+      assignJson.cursor.character.character_id === 'kujira' &&
+      assignJson.cursor.character.character_name === '夜汐くじら' &&
+      fs.existsSync(assignJson.cursor.character.icon_path),
+      'mouse_assign automatically resolves and forwards kujira character name and PNG icon_path',
+    );
+
+    // mouse_progress
+    const progRes = await H.mouse_progress({
+      session: '#1',
+      task_id: 'task-edit-doc',
+      progress: 65,
+      activity_label: 'Typing notes',
+    });
+    const progJson = JSON.parse(progRes.output);
+    check(progRes.ok === true && progJson.cursor.task_progress === 65 && progJson.cursor.activity_label === 'Typing notes', 'mouse_progress updates task progress (0..100) and activity_label');
+
+    // mouse_handoff between #1 and #2 with target character (elena)
+    const handoffRes = await H.mouse_handoff({
+      from_session: '#1',
+      to_session: '#2',
+      window_id: targetWinId,
+      to_task_id: 'task-verify-doc',
+      note: 'Review changes',
+    });
+    check(handoffRes.ok === true, 'mouse_handoff succeeds between #1 and #2');
+    const handoffJson = JSON.parse(handoffRes.output);
+    check(
+      handoffJson.handed_off === true &&
+      handoffJson.handoff.from_agent_id === 'sess-alpha' &&
+      handoffJson.handoff.to_agent_id === 'sess-beta' &&
+      handoffJson.handoff.cursor.character.character_id === 'elena' &&
+      fs.existsSync(handoffJson.handoff.cursor.character.icon_path),
+      'mouse_handoff transfers ownership and resolves target elena PNG avatar automatically',
+    );
+
+    // Verify ownership via mouse_status
+    const afterHandoff = JSON.parse((await H.mouse_status({})).output);
+    check(
+      afterHandoff.assigned_windows.length === 1 &&
+      afterHandoff.assigned_windows[0].window_id === targetWinId &&
+      afterHandoff.assigned_windows[0].agent_id === 'sess-beta',
+      'mouse_status confirms #2 is sole window owner after handoff',
+    );
+
+    // mouse_release
+    const relRes = await H.mouse_release({ session: '#2', window_id: targetWinId });
+    const relJson = JSON.parse(relRes.output);
+    check(relRes.ok === true && relJson.unassigned === true, 'mouse_release revokes assignment cleanly');
+
+    // mouse_emergency_stop executes immediately without permit prompt
+    const beforePermits = permitCalls.length;
+    const stopRes = await H.mouse_emergency_stop({ reason: 'test halt' });
+    const stopJson = JSON.parse(stopRes.output);
+    check(stopRes.ok === true && stopJson.emergency_stopped === true && permitCalls.length === beforePermits, 'mouse_emergency_stop triggers immediately without approval delay');
+
+    // Assignment rejected while emergency stop is latched
+    const blockedAssign = await H.mouse_assign({ session: '#1', window_id: targetWinId });
+    check(blockedAssign.ok === false && /emergency stop/i.test(blockedAssign.output), 'assign_window is rejected while emergency stop latch is active');
+
+    // Reset emergency stop (requires normal permit)
+    const beforeResetPermits = permitCalls.length;
+    const resetRes = await H.mouse_emergency_stop({ reset: true });
+    const resetJson = JSON.parse(resetRes.output);
+    check(resetRes.ok === true && resetJson.emergency_stopped === false && permitCalls.length === beforeResetPermits + 1, 'mouse_emergency_stop reset clears latch after normal permit check');
+
+    // Clean teardown
+    await client.close();
+    await new Promise((r) => setTimeout(r, 80));
+    check(client.isRunning() === false && !pidAlive(spawnedPid), 'client.close() cleanly shuts down spawned child process');
+  }
+
+  // ── 3b. Rust tuple-array window_owners normalization & live status() ────
+  {
+    check(
+      formatWindowId({ hwnd: 42666950, pid: 42920, process_start_time_100ns: '134412141438256530' }) === 'win:28b0bc6:42920:134412141438256530',
+      'formatWindowId formats Rust WindowId object to lowercase hex canonical string',
+    );
+    check(formatWindowId('win:28b0bc6:42920:134412141438256530') === 'win:28b0bc6:42920:134412141438256530', 'formatWindowId preserves canonical string as-is');
+
+    const rustTuples = [
+      [{ hwnd: 42666950, pid: 42920, process_start_time_100ns: '134412141438256530' }, '2898f6a96829'],
+      ['win:10a00:4242:1700000000', 'sess-str'],
+    ];
+    const normTuples = normalizeAssignedWindows(rustTuples);
+    check(
+      normTuples.length === 2 &&
+      normTuples[0].window_id === 'win:28b0bc6:42920:134412141438256530' &&
+      normTuples[0].agent_id === '2898f6a96829' &&
+      normTuples[1].window_id === 'win:10a00:4242:1700000000' &&
+      normTuples[1].agent_id === 'sess-str',
+      'normalizeAssignedWindows handles Rust [WindowId, agent_id] tuple arrays',
+    );
+
+    const objArr = [
+      { window_id: { hwnd: 0x10a00, pid: 4242, process_start_time_100ns: 1700000000 }, agent_id: 'sess-obj' },
+    ];
+    const normObjArr = normalizeAssignedWindows(objArr);
+    check(
+      normObjArr.length === 1 &&
+      normObjArr[0].window_id === 'win:10a00:4242:1700000000' &&
+      normObjArr[0].agent_id === 'sess-obj',
+      'normalizeAssignedWindows handles array of { window_id, agent_id } objects',
+    );
+
+    const plainMap = { 'win:10a00:4242:1700000000': 'sess-map' };
+    const normMap = normalizeAssignedWindows(plainMap);
+    check(
+      normMap.length === 1 &&
+      normMap[0].window_id === 'win:10a00:4242:1700000000' &&
+      normMap[0].agent_id === 'sess-map',
+      'normalizeAssignedWindows keeps plain object map compatibility',
+    );
+    check(normalizeAssignedWindows(null).length === 0 && normalizeAssignedWindows([]).length === 0, 'normalizeAssignedWindows handles empty/null safely');
+
+    // End-to-end stdio JSON-RPC test with Rust tuple-array wire format (including 18-digit u64 timestamp)
+    const prevTupleFlag = process.env.CRUNCH_MOUSE_MOCK_TUPLE_OWNERS;
+    process.env.CRUNCH_MOUSE_MOCK_TUPLE_OWNERS = '1';
+    const tupleClient = new ComputerUseClient({
+      env: { CRUNCH_MOUSE_BIN: MOCK_BIN, CRUNCH_MOUSE_KERNEL: dummyKernel },
+      noOverlay: true,
+      noHotkey: true,
+      noHumanMonitor: true,
+    });
+    try {
+      await tupleClient.assignWindow({
+        agent_id: '2898f6a96829',
+        window_id: 'win:28b0bc6:42920:134412141438256530',
+        task_id: 'live-tuple-check',
+      });
+      const st = await tupleClient.getStatus({ ensureRunning: true });
+      check(
+        Array.isArray(st.assigned_windows) &&
+        st.assigned_windows.length === 1 &&
+        st.assigned_windows[0].window_id === 'win:28b0bc6:42920:134412141438256530' &&
+        st.assigned_windows[0].agent_id === '2898f6a96829',
+        'getStatus normalizes Rust tuple-array window_owners with exact 64-bit process_start_time_100ns',
+      );
+      check(
+        st.window_owners &&
+        !Array.isArray(st.window_owners) &&
+        st.window_owners['win:28b0bc6:42920:134412141438256530'] === '2898f6a96829',
+        'getStatus exposes normalized canonical map in window_owners as well',
+      );
+    } finally {
+      await tupleClient.close();
+      if (prevTupleFlag === undefined) delete process.env.CRUNCH_MOUSE_MOCK_TUPLE_OWNERS;
+      else process.env.CRUNCH_MOUSE_MOCK_TUPLE_OWNERS = prevTupleFlag;
+    }
+  }
+
+  // ── 4. Local-only REST API & 403 guard on isolated test server ──────────
+  {
+    const port = await findFreePort();
+    const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-cu-world-'));
+    const keep = keeper();
+    const srv = await startServer({
+      root: ROOT,
+      world,
+      port,
+      keep,
+      env: {
+        CRUNCH_MOUSE_BIN: MOCK_BIN,
+        CRUNCH_MOUSE_KERNEL: dummyKernel,
+        CRUNCH_MOUSE_NO_OVERLAY: '1',
+        CRUNCH_MOUSE_NO_HOTKEY: '1',
+        CRUNCH_MOUSE_NO_HUMAN_MONITOR: '1',
+        CRUNCH_ALLOWED_HOSTS: `box.tail1234.ts.net:${port}`,
+      },
+    });
+    try {
+      // Local GET status (standby, lazy - does not spawn yet)
+      const s1 = await reqJson({ port, method: 'GET', reqPath: '/api/computer-use/status' });
+      check(s1.status === 200 && s1.json && s1.json.available === true && s1.json.running === false, 'GET /api/computer-use/status returns 200 standby on 127.0.0.1');
+
+      // Local GET status?live=1 -> spawns lazily and returns lean4 kernel_mode
+      const s2 = await reqJson({ port, method: 'GET', reqPath: '/api/computer-use/status?live=1' });
+      check(s2.status === 200 && s2.json && s2.json.running === true && s2.json.kernel_mode === 'lean4', 'GET /api/computer-use/status?live=1 returns live lean4 status');
+
+      // Remote / Tailnet / X-Forwarded-For requests are blocked with 403
+      const rTail = await reqJson({
+        port,
+        method: 'GET',
+        reqPath: '/api/computer-use/status',
+        headers: { 'Tailscale-User-Login': 'remote@example.test' },
+      });
+      check(rTail.status === 403, 'GET /api/computer-use/status returns 403 with Tailscale-User-Login header');
+
+      const rXff = await reqJson({
+        port,
+        method: 'GET',
+        reqPath: '/api/computer-use/status',
+        headers: { 'X-Forwarded-For': '100.64.0.9' },
+      });
+      check(rXff.status === 403, 'GET /api/computer-use/status returns 403 with X-Forwarded-For header');
+
+      const rHost = await reqJson({
+        port,
+        method: 'GET',
+        reqPath: '/api/computer-use/status',
+        headers: { Host: `box.tail1234.ts.net:${port}` },
+      });
+      check(rHost.status === 403, 'GET /api/computer-use/status returns 403 for non-loopback Host header');
+
+      // POST emergency-stop requires page pass
+      const noPass = await reqJson({
+        port,
+        method: 'POST',
+        reqPath: '/api/computer-use/emergency-stop',
+        headers: { Origin: `http://127.0.0.1:${port}` },
+        body: { reason: 'missing pass' },
+      });
+      check(noPass.status === 403, 'POST /api/computer-use/emergency-stop rejects request without page pass');
+
+      // Fetch page pass and verify remote POST is still 403 while local POST succeeds
+      const pass = await fetchPass(port);
+      const pHdrs = { Origin: `http://127.0.0.1:${port}`, ...passHeaders(pass) };
+
+      const rPost = await reqJson({
+        port,
+        method: 'POST',
+        reqPath: '/api/computer-use/emergency-stop',
+        headers: { ...pHdrs, 'X-Forwarded-For': '100.64.0.9' },
+        body: { reason: 'remote attempt' },
+      });
+      check(rPost.status === 403, 'POST /api/computer-use/emergency-stop returns 403 for forwarded remote request');
+
+      const okPost = await reqJson({
+        port,
+        method: 'POST',
+        reqPath: '/api/computer-use/emergency-stop',
+        headers: pHdrs,
+        body: { reason: 'local test halt' },
+      });
+      check(okPost.status === 200 && okPost.json && okPost.json.ok === true && okPost.json.emergency_stopped === true, 'POST /api/computer-use/emergency-stop succeeds on local loopback with page pass');
+
+      const s3 = await reqJson({ port, method: 'GET', reqPath: '/api/computer-use/status' });
+      check(s3.status === 200 && s3.json && s3.json.emergency_stopped === true, 'GET /api/computer-use/status reflects emergency_stopped=true');
+    } finally {
+      await keep.stopAndWait(srv.pid);
+      await keep.removeDir(world);
+    }
+  }
+
+  // ── 5. Optional read-only real-binary check (zero writes, zero overlay) ─
+  {
+    const realBin = path.resolve(ROOT, '..', 'crunch-mouse', 'target', 'release', process.platform === 'win32' ? 'crunch-mouse.exe' : 'crunch-mouse');
+    if (fs.existsSync(realBin)) {
+      const realClient = new ComputerUseClient({
+        binary: realBin,
+        noOverlay: true,
+        noHotkey: true,
+        noHumanMonitor: true,
+      });
+      try {
+        const st = await realClient.getStatus({ ensureRunning: true });
+        check(st.available === true && st.running === true, `real binary mouse_status ok (kernel_mode=${st.kernel_mode}, mode=${st.mode})`);
+        check(st.kernel_mode === 'lean4' || st.kernel_mode === 'rust_mirror', `real binary reports valid kernel_mode (${st.kernel_mode})`);
+        const wins = await realClient.listWindows({ include_invisible: false });
+        check(Array.isArray(wins.windows) && typeof wins.count === 'number', `real binary mouse_windows ok (${wins.count} operable windows)`);
+      } finally {
+        await realClient.close();
+      }
+    } else {
+      console.log(`skip real binary read-only check (${realBin} not present)`);
+    }
+  }
+} finally {
+  try {
+    fs.rmSync(TMP_DIR, { recursive: true, force: true });
+  } catch {
+    /* scratch cleanup best effort */
+  }
+}
+
+console.log(`\ncomputer-use-test: ${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

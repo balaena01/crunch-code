@@ -21,6 +21,7 @@ import { nearLimit, limitHolds } from '../usage.js';
 import { swarmConfig } from '../swarm/run.js';
 import { swarmLimits } from '../swarm/limits.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
+import { COMPUTER_USE_DEFS, computerUseHandlers } from './computer-use.js';
 import { partyRead, partyEnd, partyProgress } from './party.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
@@ -125,6 +126,7 @@ export const DEFS = [
   { name: 'models_list', level: 'read', description: "The models Crunch Code can use: ref, label, ready or not, efforts; usedMax: the % of its plan's fullest window (null: not read yet); near: 90 % or more, or a window used up (do not pick it); swarm: it can be a Swarm's AI.", properties: {} },
   { name: 'folder_read', level: 'read', description: "Read, never write, one of the user's folders (OPTIONS → FOLDERS): without path, its list of files and folders; with path (relative to the folder), that folder's list or that text file (the first 64 KB). Use it to read a project's AGENTS.md, CLAUDE.md, .crunch-code/prohibitions.json or a file a session changed. The app's data folder and key files are refused.", properties: { folder: { type: 'string', description: "The folder's path or its name (default: the user's default folder)." }, path: { type: 'string', description: 'A path inside the folder (default: the folder itself).' } } },
   ...STUDIO_DEFS,
+  ...COMPUTER_USE_DEFS,
 ];
 export const NAMES = new Set(DEFS.map((d) => d.name));
 export const LEVEL = Object.fromEntries(DEFS.map((d) => [d.name, d.level]));
@@ -1369,5 +1371,8 @@ export function handlers(deps) {
 
     // the character studio (server/gm/studio.js)
     ...studioHandlers({ store, permit, check: deps.check, host, folders: () => userFolders(settings), ok, fail, data, uiLang: deps.uiLang }),
+
+    // crunch-mouse multi-agent GUI orchestration (server/gm/computer-use.js)
+    ...computerUseHandlers({ store, computerUse: deps.computerUse, permit, find, ok, fail, data }),
   };
 }

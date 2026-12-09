@@ -53,6 +53,8 @@ import { trajectoryRoute } from './routes/trajectory.js';
 import { createTrajectoryService } from './trajectory/index.js';
 import { crunchServerRoute } from './routes/crunch-server.js';
 import { tailnetRoute } from './routes/tailnet.js';
+import { computerUseRoute } from './routes/computer-use.js';
+import { createComputerUseClient } from './computer-use.js';
 import { NEXT } from './routes/next.js';
 import { Storage } from './storage.js';
 import { SCRATCH_ROOT } from './tools.js';
@@ -461,8 +463,10 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
         else signal.addEventListener('abort', onShAbort, { once: true });
       }
     }
+    const cuEnv = computerUse.sessionEnv();
+    const turnEnv = Object.keys(cuEnv).length || env ? { ...cuEnv, ...(env || {}) } : null;
     try {
-      return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(env ? { env } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
+      return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(turnEnv ? { env: turnEnv } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
     } finally {
       if (signal && onShAbort) signal.removeEventListener('abort', onShAbort);
       if (shLease) shLease.revoke();
@@ -522,6 +526,9 @@ const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
 // dedicated Rust shell host (server/sh/): resident crunch-sh process and Streamable HTTP MCP at /api/sh/mcp
 const shHost = new ShHost({ mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/sh/mcp` });
+// crunch-mouse computer-use bridge (server/computer-use.js): lazy-started stdio MCP client, local PC only
+const computerUse = createComputerUseClient();
+store.computerUse = computerUse;
 // a Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
 const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
@@ -1058,6 +1065,11 @@ async function route(req, res, url) {
     const tr = await tailnetRoute(req, res, p, m, deps);
     if (tr !== NEXT) return tr;
   }
+  // crunch-mouse computer-use status & emergency stop (server/routes/computer-use.js): loopback PC only
+  if (p.startsWith('/api/computer-use/')) {
+    const cur = await computerUseRoute(req, res, url, p, m, deps);
+    if (cur !== NEXT) return cur;
+  }
   // the skills (GUILD → SKILLS, server/skills/api.js)
   if (p === '/api/skills' || p.startsWith('/api/skills/')) return skillsRoute(req, res, url, p, m, { store, harnesses, scout, smith, readJson, sendJson });
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
@@ -1164,6 +1176,7 @@ const restarter = new Restarter({
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with this process (the new one starts its own)
     shHost.stop();
+    computerUse.stop();
     crunchServer.doors.close({ keepServe: true }); // the new server opens the partner doors again (the same entry)
     tailnetDoor.close({ keepServe: true }); // keep tailscale serve intact across self-restart
   },
@@ -1176,7 +1189,7 @@ const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), vers
 
 // what the route files (server/routes/, Issue #8) take from here, made once; each route takes the names it uses
 // (made here, after restarter and updates, and before server.listen: route() runs only after that)
-const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, crunchServer, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
+const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, crunchServer, tailnetDoor, computerUse, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
 
 server.on('error', (err) => {
   // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port
@@ -1201,6 +1214,7 @@ function shutdown(reason = 'signal') {
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with us
     shHost.stop();
+    computerUse.stop();
     crunchServer.doors.closeNow(); // and the partner doors (the tailscale serve entry they added goes)
     tailnetDoor.closeNow(); // closes secondary Tailnet-IP listener and removes our tailscale serve entry
   } finally {

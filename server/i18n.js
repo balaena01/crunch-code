@@ -22,6 +22,8 @@ const DICT = {
     'err.tailnet.noIp': 'この PC の Tailscale IPv4 アドレスを取得できませんでした',
     'err.tailnet.listenFailed': 'Tailscale IP で待受を開始できませんでした: {detail}',
     'err.tailnet.serveOffFailed': 'tailscale serve を止められませんでした: {detail}',
+    // crunch-mouse computer-use (server/routes/computer-use.js)
+    'computerUse.localOnly': 'crunch-mouse の状態確認と緊急停止は、この PC（127.0.0.1）で開いたときだけ使えます',
     'signin.qrNoUrl': 'その URL は QR コードにできません（CRUNCH_ALLOWED_HOSTS に入っていません）',
     'signin.page.title': 'サインイン',
     'signin.page.sub': '別の PC・スマホから開いた Crunch Code',
@@ -509,6 +511,8 @@ const DICT = {
     'err.tailnet.noIp': 'Could not find a Tailscale IPv4 address for this PC',
     'err.tailnet.listenFailed': 'Could not listen on the Tailscale IP address: {detail}',
     'err.tailnet.serveOffFailed': 'Could not stop tailscale serve: {detail}',
+    // crunch-mouse computer-use (server/routes/computer-use.js)
+    'computerUse.localOnly': 'crunch-mouse status and emergency stop are available only when Crunch Code is opened on this PC (127.0.0.1)',
     'signin.qrNoUrl': 'That URL cannot be a QR code (it is not in CRUNCH_ALLOWED_HOSTS)',
     'signin.page.title': 'Sign in',
     'signin.page.sub': 'Crunch Code opened from another computer or a phone',
