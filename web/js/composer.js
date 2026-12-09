@@ -245,10 +245,10 @@ export class Composer {
   }
 
   // steer: tell the running turn now (B) instead of queueing for the next one (A); only while the AI works
-  send({ steer = false } = {}) {
-    if (this.locked()) return;
-    const text = this.el.value.trim();
-    const hasAtt = this.hasAttachments && this.hasAttachments();
+  async send({ steer = false } = {}) {
+    if (this.locked() || this.checkingSend) return;
+    let text = this.el.value.trim();
+    let hasAtt = this.hasAttachments && this.hasAttachments();
     if (!text && !hasAtt) {
       this.sfx.deny();
       this.el.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }], { duration: 180 });
@@ -261,7 +261,25 @@ export class Composer {
       this.onSendBusy(text, { steer });
       return;
     }
-    if (this.canSend && !this.canSend()) return; // e.g. the session's folder or model isn't usable: keep the draft
+    if (this.canSend) {
+      const verdict = this.canSend();
+      let ok;
+      if (verdict && typeof verdict.then === 'function') {
+        this.checkingSend = true;
+        try {
+          ok = await verdict;
+        } finally {
+          this.checkingSend = false;
+        }
+        if (this.locked() || this.quiet()) return;
+        text = this.el.value.trim();
+        hasAtt = this.hasAttachments && this.hasAttachments();
+        if (!text && !hasAtt) return;
+      } else {
+        ok = verdict;
+      }
+      if (!ok) return; // e.g. the session's folder or model isn't usable: keep the draft
+    }
     if (this.combo > 0) this.confirmLine();
     const info = { power: this.power, mult: this.mult, lines: this.lines, stage: Math.max(0, this.uiTier) };
     this.onLaunch(info); // the battle takes the score and the colour over before the box empties

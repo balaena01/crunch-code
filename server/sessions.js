@@ -621,6 +621,7 @@ export class SessionStore {
       modelRef: s.modelRef,
       modelLabel: model ? model.label : `${s.modelRef || '?'} ✗`,
       modelReady: !!(model && model.ready),
+      modelReason: !model ? 'unknown' : model.ready ? '' : model.reason || (model.provider === 'openai' ? 'noKey' : ''),
       modelHarness: model && model.provider === 'harness' ? model.providerLabel : null,
       modelVision: !!(model && model.vision),
       efforts: model ? model.efforts : null,
@@ -1047,6 +1048,18 @@ export class SessionStore {
   // origin: 'queue' for a prompt sent while a turn was running (A / B): the browser goes on with the battle it has
   // auto: sent by the queue itself (sendNext). Any other start (a turn you send, SEND NOW, a prompt queued while
   // nothing runs) lets the queue send by itself again (s.queueHold)
+  // Wait briefly when a session's harness is still running its initial status probe after boot,
+  // so sending right after server restart does not fail prematurely with err.harnessChecking.
+  async ensureModelReady(id, timeoutMs = 5000) {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const model = this.settings.resolve(s.modelRef) || this.settings.resolve(this.settings.defaultModel);
+    if (!model || model.ready || model.provider !== 'harness' || model.reason !== 'checking') return;
+    if (this.settings.harness && typeof this.settings.harness.waitProbe === 'function') {
+      await this.settings.harness.waitProbe(model.harness, timeoutMs);
+    }
+  }
+
   startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null } = {}) {
     const s = this.get(id);
     if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
@@ -2404,6 +2417,22 @@ export class SessionStore {
   broadcast(s) {
     if (!this.subs.size) return;
     const ev = { type: 'session', session: this.meta(s) };
+    for (const res of this.subs) writeSSE(res, ev);
+  }
+
+  usesModelPrefix(prefix) {
+    if (!prefix) return false;
+    for (const s of this.sessions.values()) {
+      if (String(s.modelRef || '').startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  // Re-send the full session list to every connected /api/events client when model readiness
+  // changes asynchronously (e.g. after boot-time harness probing finishes).
+  broadcastSessions() {
+    if (!this.subs.size) return;
+    const ev = { type: 'sessions', sessions: this.list() };
     for (const res of this.subs) writeSSE(res, ev);
   }
 

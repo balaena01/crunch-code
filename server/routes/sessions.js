@@ -185,11 +185,22 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
   if (qm) {
     const [, id, what, qid, sub] = qm;
     const started = (r) => sendJson(res, r.mode === 'started' ? 202 : 200, r);
-    if (what === 'queue' && !qid && m === 'POST') return started(store.enqueue(id, await readJson(req), { uiLang: reqLang(req) }));
-    if (what === 'steer' && !qid && m === 'POST') return started(store.steer(id, await readJson(req), { uiLang: reqLang(req) }));
+    if (what === 'queue' && !qid && m === 'POST') {
+      const body = await readJson(req);
+      if (!store.runs.has(id)) await store.ensureModelReady(id);
+      return started(store.enqueue(id, body, { uiLang: reqLang(req) }));
+    }
+    if (what === 'steer' && !qid && m === 'POST') {
+      const body = await readJson(req);
+      if (!store.runs.has(id)) await store.ensureModelReady(id);
+      return started(store.steer(id, body, { uiLang: reqLang(req) }));
+    }
     if (what === 'queue' && qid && !sub && m === 'PATCH') return sendJson(res, 200, store.editQueued(id, qid, await readJson(req, 256 * 1024)));
     if (what === 'queue' && qid && !sub && m === 'DELETE') return sendJson(res, 200, store.unqueue(id, qid));
-    if (what === 'queue' && qid && sub === '/send' && m === 'POST') return sendJson(res, 202, store.sendQueued(id, qid, { uiLang: reqLang(req) }));
+    if (what === 'queue' && qid && sub === '/send' && m === 'POST') {
+      await store.ensureModelReady(id);
+      return sendJson(res, 202, store.sendQueued(id, qid, { uiLang: reqLang(req) }));
+    }
     if (what === 'queue' && qid && sub === '/steer' && m === 'POST') return sendJson(res, 200, store.steerQueued(id, qid, { uiLang: reqLang(req) }));
   }
   // an AI's choice card (server/questions.js): the answer from the LOG
@@ -223,7 +234,11 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
       store.remove(id);
       return sendJson(res, 200, { ok: true });
     }
-    if (sub === 'turn' && m === 'POST') return sendJson(res, 202, store.startTurn(id, await readJson(req), { uiLang: reqLang(req) }));
+    if (sub === 'turn' && m === 'POST') {
+      const body = await readJson(req);
+      await store.ensureModelReady(id);
+      return sendJson(res, 202, store.startTurn(id, body, { uiLang: reqLang(req) }));
+    }
     if (sub === 'stream' && m === 'GET') return store.stream(id, Number(url.searchParams.get('from')) || 0, res, { gzip: acceptsGzip(req), lean, device: url.searchParams.get('device') });
     if (sub === 'context' && m === 'GET') return sendJson(res, 200, store.context(id, { uiLang: reqLang(req) }));
     if (sub === 'abort' && m === 'POST') return sendJson(res, 200, { aborted: store.abort(id) });
