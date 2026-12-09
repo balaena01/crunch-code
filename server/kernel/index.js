@@ -4,19 +4,19 @@
 //
 // Where it is: CRUNCH_KERNEL (a path, or "off"), else a version-matched build in kernel/.lake/build/bin/,
 // else the prebuilt kernel for this machine from the GitHub release pinned in kernel/release.json,
-// downloaded once into the data folder (no Lean needed). The download is used only when its SHA-256 is the
-// pinned one and the release was built from exactly the kernel source in this folder (a fingerprint of the
-// Lean files); CI rebuilds it from the source and checks the bytes are the same. No kernel → kernelPath()
-// is null: shadow mode runs without it, enforced mode refuses to run.
+// downloaded once into the data folder (no Lean needed; Node HTTPS, then the OS curl, then gh with github.com
+// named: server/release-fetch.js). CRUNCH_KERNEL_BASE_URL names a mirror folder instead of GitHub. The download
+// is used only when its SHA-256 is the pinned one and the release was built from exactly the kernel source in
+// this folder (a fingerprint of the Lean files); CI rebuilds it from the source and checks the bytes are the
+// same. No kernel → kernelPath() is null: shadow mode runs without it, enforced mode refuses to run.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import os from 'node:os';
-import https from 'node:https';
-import { spawn, spawnSync, execFile } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safeEnv, killTree } from '../tools.js';
 import { DATA_DIR } from '../settings.js';
+import { makeDownloader, releaseUrl, mirrorUrl, notDownloadedWhy } from '../release-fetch.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const KDIR = path.join(ROOT, 'kernel');
@@ -78,54 +78,13 @@ export function fetched(r = readRelease()) {
   }
 }
 
-function getUrl(url, hops = 0) {
-  return new Promise((resolve, reject) => {
-    https
-      .get(url, { headers: { 'User-Agent': 'crunch-code-kernel-fetch', Accept: 'application/octet-stream' }, timeout: 60000 }, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 5) {
-          res.resume();
-          resolve(getUrl(new URL(res.headers.location, url).toString(), hops + 1));
-          return;
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          reject(new Error(`HTTP ${res.statusCode}`));
-          return;
-        }
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve(Buffer.concat(chunks)));
-        res.on('error', reject);
-      })
-      .on('error', reject)
-      .on('timeout', function () {
-        this.destroy(new Error('timed out'));
-      });
-  });
-}
-
-// gh also works with a private repository when the user is signed in. The public mirror needs no login.
-async function downloadAsset(url, { repo, tag, name }) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kernel-fetch-'));
-  try {
-    const buf = await new Promise((resolve) => {
-      execFile('gh', ['release', 'download', tag, '--repo', repo, '--pattern', name, '--dir', tmp], { windowsHide: true, timeout: 120000 }, (err) => {
-        if (err) return resolve(null);
-        try {
-          resolve(fs.readFileSync(path.join(tmp, name)));
-        } catch {
-          resolve(null);
-        }
-      });
-    });
-    return buf || await getUrl(url).catch(() => null);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-}
+// the public release needs no sign-in: Node HTTPS, then the OS curl, then gh with github.com named
+const downloadAsset = makeDownloader({ userAgent: 'crunch-code-kernel-fetch' });
 
 let fetching = null;
-export function fetchKernel({ log = () => {}, release = readRelease(), download = downloadAsset } = {}) {
+// download(url, { repo, tag, name, gh }) gives the bytes, or null / an Error with the reasons.
+// baseUrl (CRUNCH_KERNEL_BASE_URL): a mirror folder with the release's files under their own names; same SHA-256 check.
+export function fetchKernel({ log = () => {}, release = readRelease(), download = downloadAsset, baseUrl = process.env.CRUNCH_KERNEL_BASE_URL || '' } = {}) {
   if (fetching) return fetching;
   fetching = (async () => {
     const r = release;
@@ -133,9 +92,20 @@ export function fetchKernel({ log = () => {}, release = readRelease(), download 
     if (have.path || have.why !== 'not downloaded yet') return have;
     const want = r.files[PLATFORM];
     const dest = fetchedPath(r);
-    const url = `https://github.com/${r.repo}/releases/download/${encodeURIComponent(r.tag)}/${encodeURIComponent(want.name)}`;
-    const buf = await download(url, { repo: r.repo, tag: r.tag, name: want.name });
-    if (!buf) return { path: null, why: `could not download ${want.name} from ${r.repo} ${r.tag} (a private repository needs \`gh auth login\`)` };
+    const github = releaseUrl(r.repo, r.tag, want.name);
+    const mirror = baseUrl ? mirrorUrl(baseUrl, want.name) : null;
+    if (baseUrl && !mirror) return { path: null, why: 'CRUNCH_KERNEL_BASE_URL is not an http(s) URL' };
+    let buf = null;
+    let reason = '';
+    try {
+      buf = await download(mirror || github, { repo: r.repo, tag: r.tag, name: want.name, gh: !mirror });
+    } catch (err) {
+      reason = err && err.message ? err.message : String(err);
+    }
+    if (!buf) {
+      const from = mirror ? 'the mirror in CRUNCH_KERNEL_BASE_URL' : `${r.repo} ${r.tag}`;
+      return { path: null, why: notDownloadedWhy({ name: want.name, from, reason, url: github, sha256: want.sha256, envName: 'CRUNCH_KERNEL' }) };
+    }
     if (sha256(buf) !== want.sha256) return { path: null, why: `${want.name} does not match the pinned SHA-256; not used` };
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, buf, { mode: 0o755 });

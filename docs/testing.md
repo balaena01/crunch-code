@@ -79,8 +79,8 @@ node scripts/readme-shots.mjs --out <作業場所>     # 別のフォルダに�
 GitHub の CI は 3 つのワークフローに分かれている。
 
 - `.github/workflows/test.yml`: ブランチへの push と pull request のたびに、Linux（Node 22、Rust なし）で次の順に動く。タグの push では動かない。
-  1. `node scripts/kernel-release.mjs place`: `kernel/release.json` の `repo`（現在は `balaena01/crunch-code-kernel`）にあるリリースから Linux 用カーネルを取得する。`gh` で取得できなければ公開 HTTPS を使う。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
-  2. `node scripts/sh-release.mjs place`: `shell/release.json` に pin された `crunch-sh` がこのソースに合うときだけ取得する。未 pin またはソース変更直後は警告を出してそのまま進む。
+  1. `node scripts/kernel-release.mjs place`: `kernel/release.json` の `repo`（現在は `balaena01/crunch-code-kernel`）にあるリリースから Linux 用カーネルを取得する。取得の順番は、Node の HTTPS、取れなければ `curl`、それでも取れなければ `gh`（`--repo github.com/<repo>`）（`server/release-fetch.js`）。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
+  2. `node scripts/sh-release.mjs place`: `shell/release.json` に pin された `crunch-sh` がこのソースに合うときだけ取得する（取得の順番はカーネルと同じ）。未 pin またはソース変更直後は警告を出してそのまま進む。
   3. `npm test`（`CRUNCH_TEST_NO_ORCH=1`。カーネルがあれば `kernel-test.mjs` も動く。RAID / Swarm は後ろの `--orch` で 1 回だけ流す）。
   4. `node scripts/slot-sim.mjs --check`。
   5. Node だけで動く個別テスト 4 本: `scripts/lib/acp-checks.mjs`、`scripts/harness-abort-test.mjs`、`scripts/codex-sandbox-test.mjs`、`scripts/desktop-test.mjs`。
@@ -344,6 +344,8 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
 
 - `npm run kernel`（`kernel/` で `lake build`）がビルドで、ここで全部の証明が検査される。`Kernel/Audit.lean` が `sorry` を見つけるとビルドが落ちる。
 - `node scripts/kernel-fetch-test.mjs` はループバックの偽配布先で、現行と旧形式の配布先、SHA-256 と指紋の拒否を確認する。カーネルを起動できる環境では、古い手元のビルドを外して配布物を優先することも確認する。
+  - 取得の順番も、偽の HTTPS・curl・gh で確かめる（`scripts/lib/release-fetch-checks.mjs`。本物のネットと curl・gh は使わない）: 直接の HTTPS で取れたら curl も gh も動かさない。HTTPS が失敗したら curl で取り、SHA-256 を照合する。HTTPS と curl が失敗したら、`--repo github.com/<repo>` を付け、`GH_HOST`・`GH_REPO` を外して gh を動かす。全部失敗したときの理由に `private repository`・`gh auth login` が出ず、方法ごとの失敗と手で置く方法（`CRUNCH_KERNEL=<パス>`）が入る。プロキシのホスト名が理由に出ない。`CRUNCH_KERNEL_BASE_URL` のミラーでは gh を使わない。
+  - `node scripts/sh-test.mjs` も、同じ検査を `crunch-sh`（`fetchShBinary`、`CRUNCH_SH=<パス>`、`CRUNCH_SH_BASE_URL`）で流す。
 - `node scripts/kernel-test.mjs`（`npm test` に入っている。この機械用のカーネルがなければ飛ばす）:
   - 外から見た形式（hello、壊れた行、知らない操作）
   - Swarm の話: 調査役が DB の分析を頼む → B が引き受け、途中で成果物を出す → C はその成果物だけを待って、B が走っている間に始める → 別の worktree の同じファイルを2人が書く → 古いタスクが新しいベンチマークを待って一時停止し、終わったら再開 → マージ役だけがマージでき、マージ待ちのタスクはマージで始まる → 黙った持ち主の期限切れ、古い epoch の拒否、handoff 後の遅れた結果の拒否 → 読むだけは同時に、書くのは待つ（欲しい資源が記録される）
@@ -367,7 +369,7 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
 - `node scripts/harness-abort-test.mjs`（26 件）: 偽の Claude Code / Codex / Grok Build に子・孫プロセスを生ませ、STOP（abort）で CLI・子・孫ごと止まり、テスト外の別プロセスには触れないことを確かめる（`server/harness/proc-tree.js`）。
 - `node scripts/codex-sandbox-test.mjs`（12 件）: `server/harness/codex.js` の read-only サンドボックス案内がツールありのスレッドだけに届き、テストコマンドが最初から昇格許可を求めて承認を通ることを確かめる。
 - `node scripts/desktop-test.mjs`（31 件、Linux では Windows 専用 1 件を除く 30 件）: `CRUNCH_SUPERVISOR=desktop` の起動・ping/pong・`server.lock` 排他と古いロック回収・自己再起動・`quit-<pid>` 終了・通常モード非破壊・`tools.js` の `crunch-sh` grep とフォールバック・`swarm/commands.js` の `crunch-proc` とフォールバックを確かめる。
-- `node scripts/sh-test.mjs`（84 件）・`node scripts/guard-rust-test.mjs`（81 件）・`node scripts/fs-img-rust-test.mjs`（68 件）: Rust 製 `crunch-sh` の MCP・ガード一致（`warnings-corpus.json` 全 156 件含む）・`crunch-fs`（容量・空き・`outcome` スナップショット・監視）・`crunch-img`（背景抜き・キャラ取り込み）と `CRUNCH_SH=off` / `CRUNCH_FS=off` / `CRUNCH_IMG=off` フォールバックを確かめる。`crunch-sh` バイナリが無い環境では警告を出して終了コード 0 でスキップし、`CRUNCH_SH_REQUIRE=1`（または `--require-bin`）を付けるとバイナリ不在で失敗する。
+- `node scripts/sh-test.mjs`（104 件）・`node scripts/guard-rust-test.mjs`（81 件）・`node scripts/fs-img-rust-test.mjs`（68 件）: Rust 製 `crunch-sh` の MCP・ガード一致（`warnings-corpus.json` 全 156 件含む）・`crunch-fs`（容量・空き・`outcome` スナップショット・監視）・`crunch-img`（背景抜き・キャラ取り込み）と `CRUNCH_SH=off` / `CRUNCH_FS=off` / `CRUNCH_IMG=off` フォールバックを確かめる。`crunch-sh` バイナリが無い環境では警告を出して終了コード 0 でスキップし、`CRUNCH_SH_REQUIRE=1`（または `--require-bin`）を付けるとバイナリ不在で失敗する。
 - `CHECK_LIVE=1` を付けると、落ちた確認をその場で1行ずつ出す（途中で例外で止まったときに、それまでに落ちたものが分かる）。
 - 一時的な git リポジトリと、偽の Claude Code / Codex を使う。
 - モックの動きは、指示の中の印で決める: `[tasks: research, implement*2, review]` `[conflict]` `[fail:t2@1]` `[hang:t1]` `[file:t2=app.txt]` `[badjson]` `[commit:Add the login form]`（計画役が英語のコミットの題を書く。印がなければ書かない）。

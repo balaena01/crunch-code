@@ -22,6 +22,7 @@ import {
   buildPolicy,
 } from '../../server/sh/index.js';
 import { requestApproval, answerApproval, setWorkspaceOf, forgetScope } from '../../server/approvals.js';
+import { releaseFetchChecks } from './release-fetch-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -367,6 +368,19 @@ export async function shPhase3Checks({ check }) {
     fs.writeFileSync(goodFetch.path, 'MODIFIED-ON-DISK');
     const tamperedCheck = verifyFetched({ release: pinnedRelease, dataDir: mockDataDir });
     check(!tamperedCheck.path && /mismatch/.test(tamperedCheck.why), `on-disk tampered binary rejected (${tamperedCheck.why})`);
+
+    // 4f. Download order: Node HTTPS, then curl, then gh with github.com named (stand-ins, no network)
+    await releaseFetchChecks({
+      check,
+      label: 'crunch-sh',
+      fetchOne: ({ tag, download, baseUrl }) => fetchShBinary({ release: { ...pinnedRelease, tag }, dataDir: mockDataDir, download, baseUrl: baseUrl || null }),
+      bytes: fakePayload,
+      repo: pinnedRelease.repo,
+      name: binAssetName,
+      sha: goodSha,
+      envName: 'CRUNCH_SH',
+      tmpRoot: base,
+    });
 
     // 4e. Public OPTIONS status hides raw local paths
     const pubStatus = shBinaryStatus();
