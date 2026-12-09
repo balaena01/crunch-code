@@ -11,13 +11,16 @@ npm start            # open http://127.0.0.1:3939 in the browser (no dependencie
 npm run tailnet      # also open it from phones and tablets (Tailscale; prints the URL and a QR code)
 ```
 
+- **Windows desktop app (`.exe`)**: `desktop/` includes Tauri v2 + NSIS `.exe` installer packaging that bundles SHA-256-verified Node 22 LTS, `crunch-sh.exe`, and the optional Lean kernel. On install and uninstall, it stops only the running server whose PID is recorded in `server.lock`.
+- **Dedicated shell (`crunch-sh`) and prebuilt binary fetch**: The optional Rust shell `crunch-sh` speeds up command execution, parallel batches, background sessions, command guards, and file/image helpers (`node scripts/sh-release.mjs fetch`; falls back cleanly to Node.js when absent or `CRUNCH_SH=off`). Prebuilt downloads for both `crunch-kernel` and `crunch-sh` try direct HTTPS first, then OS `curl` (respecting `HTTPS_PROXY` / `HTTP_PROXY` and OS CA certificates), and `gh release download` targeting `github.com` as a last resort — always with SHA-256 verification. Set `CRUNCH_KERNEL_BASE_URL` or `CRUNCH_SH_BASE_URL` to use an internal mirror.
+
 ## Restarting the server (OPTIONS → DATA)
 
 After you update the code, you can start the server again from Crunch Code's screen. Press "Restart the server" in OPTIONS → DATA, and a confirmation screen opens.
 
 - It lists the sessions that are working.
 - **Restart when every running session has ended** (the default): until then, a "Restart waiting" banner shows at the top of the screen. "Take back" on the banner cancels it.
-- **Restart now**: the running turns stop, and after the restart they stay as "interrupted" (the same as any restart). Queued instructions, ALWAYS and the GameMaster conversation stay.
+- **Restart now**: normal running turns stop and stay as "interrupted" after the restart (the same as any restart). A running Swarm keeps its shared branch, SAVE POINT and record so it can resume after the new server starts (unlike STOP). Queued instructions, ALWAYS and the GameMaster conversation stay.
 - During the restart, a "Restarting…" screen shows. Once the new server answers, the page reloads by itself.
 - The new server starts on the same port, with the same node, the same arguments, the same folder and the same environment variables (`CRUNCH_ALLOWED_HOSTS`, `CRUNCH_DATA_DIR` and so on). It opens no window, and writes its output to `logs/server-restart.log` in the data folder.
 - **When the new code cannot start** (a syntax error, for example), the server running now goes on. A red banner at the top of the screen shows the reason and the end of the log.
@@ -46,33 +49,33 @@ How to update:
 
 The AI's work leaves temporary files (copies of test repositories, screenshots, test browser folders). When they pile up, the drive runs out of free space and sessions can no longer write files. STORAGE in OPTIONS → DATA shows their size and deletes them.
 
-- **Sizes and free space**: the free space of the drives that hold the data folder and the temporary folder, the size of the places below, the sessions with the biggest work folders (when each was last used, and why it is kept if it is), and the last delete. Counted when it opens; "Count again" counts again.
+- **Sizes and free space**: the free space of the drives that hold the data folder and the temporary folder, the size of the places below, the sessions with the biggest work folders (when each was last used, and why it is kept if it is), and the last delete. Counted when it opens; "Recalculate" counts again.
   - The sessions' work folders (`~/.crunch-code/scratch/<session id>/`)
   - Claude Code's temporary folders (`%TEMP%\claude\…\<Claude Code session id>\`: Claude Code's own work folder and the output of its background tasks)
   - Test temporary folders (`%TEMP%\crunch-*`: folders and browser folders the test scripts left)
-  - WSL's crash records (`%TEMP%\wsl-crashes`: WSL writes one each time a program in it crashes)
-  - Only when there are some: sessions as they were before the move (`~/.crunch-code/sessions-v1/`: a copy of the old files, made when the session records were moved to the new form) and folders of deleted sessions (`~/.crunch-code/sessions-trash/`)
-- **Delete the work folders of unused sessions automatically**: OFF, 1, 3, 7, 14 or 30 days (7 days by default). Every hour (the first time 10 minutes after the server starts), deletes the work folder of each session not used for this many days, with that session's Claude Code temporary folder. The Claude Code temporary folder of a deleted session is deleted after a day.
+  - WSL crash logs (`%TEMP%\wsl-crashes`: WSL writes one each time a program in it crashes)
+  - Only when there are some: copies of sessions before migration (`~/.crunch-code/sessions-v1/`: a copy of the old files, made when the session records were moved to the new form) and folders of deleted sessions (`~/.crunch-code/sessions-trash/`)
+- **Auto-delete work folders of unused sessions**: OFF, 1, 3, 7, 14 or 30 days (7 days by default). Every hour (the first time 10 minutes after the server starts), deletes the work folder of each session not used for this many days, with that session's Claude Code temporary folder. The Claude Code temporary folder of a deleted session is deleted after a day.
   - "Used" is the later of the session's last turn and the newest file in its work folder.
   - Kept: running sessions, sessions waiting for the BOSS, sessions making a skill (their draft is in the work folder) and GameMaster.
   - Only temporary files are deleted. The sessions themselves and their LOG stay.
   - What was deleted goes to the server's log ("storage: deleted 1.2 GB …") and shows as "Last delete" in STORAGE.
-- **Tell me when free space is low**: OFF, 2, 5, 10 or 20 GB (5 GB by default). Checked every 5 minutes. Below it, a bar shows on the screen (bottom right on a computer, right under the top row on a phone) and GameMaster's inbox is told (once a day per drive). GameMaster decides whether the phone hears of it. When 1 GB or more comes back, the bar goes away. "×" on the bar hides it on that page only.
-- **Clean now**: pick the days (1, 3, 7, 14 or 30) and press "Show what would be deleted": a list by group. Groups you uncheck are not deleted. Nothing is deleted until you press "Delete".
-  - Besides what the automatic delete takes, it also offers Claude Code temporary folders used outside Crunch Code (by the days), test temporary folders older than a day, and WSL records older than 10 minutes.
-  - Sessions as they were before the move and folders of deleted sessions are offered whatever the days. They start unchecked and are deleted only when you check them. They are never deleted automatically.
+- **Warn when free space is low**: OFF, 2, 5, 10 or 20 GB (5 GB by default). Checked every 5 minutes. Below it, a bar shows on the screen (bottom right on a computer, right under the top row on a phone) and GameMaster's inbox is told (once a day per drive). GameMaster decides whether the phone hears of it. When 1 GB or more comes back, the bar closes. "×" on the bar hides it on that page only.
+- **Clean up now**: pick the days (1, 3, 7, 14 or 30) and press "Show what would be deleted": a list by group. Groups you uncheck are not deleted. Nothing is deleted until you press "Delete".
+  - Besides what the automatic delete takes, it also offers Claude Code temporary folders used outside Crunch Code (by the days), test temporary folders older than a day, and WSL crash logs older than 10 minutes.
+  - Copies of sessions before migration and folders of deleted sessions are offered whatever the days. They start unchecked and are deleted only when you check them. They are never deleted automatically.
   - When you press it, the server looks again (a session that started meanwhile is not touched).
   - What could not be deleted completely is shown with its count and the size left. The security software (ESET and others) may block reading and deleting a test browser folder; while it does, the folder cannot be deleted ([docs/testing.md](../../testing.md), in Japanese).
-- "Test browsers (folders used again)" only shows a size (`scratch/_test-browsers/`). The test browsers use these folders again, so there are never more of them than browsers that ran at the same time.
-- The WSL settings (`.wslconfig`) are not changed. To stop WSL records from piling up, fix the program that crashes in WSL.
+- "Test browsers (reused folders)" only shows a size (`scratch/_test-browsers/`). The test browsers reuse these folders, so there are never more of them than browsers that ran at the same time.
+- The WSL settings (`.wslconfig`) are not changed. To stop WSL crash logs from piling up, fix the program that crashes in WSL.
 
 ## First-run setup (SETUP)
 
 The first time you open it (when the data folder has no settings file and no session), the SETUP screen opens by itself. In three steps, it sets only what you need to start.
 
-1. **Connect your AI**: shows whether Claude Code, Codex, Grok Build and Gemini CLI are installed and signed in (the same as "Linked harnesses" in OPTIONS → MODELS). One that is not installed gets a one-line way to install it; one that is not signed in gets a sign-in button (it opens a terminal). "Check again" reads them again. When none is ready, an API model works too (enter an API key in OPTIONS → MODELS).
-2. **Models**: the default model for new sessions (ready models only), and the backstage model (Auto, Off, Pick a model). The backstage model is given the text of CLAUDE.md and AGENTS.md and the text of BOSS commands ("Backstage model" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)). When you pick the default model, the first session, if nothing has been sent in it yet, also gets that model.
-3. **Screen effects**: FULL, LITE or CALM, and "Reduce strong flashes". A choice applies at once, and "Try it" shows one hit effect. These two are saved on that device (browser) only (the same as OPTIONS → VISUAL).
+1. **Connect your AI**: shows whether Claude Code, Codex, Grok Build, Antigravity (trial) and other linked harnesses are installed and signed in (the same as "Linked harnesses" in OPTIONS → MODELS). One that is not installed gets a one-line way to install it; one that is not signed in gets a sign-in button (it opens a terminal). "Check again" reads them again. When none is ready, an API model works too (enter an API key in OPTIONS → MODELS).
+2. **Models**: the default model for new sessions (ready models only), and the backstage model (Auto, Off, Pick a model). The backstage model receives the text of CLAUDE.md and AGENTS.md, the text of BOSS commands, and short turn records used to find skill candidates ("Backstage model" in [approvals.md](approvals.md#rules-and-prohibitions--grimoire--rules)). When you pick the default model, the first session, if nothing has been sent in it yet, also gets that model.
+3. **Screen effects**: FULL (Full), LITE (Reduced) or CALM (Sound and banners only), and "Reduce strong flashes". A choice applies at once, and "Try it" plays one hit effect. These two are saved on that device (browser) only (the same as OPTIONS → VISUAL).
 
 - A choice is saved at once. "Next" skips that step.
 - When you close it with "Later" (`Esc`), it does not open by itself again. "Start" at the end does the same. Whether setup is done is kept in the server's settings file, so the PC and the phone do not both ask.
@@ -119,7 +122,7 @@ HOST=0.0.0.0 CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939 npm start   # 192.168.1.10 i
 - **The token**: on this PC, open OPTIONS → DATA → "LAN sign-in". It is hidden at first; "Show" shows it. "Copy" copies it; paste it on the other computer's sign-in page.
 - **A phone**: press "Show the QR code" there and scan it with the phone's camera. The QR code's URL is `http://<address>:<port>/signin#<token>`. The part after `#` is never sent to a server, so no log keeps it, and the sign-in page removes it from the address bar at once. Only addresses in `CRUNCH_ALLOWED_HOSTS` can be a QR code.
 - A browser that signed in stays signed in with a cookie (HttpOnly, SameSite=Strict, 400 days). The cookie's value is made from the token; it is not the token itself.
-- **Make a new one**: with a new token, the old token and every browser signed in with it no longer get in (they sign in again).
+- **Regenerate**: with a new token, the old token and every browser signed in with it are no longer valid (they must sign in again).
 - After 5 wrong tokens, that device waits 5 seconds. Each more wrong try doubles the wait (up to 5 minutes). 50 wrong tries from anywhere within 10 minutes make every device wait one minute.
 - The token, a new token and the QR code are only on this PC's screen (a page opened over the LAN or Tailscale does not show them).
 - The token is in `signin.json` in the data folder (0600 on Mac and Linux: only the owner can read it). It is one of the app's key files, so the AI cannot read it (its file tools and commands stop at the built-in prohibition). The server log never shows it.
@@ -155,6 +158,10 @@ OPTIONS → ALERTS → "Phone notifications" sends a notification to that device
 | `CRUNCH_UPDATE_CHECK` | none (ON) | `off` stops the new version check (reading `latest.json` once a day). Any other value is ON. Either way, the switch in OPTIONS → DATA is fixed |
 | `CRUNCH_UPDATE_URL` | `https://crunchcode.app/latest.json` | The file the new version check reads (for tests, to read a fake file on this PC). A server with `CRUNCH_PROVIDER=mock` reads it only when this is set |
 | `CRUNCH_SETUP` | none | `on` always opens the first-run setup (SETUP) by itself. `off` never opens it by itself (SETUP in OPTIONS still opens it) |
+| `CRUNCH_SH` | auto-detected | Path to the Rust `crunch-sh` binary; `off` disables it and falls back to Node.js |
+| `CRUNCH_SH_BASE_URL` / `CRUNCH_KERNEL_BASE_URL` | none | Mirror base URL for downloading `crunch-sh` or the Lean kernel (`<URL>/<file name>`, with the same SHA-256 check) |
+| `CRUNCH_KERNEL` / `CRUNCH_KERNEL_FETCH` / `CRUNCH_KERNEL_MODE` | auto-detected / ON / `shadow` | Path to the Lean kernel binary (`off` disables it), stop automatic downloads (`off`), and mode (`shadow` / `enforced`) |
+| `CRUNCH_FS` / `CRUNCH_IMG` | auto (on) | `off` disables `crunch-sh` file-watch/storage helpers (`CRUNCH_FS`) or image helpers (`CRUNCH_IMG`) and falls back to Node.js |
 | `CRUNCH_CLAUDE_BIN` / `CRUNCH_CODEX_BIN` / `CRUNCH_GROK_BIN` / `CRUNCH_GEMINI_BIN` | looked up in PATH | The executables of Claude Code / Codex / Grok Build / Gemini CLI. One that points to a `.js` / `.mjs` file runs with node (for the fake CLIs in tests) |
 
 Set models and providers in **⚙ OPTIONS → MODELS** on the screen (saved in `~/.crunch-code/config.json`). A value set by an environment variable wins and cannot be changed on the screen (it shows as locked).

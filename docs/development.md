@@ -38,4 +38,9 @@ Crunch Code を直す人向けのメモ。使い方は [docs/guide](guide/README
 
 - **画面の文字**: `web/js/locales/*.js` に日本語と英語を並べて持ち、`t('キー')` で表示する。言語を足すときは、各ファイルに辞書を1つ足す。
 
-言語のチェックは `npm run i18n`（[testing.md](testing.md)）。
+言語のチェックは `npm run i18n`、ドキュメントの相対リンクと `#anchor` のチェックは `npm run links`（[testing.md](testing.md)）。
+
+## Rust モジュール（`shell/`・`desktop/`）
+
+- `shell/`: 専用シェル `crunch-sh` と補助クレート群（`crunch-proc`・`crunch-guard`・`crunch-fs`・`crunch-img`・`crunch-sh`）。ビルドは `shell/` で `cargo build --release --locked`、単体テストは `cargo test --locked --workspace`、ビルド済みバイナリの取得は `node scripts/sh-release.mjs place`。`CRUNCH_SH=off` で従来の Node シェルへフォールバックする。
+- `desktop/`: Windows 向け Tauri v2 デスクトップ版。`node scripts/desktop-stage.mjs` で公式 Node 22 LTS とランタイムを `desktop/staged/` に集め、`desktop/` で `cargo test --locked` や `cargo tauri build --bundles nsis` を実行する（[testing.md](testing.md)・[architecture.md](architecture.md)）。

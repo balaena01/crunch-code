@@ -2,7 +2,7 @@
 
 # Where it connects, and what stays on this PC
 
-Where Crunch Code connects to outside this PC, what stays on this PC (in the data folder), and how to stop and delete each. Everything here was checked in the code (2026-12-02). Contents: [README.md](README.md).
+Where Crunch Code connects to outside this PC, what stays on this PC (in the data folder), and how to stop and delete each. Everything here was checked in the code (2026-12-09). Contents: [README.md](README.md).
 
 ## Crunch Code itself collects nothing
 
@@ -26,10 +26,11 @@ This splits into two.
 | [Backstage model](#backstage-model) | Prohibition candidates, the one-line description of a BOSS, skill candidates | The text of CLAUDE.md and AGENTS.md, command text, a short record of a turn | "Off" in GUILD → SETTINGS |
 | [Official USAGE APIs](#official-usage-apis) | When USAGE is read, and the automatic record every 30 minutes | That provider's API key | `CRUNCH_USAGE_AUTO=off` (the automatic record only) |
 | [Getting the kernel](#getting-the-kernel-github-releases) | Once at startup, when there is no usable kernel | A download request | `CRUNCH_KERNEL_FETCH=off` |
+| [Getting `crunch-sh`](#getting-crunch-sh-github-releases) | Only when you run `scripts/sh-release.mjs` (not downloaded at startup) | A download request | Do not run the fetch script; `CRUNCH_SH=off` |
 | [New version check](#new-version-check-crunchcodeapp) | One minute after start, then every 24 hours (once, by the server) | Only the request for `latest.json` | OFF in OPTIONS → DATA, `CRUNCH_UPDATE_CHECK=off` |
 | [Web Push](#web-push-phone-notifications) | When a device that turned it on is told something | The encrypted notification text | Turn "Phone notifications" off |
 | [Tailscale](#tailscale) | When started with `npm run tailnet` | Requests to this PC's Tailscale | Start with `npm start` |
-| [CrunchServer](#crunchserver) | When you added an autonomous agent and send a turn in its session, or a message of the agent's own starts one | The requests the agent comes for (the conversation, the tool list, tool results, attachments). Crunch Code does not send them out itself | Add no agent, take it off, or switch CrunchServer off in OPTIONS → MODELS |
+| [CrunchServer](#crunchserver) | When you added an autonomous agent and send a turn in its session, or a message of the agent's own starts one | The requests the agent comes for (the conversation, the tool list, tool results, attachments). Crunch Code does not send them out itself | Add no agent, remove it, or turn off "Use CrunchServer" in OPTIONS → MODELS |
 | [Equipment (MCP servers)](#equipment-mcp-servers) | When the AI uses an equipment tool, and "CHECK" | What the AI asked for, the values you entered | Do not wear it, or remove it |
 | [Commands the AI runs](#commands-and-tools-the-ai-runs) | Commands and tools you allowed | Depends on the command | The permission mode, prohibitions |
 | [The screen (browser)](#outside-things-the-screen-browser-reads) | Voice input, signing up for notifications, pressing a link. Opening the page alone connects nowhere | Voice, the browser's ordinary requests | See below |
@@ -39,7 +40,7 @@ This splits into two.
 - To: the Base URL of the provider in OPTIONS → MODELS. The built-in DeepSeek is `https://api.deepseek.com`. One click adds OpenAI (`https://api.openai.com/v1`), OpenRouter (`https://openrouter.ai/api/v1`) or Ollama (`http://127.0.0.1:11434/v1`, only inside this PC). Others: a custom API and `CRUNCH_BASE_URL` (`server/settings.js`, `server/agent.js`).
 - When: each step of a turn that uses that model. It is also used for a PARTY's plan, workers, desk and review, for the Swarm, for "Find by name" and "Make new" in GUILD → EQUIPMENTS, and for the backstage model (below).
 - What is sent: the system prompt (the working folder's path, the OS, the reply language, the text of AGENTS.md and CLAUDE.md, the date and the git branch), the conversation, attached files and pictures, tool results (the contents of files read, command output), and the API key (the `Authorization` header).
-- "🔍 Get available models" asks `<Base URL>/models` once, with the API key (`server/index.js`).
+- "🔍 Get available models" asks `<Base URL>/models` once, with the API key (`server/routes/app.js`).
 - When a conversation gets long (CRUNCH, [sessions.md](sessions.md#when-a-conversation-gets-long-crunch)): a request for a summary of the old turns is sent to the same Base URL. What is sent: the text of the old turns being summarized (tool results and the like are cut short). If the backstage model is a model at the same Base URL, that model is asked. It is never sent to a different place (`server/crunch.js`).
 - To know the model's limit, it asks before each step of a turn. It does not ask while it remembers the answer (`server/crunch.js`; it does not ask when the model's settings have `context`, or when `CRUNCH_CONTEXT_LIMIT` is set): Ollama gets `/api/ps` and `/api/show` (no key is sent; remembered for 60 seconds), ollama.com gets `/api/show` (with the key), OpenRouter gets `<Base URL>/models` (no key is sent; remembered for 6 hours). Only the model's name is sent.
 - How to stop it: do not pick that model. The mock (MOCK AGENT) does not connect anywhere.
@@ -96,6 +97,16 @@ The model used for small jobs (GUILD → SETTINGS; `server/backstage.js`). It se
 - The server checks the source fingerprint and the executable's SHA-256 against `kernel/release.json`, whichever way the file came. OPTIONS → DATA → Kernel shows the status.
 - How to stop it: `CRUNCH_KERNEL_FETCH=off`. **`CRUNCH_KERNEL=off` alone does not stop the download at start** (it only stops using the kernel).
 
+### Getting `crunch-sh` (GitHub Releases)
+
+`server/sh/release.js`. The binary for the built-in Rust shell `crunch-sh` is **not downloaded automatically at startup**. It is fetched only when you run `node scripts/sh-release.mjs fetch` or `place`, which downloads the version pinned in `shell/release.json`.
+
+- Download source: the public `balaena01/crunch-code` repository (`sh-v*` tags on GitHub Releases). Because the repository is public, no GitHub login is needed.
+- Order: the same `server/release-fetch.js` fallback as the kernel (Node HTTPS → OS `curl` → `gh release download --repo github.com/balaena01/crunch-code`). `CRUNCH_SH_BASE_URL=<URL>` can point to a company mirror.
+- Only binaries whose source fingerprint and SHA-256 match `shell/release.json` are used.
+- While running, `crunch-sh` stays inside this PC. External CLIs talk to it through local HTTP MCP (`POST /api/sh/mcp` on `127.0.0.1`, with a per-turn Bearer token), and Crunch Code itself sends nothing outside (commands run inside it follow "Commands and tools the AI runs" below).
+- How to stop it: do not run the fetch script. To stop using it, turn "Use dedicated shell (crunch-sh)" OFF in OPTIONS → DATA, or set `CRUNCH_SH=off` (it falls back to the standard shell).
+
 ### CI after a push (GitHub Actions, gh)
 
 `server/gm/ci.js`. Only when "Watch CI after a push" is ON in GameMaster's menu. **OFF at first** (while it is OFF, gh never runs).
@@ -142,11 +153,11 @@ Only when started with `npm run tailnet` (`scripts/tailnet.mjs`, `server/tailnet
 
 When an autonomous agent is one of your models ([CrunchServer](crunch-server.md), `server/crunch-server/`). With no agent added, it does nothing.
 
-- Crunch Code does not send anything out itself: the agent comes over Tailscale for its requests (the doors are inside Tailscale only, never the LAN or the internet).
+- Crunch Code does not send anything out itself: the agent comes over Tailscale for its requests (the endpoints open inside Tailscale only, never to the LAN or the internet).
 - What the agent gets: the whole conversation of its session (the system words, with the work folder's path, the prohibitions and the AGENTS.md contents), the tool list, tool results and attachments (pictures only when "Takes images" is on). The same as what goes to an API model. What happens there depends on the agent service's own terms.
 - Messages and files the agent sends on its own go to its session and stay in the data folder (the `partner/` folder of that session's scratch folder). The turn such a message starts goes to the agent like any other turn.
-- It asks this PC's `tailscale` for `status`, `serve` (opening and closing the name door on `:8443`), `ip` and `whois` (the name of the agent's device).
-- How to stop it: take the agent off, or switch CrunchServer off in OPTIONS → MODELS (the doors close at once).
+- It asks this PC's `tailscale` for `status`, `serve` (opening and closing the HTTPS endpoint on `:8443`), `ip` and `whois` (the name of the agent's device).
+- How to stop it: remove the agent, or turn "Use CrunchServer" off in OPTIONS → MODELS (the endpoints close at once).
 
 ### Equipment (MCP servers)
 
@@ -154,14 +165,14 @@ When an autonomous agent is one of your models ([CrunchServer](crunch-server.md)
 
 - Equipment that runs as a command: a program running on this PC. What it talks to depends on that program. It gets no environment variables such as API keys; only the values entered for that equipment.
 - HTTP equipment: what the AI asked for, and the values you entered (tokens), are sent to the URL you set. The URL must be `https://` or this PC's `http://localhost`. Redirects are not followed.
-- Equipment you made (GUILD → EQUIPMENTS → "Make new"): "Test" and "Install" run code the AI wrote on this PC. The code may make web requests with `request`.
+- Equipment you made (GUILD → EQUIPMENTS → "Create new (AI)"): "Test" and "Install as equipment" run code the AI wrote on this PC. The code may make web requests with `request`.
 - When: when the AI uses an equipment tool (when you allowed it in a BOSS), and when you press "CHECK" or "Test".
 - How to stop it: do not wear it, or remove it.
 
 ### Commands and tools the AI runs
 
-- Commands the AI runs (`run_command`, each harness's Bash and so on) can connect to outside places (for example `npm install`, `curl`). So can tools that read the web (Claude Code's WebFetch, WebSearch and so on). A skill's scripts are run by the AI as commands too.
-- How to stop it: with the permission mode (Read only, Ask), check each one in a BOSS before it runs. Stop it with prohibitions. Crunch Code itself does not connect anywhere for skills.
+- Commands the AI runs (`run_command`, each harness's Bash, `crunch-sh`'s `run` and so on) can connect to outside places (for example `npm install`, `curl`). So can tools that read the web (Claude Code's WebFetch, WebSearch and so on). A skill's scripts are run by the AI as commands too.
+- How to stop it: with the permission mode (Read-only, Ask), check each one in a BOSS before it runs. Stop it with prohibitions. Crunch Code itself does not connect anywhere for skills.
 - The key files in the data folder (`config.json`, `push.json`, `equipments/*/env.json`, `run/`, `browser-profiles/`, `signin.json`, `page-pass.json`, `crunch-server.json`) are protected by built-in prohibitions. In every mode, before the AI reads, writes, copies or removes them, a warning screen stops it. But Codex, Grok Build and Gemini CLI run read-only actions (including Codex's read-only commands such as `cat`) without asking Crunch Code, so **with these harnesses reading cannot be stopped** (writes, and commands they ask Crunch Code about, are stopped). More in [Permissions and approvals](approvals.md).
 - A command the AI runs cannot answer a BOSS or change a setting by calling the server's API directly. A change is taken only with the pass that Crunch Code's page holds ("Answers come only from Crunch Code's page" in [Permissions and approvals](approvals.md)).
 
@@ -179,14 +190,17 @@ Opening the page alone makes the browser request nothing from outside sites. Eve
 
 ## What stays on this PC
 
-The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's log goes only to the terminal; it is not written to a file.
+The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's log goes only to the terminal in normal runs (only a restart handover writes `logs/server-restart.log`). The Windows desktop app (Tauri, `desktop/`) only opens the local server running on `127.0.0.1` in WebView2; it adds no telemetry or outside connections of its own.
 
 | Where | What |
 |---|---|
 | `config.json` | Settings, providers, models, **API keys** (unencrypted JSON; on Mac and Linux it is written as 0600, readable by the owner only) |
-| `sessions/` | Each session's conversation (what you sent, attachments and pictures, the AI's replies, tool results) and the record of its turns |
+| `sessions/` | Each session's header file (`<id>.json`) and folder (`<id>/index.jsonl`, `messages.json`, `turns/`, `edits.jsonl`), storing what you sent, attachments and pictures, the AI's replies, tool results and turn records |
+| `sessions-v1/`, `sessions-trash/` | Pre-migration backups of the older single-JSON format (`sessions-v1/`) and deleted or orphaned session folders (`sessions-trash/`). Both can be removed from OPTIONS → DATA → STORAGE ("Clean now") |
+| `groups.json` | Session tab groups (names and membership) |
 | `scratch/<session id>/` | Each session's scratch folder (screenshots, logs and so on). The folder of a session not used for some days (7 by default) is deleted automatically ([start.md](start.md#work-folders-and-free-space-options--data--storage)) |
 | `storage.json` | The record of deleted work folders (the last 20: time, automatic or by hand, size, count), and the Claude Code session ids Crunch Code's sessions used (to delete that Claude Code temporary folder after its session is deleted). To read the free space on Windows with a Node older than 18.15, PowerShell runs on this PC (nothing is sent anywhere) |
+| `outcome/` | Outcome-guard snapshots taken before and after commands (`blobs/` and bare git repos for non-git folders; kept up to 7 days) |
 | `worktrees/` | The git worktrees of RAID writing tasks and of Swarm AIs (removed when they end) |
 | `savepoints/<id>/` | The SAVE POINTs of Swarm and RAID. When a Swarm or a RAID runs in a folder that is not git: the folder's contents when it started (see "SAVE POINT" below), the result of the AI's work, and the list of files written back (`meta.json`) |
 | `orchestrator/` | PARTY settings, profiles, policy and workflows; the records of RAIDs (`runs/`) |
@@ -200,15 +214,18 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `signin.json` | The LAN sign-in token (0600). Made the first time a sign-in is needed from the LAN, or when you look at it in OPTIONS → DATA. The AI cannot read it |
 | `page-pass.json` | The secret the page's pass is made from (0600). Made the first time a page asks for a pass. The AI cannot read it |
 | `crunch-server.json` | CrunchServer's autonomous agents and the hashes of their tokens (the tokens themselves are not kept; 0600). Made when you add an agent. The AI cannot read it |
-| `partners/` | The work folders of the CrunchServer autonomous agents' sessions (`partners/<id>/`). Made when you add an agent. It stays when you take the agent off |
+| `partners/` | The work folders of the CrunchServer autonomous agents' sessions (`partners/<id>/`). Made when you add an agent. It stays when you remove the agent |
 | `forge/` | The code and design of equipment you made |
 | `tool-images/` | Copies of pictures tools returned to the AI (for the LOG; the newest 400, up to 300 MB) |
-| `skills/`, `skill-links/` | Skills only for you; the links to skills made for each turn (removed when the turn ends) |
+| `skills/`, `skill-links/` | Personal skills; the links to skills made for each turn (removed when the turn ends) |
 | `gm.json`, `gm-inbox.json`, `gm-timers.json`, `gamemaster/` | Which session is GameMaster, whether it is hidden, its wake-up settings, the sessions it watches. `gm-inbox.json` holds the notices GameMaster has not read yet (other sessions' titles and results, up to 7 days) and its wake counts. `gm-timers.json` holds GameMaster's schedule (times and what they are for). `gamemaster/` is GameMaster's working folder (notes GameMaster writes) |
 | `backstage/` | The backstage model's records (the marks of the CLAUDE.md and AGENTS.md it checked, and so on) |
 | `characters/` | The characters you made |
 | `kernel/`, `kernel-stats.json` | The downloaded kernel; the counts per theorem |
+| `sh/` | Downloaded `crunch-sh` binaries (`sh/<tag>/<platform>/`) |
 | `swarm/` | The Swarm's records (moves sent to the kernel) |
+| `logs/` | Server restart handover log (`server-restart.log`) |
+| `server.lock` | Lock file written when started by the Windows desktop app (PID and port; removed on exit) |
 | `AGENTS.md` | Instructions given to every session (OPTIONS → AGENTS.md) |
 | `browser-profiles/` | The browser profiles the screen tests of earlier versions used (this version uses `scratch/_test-browsers/`). There only after development |
 | `scratch/_test-browsers/` | The browser profiles used by the screen tests (`npm run sweep`, `npm run shot` and so on). Made only during development. Deleted after the browser closes; one that cannot be deleted is used again by the next test |
@@ -229,7 +246,7 @@ What stays in other places:
 
 ### How to delete
 
-- A session: delete it in SESSION SELECT (`Ctrl`+`K`). Its scratch folder goes with everything in it.
+- A session: delete it in SESSION SELECT (`Ctrl`+`K`). Its scratch folder is deleted with everything in it.
 - A key: remove that provider in OPTIONS → MODELS.
 - A device that gets notifications: remove it from the list in OPTIONS → ALERTS.
 - Equipment and skills: remove them in GUILD → EQUIPMENTS and GUILD → SKILLS.

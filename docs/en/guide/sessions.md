@@ -2,7 +2,7 @@
 
 # Sessions and AI settings
 
-New sessions, models and providers (OPTIONS → MODELS), the linked harnesses (Claude Code, Codex, Grok Build, Gemini CLI), what the AI reads, moving between sessions and their states, OPTIONS, the screen language, input, making characters, images in the LOG, links in the LOG, code blocks in the LOG, quotes in the LOG, and maths in the LOG. Contents: [README.md](README.md).
+New sessions, models and providers (OPTIONS → MODELS), the linked harnesses (Claude Code, Codex, Grok Build, Gemini CLI), what the AI reads, moving between sessions and their states, OPTIONS, the screen language, input, making characters, images and videos in the LOG, links in the LOG, code blocks in the LOG, quotes in the LOG, and maths in the LOG. Contents: [README.md](README.md).
 
 ## New sessions: pick a working folder and a model
 
@@ -32,7 +32,7 @@ Open **NEW SESSION** with `Alt`+`N` or `＋`, pick a working folder and a model,
 - **Chip menus** (⚔ PARTY, 🛡 permission, 🤖 model, 📁 folder): a menu opens right above the chip you pressed, and the chip lights up while it is open. Pick with `↑`/`↓` and `Enter`; `Esc` closes it and goes back to the chip. After you pick, you are back in the input box and can keep typing. Only one menu is open at a time.
 - **The 📁 chip**: before the first message is sent, it opens the folder picker. After that (also while the first turn runs), it shows the path, "New session in another folder" and "📋 Copy path".
 - **Turn record**: each turn records the model that answered, and the log shows it.
-- **When it cannot send**: when the folder is gone, or the model has no key, it stops before sending and opens a screen to pick again (the draft stays).
+- **When it cannot send**: when the folder is not found, or the model has no key, it stops before sending and opens a screen to pick again (the draft stays).
 - **A draft per session**: the text written in the input box and the files attached stay with that session. Move to another session and the input box shows that session's draft (or nothing). The text stays after a reload (for the newest 30 sessions). Files stay only while the page is open. Sending clears that session's draft. A session with a draft gets a yellow pencil mark at the bottom right of its mark on the tab (MENU on a phone) and in SESSION SELECT.
 
 ## OPTIONS → MODELS
@@ -45,7 +45,7 @@ Open **NEW SESSION** with `Alt`+`N` or `＋`, pick a working folder and a model,
 - **Defaults**: the default model for new sessions and the max steps are set here too.
 - **How USAGE is read**: under each card, "USAGE: …" says how USAGE reads that provider's (or linked harness's) usage. The provider is decided by the host of its Base URL, not by its name: this PC (`127.0.0.1`, `localhost`) is "no limit"; `ollama.com`, `api.deepseek.com` and `openrouter.ai` use their official API when there is a key; anything else uses the limit information that came with the last answer (`x-ratelimit-*`). A custom provider pointed at `https://ollama.com/v1` is also read with the Ollama Cloud API.
 
-**OPTIONS → FOLDERS**: the list of working folders you added. You can add folders or take them off the list (the folders themselves stay).
+**OPTIONS → FOLDERS**: the list of working folders you added. You can add folders or choose "Remove from list" (the folders themselves are not deleted).
 
 ## Linked harnesses: run Claude Code / Codex / Grok Build / Gemini CLI from outside
 
@@ -57,13 +57,14 @@ Run the **Claude Code**, **Codex**, **Grok Build** and **Gemini CLI** installed 
   - Gemini CLI is last because since June 2026 it no longer works with a personal Google account sign-in. It works with an API key (`GEMINI_API_KEY`). To use a Google sign-in, use Antigravity. The Gemini CLI card (OPTIONS → MODELS and SETUP) says the same.
 - **Approvals**: an action that needs permission (an edit, a command and so on) comes from the harness as a request and becomes a **BOSS ENCOUNTER**. Nothing runs unless you allow it. "Always allow" holds only inside that session. "Always allow" for a command is per head ([Approvals: BOSS ENCOUNTER](approvals.md#approvals-boss-encounter)). The harness itself is not told to remember "Always allow" for commands, so Crunch Code decides on the next command too.
   - Claude Code: permission mode `default` (it asks for edits and commands). Requests come through `can_use_tool`. `Bash` and `PowerShell` are both treated as commands.
-  - Codex: sandbox `read-only` and approval policy `on-request`. It asks for file changes, and for commands that need to write or use the network. For a wrapped command such as `bash -lc '…'`, the head is taken from the command inside.
+  - Codex: sandbox `read-only` and approval policy `on-request`. It asks for file changes, and for commands that need to write or use the network. For a wrapped command such as `bash -lc '…'`, the head is taken from the command inside. The added instructions tell Codex to request escalated permissions up front for commands that write, use the network, or run builds, tests, `node`, `npm`, or `npx` on Windows (which otherwise fail with EPERM in the sandbox); the sandbox itself stays `read-only` and approval rules do not change.
   - Grok Build / Gemini CLI: requests come through ACP's `session/request_permission`. Crunch Code lends them no files or terminal, so the agent works with its own tools, and everything that needs permission becomes a request.
 - **Scratch folder**: each session's scratch folder (`scratch/<session id>/` in the data folder) is given in the added instructions. Claude Code also gets it with `--add-dir`, so it reads files there without asking (writing asks, as in the working folder).
 - **Changing files**: the added instructions say how to change files.
-  - Claude Code (in an ordinary session): "Usually with the editing tools (Edit, Write). You may also change files with commands or scripts. The files a command changes are recorded, and a change to a protected file stops the turn." Crunch Code checks the files a command changes ([approvals.md](approvals.md), "Recording changed files, and protected files").
-  - Codex, Grok Build, Gemini CLI, the trial AIs, GameMaster, RAID workers and Swarm agents: "Change files with the editing tools (Codex's apply_patch and so on). Do not change files with commands such as `node -e`, `sed -i` or `cat >>`." The editing tools follow the permission mode (in "Auto edit" they pass without asking), but changing a file with a command asks every time.
+  - Ordinary sessions (Claude Code, Codex, Grok Build, Gemini CLI, trial AIs): "Usually with the editing tools (Edit, Write, Codex's `apply_patch` and so on). You may also change files with commands or scripts. The files a command changes are recorded, and a change to a protected file stops the turn." Crunch Code checks the files a command changes ([approvals.md](approvals.md), "Recording changed files, and protected files").
+  - GameMaster, RAID workers and Swarm agents: "Change files with the editing tools (Codex's `apply_patch` and so on). Do not change files with commands such as `node -e`, `sed -i` or `cat >>`." The editing tools follow the permission mode (in "Auto edit" they pass without asking), but changing a file with a command asks every time.
   - Modes that allow everything (`--dangerously-skip-permissions`, `--yolo`, `--always-approve` and so on) are not used.
+- **STOP (stopping the process tree)**: pressing STOP (`Esc`) snapshots the descendant processes under the turn's CLI process by PID and start time (never by command line), asks the CLI to stop politely, and after the CLI exits (or a short grace period) stops any recorded descendants whose start time still matches. An unresponsive ACP cancel is also marked as aborted.
 - **Continuing the conversation**: each harness keeps its own conversation. Crunch Code remembers the harness's session ID (Claude Code's session_id, Codex's thread id) and resumes it in the next turn (`--resume` / `thread/resume`).
 - **Background work (Claude Code)**: work the AI started (a long test, training a model and so on) can go on in the background after the AI answers.
   - Time does not stop it (the first setting). Claude Code is also told "no limit". Even work that takes 10 hours keeps the turn open until it ends.
@@ -130,6 +131,7 @@ Eleven AIs that can be run from outside over ACP (Agent Client Protocol) are add
 - **When the work folder is a network path such as WSL's (`\\wsl.localhost\Ubuntu\…`)**: Antigravity (agy 1.5.25), started inside that folder, answers `session/new` with "Authentication required" even when it is signed in (checked 2026-12-07). So Crunch Code starts Antigravity in the session's scratch folder (`scratch/<session id>/` in the data folder) and gives the work folder through `session/new`. It then works in that folder.
 - **What works with Antigravity** (checked with the real one):
   - Instructions during a turn (TELL NOW): they reach the running turn.
+  - Choice cards: Antigravity's `ask_question` (ACP `elicitation/create`) appears as a Crunch Code choice card in the LOG ([approvals.md](approvals.md), "Choice cards").
   - Equipment: the session's equipment is given to it. A call to an equipment's tool shows as that equipment's tool and asks with a BOSS.
   - The CRUNCH line: sending `/compact` shows one CRUNCH line in the LOG (with the size before; the size after does not show, because Antigravity does not say it). `/compact` is sent as it is, with no other words (Antigravity reads a command only at the start of a prompt).
 - **Not working yet** (shown on the card):
@@ -161,9 +163,9 @@ When the conversation sent to the model comes near the model's limit, its old pa
 - **When**: for an AI running on Crunch Code's own loop (Ollama, DeepSeek, OpenRouter and so on), when what is sent goes over 75% of the limit. It is checked at the start of a turn and before each step in a turn. When the model refuses because the request is too long, it is done once at that moment, and the same request is sent again.
 - **What it does**: the current turn stays as it is. The 2 turns before it also stay as they are when they fit in half of the limit. Turns older than that become one summary. The newest notices of AGENTS.md, prohibitions, the date, skills and equipment are kept. If it is still too much, old tool results are sent shortened (the results of the last 2 steps stay as they are).
 - **The model that writes the summary**: the backstage model in GUILD → SETTINGS, if it is a model of your own at the same Base URL as the session's model. Otherwise, the session's model itself. The conversation is never sent to a place it was not already sent to.
-- **LOG**: `CRUNCH · 182k → 24k tok · summarized 12 old turns`. Press a line that has a summary to see the summary. While the summary is written, it shows `CRUNCH… · shortening 182k tok · summary 1,234 chars`, and the tab shows `CRUNCH…` too.
-- **What stays**: the lines in the LOG are not removed. Only the conversation sent to the model (`messages` in the session's file) gets shorter. The original conversation that was summarized is kept nowhere.
-- **When it fails**: it shows `CRUNCH · failed (reason). The conversation goes on as it was`, and the turn goes on.
+- **LOG**: `CRUNCH · 182k → 24k tok · summarized 12 old turns`. Press a line that has a summary to see the summary. While the summary is written, it shows `CRUNCH… · compacting 182k tok · summary 1,234 chars`, and the tab shows `CRUNCH…` too.
+- **What stays**: the lines in the LOG are not deleted. Only the conversation sent to the model (`messages` in the session's folder) gets shorter. The original conversation that was summarized is kept nowhere.
+- **When it fails**: it shows `CRUNCH · couldn't compact (reason). The conversation continues unchanged`, and the turn goes on.
 - **`/compact`**: type `/compact` in the input box to put all the turns so far into one summary at once (the model gives no answer). You can write what to keep after it, like `/compact keep the API rules`. In a Claude Code session, `/compact` goes to Claude Code as it is, and Claude Code compacts by itself.
 
 **How the limit is decided**
@@ -181,7 +183,7 @@ When the conversation sent to the model comes near the model's limit, its old pa
 
 ## Sessions
 
-Sessions run on the server. Switch tabs or close the browser, and the sessions in the background keep working (when one waits for approval, it waits until you answer). Each session's conversation is saved in `~/.crunch-code/sessions/`. Each session has its own working folder and model.
+Sessions run on the server. Switch tabs or close the browser, and the sessions in the background keep working (when one waits for approval, it waits until you answer). Each session has its own working folder and model. Each session is stored as its own folder (`~/.crunch-code/sessions/<id>/`: header, index, `messages`, and one file per turn), so opening, saving and switching sessions read only the needed turns. Old single-file sessions are migrated automatically: copies stay in `sessions-v1/` and deleted sessions' folders go to `sessions-trash/` (both are listed in OPTIONS → DATA → STORAGE and deleted only when you tick them).
 
 **1. What a session is**
 - **Title**: made from the first line of the first request. Double-click or `F2` to change it.
@@ -209,7 +211,7 @@ Sessions run on the server. Switch tabs or close the browser, and the sessions i
 | `Alt`+`[` / `Alt`+`]` | Previous / next tab |
 | `Alt`+`N` | New session (pick a folder and a model) |
 | `Alt`+`M` | Change the model |
-| `Alt`+`P` | Permission mode (Read only / Ask / Auto edit / Full access) |
+| `Alt`+`P` | Permission mode (Read-only / Ask / Auto edit / Full access) |
 | `Alt`+`I` | 📜 GRIMOIRE (the system prompt, AGENTS.md, environment and tools given to the AI) |
 | `Alt`+`W` / middle click | Close the tab (it goes to the archive; a running one cannot be closed) |
 | `Ctrl`+`K` | **SESSION SELECT**: every session in groups "NEEDS YOU / LOOT / WORKING / IDLE / ARCHIVED", with search (title, request, folder, model, number "#34"). Archived sessions are restored and deleted here too. The top row is GameMaster (a hidden GameMaster comes back from here too) |
@@ -228,7 +230,8 @@ Sessions run on the server. Switch tabs or close the browser, and the sessions i
 - When a session you are not looking at changes state, you are told with a toast (click to go there), an alert sound for each state, and a shake of the tab. You can also press `☠1 🎁2` at the right of the header to go there.
 - The counts also show in the browser tab's name and icon. While the browser is in the background, it can show desktop notifications too (turn them on in OPTIONS → ALERTS).
 - A long session shows only its newest 3 turns when opened. Scroll up and the earlier log loads 3 turns at a time (the place you were reading does not move).
-- Inside one turn too, only the newest 40 items (tools, text, thinking, approvals and so on) show. Earlier ones are folded into "+ Show the work so far (116 more, 40 at a time)" above the turn. Press it, or scroll up to it, and 40 more show at a time. A running turn works the same (while you read above, what you read is not folded; back at the bottom, it folds).
+- **One-line turn work folding**: each turn's work (thinking, tool calls, commands, edits, approvals) is folded under one expandable line by default (`▸ WORK · 4 tools · 2 thinking · show`; while running: `▸ WORKING · … · now: … · show`). By default the LOG shows the user prompt, one work line, and the final answer (questions, pending approvals and errors stay visible while folded). Click the line to show or hide the work (the line stays in place on screen). WORKER LOG stays unfolded.
+- Inside an expanded turn too, only the newest 40 items (tools, text, thinking, approvals and so on) show. Earlier ones are folded into "+ Show the work so far (116 more, 40 at a time)" above the turn. Press it, or scroll up to it, and 40 more show at a time. A running turn works the same (while you read above, what you read is not folded; back at the bottom, it folds).
 - A tool line that changed a file (Edit, Write, MultiEdit, edit_file, a Codex patch and so on) gets "± DIFF". Press it to open the DIFF, which shows the changed lines with "−" (removed lines, a dotted line on the left) and "+" (added lines, a solid line on the left). On a computer it comes in from the side, in the place of the right column (the ARENA and the QUEST LOG); on a phone it moves to the STATUS page and shows there. ✕, Esc or the phone's "back" closes it (on a phone you go back to the page you opened it from). While it is open, the ARENA is not drawn. It closes when a BOSS shows and when you switch to another session. Edit shows only the replaced part, with no line numbers of the file; Write keeps no earlier content, so it shows all the new content as "+". It shows 400 lines at a time.
 - The format of the AI's text: headings, bold and italic, code, tables, lists, quotes (a `>` at the start of a line; [Quotes in the LOG](#quotes-in-the-log-copy)). Lists nest by indent, and numbers start from the number written (with small items or blank lines between, `2.` stays 2). `- [ ]` and `- [x]` become square boxes, and the `[x]` box gets a check mark.
 - While you are at the bottom, the LOG follows new lines. When you scroll up yourself, it stops following. If new lines come after that, "▼ NEWEST" shows under the LOG (press it to go back to the bottom and follow again). Scrolling back down to the bottom yourself also makes it follow again.
@@ -247,14 +250,14 @@ All settings are in one place, like a game's pause menu. Changes to sound and lo
 | LANGUAGE | The screen language: Auto (the browser's language) / 日本語 / English. Changing it reloads the page (running turns go on on the server). **AI reply language**: Same as the UI (the default) / Match what I write / pick one of 20 major languages. It is written into the system prompt |
 | SOUND | Volume, Mute, RAID BGM, Typing sound. **Sound state** (Playing / Interrupted / Stopped / Not started yet) and the "Play a test sound" button (see "When an iPhone plays no sound" below) |
 | VISUAL | Effect strength (FULL / LITE / CALM), Screen shake, Reduce strong flashes (for people sensitive to light), Fix COLOR (AUTO follows the battle's stage; pick MONO to RAINBOW MAX and the screen always has that stage's colours), COLOR stages on screen (checks for 4 COLORS to RAINBOW MAX: when the battle reaches a stage without a check, the screen keeps the colours of the checked stage below it. For example, without RAINBOW and RAINBOW MAX it goes up to FULL COLOR. MONO always shows). Fix COLOR and the stage checks change only the looks: the battle's stage, the words in the COMBO box (RAINBOW MAX +2 and so on) and the score do not change |
-| ALERTS | How you are told about sessions in the background: Toast, Alert sound (with a test), Cards for other sessions (ON / OFF), OS notifications, Count in the tab title |
-| MODELS | Providers and models (above), the default model, Max steps |
-| AGENTS.md | Write the instructions shared by every session (`~/.crunch-code/AGENTS.md`). Up to 64KB. `Ctrl`+`S` saves; saving it empty removes the file |
+| ALERTS | How you are told about sessions in the background: Toast, Alert sound (with a test), Other sessions' approval cards (ON / OFF), OS notifications, Count in the tab title |
+| MODELS | Providers and models (above), the default model, Max steps, Background work limit, CrunchServer (autonomous agents) |
+| AGENTS.md | Write the instructions shared by every session (`~/.crunch-code/AGENTS.md`). Up to 64KB. `Ctrl`+`S` saves; saving it empty deletes the file |
 | FOLDERS | The working folders you added |
-| SAFETY | What you allowed with "Always allow" in this session (commands per head, other tools per tool), with removal; the tools that need approval and the rules for dangerous commands; the state of automatic approval |
+| SAFETY | Permissions for new sessions; what you allowed with "Always allow" in this session (commands per head, other tools per tool), with removal; the tools that need approval and the rules for dangerous commands; the state of automatic approval |
 | INPUT | Voice recognition language |
 | KEYS | The list of shortcuts |
-| DATA | Where sessions are saved; ⬇ Export as Markdown (the current session); Record USAGE every 30 minutes (ON / OFF; `CRUNCH_USAGE_AUTO` can fix it); Diagnostics (makes and shows a text for reporting a problem, which you copy yourself; the app sends nothing; [privacy.md](privacy.md#diagnostics)) |
+| DATA | Where sessions are saved; LAN sign-in (token and QR code); ⬇ Export as Markdown (the current session); Record USAGE every 30 minutes (ON / OFF; `CRUNCH_USAGE_AUTO` can fix it); Use dedicated shell (`crunch-sh`) (ON / OFF; `CRUNCH_SH=off` disables it); STORAGE (work folders, free space, `sessions-v1` and `sessions-trash` cleanup); Kernel status; SAVE POINT list and undo; Diagnostics (makes and shows a text for reporting a problem, which you copy yourself; the app sends nothing; [privacy.md](privacy.md#diagnostics)) |
 | CREDITS | Who made it; what it uses (Temml for formulas, the fonts DotGothic16 and M PLUS 1 Code, Lean 4 for the kernel) and their licences; the sponsors (the usernames of people who sponsor in public on GitHub Sponsors at Guild Member, $10 a month, or more). The list ships with the app, and the app does not ask GitHub. With nobody yet it says "None yet.". The GitHub Sponsors link opens in the browser only when pressed. The names of Guild Master ($25 a month) and up also go on monsters in the ARENA's RAIDs |
 
 **When an iPhone plays no sound (OPTIONS → SOUND)**: "Sound state" shows the state of the app's sound (the Web Audio AudioContext) every second.
@@ -317,7 +320,7 @@ When the AI makes or reads a picture, a small picture of it shows in the LOG. Cl
 - Formats: png / jpg / gif / webp / bmp / avif. SVG does not show (opened directly, it could run scripts). A picture over 25 MB does not show.
 - **Only files inside the session's folders are read**: the working folder, the session's own scratch folder, the RAID's worktrees, the folders where Codex and Grok save generated pictures (`~/.codex/generated_images`, `~/.grok/sessions`), the folders of the pictures Antigravity made in this session's conversations (`~/.gemini/antigravity-cli/brain/<conversation id>/`: only the ids this session used, never the other folders in brain), and the copies of pictures a tool handed to the AI (`tool-images` in the data folder). The server's `/api/sessions/<id>/file` checks where symbolic links and junctions lead before it returns a file. Other places, and pictures on the internet, are not read (so that a picture URL planted in a reply cannot send information out).
 - **Inside the data folder (`~/.crunch-code`), only set places**: the session's own scratch, `tool-images`, the equipment pictures and the RAID's worktrees. Even when the working folder holds the data folder (a home folder as the working folder, for example), another session's scratch, a key file's place (`browser-profiles/` and so on) and the rest of the data folder do not show, even if a reply names them.
-- The same picture shows only once per reply, and one reply shows 8 pictures at most. A picture that cannot be read (gone, outside the folders, not a picture, refused) shows nothing.
+- The same picture shows only once per reply, and one reply shows 8 pictures at most. A picture that cannot be read (not found, deleted, outside the folders, not a picture, refused) shows nothing.
 - **Save · share** (SAVE · SHARE at the top right of the large picture): a phone opens the share menu ("Save Image" puts it in Photos on an iPhone). Where the share menu is not there (a LAN page without https, for example), the picture opens in a new tab: long-press it there to save it. A computer downloads it.
 - **Long press on a phone**: long-press the large picture to get the browser's usual menu (Save to Photos, Share, Download image and so on). Pinch, double tap and drag work as before.
 
@@ -326,7 +329,7 @@ When the AI makes or reads a picture, a small picture of it shows in the LOG. Cl
 When a reply points to a video, a small preview shows in the same place as a picture's.
 
 - **Formats**: mp4 / webm / mov (what the browser plays as it is; nothing is converted; mkv, avi and so on do not show).
-- **Named the same ways as a picture**: `![description](out/demo.mp4)`, a path in backquotes, a path in the text, a `file:///` link. A video file a tool wrote, a video an autonomous agent sent, and a video in GameMaster's chat show the same way. Together with the pictures, one reply shows 8 at most.
+- **Named the same ways as a picture**: `![description](out/demo.mp4)`, a path in backquotes, a path in the text, a `file:///` link. A video file a tool wrote, a video an autonomous agent sent, a video in a WORKER LOG, and a video in GameMaster's chat show the same way. Together with the pictures, one reply shows 8 at most.
 - **The preview**: the video's first frame with a ▶ mark. It does not play by itself. Under it: the name, the size and the length (for example `0:12`).
 - **Playing**: press the preview to show it large and play it (with the browser's usual controls; a phone plays it inside the page). Tap or click outside it, or press ✕ or Esc, to close it. Closing stops it.
 - **Save · share**: SAVE · SHARE at the top right. A phone opens the share menu ("Save Video" puts it in Photos on an iPhone). A video over 100 MB, or a page where the share menu is not there, opens the video in a new tab instead. A computer downloads it.

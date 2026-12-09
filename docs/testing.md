@@ -1,10 +1,11 @@
 # テスト
 
 ```sh
-npm test        # 構文チェック + 秘密の混入チェック + 言語チェック + 回帰シミュレーション + サーバーテスト
+npm test        # 構文チェック + 秘密の混入チェック + 言語チェック + 回帰シミュレーション + カーネルテスト + サーバーテスト
 npm run sweep   # 全画面をスマホの幅（390px）で開いて、はみ出し・横スクロール・切れた文字・縦書きを探す。続けて、開いた折りたたみ端末の大きさ（720×620・890×626、PC の画面）で一部の画面と BOSS・警告を開き、同じ検査に加えて ARENA とモーダルの位置を見る。どの画面でも、ページの JS のエラーで落ちる（Chrome / Edge が要る）
 npm run secrets # API キー・トークン・秘密鍵・個人のメールアドレスがリポジトリに入っていないか
 npm run i18n    # 日本語・英語の辞書のチェックだけ
+npm run links   # README.md・README.ja.md・SECURITY.md・docs 配下の相対リンクと GitHub 規則の #アンカーを検査（node scripts/links-check.mjs）
 npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示。--coverage で一度も呼ばれない ARENA のメソッドを出す）
 node scripts/split-check.mjs web/js/arena.js --moved   # 大きいファイルを分けたあと、名前の行き先と import を確かめる（下の「大きいファイルを分けるとき」）
 node scripts/server-test.js --casino   # AI が止まっているときの Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）の検査だけ（下の「カジノ」）
@@ -15,6 +16,7 @@ node scripts/slot-sim.mjs --check      # SHIP IT のつり合いと 1 回の長�
 node scripts/lib/acp-checks.mjs        # ACP の READ モードと Antigravity の選択肢カード（19 件）
 node scripts/harness-abort-test.mjs    # STOP 時に CLI の子・孫プロセスごと止まるか（26 件）
 node scripts/codex-sandbox-test.mjs    # Codex の read-only サンドボックス案内（12 件）
+node scripts/kernel-fetch-test.mjs     # カーネル配布物の取得フォールバック（HTTPS → curl → gh）と SHA-256 検証
 node scripts/desktop-test.mjs          # CRUNCH_SUPERVISOR=desktop の起動・再起動・ロックと grep / crunch-proc（31 件）
 node scripts/sh-test.mjs               # 専用シェル crunch-sh の統合検査（バイナリが無ければ警告でスキップ、CRUNCH_SH_REQUIRE=1 で必須）
 node scripts/guard-rust-test.mjs       # crunch-guard と JS ガードの一致検査（81 件。バイナリ不在時は同上）
@@ -31,7 +33,7 @@ node scripts/readme-shots.mjs  # README と docs/guide の画像を撮り直す�
 
 ## スクリーンショット
 
-`npm run shot` は、テスト用のサーバー（偽の AI、一時的なデータフォルダ、`CRUNCH_USAGE_AUTO=off`）を自分で立てて、ヘッドレスの Chrome / Edge で画面を撮る。撮った PNG のパスを1行ずつ出す（進み具合は stderr）。本物のモデルは呼ばない。スキル `screen-check`（`.claude/skills/screen-check/SKILL.md`）が、AI に使い方を伝える。
+`npm run shot` は、テスト用のサーバー（偽の AI、一時的なデータフォルダ、`CRUNCH_USAGE_AUTO=off`）を自分で立てて、ヘッドレスの Chrome / Edge で画面を撮る。撮った PNG のパスを1行ずつ出す（進み具合は stderr）。本物のモデルは呼ばない。スキル `screen-check`（`.crunch-code/skills/screen-check/SKILL.md`）が、AI に使い方を伝える。
 
 ```sh
 npm run shot -- --phone --desk --query guild=skills --out <作業場所>
@@ -76,28 +78,32 @@ node scripts/readme-shots.mjs --out <作業場所>     # 別のフォルダに�
 - 画面が変わっていない画像は撮り直さない（git に同じような画像が増えるため）。撮り直したら画像を開いて中身を確かめ、README（英語の `README.md` と日本語の `README.ja.md` の両方）と `docs/guide/` の alt の文が合っているかも見る。
 - 終わりのコード: 0 書けた、1 書けない画像があった（画像ごとに理由を出す）、2 オプションの間違い、3 ポートを断った・使われている、4 ブラウザがない。
 
-GitHub の CI は 3 つのワークフローに分かれている。
+GitHub Actions のワークフローは、通常のテスト用 3 つ（`test.yml`・`kernel.yml`・`sh.yml`）と、リリース・ビルド用 3 つ（`kernel-release.yml`・`sh-release.yml`・`desktop-build.yml`）の計 6 つに分かれている。
 
-- `.github/workflows/test.yml`: ブランチへの push と pull request のたびに、Linux（Node 22、Rust なし）で次の順に動く。タグの push では動かない。
-  1. `node scripts/kernel-release.mjs place`: `kernel/release.json` の `repo`（現在は `balaena01/crunch-code-kernel`）にあるリリースから Linux 用カーネルを取得する。取得の順番は、Node の HTTPS、取れなければ `curl`、それでも取れなければ `gh`（`--repo github.com/<repo>`）（`server/release-fetch.js`）。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
-  2. `node scripts/sh-release.mjs place`: `shell/release.json` に pin された `crunch-sh` がこのソースに合うときだけ取得する（取得の順番はカーネルと同じ）。未 pin またはソース変更直後は警告を出してそのまま進む。
+- `.github/workflows/test.yml`: ブランチへの push と pull request のたびに、**Linux（`test`、Node 22）と Windows（`test-windows`、Node 22、PowerShell 7）の 2 ジョブを並列**で動かす（Rust ビルドはしない）。タグの push では動かない。Windows ジョブは、8.3 短縮パスを避けるため `TEMP`/`TMP` を `RUNNER_TEMP` に向け、`sweep` の直前に Chrome / Edge が見つかることを明示的に確認する。各ジョブは次の順に動く。
+  1. `node scripts/kernel-release.mjs place`: `kernel/release.json` の `repo`（現在は `balaena01/crunch-code-kernel`）にあるリリースから各 OS 用カーネルを取得する。取得の順番は、Node の HTTPS、取れなければ `curl`、それでも取れなければ `gh`（`--repo github.com/<repo>`）（`server/release-fetch.js`）。pin がこのソースのもので、SHA-256 が合うときだけ、ビルドと同じ場所（`kernel/.lake/build/bin/`）に置く。合わないときは警告を出して、カーネルなしで進む。
+  2. `node scripts/sh-release.mjs place`: `shell/release.json` に pin された `crunch-sh` がこのソースに合うときだけ取得する（取得の順番はカーネルと同じ）。一致すれば `shell/target/release/` にも配置する。未 pin またはソース変更直後は警告を出してそのまま進む。
   3. `npm test`（`CRUNCH_TEST_NO_ORCH=1`。カーネルがあれば `kernel-test.mjs` も動く。RAID / Swarm は後ろの `--orch` で 1 回だけ流す）。
   4. `node scripts/slot-sim.mjs --check`。
-  5. Node だけで動く個別テスト 4 本: `scripts/lib/acp-checks.mjs`、`scripts/harness-abort-test.mjs`、`scripts/codex-sandbox-test.mjs`、`scripts/desktop-test.mjs`。
+  5. Node だけで動く個別テスト 5 本: `scripts/lib/acp-checks.mjs`、`scripts/harness-abort-test.mjs`、`scripts/codex-sandbox-test.mjs`、`scripts/kernel-fetch-test.mjs`、`scripts/desktop-test.mjs`。
   6. Rust バイナリを使う 3 本: `scripts/sh-test.mjs`、`scripts/guard-rust-test.mjs`、`scripts/fs-img-rust-test.mjs`。一致する `crunch-sh` バイナリがあれば全部流し、無ければ警告を出して終了コード 0 で飛ばす（`test.yml` は赤くならない）。
   7. `node scripts/server-test.js --orch`（RAID と Swarm。カーネルがないと、カーネルの確認と Swarm の確認は飛ばす）。
   8. `npm run sweep`。
+  9. `node scripts/links-check.mjs`（Linux ジョブのみ、`if: ${{ !cancelled() }}`。前のステップが落ちても Markdown のリンク切れを同じ実行で報告する）。
 - `.github/workflows/kernel.yml`: カーネルに関わるファイルが変わった push と pull request のときだけ、Linux と Windows で動く。Actions の画面から手で動かすこともできる（`workflow_dispatch`）。Mac のビルドは、リリースのとき（`kernel-v*` のタグ、`kernel-release.yml`）だけ動く。Mac は分数が 10 倍で数えられるため。
   - 関わるファイル: `kernel/**`（Lean のソース・`lean-toolchain`・`lakefile.lean`・`lake-manifest.json`・`release.json`）、`.gitattributes`（カーネルのファイルの改行）、`server/kernel/**`（指紋 `sourceHash`・カーネルの起動と形式・RAID と Swarm のゲート）、`scripts/kernel-*.mjs`、`kernel.yml` 自身。
   - 中身: `lake build`、`kernel-release.mjs verify`、`kernel-test.mjs`。Linux では、ビルドしたものが pin したカーネルと違うとき（カーネルのソースが変わったとき）と、手で動かしたときだけ `server-test.js --orch` も流す。pin がこのソースのものなら、`verify` でビルドと pin が同じバイトだと分かっていて、`test.yml` が同じカーネルで流しているため。
-- `.github/workflows/sh.yml`: Rust の専用シェル（`shell/`）やデスクトップ殻（`desktop/`）に関わるファイルが変わった push・pull request と、`workflow_dispatch` で Linux・Windows の両方で動く（`kernel.yml` の姉妹ワークフロー）。Mac のリリースビルドは `sh-v*` タグの `sh-release.yml` だけ。
+- `.github/workflows/sh.yml`: Rust の専用シェル（`shell/`）やデスクトップ版（`desktop/`）に関わるファイルが変わった push・pull request と、`workflow_dispatch` で Linux・Windows の両方で動く（`kernel.yml` の姉妹ワークフロー）。Mac のリリースビルドは `sh-v*` タグの `sh-release.yml` だけ。
   - 関わるファイル: `shell/**`、`desktop/**`、`server/sh/**`、`server/approvals.js`、`server/outcome.js`、`server/storage.js`、`server/characters/**`、`scripts/sh-test.mjs`、`scripts/lib/sh-*.mjs`、`scripts/*rust-test.mjs`、`scripts/desktop-test.mjs`、`.github/workflows/sh.yml`。
   - 中身: `shell/` で `cargo clippy --all-targets --locked -- -D warnings`・`cargo test --locked --workspace`・`cargo build --release --locked`、`scripts/sh-release.mjs verify` のあと、`CRUNCH_SH_REQUIRE=1` 付きで `sh-test.mjs`・`guard-rust-test.mjs`・`fs-img-rust-test.mjs`（バイナリ不在なら必ず失敗）と `desktop-test.mjs` を流す。Windows ジョブでは続けて `desktop/` の `cargo clippy --all-targets --locked -- -D warnings` と `cargo test --locked` も流す（Linux では Tauri のシステム依存を避けて飛ばす）。
+- リリース・ビルド用ワークフロー:
+  - `.github/workflows/kernel-release.yml`（`kernel-v*` タグ）: Linux・Windows・macOS で Lean カーネルをビルドし、`KERNEL_RELEASE_TOKEN` を使って `balaena01/crunch-code-kernel` の GitHub Release に公開する（[カーネルの配布](kernel.md#6-ビルドと配布)）。
+  - `.github/workflows/sh-release.yml`（`sh-v*` タグ）: Linux・Windows・macOS で `crunch-sh` をビルド・検査し、`GITHUB_TOKEN` でこのリポジトリ（`balaena01/crunch-code`）の GitHub Release に公開する（`--latest=false`）。公開後、`node scripts/sh-release.mjs pin <タグ>` で `shell/release.json` を更新する。
+  - `.github/workflows/desktop-build.yml`（`workflow_dispatch` / タグ）: Windows で `crunch-sh` をビルドし、`scripts/desktop-stage.mjs` で公式 Node 22 LTS・ランタイム一式をステージング、`CRUNCH_DESKTOP_REQUIRE=1 node scripts/desktop-test.mjs` で E2E 検査を通したあと、Tauri v2 の NSIS インストーラー（`*-setup.exe`）と `SHA256SUMS` を作成する。
 - どのワークフローも、同じブランチに新しい push が来たら古い run を止める（`concurrency`）。
-- 1回の push の分数の目安（非公開のリポジトリの数え方: Linux 1倍・Windows 2倍・Mac 10倍、ジョブごとに分を切り上げ。2026-12-03 の実行の時間から）:
-  - カーネルが変わらないとき: 約 15 分（`test.yml` だけ）。
-  - 変わったとき: 約 21〜24 分（`test.yml` の約 15 分に、`kernel.yml` の Windows 約 4〜6 分・Linux 約 2〜3 分）。
-  - カーネルのリリース（`kernel-v*` のタグ）: `kernel-release.yml` が Linux・Windows・Mac でビルドし、`KERNEL_RELEASE_TOKEN` を使って `balaena01/crunch-code-kernel` に公開する。設定方法は [カーネルの配布](kernel.md#6-ビルドと配布)。Mac だけで約 20 分。
+- 1回の push の分数の目安（非公開のリポジトリの数え方: Linux 1倍・Windows 2倍・Mac 10倍、ジョブごとに分を切り上げ）:
+  - `test.yml` は Linux と Windows の 2 ジョブが並列に動く。カーネルや `shell/` が変わったときだけ `kernel.yml` / `sh.yml` が追加で動く。
+  - カーネル・`crunch-sh` のリリース（`kernel-v*`・`sh-v*` のタグ）は Mac を含むため、Mac だけで約 20 分かかる。
 
 `npm run sweep` は偽の AI と使い捨てのデータフォルダで自分のサーバーを立てるので、本物の設定やモデルには触らない。`SWEEP_ONLY=guild,options` で画面を絞れて、`SWEEP_CSS="..."` でわざと崩した CSS を足して、検査が崩れを見つけることを確かめられる。`SWEEP_LANG=en`（または `ja`）で画面の言語を決められる。決めないときはブラウザの言語になる（CI は英語、日本語の Windows は日本語）。英語の単語は途中で折り返せないので、狭い所で先に押しつぶされる。画面を直したときは、英語でも通すこと。字の幅に余裕があるかは、`SWEEP_CSS='body * { letter-spacing: 0.1em !important; }'` で字の間を広げて確かめられる。
 
@@ -117,7 +123,7 @@ GitHub の CI は 3 つのワークフローに分かれている。
 - 「常に許可」がサーバーの再起動のあとも残り、取り消しも残ること
 - テスト用サーバーのポートは 4100〜4179 から、使われていないものを選ぶ（ほかの作業が使っているポートは避ける）
 - `curl … | sh` は高危険、`curl … | node -e "…"` は普通の扱いになること
-- セッションの作業場所（`scratch/<id>`）を作業フォルダと同じに扱い、作業場所の外のデータフォルダ（保存したキー）は今まで通り拒否・確認すること。セッションを消すと作業場所も消えること
+- セッションの作業場所（`scratch/<id>`）を作業フォルダと同じに扱い、作業場所の外のデータフォルダ（保存したキー）は今まで通り拒否・確認すること。セッションを削除すると作業場所も削除されること
 - 状態の流れ（作業中 → 承認待ち → 完了 → 見たら待機中）
 - タイトルとシジルが自動で付くこと
 - 再起動を挟んでも保存されていること
@@ -132,7 +138,7 @@ GitHub の CI は 3 つのワークフローに分かれている。
 - 64KB を超えた指示書は切り詰めて、そのことを書き添えること
 - 続けて並んだ user メッセージを API 用に1つにまとめ、クライアント用のフィールドを送らないこと
 - `X-Crunch-Lang: en` を付けるとエラーが英語で返ること
-- 許可モード: 編集は自動（編集だけ自動で通す）、ボスが待っている最中にフルアクセスへ切り替えると進むこと、フルアクセスが既定にならないこと、読むだけで全部断ること、system prompt にモードが入ること
+- 許可モード: 自動編集（編集と監視対象のコマンドを自動で通す）、ボスが待っている最中にフルアクセスへ切り替えると進むこと、フルアクセスが既定にならないこと、読み取り専用で書き込みと対象外コマンドを断ること、system prompt にモードが入ること
 - 連携ハーネス（`scripts/fixtures/` の偽 Claude Code / 偽 Codex / 偽 ACP エージェント（Grok Build・Gemini CLI 役）を使う）: 状態とモデル一覧、メールアドレスを出さないこと、承認が BOSS ENCOUNTER になること、拒否が届くこと、次のターンで会話を再開すること、返答のルールを足すこと、承認待ちで STOP すると中断になること
 - USAGE: 偽 Claude Code の `/usage` の文と偽 Codex の `account/rateLimits/read` が枠・リセット時刻・クレジットになること、メールアドレス・組織・アカウント ID・クレジットの ID が出ないこと、モックは一覧に出ないこと。Ollama Cloud・DeepSeek・OpenRouter の答えと x-ratelimit-* ヘッダーの形は、プロセスの中で関数を呼んで確かめる（本物の API は呼ばない）。ターン中の知らせ（偽 Claude Code の `[limit]` で `rate_limit_event` を2回送り、`limit` のイベントが1回だけ届く）、Codex の `account/rateLimits/updated` の形、上限が近いモデルを RAID の割り当てで最後に回すこと、リセット時刻を過ぎた枠を数えないこと、「使い切った」知らせでその枠のモデルだけを止めること、読んだ値が履歴に残ること、モックの自動ベンチがモックのセッションでは効かず、手で入れたベンチは効くこと
 - USAGE の自動記録: テストのサーバーは `CRUNCH_TEST_HOOKS=1` と `CRUNCH_TEST_USAGE_FIRST=1000` で、1回目の自動の読み取りを起動の1秒後（ハーネスの確認が終わったあと）にする。テストが USAGE を1回も読む前に、履歴に偽 Claude Code と偽 Codex の点があること。OPTIONS → DATA の設定（`PUT /api/settings {usageAuto}`）で止めて戻せること。`CRUNCH_USAGE_AUTO=off` で止まり、スイッチが固定になること。15分以内に読んだエージェントを飛ばすこと（`autoDue`）
@@ -255,7 +261,7 @@ node scripts/perf.mjs --base /tmp/crunch-before --only idle-phone,turn-phone
 
 - 決まりの検査は、自分の一時フォルダの中に、偽のデータフォルダ（作業場所）・偽の一時フォルダ（`claude`・`crunch-*`・`wsl-crashes`）・偽のセッションの一覧を作って流す。本物の `~/.crunch-code` と本物の `%TEMP%` は見ない。消すのは、その一時フォルダの中だけ。
 - 移す前のセッションの写し（`sessions-v1/`）と削除済みのセッションのフォルダ（`sessions-trash/`）: 画面に大きさが出る、自動では削除しない、手で選べば日数によらず出て削除する、`sessions/` そのものは削除できない。
-- 確かめること: 古い使っていないセッションの作業場所とその Claude Code の一時フォルダが消える。動いているセッション・BOSS を待っているセッション・スキルを作っているセッション・GameMaster・最近書いたファイルがあるセッションは残る。日数が効く。OFF なら何も消さない。削除済みのセッションの Claude Code の一時フォルダは消え、知らないものは手で選んだときだけ。テストの一時フォルダと WSL の記録は手で選んだときだけ。中のリンクは外すだけで、指す先は残る。読み取り専用のファイルも消える。`storage.json` とサーバーのログに残る。空きが少ないと画面と GameMaster に 1 回だけ知らせ、戻ったことも知らせる。
+- 確かめること: 古い使っていないセッションの作業場所とその Claude Code の一時フォルダが削除される。動いているセッション・BOSS を待っているセッション・スキルを作っているセッション・GameMaster・最近書いたファイルがあるセッションは残る。日数が効く。OFF なら何も削除しない。削除済みのセッションの Claude Code の一時フォルダは削除され、知らないものは手で選んだときだけ。テストの一時フォルダと WSL の記録は手で選んだときだけ。中のリンクは外すだけで、指す先は残る。読み取り専用のファイルも削除される。`storage.json` とサーバーのログに残る。空きが少ないと画面と GameMaster に 1 回だけ知らせ、戻ったことも知らせる。
 - API の検査は、テスト用サーバーで `GET /api/storage`・`/api/storage/status`・設定・`POST /api/storage/plan`・`/clean`（画面の通行証つき）を流す。テスト用サーバーは、`CRUNCH_TEST_TEMP_ROOT`（`scripts/lib/testserver.mjs`・`server-test.js`・`sweep.mjs` が渡す）で自分の一時フォルダだけを見る。
 - テスト用の環境変数（`CRUNCH_TEST_HOOKS=1` のとき）: `CRUNCH_TEST_DISK_FREE`（空きのバイト数を決める。帯を出して撮るとき）、`CRUNCH_TEST_DISK_FIRST_MS`・`CRUNCH_TEST_DISK_EVERY_MS`（空きを確かめる時刻）、`CRUNCH_TEST_STORAGE_FIRST_MS`・`CRUNCH_TEST_STORAGE_EVERY_MS`（自動の削除の時刻）。
 
@@ -301,7 +307,7 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
   2. 後のファイルが、前のファイルの名前（一番外側の名前と、import した名前）を使うなら、そのファイルで宣言か import をしている。手元のファイルからの import は、そのファイルが export している。分けた先のファイルが元のファイルを import していれば警告（import の循環）。
   3. 前のクラスのメソッドが、後でも同じ。`mixin(Target, ...Sources)` で足したクラスのメソッドも数える。なくなったメソッド・新しいメソッド・2 か所にあるメソッドは FAIL。
   4. 元のファイルが前に export していた名前を、後も export している（`export … from` と `export *` も数える）。
-  5. `--moved`: 前のファイル（とコミットにもうある分けたファイル）から消えた行と、後のファイルに増えた行が同じ。字下げ、行頭の `export `、コメント、空行、import・export・mixin の文、mixin のクラスの最初と最後の行は数えない。前のファイルの行を 1 つも含まない新しいファイル（`mixin.js` など）は、警告で名前を出し、数えない。
+  5. `--moved`: 前のファイル（とコミットにもうある分けたファイル）から減った行と、後のファイルに増えた行が同じ。字下げ、行頭の `export `、コメント、空行、import・export・mixin の文、mixin のクラスの最初と最後の行は数えない。前のファイルの行を 1 つも含まない新しいファイル（`mixin.js` など）は、警告で名前を出し、数えない。
   6. ページのファイル（上のフォルダに `index.html` がある）なら、ページのモジュールの段の数を前と後で数える。段の数は、ブラウザがページの `<script type="module">` から、import を何回続けてたどると全部のモジュールがそろうか。増えたら warn で、深くなったモジュールと、そこまでの import のつながりを出す。段が 1 つ増えると、遅い回線では往復 1 回ぶん遅くなる（段 A3: HTTP/2・片道 100 ms で +130 ms）。分けたファイルだけが import するモジュールは、元のファイルからも名前なしで import する（`import './theater.js';`）と、前と同じ段で見つかる。
   7. 後のどのファイルも、import した名前に書き込まない（`x = …`・`x += …`・`x++`・`--x`・`[x] = …`・`({ x } = …)`・`for (x of …)`）。import した名前は読めるが書けない。書くと、その行が動いたときに初めて `TypeError` になる。別のファイルに移した共有の `let` は、そのファイルの関数で書く（`web/js/app-state.js` の `setFocusId` など）。関数の引数や中の変数に同じ綴りがあれば、それは別の名前なので数えない。
 - 作り: 字句を区切り、スコープ（名前の見える範囲）を追う。JS を全部読む作りではない。関数の中で宣言した名前は、その関数とその中で見える。`var` も区切りの中だけと見なす。迷う所は「報告しない」側に倒す。
@@ -337,7 +343,7 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
 ## 装備（MCP）
 
 - `scripts/fixtures/fake-mcp.mjs`: テスト用の MCP サーバー（echo / add / slow / env_check / roots / fail）。
-- サーバーテストでは、偽の LLM が `equipment_tools` → `use_equipment` と呼び、承認（RELIC WARDEN）・カード・EQUIP の壁・一覧を毎回は送らないこと・読むだけモードの拒否を確かめる。プロセスの上限・使わないものの停止・秘密を渡さないことも確かめる。
+- サーバーテストでは、偽の LLM が `equipment_tools` → `use_equipment` と呼び、承認（RELIC WARDEN）・カード・EQUIP の壁・一覧を毎回は送らないこと・読み取り専用モードの拒否を確かめる。プロセスの上限・使わないものの停止・秘密を渡さないことも確かめる。
 - シミュレーションでは、装備のカードが紋章の色・カード絵・ツール名で描かれることを確かめる。
 
 ## カーネル
@@ -375,7 +381,7 @@ node scripts/split-check.mjs --free web/js/main.js       # 宣言も import も�
 - モックの動きは、指示の中の印で決める: `[tasks: research, implement*2, review]` `[conflict]` `[fail:t2@1]` `[hang:t1]` `[file:t2=app.txt]` `[badjson]` `[commit:Add the login form]`（計画役が英語のコミットの題を書く。印がなければ書かない）。
 - モックのワーカーは、worktree の中にしか書かない。
 - マージのコミット文: `[commit:…]` があれば計画役の英語の題、なければ指示の1行目とタスクの題を使うこと。日本語の題は使わないこと。
-- 作業場所: 偽 Claude Code のワーカーが、自分の作業場所（`scratch/<セッション id>/<run id>-t2`）を `--add-dir` と指示の文で受け取ること。セッションを消すと消えること。
+- 作業場所: 偽 Claude Code のワーカーが、自分の作業場所（`scratch/<セッション id>/<run id>-t2`）を `--add-dir` と指示の文で受け取ること。セッションを削除すると一緒に削除されること。
 - ワーカーのログの 📂: 作業場所の一覧・画像・テキスト（キーとメールアドレスが伏せてある）・NUL を含むファイル（中身を返さない）が返ること。フォルダの外のパス、別のセッション、作業場所のない計画役には返さないこと。
 - Swarm の作業場所: 偽の runner（モックではないモデルの代わり）が `scratch/<セッション id>/<swarm id>-<A・B>` を受け取り、そこへの書き込みは通り、作業フォルダの外への書き込みは断られること（カーネルがあるときだけ）。
 - セッションの AI が書く計画: 偽 Claude Code のセッションで普通のターンのあとに RAID を始めると、計画の呼び出しが前のターンの会話の続き（`--resume`）で来て、指示に「ワーカーはこの会話を見ない」があり、答えの `brief` が `orch.plan` と `run.json` に残ること。次の普通のターンで RAID の結果を1回だけ受け取ること。モック（自前のループ）では、計画の `brief` が前の答えから始まること。

@@ -2,7 +2,7 @@
 
 # 通信する先と、手元に残るもの
 
-Crunch Code が外と通信する先、手元（データフォルダ）に残るもの、その止め方と消し方。どれもコードで確かめたこと（2026-12-02）。目次は [README.md](README.md)。
+Crunch Code が外と通信する先、手元（データフォルダ）に残るもの、その止め方と削除のしかた。どれもコードで確かめたこと（2026-12-09）。目次は [README.md](README.md)。
 
 ## Crunch Code 自身は何も集めない
 
@@ -26,11 +26,12 @@ Crunch Code が外と通信する先、手元（データフォルダ）に残�
 | [裏方モデル](#裏方モデル) | 禁則事項の候補、BOSS の 1 行説明、スキルの候補 | CLAUDE.md・AGENTS.md の中身、コマンドの文、ターンの短い記録 | GUILD → SETTINGS で「使わない」 |
 | [USAGE の公式 API](#usage-の公式-api) | USAGE を読むとき、30 分ごとの自動記録 | そのプロバイダの API キー | `CRUNCH_USAGE_AUTO=off`（自動記録だけ） |
 | [カーネルの取得](#カーネルの取得github-releases) | 起動時、使えるカーネルがないときに 1 回 | ダウンロードの要求 | `CRUNCH_KERNEL_FETCH=off` |
+| [専用シェル（crunch-sh）の取得](#専用シェルcrunch-shの取得github-releases) | `scripts/sh-release.mjs` で取得するときだけ（起動時は自動取得しない） | ダウンロードの要求 | 取得コマンドを実行しない、`CRUNCH_SH=off` |
 | [新しい版の確認](#新しい版の確認crunchcodeapp) | 起動の 1 分後と、そのあと 24 時間ごと（サーバーが 1 回） | `latest.json` の要求だけ | OPTIONS → DATA で OFF、`CRUNCH_UPDATE_CHECK=off` |
 | [Web Push](#web-pushスマホへの通知) | オンにした端末へ知らせるとき | 暗号化した通知の文 | 「スマホに通知」をオフ |
 | [Tailscale](#tailscale) | `npm run tailnet` で起動したとき | この PC の Tailscale への問い合わせ | `npm start` で起動する |
-| [CrunchServer](#crunchserver) | 自律型エージェントを足し、そのエージェントのセッションでターンを送ったとき、またはエージェントが自分から送ったメッセージでターンが始まったとき | エージェントが取りに来た頼み（会話・道具の一覧・道具の結果・添付）。Crunch Code からは送りに行かない | エージェントを足さない・外す、OPTIONS → MODELS で off |
-| [装備（MCP サーバー）](#装備mcp-サーバー) | AI が装備のツールを使うとき、「確かめる」 | AI の頼んだ内容、入れた値 | 装備しない・消す |
+| [CrunchServer](#crunchserver) | 自律型エージェントを追加し、そのエージェントのセッションでターンを送ったとき、またはエージェントが自分から送ったメッセージでターンが始まったとき | エージェントが取りに来たリクエスト（会話・道具の一覧・道具の結果・添付）。Crunch Code からは送りに行かない | エージェントを追加しない・削除する、OPTIONS → MODELS で OFF |
+| [装備（MCP サーバー）](#装備mcp-サーバー) | AI が装備のツールを使うとき、「確認」 | AI の頼んだ内容、入れた値 | 装備しない・削除する |
 | [AI が動かすコマンド](#ai-が動かすコマンドとツール) | 許可したコマンド・ツール | そのコマンドによる | 許可モード、禁則事項 |
 | [画面（ブラウザ）](#画面ブラウザが読む外のもの) | 音声入力、通知の登録、リンクを押したとき。ページを開くだけでは通信しない | 音声、ブラウザのふつうの要求 | 下を見る |
 
@@ -39,7 +40,7 @@ Crunch Code が外と通信する先、手元（データフォルダ）に残�
 - 先: OPTIONS → MODELS のプロバイダの Base URL。組み込みの DeepSeek は `https://api.deepseek.com`。ワンクリックで足せるのは OpenAI（`https://api.openai.com/v1`）、OpenRouter（`https://openrouter.ai/api/v1`）、Ollama（`http://127.0.0.1:11434/v1`、この PC の中だけ）。ほかに、カスタム API と `CRUNCH_BASE_URL`（`server/settings.js`、`server/agent.js`）。
 - いつ: そのモデルを使うターンの各ステップ。PARTY の計画・ワーカー・窓口・レビュー、Swarm、GUILD → EQUIPMENTS の「名前で探す」「新しく作る」、裏方モデル（下）でも使う。
 - 送るもの: system prompt（作業フォルダのパス、OS、返答の言語、AGENTS.md・CLAUDE.md の中身、日付・git のブランチ）、会話、添付したファイルと画像、ツールの結果（読んだファイルの中身、コマンドの出力）、API キー（`Authorization` ヘッダー）。
-- 「🔍 利用可能なモデルを取得」を押したときは、`<Base URL>/models` に API キーを付けて 1 回聞く（`server/index.js`）。
+- 「🔍 利用可能なモデルを取得」を押したときは、`<Base URL>/models` に API キーを付けて 1 回聞く（`server/routes/app.js`）。
 - 会話が長くなったとき（CRUNCH、[sessions.md](sessions.md#会話が長くなったとき-crunch)）: 古いターンの要約を頼む要求を、同じ Base URL に送る。送るもの: まとめる古いターンの文（ツールの結果などは切り詰める）。裏方のモデルが同じ Base URL のモデルなら、そのモデルに頼む。ちがう先には送らない（`server/crunch.js`）。
 - モデルの上限を知るため、ターンの各ステップの前に聞く。覚えている間は聞かない（`server/crunch.js`。モデルの設定に `context` があるとき、`CRUNCH_CONTEXT_LIMIT` があるときは聞かない）: Ollama には `/api/ps` と `/api/show`（キーは送らない。60 秒覚える）、ollama.com には `/api/show`（キーを付ける）、OpenRouter には `<Base URL>/models`（キーは送らない。6 時間覚える）。送るのはモデルの名前だけ。
 - 止め方: そのモデルを選ばない。モック（MOCK AGENT）は外と通信しない。
@@ -96,9 +97,19 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - ソースの指紋と実行ファイルのハッシュ（SHA-256）が `kernel/release.json` と一致したものを使う。どの方法で取っても同じ。状態は OPTIONS → DATA の「カーネル」に表示する。
 - 止め方: `CRUNCH_KERNEL_FETCH=off`。**`CRUNCH_KERNEL=off` だけでは、起動時のダウンロードは止まらない**（使わないだけ）。
 
+### 専用シェル（crunch-sh）の取得（GitHub Releases）
+
+`server/sh/release.js`。Rust 製の内蔵シェル `crunch-sh` のバイナリは、**サーバー起動時には自動でダウンロードしない**。`node scripts/sh-release.mjs fetch` / `place` を実行したときだけ、`shell/release.json` に固定された版を取得する。
+
+- 取得先: 公開リポジトリ `balaena01/crunch-code`（`sh-v*` タグの GitHub Release）。公開リポジトリなので、GitHub のログインは要らない。
+- 取得の順番: カーネルと同じ `server/release-fetch.js`（Node の HTTPS → OS の `curl` → `--repo github.com/balaena01/crunch-code` の `gh release download`）。`CRUNCH_SH_BASE_URL=<URL>` で社内ミラーも指定できる。
+- ソースの指紋と実行ファイルの SHA-256 が `shell/release.json` と一致したものだけを使う。
+- 実行中の `crunch-sh` 自体は、この PC の中だけで動く。外部 CLI とはローカルの HTTP MCP（`127.0.0.1` の `POST /api/sh/mcp`、ターンごとの Bearer トークン）でやり取りし、Crunch Code 自身が外に送るものはない（実行したコマンド自身が外へ通信する場合は下の「AI が動かすコマンドとツール」と同じ）。
+- 止め方: 取得コマンドを実行しない。使うのを止めるときは OPTIONS → DATA の「専用シェル（crunch-sh）を使う」を OFF にするか、`CRUNCH_SH=off` を設定する（従来のシェルにフォールバックする）。
+
 ### プッシュのあとの CI（GitHub Actions、gh）
 
-`server/gm/ci.js`。GameMaster のメニューの「プッシュのあと CI を見張る」を ON にしたときだけ動く。**最初は OFF**（OFF の間は gh を一度も動かさない）。
+`server/gm/ci.js`。GameMaster のメニューの「プッシュ後の CI 監視」を ON にしたときだけ動く。**最初は OFF**（OFF の間は gh を一度も動かさない）。
 
 - 先: GitHub だけ。この PC の GitHub CLI（`gh`）を、シェルを通さずに動かす。gh があなたのログインで GitHub に問い合わせる。Crunch Code がほかの先に送るものはない。
 - ON にするとき: `gh --version` と `gh auth status` で、gh があってログインしているかを確かめる（`gh auth status` の文はアカウントの名前を含むので、終了コードだけを見る）。
@@ -140,28 +151,28 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 ### CrunchServer
 
-自律型エージェントをモデルにしたとき（[CrunchServer](crunch-server.md)、`server/crunch-server/`）。エージェントを 1 つも足していなければ、何もしない。
+自律型エージェントをモデルにしたとき（[CrunchServer](crunch-server.md)、`server/crunch-server/`）。エージェントを 1 つも追加していなければ、何もしない。
 
-- Crunch Code からは送りに行かない。エージェントが Tailscale を通って、頼みを取りに来る（入口は Tailscale の中だけ。LAN とインターネットには開かない）。
+- Crunch Code からは送りに行かない。エージェントが Tailscale を通って、リクエストを取りに来る（接続口は Tailscale の中だけ。LAN とインターネットには開かない）。
 - エージェントが受け取るもの: そのエージェントのセッションの会話の全部（system の文。作業フォルダのパス・禁則事項・AGENTS.md の中身を含む）、ツールの一覧、ツールの結果、添付（画像は「画像を受け取る」が ON のときだけ）。API のモデルに送る中身と同じ。その先の扱いは、エージェントのサービスの決まりによる。
 - エージェントが自分から送ったメッセージとファイルは、そのエージェントのセッションに届き、データフォルダの中（そのセッションの作業場所の `partner/`）に残る。そのメッセージで始まったターンの中身も、ほかのターンと同じにエージェントへ渡る。
-- この PC の `tailscale` に、`status`・`serve`（名前の口を `:8443` に開く・閉じる）・`ip`・`whois`（エージェントの端末の名前）を頼む。
-- 止め方: エージェントを外す、OPTIONS → MODELS の CrunchServer を off にする（入口はすぐ閉じる）。
+- この PC の `tailscale` に、`status`・`serve`（HTTPS の接続口を `:8443` に開く・閉じる）・`ip`・`whois`（エージェントの端末の名前）を頼む。
+- 止め方: エージェントを削除する、OPTIONS → MODELS の「CrunchServer を使う」を OFF にする（接続口はすぐ閉じる）。
 
 ### 装備（MCP サーバー）
 
-`server/equipments/`。あなたが入れたものだけが動く。
+`server/equipments/`。あなたが追加したものだけが動く。
 
 - コマンドで動く装備: この PC で動くプログラム。何と通信するかは、そのプログラムによる。API キーなどの環境変数は渡さず、その装備に入れた値だけを渡す。
 - HTTP の装備: 設定した URL に、AI が頼んだ内容と、入れた値（トークン）を送る。URL は `https://` か、この PC の `http://localhost` だけ。リダイレクトは追わない。
-- 作った装備（GUILD → EQUIPMENTS →「新しく作る」）: 「試す」「入れる」で、AI が書いたコードをこの PC で動かす。コードの中の `request` で Web に要求することがある。
-- いつ: AI が装備のツールを使うとき（BOSS で許可したとき）、「確かめる」「試す」を押したとき。
-- 止め方: 装備しない、または消す。
+- 作った装備（GUILD → EQUIPMENTS →「新しく作る（AI）」）: 「試す」「装備として追加」で、AI が書いたコードをこの PC で動かす。コードの中の `request` で Web に要求することがある。
+- いつ: AI が装備のツールを使うとき（BOSS で許可したとき）、「確認」「試す」を押したとき。
+- 止め方: 装備しない、または削除する。
 
 ### AI が動かすコマンドとツール
 
-- AI が動かすコマンド（`run_command`、各ハーネスの Bash など）が通信することがある（例: `npm install`、`curl`）。Web を読むツール（Claude Code の WebFetch・WebSearch など）も同じ。スキルのスクリプトも、AI がコマンドとして動かす。
-- 止め方: 許可モード（読むだけ・毎回聞く）で、動かす前に BOSS で確かめる。禁則事項で止める。Crunch Code 自身は、スキルのために通信しない。
+- AI が動かすコマンド（`run_command`、各ハーネスの Bash、`crunch-sh` の `run` など）が通信することがある（例: `npm install`、`curl`）。Web を読むツール（Claude Code の WebFetch・WebSearch など）も同じ。スキルのスクリプトも、AI がコマンドとして動かす。
+- 止め方: 許可モード（読み取り専用・毎回確認）で、動かす前に BOSS で確かめる。禁則事項で止める。Crunch Code 自身は、スキルのために通信しない。
 - データフォルダの鍵のファイル（`config.json`・`push.json`・`equipments/*/env.json`・`run/`・`browser-profiles/`・`signin.json`・`page-pass.json`・`crunch-server.json`）は、組み込みの禁則事項で守る。どのモードでも、AI が読む・書く・写す・消す前に警告の画面で止める。ただし Codex・Grok Build・Gemini CLI は、読むだけの操作（Codex の `cat` などの読むだけのコマンドも）を Crunch Code に聞かずに動かすので、**このハーネスでは読むのを止められない**（書き込みと、Crunch Code に聞いてくるコマンドは止める）。詳しくは [許可と承認](approvals.md)。
 - AI が動かすコマンドは、サーバーの API を直接呼んでも、BOSS などに答えたり設定を変えたりできない。変更は、Crunch Code の画面が持つ通行証があるときだけ受け付ける（[許可と承認](approvals.md) の「答えは Crunch Code の画面からだけ」）。
 
@@ -179,15 +190,18 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 
 ## 手元に残るもの
 
-データフォルダは `~/.crunch-code`（`CRUNCH_DATA_DIR` で変えられる）。サーバーのログはターミナルに出すだけで、ファイルには書かない。
+データフォルダは `~/.crunch-code`（`CRUNCH_DATA_DIR` で変えられる）。サーバーのログはターミナルに出すだけで、通常はファイルに書かない（再起動の引き継ぎ時だけ `logs/server-restart.log` に書く）。Windows のデスクトップ版（Tauri、`desktop/`）は、この PC の `127.0.0.1` で動くローカルサーバーを WebView2 で開くだけで、テレメトリや独自の外部通信はない。
 
 | 場所 | 中身 |
 |---|---|
 | `config.json` | 設定、プロバイダ、モデル、**API キー**（暗号化しない JSON。Mac・Linux では持ち主だけが読める 0600 で書く） |
-| `sessions/` | セッションごとの会話（送った文・添付・画像、AI の返事、ツールの結果）とターンの記録 |
+| `sessions/` | セッションごとの見出し（`<id>.json`）とフォルダ（`<id>/index.jsonl`・`messages.json`・`turns/`・`edits.jsonl`）。送った文・添付・画像・AI の返事・ツールの結果とターンの記録を保存する |
+| `sessions-v1/`、`sessions-trash/` | 旧形式（1 セッション 1 JSON）から移行する前の控え（`sessions-v1/`）と、削除済み・見出しのないセッションフォルダ（`sessions-trash/`）。どちらも OPTIONS → DATA → STORAGE の「今すぐ片付ける」から削除できる |
+| `groups.json` | セッションタブのグループ一覧（名前と所属） |
 | `scratch/<セッション id>/` | セッションごとの作業場所（スクリーンショット・ログなど）。決まった日数（既定 7 日）使っていないセッションの分は自動で削除する（[start.md](start.md#作業場所と空きoptions--data--storage)） |
 | `storage.json` | 作業場所の削除の記録（最後の 20 回: 時刻・自動か手か・大きさ・件数）と、Crunch Code のセッションが使った Claude Code のセッション id（セッションを削除したあとに、その Claude Code の一時フォルダを削除するため）。空きを確かめるとき、Node 18.15 より前の Windows では PowerShell をこの PC の中で動かす（外には何も送らない） |
-| `worktrees/` | RAID の書くタスクと Swarm の AI の git worktree（終わると消す） |
+| `outcome/` | コマンド実行前後のファイル変化を調べるスナップショット（`blobs/` と git 外フォルダ用の bare git。最大 7 日間保持） |
+| `worktrees/` | RAID の書くタスクと Swarm の AI の git worktree（終わると削除する） |
 | `savepoints/<id>/` | Swarm と RAID の SAVE POINT。git でないフォルダで Swarm か RAID を動かしたとき、始めたときのフォルダの中身（下の「SAVE POINT」）、AI の作業の結果、書き戻したファイルの一覧（`meta.json`） |
 | `orchestrator/` | PARTY の設定・プロファイル・方針・ワークフロー、RAID の記録（`runs/`） |
 | `stats.json` | モデル × タスクの種類ごとの成功の数（HEROES の能力値） |
@@ -196,19 +210,22 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `update.json` | 新しい版の確認: 最後に読んだ `latest.json` の中身、その時刻、「この版は知らせない」にした版、ON / OFF |
 | `push.json` | Web Push の鍵（秘密鍵を含む）と、通知する端末の一覧（0600） |
 | `equipments/` | 装備の設定、入れた値（`env.json`、0600）、ツールが返した画像（`.images/`、新しい 300 枚） |
-| `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）と、長いときの system prompt に足す文（GameMaster の規則など、0600）。ターンが終わると消す |
+| `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）と、長いときの system prompt に足す文（GameMaster の規則など、0600）。ターンが終わると削除する |
 | `signin.json` | LAN のサインインのトークン（0600）。LAN から初めてサインインが要ったとき、または OPTIONS → DATA で見たときに作る。AI は読めない |
 | `page-pass.json` | 画面の通行証の元になる秘密の値（0600）。画面が初めて通行証を受け取るときに作る。AI は読めない |
 | `crunch-server.json` | CrunchServer の自律型エージェントの登録と、トークンのハッシュ（トークンそのものは残さない。0600）。エージェントを追加したときに作る。AI は読めない |
-| `partners/` | CrunchServer の自律型エージェントのセッションの作業フォルダ（`partners/<id>/`）。エージェントを足したときに作る。エージェントを外しても残る |
+| `partners/` | CrunchServer の自律型エージェントのセッションの作業フォルダ（`partners/<id>/`）。エージェントを追加したときに作る。エージェントを削除しても残る |
 | `forge/` | 作った装備のコードと設計 |
 | `tool-images/` | ツールが AI に返した画像の写し（LOG 用。新しい 400 枚・300 MB まで） |
-| `skills/`、`skill-links/` | 自分だけのスキル、ターンごとのスキルへのリンク（ターンが終わると外す） |
+| `skills/`、`skill-links/` | 個人用のスキル、ターンごとのスキルへのリンク（ターンが終わると外す） |
 | `gm.json`、`gm-inbox.json`、`gm-timers.json`、`gamemaster/` | GameMaster のセッションがどれか・隠しているか・起こす設定・見張っているセッション。`gm-inbox.json` は GameMaster にまだ読ませていない報告（ほかのセッションの題と結果。7 日まで）と起こした回数。`gm-timers.json` は GameMaster の予定（時刻と中身）。`gamemaster/` は GameMaster の作業フォルダ（GameMaster が書くメモ） |
 | `backstage/` | 裏方モデルの記録（確かめた CLAUDE.md・AGENTS.md の印など） |
 | `characters/` | 作ったキャラ |
 | `kernel/`、`kernel-stats.json` | ダウンロードしたカーネル、定理ごとの数 |
+| `sh/` | 取得した専用シェル `crunch-sh` のバイナリ（`sh/<タグ>/<OS-アーキテクチャ>/`） |
 | `swarm/` | Swarm の記録（カーネルへの操作） |
+| `logs/` | サーバー再起動の引き継ぎログ（`server-restart.log`） |
+| `server.lock` | Windows デスクトップ版で起動したときのロックファイル（PID とポート。終了時に削除する） |
 | `AGENTS.md` | 全部のセッションに渡す指示（OPTIONS → AGENTS.md） |
 | `browser-profiles/` | 前の版の画面のテストが使ったブラウザのプロフィール（今の版は `scratch/_test-browsers/` を使う）。開発したときだけある |
 | `scratch/_test-browsers/` | 画面のテスト（`npm run sweep`・`npm run shot` など）が使うブラウザのプロフィール。開発するときだけできる。ブラウザを閉じたあとに削除し、削除できないものは次のテストで使い回す |
@@ -224,21 +241,21 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - **記録するもの**: Swarm を始めたとき（RAID は PARTY SELECT のあと、書くタスクがあるとき）のフォルダのファイルの中身（データフォルダの中の git に）。フォルダの中には何も作らない（`.git` も作らない）。
 - **記録しないもの**: `node_modules`・`.venv`・`dist`・`build` などの依存とビルドの出力、`.gitignore` に書いたもの、5 MB を超えるファイル、中にある別の git リポジトリ、「SAVE POINT の確認」で除いたフォルダ。
 - **ほかに残るもの**: AI が作った結果（SAVE POINT の中のブランチ）、フォルダに書き戻したファイルの一覧と、その前後の中身の印（`meta.json`）。
-- **残す期間**: 最後の操作（Swarm か RAID の終わり・書き戻し・戻す）から 7 日（GUILD → SETTINGS の SWARM で 1〜90 日）。フォルダごとに 5 つまで（最後の操作が古いものから消す）。サーバーを起動したときと、6 時間ごとに消す。動いている Swarm や RAID のものは消さない。
+- **残す期間**: 最後の操作（Swarm か RAID の終わり・書き戻し・戻す）から 7 日（GUILD → SETTINGS の SWARM で 1〜90 日）。フォルダごとに 5 つまで（最後の操作が古いものから削除する）。サーバーを起動したときと、6 時間ごとに削除する。動いている Swarm や RAID のものは削除しない。
 - どこにも送らない。
 
-### 消し方
+### 削除のしかた
 
-- セッション: SESSION SELECT（`Ctrl`+`K`）で消す。作業場所も中身ごと消える。
+- セッション: SESSION SELECT（`Ctrl`+`K`）で削除する。作業場所も中身ごと削除される。
 - キー: OPTIONS → MODELS で、そのプロバイダを削除する。
-- 通知する端末: OPTIONS → ALERTS の一覧から消す。
-- 装備・スキル: GUILD → EQUIPMENTS・GUILD → SKILLS で消す。
-- SAVE POINT: OPTIONS → DATA の一覧の［消す］。消すと、書き戻す前の状態には戻せなくなる（フォルダのファイルは変わらない）。
-- 全部: サーバーを止めてから、データフォルダ（`~/.crunch-code`、または `CRUNCH_DATA_DIR`）を消す。ブラウザの記録は、ブラウザの設定でこのサイトのデータを消す。
+- 通知する端末: OPTIONS → ALERTS の一覧から削除する。
+- 装備・スキル: GUILD → EQUIPMENTS・GUILD → SKILLS で削除する。
+- SAVE POINT: OPTIONS → DATA の一覧の［削除］。削除すると、書き戻す前の状態には戻せなくなる（フォルダのファイルは変わらない）。
+- 全部: サーバーを止めてから、データフォルダ（`~/.crunch-code`、または `CRUNCH_DATA_DIR`）を削除する。ブラウザの記録は、ブラウザの設定でこのサイトのデータを削除する。
 
 ## 診断情報
 
-OPTIONS → DATA の「診断情報」で、不具合を伝えるための文を作る。押すと、コピーする文をそのまま画面に出す。読んでから「コピー」でクリップボードに入れ、issue などに自分で貼る。アプリはどこにも送らない。
+OPTIONS → DATA の「診断情報」の「生成して表示」で、不具合を伝えるための文を作る。押すと、コピーする文をそのまま画面に出す。読んでから「コピー」でクリップボードに入れ、issue などに自分で貼る。アプリはどこにも送らない。
 
 - 入るもの: Crunch Code の版と git のコミット、OS、Node の版、ブラウザ、見つかったハーネスとその版・ログインしているか、設定したモデルの種類、許可モードの最初の値、カーネルの状態、セッションの数、最近のエラー（サーバーのメモリの中だけに持つ、最大 20 件）。
 - 入らないもの: API キー・トークン、メールアドレス、アカウント名・組織・プランの名前、モデルの Base URL。ホームフォルダのパスは `~` に、ユーザー名は `<user>` に置き換える。

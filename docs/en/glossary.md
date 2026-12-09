@@ -36,7 +36,8 @@ change it here and in the guide.
 | 窓口 | the desk | "DESK (the session's AI)"; QUEST LOG: ASKED THE DESK |
 | 盤面に書く | WRITE ON BOARD | button (Swarm) |
 | 盤面へ | TO BOARD | queue button (Swarm) |
-| 預かった指示 / 預け | queued instruction / the queue | |
+| 予約した指示 / 予約 | queued instruction / the queue | |
+| 作業過程 / 作業中 / 表示 / 閉じる | WORK / WORKING / show / hide | LOG one-line work fold |
 | 中断 | Interrupted | turn state |
 | 作業中 / 待ち / 完了 / 失敗 / 止まった / 取り消し | working / waiting / done / failed / blocked (stalled) / cancelled | worker list states |
 | 手が空いた | IDLE | Swarm agent badge |
@@ -50,10 +51,10 @@ change it here and in the guide.
 | 日本語 | English | Note |
 |---|---|---|
 | 許可モード | permission mode | label: Permissions |
-| 毎回聞く | Ask | |
-| 編集は自動 | Auto edit | |
+| 毎回確認 | Ask | |
+| 自動編集 | Auto edit | |
 | フルアクセス | Full access | |
-| 読むだけ | Read only | |
+| 読み取り専用 | Read-only | |
 | 許可 / やめる / 開く（カード） | Allow / Deny / Open | cards of other sessions, GameMaster's cards |
 | 常に許可 | Always allow | the ALWAYS button |
 | 拒否 | Deny (refuse in prose) | |
@@ -85,10 +86,10 @@ change it here and in the guide.
 | 1ターンのステップ | Steps per turn | GUILD → SETTINGS |
 | 記録のみ / 強制（カーネル） | Record only / Enforced | `kernelMode` shadow / enforced |
 | 試用（新しい連携ハーネス） | trial | the badge on trial agents |
-| 書き戻す / 書き戻す前に戻す | write back / Undo the write-back | SAVE POINT |
+| 書き戻す / 書き戻しを取り消す | write back / Undo the write-back | SAVE POINT |
 | SAVE POINT の確認 / 除いて始める | SAVE POINT check / Leave out and start | |
-| ファイルを見る（N） | Show the files (N) | OPTIONS → DATA |
-| 消す / 戻す（SAVE POINT の一覧） | Remove / Undo | |
+| ファイルを表示（N） | Show the files (N) | OPTIONS → DATA |
+| 削除 / 戻す（SAVE POINT の一覧） | Remove / Undo | |
 | KERNEL ✓ カーネルが確認した操作 24 · 定理 16 | KERNEL ✓ 24 operations checked · 16 theorems | QUEST LOG |
 | KERNEL REFUSED · 操作 … | KERNEL REFUSED · operation … | QUEST LOG |
 
@@ -100,7 +101,7 @@ change it here and in the guide.
 | バトルの倍率 | the battle's multiplier | HUD `×1.00` |
 | 色の段 | colour stage | COLOR in the COMBO box |
 | COMBO の箱 | the COMBO box | |
-| COLOR を固定 / 画面に出す COLOR の段 | Fix COLOR / COLOR stages on screen | OPTIONS → VISUAL |
+| COLOR を固定 / 表示する COLOR の段階 | Lock COLOR / COLOR stages to show | OPTIONS → VISUAL |
 | 演出の強さ | Effect strength | FX: FULL / LITE / CALM |
 | 強いフラッシュを抑える | Reduce strong flashes | |
 | 入力 / 配当 / 目標と BOSS（SHOP のまとまり） | INPUT / PAYOUT / GOALS & BOSS | ARENA stays ARENA |
@@ -131,7 +132,7 @@ change it here and in the guide.
 | 自前のループ | Own loop | "Crunch Code's own loop" in prose |
 | 装備 | equipment | GUILD → EQUIPMENTS |
 | GameMaster の見立て | GameMaster's reading | |
-| 報告で起こす | Wake on notices | GameMaster's tab menu; 報告 N = "N notices" on its tab (the screen says `{n} notices`) |
+| 各セッションの完了で起動 | Start on each session's end | GameMaster's settings; 報告 N = "N notices" on its tab (the screen says `{n} notices`) |
 | サーバーを再起動 | Restart the server | OPTIONS → DATA |
 | 作業場所（一時ファイル） | scratch folder | |
 | データフォルダ | the data folder | `~/.crunch-code` |
@@ -140,18 +141,23 @@ change it here and in the guide.
 
 | 日本語 | English | Note |
 |---|---|---|
-| 直す / 保存 / やめる / 取り消す / 今送る（預かりの行） | EDIT / SAVE / BACK / CANCEL / SEND NOW | buttons on a queued line |
-| 預かり 2/3 | QUEUED 2/3 | |
+| 直す / 保存 / やめる / 取り消す / 今送る（予約の行） | EDIT / SAVE / BACK / CANCEL / SEND NOW | buttons on a queued line |
+| 予約 2/3 | QUEUED 2/3 | |
 | 今のターンに伝えた: … / AI が読んだ | Told this turn: … / the AI read it | LOG line |
-| 預かった指示から始めた | started from the queue | the YOU line |
+| 予約した指示から始めた | started from the queue | the YOU line |
 | 作業中のセッションが全部終わったら再起動 / 今すぐ再起動 | Restart when every running session has ended / Restart now | |
 | 再起動待ち / 取り消す（帯） / 再起動中… | Restart waiting / Take back / Restarting… | |
 | 新しい版 vX.Y.Z があります | New version vX.Y.Z is out | the banner |
 | 変わったこと・更新のしかた / この版は知らせない | What changed · how to update / Don't tell me about this version | |
 | 新しい版を確かめる / 今すぐ確かめる | Check for new versions / Check now | OPTIONS → DATA |
 | 初回セットアップ | first-run setup | the screen is SETUP |
-| AI をつなぐ / モデル / 画面の演出 | Connect your AI / Models / Screen effects | SETUP steps |
-| もう一度確かめる / 次へ / あとで / はじめる / 試す | Check again / Next / Later / Start / Try it | SETUP |
+| AI の接続 / モデル / 画面の演出 | Connect your AI / Models / Screen effects | SETUP steps |
+| もう一度確認 / 次へ / あとで / はじめる / 試す | Check again / Next / Later / Start / Try it | SETUP |
+| サイズと空き容量 / 再計算 | Sizes and free space / Recalculate | OPTIONS → DATA → STORAGE |
+| 使っていないセッションの作業場所を自動で削除 | Auto-delete work folders of unused sessions | OPTIONS → DATA → STORAGE |
+| 空き容量が少ないときに通知 | Warn when free space is low | OPTIONS → DATA → STORAGE |
+| 今すぐ整理する / 削除対象を表示 | Clean up now / Show what would be deleted | OPTIONS → DATA → STORAGE |
+| 再生成（LAN のサインイン） | Regenerate | OPTIONS → DATA → LAN sign-in |
 | スマホ: 送信したらアリーナへ | Phone: go to the arena after sending | OPTIONS → VISUAL |
 | ARENA ▶ / ◀ 結果 | ARENA ▶ / ◀ RESULT | phone |
 | 許可 · 長押し | Allow · press and hold | BOSS button on a phone |
@@ -186,7 +192,7 @@ change it here and in the guide.
 | 入れますか？ / 試す / 直してもらう / やめる | Install it? / Run tests / Ask for changes / Cancel | the skill session |
 | このリポジトリ / 自分だけ | This repository / Only me | |
 | 切 / 少なめ / ふつう | Off / Less / Normal | candidate frequency |
-| 消す | Remove | |
+| 削除 | Remove | |
 
 ### Sessions, OPTIONS, LOG
 
@@ -196,6 +202,10 @@ change it here and in the guide.
 | ＋ フォルダを追加… | ＋ Add a folder… | NEW SESSION |
 | 別のフォルダで新しいセッション / 📋 パスをコピー | New session in another folder / 📋 Copy path | 📁 chip |
 | 承認待ち / エラー / 完了 / 作業中 / 待機中 | Waiting for approval / Error / Done / Working / Idle | session states |
+| グループに入れる / 新しいグループを作って入れる… / グループから外す | Put in group / Create new group and add… / Remove from group | session tab menu |
+| グループ名を変える… / グループを削除… | Rename group… / Delete group… | group tab menu |
+| ここで離すとグループから外す | Drop here to remove from group | drag target |
+| グループなし | No group / Ungrouped | NEW SESSION / SESSION SELECT |
 | ＋ 作業過程を表示（あと N 件・40 件ずつ） | + Show the work so far (N more, 40 at a time) | |
 | ± 差分 | ± DIFF | |
 | ▼ 最新へ | ▼ NEWEST | |
@@ -228,8 +238,10 @@ change it here and in the guide.
 | 子のセッション | child session | prose |
 | 子 3: 作業中 1 · 待ち 1 · 完了 1 | 3 sessions: 1 working · 1 waiting · 1 done | the line above the input box |
 | 見張る / 見張り | watch / watched | |
-| 始め直す（会話を捨てる。LOG は残る） | Start over (drop the conversation; the LOG stays) | menu |
-| 隠す（SESSION SELECT から出せる） | Hide (SESSION SELECT shows it again) | menu |
+| 会話をリセット（LOG・メモ・TODO はそのまま） | Reset the conversation (LOG, notes and TODO are kept) | menu |
+| タブを非表示（SESSION SELECT から再表示できます） | Hide the tab (show it again from SESSION SELECT) | menu |
+| メモを分割（現在 {kb} KB） | Split notes (now {kb} KB) | menu |
+| デイリー報告 / サマリ作業 / プッシュ後の CI 監視 | Daily report / Summary work / Watch CI after a push | GameMaster's settings |
 | 隠している（押すと出す） / まだいない（押すと始める） | hidden (click to show) / not there yet (click to start) | SESSION SELECT row |
 | 始める（GameMaster のタブ） | START | |
 | 規則の文 | its rules text | what GameMaster is told |
@@ -317,4 +329,4 @@ change it here and in the guide.
 - 自前のループ → "Own loop".
 - 見立て → "reading".
 - Swarm is just "Swarm" (it has no badge any more). "trial" is only for the 11 agents on trial (ACP).
-  The agents badge in README ends with "+11 trial".
+  The agents badge in README lists "Antigravity +10 trial" (11 trial agents in total).

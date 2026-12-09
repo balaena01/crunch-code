@@ -63,10 +63,10 @@
 **外のハーネスで制御できない副作用**（明記）: worktree の外への書き込み（サンドボックスがフルアクセスのとき）・ネットワークへの送信（API、`git push`、Web）・MCP 装備の書き込み系のツール・ハーネス自身の設定やキャッシュへの書き込み・止める信号からプロセスが終わるまでの書き込み。
 
 **Swarm の Claude Code・Codex に渡す環境変数**（段2で確かめたこと）:
-- Claude Code: プロセスの環境に `PORT`・`CRUNCH_SWARM_PORTS`・`CRUNCH_SWARM_AGENT` を入れる。Bash はそれを受け継ぐ。合言葉は環境変数に入れず、`--mcp-config` のファイル（`DATA_DIR/run/`、組み込みの禁則事項 `builtin:keys` で守る）にだけ書く。
-- Codex: 合言葉は app-server の環境変数 `CRUNCH_SWARM_TOKEN`（`bearer_token_env_var`）。Codex がコマンドに渡す環境は `shell_environment_policy` で決まり、公式の設定の説明では `ignore_default_excludes` の既定が true（名前に KEY・SECRET・TOKEN を含む変数も落とさない）。そこで `-c shell_environment_policy.set.CRUNCH_SWARM_TOKEN=""` で、コマンドの中では空にする。`PORT` など3つも `set` で渡す（`set` は除外のあとに当たるので、ユーザーの `inherit` が狭くても入る）。Codex 0.172 で、モデルを呼ばずに `config/read` で、この上書きが受け付けられ、ユーザーの `set` に足されることを確かめた。
-- Grok Build: 合言葉は ACP の `session/new`・`session/load` の MCP サーバーの見出し（`Authorization`）にだけ入れる。ファイルにも環境変数にも入れない。`PORT` など3つはプロセスの環境に入れる。Grok 1.0.100 の同梱の説明では、コマンドの環境の既定は `inherit = "all"`・`ignore_default_excludes = true`（何も落とさない）なので、コマンドに届く。`GROK_CONFIG` の上書きでは `set` を使えない（許されているのは選ぶほうの設定だけ）ので、ユーザーが `include_only` などを決めていると届かないことがある。
-- 念のため、AI の作業ログに入るイベントからは、その AI の合言葉を消す（`[token hidden]`。コマンドが環境を表示したときのため）。合言葉で操作できるのは、その AI 自身としてだけ。Swarm が終わると 401。
+- Claude Code: プロセスの環境に `PORT`・`CRUNCH_SWARM_PORTS`・`CRUNCH_SWARM_AGENT` を入れる。Bash はそれを受け継ぐ。トークンは環境変数に入れず、`--mcp-config` のファイル（`DATA_DIR/run/`、組み込みの禁則事項 `builtin:keys` で守る）にだけ書く。
+- Codex: トークンは app-server の環境変数 `CRUNCH_SWARM_TOKEN`（`bearer_token_env_var`）。Codex がコマンドに渡す環境は `shell_environment_policy` で決まり、公式の設定の説明では `ignore_default_excludes` の既定が true（名前に KEY・SECRET・TOKEN を含む変数も落とさない）。そこで `-c shell_environment_policy.set.CRUNCH_SWARM_TOKEN=""` で、コマンドの中では空にする。`PORT` など3つも `set` で渡す（`set` は除外のあとに当たるので、ユーザーの `inherit` が狭くても入る）。Codex 0.172 で、モデルを呼ばずに `config/read` で、この上書きが受け付けられ、ユーザーの `set` に足されることを確かめた。
+- Grok Build: トークンは ACP の `session/new`・`session/load` の MCP サーバーのヘッダー（`Authorization`）にだけ入れる。ファイルにも環境変数にも入れない。`PORT` など3つはプロセスの環境に入れる。Grok 1.0.100 の同梱の説明では、コマンドの環境の既定は `inherit = "all"`・`ignore_default_excludes = true`（何も落とさない）なので、コマンドに届く。`GROK_CONFIG` の上書きでは `set` を使えない（許されているのは選ぶほうの設定だけ）ので、ユーザーが `include_only` などを決めていると届かないことがある。
+- 念のため、AI の作業ログに入るイベントからは、その AI のトークンを伏せる（`[token hidden]`。コマンドが環境を表示したときのため）。トークンで操作できるのは、その AI 自身としてだけ。Swarm が終わると 401。
 
 ## 4. 実行時の強制（Gate）
 
@@ -82,7 +82,7 @@
 ## 5. 動的な依存
 
 - **走っているタスクに依存を足す**: `await`（running → blocked。資源は返し、持ち主と期限は残る）。依存がすべて満たされたら `resume`。追加を拒否するのは、追加するとたどって同じタスクに戻る経路ができるときだけ（証明済み）。
-- **成果物の更新**: 成果物は名前ごとに不変。更新は新しい名前で出す（`schema@2`）。`schema@2` を待つタスクはそれを待ち、`schema@1` で始めたタスクの入力は変わらない。成果物は消えない（`step_final_frozen`、ランダムテスト）。
+- **成果物の更新**: 成果物は名前ごとに不変。更新は新しい名前で出す（`schema@2`）。`schema@2` を待つタスクはそれを待ち、`schema@1` で始めたタスクの入力は変わらない。成果物は削除されない（`step_final_frozen`、ランダムテスト）。
 - **成果物の無効化**: しない。走っている、または終わったタスクが使った成果物を消すと「running と done のタスクは依存がすべて満たされている」が成り立たなくなる。代わりに、作り直しのタスクと新しい名前の成果物を出し、やり直しが要る下流は新しいタスクにする（始まる前なら `adddep` で作り直しを待たせる）。
 - **終わったタスクの再作業**: done は変わらない（`step_final_frozen`）。再作業は新しいタスクで、古いタスクに依存してよい。古い結果は記録として残り、マージ済みなら取り消さない。
 

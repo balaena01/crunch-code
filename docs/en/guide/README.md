@@ -13,12 +13,12 @@ Two things come first in its design: time spent waiting should not feel like wai
 
 ## Contents
 
-- [start.md](start.md): starting it, using it from a phone (Tailscale), using it over your LAN (sign-in), phone notifications (Web Push), the list of environment variables
+- [start.md](start.md): starting it (including Windows desktop `.exe`, `crunch-sh`, and prebuilt binary fetch), restarting the server, new-version notices, work folders and free space (STORAGE), first-run setup (SETUP), using it from a phone (Tailscale), using it over your LAN (sign-in), phone notifications (Web Push), the list of environment variables
 - [play.md](play.md): how to play (typing, sending, keys), sending instructions while the AI works (QUEUE, TELL NOW, ASK)
-- [sessions.md](sessions.md): new sessions, OPTIONS → MODELS, linked harnesses (and USAGE), what the AI reads, sessions, OPTIONS, screen language, input, making characters, images in the LOG, links in the LOG, code blocks in the LOG (COPY), quotes in the LOG (COPY), maths in the LOG
+- [sessions.md](sessions.md): new sessions, OPTIONS → MODELS, linked harnesses (and USAGE), what the AI reads, sessions (groups and one-line work fold in the LOG), OPTIONS, screen language, input, making characters, images and videos in the LOG, links in the LOG, code blocks in the LOG (COPY), quotes in the LOG (COPY), maths in the LOG
 - [crunch-server.md](crunch-server.md): CrunchServer (autonomous agents), the doors (inside Tailscale only), tokens, the device pin, the agent's side (HTTP, MCP)
-- [gamemaster.md](gamemaster.md): GameMaster (a session that creates, instructs and watches other sessions), notices, what it cannot do
-- [approvals.md](approvals.md): permission modes, approvals (BOSS ENCOUNTER, what ALWAYS covers, cards from other sessions, scratch folders), rules and prohibitions
+- [gamemaster.md](gamemaster.md): GameMaster (a session that creates, instructs and watches other sessions, and reads, writes and deletes workflows), notices, what it cannot do
+- [approvals.md](approvals.md): permission modes, recording changed files and protected files, approvals (BOSS ENCOUNTER, what ALWAYS covers, cards from other sessions, scratch folders), rules and prohibitions
 - [party.md](party.md): the orchestrator (PARTY / RAID), the desk, the kernel, Swarm
 - [extensions.md](extensions.md): equipment (MCP servers), skills
 - [game.md](game.md): the incremental parts (Cr, SHOP, RECORDS, GOALS, the shared battle), the ARENA effects, ARENA taps, the player's attacks in a RAID, the big-win effects
