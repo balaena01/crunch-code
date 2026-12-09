@@ -71,9 +71,13 @@ html.xb-on:not(.is-mobile) .toast { right: auto; left: 18px; max-width: min(420p
 .xb-tab { --hue: 320; --c: hsl(var(--hue) 90% 66%); position: fixed; right: 0; z-index: 29; min-width: 46px; padding: 9px 8px 9px 11px; border: 2px solid var(--c); border-right: 0; border-radius: 10px 0 0 10px; background: rgba(6, 7, 8, 0.97); color: var(--c); font: 17px/1 var(--display); box-shadow: 0 0 18px hsl(var(--hue) 90% 60% / 0.3); }
 .xb-tab[hidden] { display: none; }
 
-/* phones: from under the top bar, on every page; the page's ARENA is at the bottom (or on the left, held sideways) */
+/* phones and duo portrait: from under the top bar; the page's ARENA is at the bottom (phone) or top (duo portrait) */
 html.is-mobile .xb { top: calc(max(8px, env(safe-area-inset-top, 0px)) + 46px); left: max(8px, env(safe-area-inset-left, 0px)); right: max(8px, env(safe-area-inset-right, 0px)); max-height: calc(58dvh - 56px); }
 html.is-mobile .xb-tab { top: calc(max(8px, env(safe-area-inset-top, 0px)) + 50px); }
+@media (orientation: portrait) {
+  html.is-duo .xb { top: calc(max(8px, env(safe-area-inset-top, 0px)) + 8px); left: max(10px, env(safe-area-inset-left, 0px)); right: max(10px, env(safe-area-inset-right, 0px)); max-height: calc(50dvh - 24px); }
+  html.is-duo .xb-tab { top: calc(max(8px, env(safe-area-inset-top, 0px)) + 16px); }
+}
 @media (orientation: landscape) {
   html.is-mobile .xb { left: auto; width: min(42vw, 420px); max-height: calc(100dvh - 60px); }
 }
@@ -85,7 +89,7 @@ html.is-mobile .xb-tab { top: calc(max(8px, env(safe-area-inset-top, 0px)) + 50p
 .bq-open .bq-n { font: 15px/1 var(--display); }
 .bq-open .bq-n:empty { display: none; }
 .bq-open small { font: 9px var(--mono); }
-html.is-mobile .bq-open { display: none; }
+html:is(.is-mobile, .is-duo) .bq-open { display: none; }
 .m-bq { width: auto; min-width: 42px; padding: 0 9px; background: var(--red); border-color: var(--red); color: var(--on); font: 16px/1 var(--display); animation: m-bq 1.6s steps(1) infinite; }
 .m-bq[hidden] { display: none; }
 @keyframes m-bq { 50% { background: var(--ink); border-color: var(--ink); } }
@@ -105,6 +109,6 @@ html.is-mobile .bq-open { display: none; }
 @media (max-width: 640px) {
   .bq-row { grid-template-columns: minmax(0, 1fr); }
 }
-html.is-mobile .modal.bq { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
+html:is(.is-mobile, .is-duo) .modal.bq { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
 
 @media (prefers-reduced-motion: reduce) { .m-bq { animation: none; } }

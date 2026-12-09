@@ -261,7 +261,8 @@ function frame(now) {
 
 function scan() {
   scanClamped();
-  if (!document.documentElement.classList.contains('is-mobile') || document.hidden) return;
+  const cl = document.documentElement.classList;
+  if ((!cl.contains('is-mobile') && !cl.contains('is-duo')) || document.hidden) return;
   if (!selector) selector = collectSelectors();
   if (!selector) return;
   let list;

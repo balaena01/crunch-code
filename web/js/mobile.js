@@ -2,10 +2,12 @@
 //   MENU (swipe right) ← LOG + input, where you start → STATUS (swipe left): くじら + COMBO, quest log, and the
 //   arena at the bottom, where the thumb reaches (side by side when the phone is held sideways, style.css)
 // The desktop elements are moved into the pages and back again, so nothing is built twice.
-// Which layout: PHONE when the screen is under 700px wide, or under 500px tall on a touch screen (a phone held
-// sideways); otherwise the computer layout (an open foldable too). Under 1100px wide the computer layout is NARROW:
-// くじら and COMBO move from the input row to the side column, between ARENA and QUEST LOG, so the input keeps its
-// width (html.is-narrow).
+// Which layout:
+//   DUO:    a touch foldable / small tablet (pointer: coarse, 600–1100px wide, 500px+ tall) → two panes (LOG + ARENA)
+//           with the session MENU as an overlay drawer swiped from either edge (html.is-duo).
+//   PHONE:  under 700px wide, or under 500px tall on a touch screen (a phone held sideways) → 3 swipe pages (html.is-mobile).
+//   NARROW: a non-touch computer under 1100px wide → tighter computer layout (html.is-narrow).
+//   WIDE:   otherwise the full computer layout.
 // A top bar on the LOG page keeps the essentials in view: the session, its state, the combo,
 // a "!" next to ☰ when another session waits for an answer (xboss.js: it opens the BOSS QUEUE), and くじら's face
 // for a moment when something happens.
@@ -20,19 +22,30 @@ const TURN_MS = 280; // a page turn from one page to the next (a shorter way tak
 const FLICK = 0.15; // px per ms: a swipe this fast turns the page however short it was (from FLICK_MIN px on)
 const FLICK_MIN = 16;
 const DRAG = 8; // px the finger moves before the swipe counts (sideways: the pages; up or down: the page's scroll)
+const DUO_DRAG = 12; // px before a duo edge/pane swipe grabs the drawer (keeps taps and vertical scroll clean)
+const DUO_ARENA_HOLD_MS = 250; // after holding on ARENA this long, sideways motion stays hold-repeat instead of opening MENU
 
 export class Mobile {
-  constructor({ onLayout } = {}) {
+  constructor({ onLayout, onSwipeStart } = {}) {
+    this.mqDuo = window.matchMedia('(pointer: coarse) and (min-width: 600px) and (max-width: 1100px) and (min-height: 500px)');
     this.mq = window.matchMedia('(max-width: 699px), (max-height: 499px) and (pointer: coarse)');
     this.mqNarrow = window.matchMedia('(max-width: 1100px)');
     this.mode = 'wide';
     this.pager = $('m-pager');
+    this.dScrim = $('d-scrim');
     this.panes = [$('m-menu'), $('m-main'), $('m-side')];
     this.homes = new Map();
     this.cur = 1;
     this.want = 1;
     this.onLayout = onLayout;
+    this.onSwipeStart = onSwipeStart;
     this.popT = 0;
+    this.pendingLayout = false;
+    this.duoMenu = null; // null | 'left' | 'right'
+    this.duoSide = 'left';
+    this.duoX = 0; // 0 (closed) .. 1 (open)
+    this.duoAnim = 0;
+    this.duoDrag = null;
     this.reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!this.pager) return;
     // a page off screen gets .m-off: its endless animations (the session list's scan light, the spinners) wait
@@ -73,8 +86,24 @@ export class Mobile {
     this.pager.addEventListener('touchend', (e) => this.touchEnd(e), { passive: true });
     this.pager.addEventListener('touchcancel', (e) => this.touchEnd(e, true), { passive: true });
     this.pager.addEventListener('wheel', (e) => this.wheel(e), { passive: true });
+    // duo mode: swipe from left pane rightward → MENU from left, from right pane leftward → MENU from right
+    document.addEventListener('touchstart', (e) => this.duoTouchStart(e), { passive: true });
+    document.addEventListener('touchmove', (e) => this.duoTouchMove(e), { passive: false });
+    document.addEventListener('touchend', (e) => this.duoTouchEnd(e), { passive: true });
+    document.addEventListener('touchcancel', (e) => this.duoTouchEnd(e, true), { passive: true });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !this.duo || !this.duoMenu) return;
+      if (document.querySelector('.modal:not([hidden]), .lightbox')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.closeDuoMenu();
+    });
     window.addEventListener('resize', () => {
       this.keepTopSoon();
+      if (this.duo && !this.duoDrag) {
+        this.stopDuoAnim();
+        this.placeDuo();
+      }
       if (!this.on || this.drag) return;
       this.stop();
       this.measure();
@@ -88,10 +117,26 @@ export class Mobile {
     if (window.visualViewport) window.visualViewport.addEventListener('resize', () => this.keepTopSoon());
     window.addEventListener('scroll', () => this.keepTopSoon(), { passive: true });
     // (only after a moment: during focusout the next field, if any, has no focus yet)
-    document.addEventListener('focusout', () => this.keepTopSoon(false));
+    document.addEventListener('focusout', () => {
+      this.keepTopSoon(false);
+      if (this.pendingLayout) {
+        clearTimeout(this.pendingLayoutT);
+        this.pendingLayoutT = setTimeout(() => {
+          if (!this.isEditing() && this.pendingLayout) {
+            this.pendingLayout = false;
+            this.layout();
+          }
+        }, 120);
+      }
+    });
     // for the scripts that look at each page (scripts/sweep.mjs, readme-shots.mjs): this page, at once
     this.pager.goPage = (i) => this.go(i, false);
-    $('m-open-menu').addEventListener('click', () => this.go(0));
+    this.pager.openDuoMenu = (side = 'left', smooth = false) => this.openDuoMenu(side, smooth);
+    this.pager.closeDuoMenu = (smooth = false) => this.closeDuoMenu(smooth);
+    $('m-open-menu').addEventListener('click', () => (this.duo ? this.openDuoMenu('left') : this.go(0)));
+    if ($('d-open-menu-r')) $('d-open-menu-r').addEventListener('click', () => this.duo && this.openDuoMenu('right'));
+    if ($('d-open-menu-top-r')) $('d-open-menu-top-r').addEventListener('click', () => this.duo && this.openDuoMenu('right'));
+    if (this.dScrim) this.dScrim.addEventListener('click', () => this.duo && this.closeDuoMenu());
     $('m-open-side').addEventListener('click', () => this.go(2));
     $('m-scrim').addEventListener('click', () => this.go(1));
     // the MENU came in from the right: STATUS peeks on its left, dimmed; a tap there goes back to it
@@ -103,8 +148,13 @@ export class Mobile {
     // picking a session in the menu takes you back to its log; GameMaster's own tab too, once it exists (before, it
     // opens its start screen and stays, as "+" does; a long press opens its menu: sessions.js stops that click)
     $('m-menu').addEventListener('click', (e) => {
-      if (e.target.closest('.stab:not(.stab-new), .gmaster-tab:not(.none)')) setTimeout(() => this.go(1), 60);
+      if (e.target.closest('.stab:not(.stab-new), .gmaster-tab:not(.none)')) {
+        setTimeout(() => (this.duo ? this.closeDuoMenu() : this.go(1)), 60);
+      } else if (this.duo && e.target.closest('#m-menu-btns button:not(#btn-sound)')) {
+        this.closeDuoMenu(false);
+      }
     });
+    this.mqDuo.addEventListener('change', () => this.layout());
     this.mq.addEventListener('change', () => this.layout());
     this.mqNarrow.addEventListener('change', () => this.layout());
     this.layout();
@@ -114,15 +164,27 @@ export class Mobile {
     return document.documentElement.classList.contains('is-mobile');
   }
 
-  // On a phone the document itself never scrolls (html and body: overflow hidden; the pages and their lists do).
+  get duo() {
+    return document.documentElement.classList.contains('is-duo');
+  }
+
+  get touch() {
+    return this.on || this.duo;
+  }
+
+  isEditing() {
+    const a = document.activeElement;
+    return !!(a && (a.isContentEditable || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(a.type))));
+  }
+
+  // On a phone or open foldable the document itself never scrolls (html and body: overflow hidden; the pages and their lists do).
   // iPhone Safari can still leave it scrolled: turned to landscape and back, the screen stays moved up by some px,
   // and overflow hidden gives no way to scroll it back by hand. So it is put back at the top: now, and again after
   // the sizes have settled. Not while a text field is focused (Safari scrolls the document to keep the field above
   // the keyboard; the focusout after typing puts it back) and not while the page is pinch-zoomed
   keepTop() {
-    if (!this.on) return;
-    const a = document.activeElement;
-    if (a && (a.isContentEditable || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(a.type)))) return;
+    if (!this.touch) return;
+    if (this.isEditing()) return;
     if (window.visualViewport && window.visualViewport.scale > 1.01) return;
     const root = document.scrollingElement || document.documentElement;
     if (window.scrollY || root.scrollTop || document.body.scrollTop || window.scrollX) window.scrollTo(0, 0);
@@ -133,7 +195,7 @@ export class Mobile {
   }
 
   keepTopSoon(now = true) {
-    if (!this.on) return;
+    if (!this.touch) return;
     if (now) this.keepTop();
     clearTimeout(this.topT);
     this.topT = setTimeout(() => {
@@ -153,29 +215,50 @@ export class Mobile {
   }
 
   layout() {
-    const mode = this.mq.matches ? 'phone' : this.mqNarrow.matches ? 'narrow' : 'wide';
-    if (mode === this.mode) return;
+    const mode = this.mqDuo.matches ? 'duo' : this.mq.matches ? 'phone' : this.mqNarrow.matches ? 'narrow' : 'wide';
+    if (mode === this.mode) {
+      this.pendingLayout = false;
+      return;
+    }
+    // do not flip between duo and phone while the soft keyboard shrinks the viewport during text entry
+    if (((this.mode === 'duo' && mode === 'phone') || (this.mode === 'phone' && mode === 'duo')) && this.isEditing()) {
+      this.pendingLayout = true;
+      return;
+    }
+    this.pendingLayout = false;
     const root = document.documentElement;
     // back to the computer layout first, then into the new one
-    root.classList.remove('is-mobile', 'is-narrow');
+    root.classList.remove('is-mobile', 'is-duo', 'is-narrow');
     // the pages where CSS puts them (turning moves them with transforms)
     this.stop();
-    for (const p of this.panes) p.style.transform = '';
+    this.stopDuoAnim();
+    this.duoMenu = null;
+    this.duoX = 0;
+    this.duoDrag = null;
+    this.pager.classList.remove('duo-open', 'duo-right');
+    if (this.dScrim) {
+      this.dScrim.style.opacity = '';
+      this.dScrim.style.pointerEvents = '';
+    }
+    for (const p of this.panes) {
+      p.style.transform = '';
+      p.classList.remove('m-off');
+    }
     for (const [el, ph] of this.homes) {
       ph.parentNode.insertBefore(el, ph);
       ph.remove();
     }
     this.homes.clear();
     this.mode = mode;
+    const q = (s) => document.querySelector(s);
     if (mode === 'phone') {
       root.classList.add('is-mobile');
       const [menu, main, side] = this.panes;
-      const q = (s) => document.querySelector(s);
       for (const s of ['.brand', '.hud-dopa', '.hud-level']) this.park(q(s), menu);
       this.park($('sessions'), menu);
       const btns = $('m-menu-btns');
       menu.appendChild(btns);
-      for (const id of ['btn-shop','btn-records', 'btn-guild', 'btn-usage', 'btn-sound', 'btn-options']) this.park($(id), btns);
+      for (const id of ['btn-shop', 'btn-records', 'btn-guild', 'btn-usage', 'btn-sound', 'btn-options']) this.park($(id), btns);
       this.park(q('.log-panel'), main, $('m-scrim'));
       this.park(q('.composer'), main, $('m-scrim'));
       // the composer's buttons get the whole width under the input and SEND (two rows at most, no sideways scroll)
@@ -191,13 +274,30 @@ export class Mobile {
         this.go(this.want, false);
         if (this.onLayout) this.onLayout();
       });
+    } else if (mode === 'duo') {
+      root.classList.add('is-duo');
+      const menu = this.panes[0];
+      for (const s of ['.brand', '.hud-dopa', '.hud-level']) this.park(q(s), menu);
+      this.park($('sessions'), menu);
+      const btns = $('m-menu-btns');
+      menu.appendChild(btns);
+      for (const id of ['btn-shop', 'btn-records', 'btn-guild', 'btn-usage', 'btn-sound', 'btn-options']) this.park($(id), btns);
+      const duoLog = $('duo-log');
+      this.park(q('.m-top'), duoLog);
+      this.park(q('.log-panel'), duoLog);
+      this.park(q('.composer'), duoLog);
+      this.park(q('.input-tools'), q('.composer'));
+      this.park($('kujira'), $('side-row'));
+      this.park($('combo-box'), $('side-row'));
+      this.placeDuo();
+      requestAnimationFrame(() => this.onLayout && this.onLayout());
     } else {
       if (mode === 'narrow') {
         root.classList.add('is-narrow');
         this.park($('kujira'), $('side-row'));
         this.park($('combo-box'), $('side-row'));
         // the composer's buttons get their own row under the input and SEND, the full width (style.css)
-        this.park(document.querySelector('.input-tools'), document.querySelector('.composer'));
+        this.park(q('.input-tools'), q('.composer'));
       }
       requestAnimationFrame(() => this.onLayout && this.onLayout());
     }
@@ -504,9 +604,193 @@ export class Mobile {
     }
   }
 
+  // ── duo mode (html.is-duo): MENU overlay drawer swiped from either side ──
+  duoMenuWidth() {
+    const m = this.panes[0];
+    return (m && m.offsetWidth) || Math.min(360, Math.round(window.innerWidth * 0.46));
+  }
+
+  stopDuoAnim() {
+    if (this.duoAnim) cancelAnimationFrame(this.duoAnim);
+    this.duoAnim = 0;
+  }
+
+  placeDuo() {
+    if (!this.duo) return;
+    const m = this.panes[0];
+    const p = Math.max(0, Math.min(1, this.duoX));
+    const right = this.duoSide === 'right';
+    const active = p > 0.001 || !!this.duoDrag || !!this.duoAnim;
+    this.pager.classList.toggle('duo-open', active);
+    this.pager.classList.toggle('duo-right', right);
+    if (m) {
+      const mw = this.duoMenuWidth();
+      const tx = right ? (1 - p) * mw : (p - 1) * mw;
+      m.style.transform = Math.abs(tx) < 0.5 ? '' : `translate3d(${Math.round(tx * 10) / 10}px, 0, 0)`;
+    }
+    if (this.dScrim) {
+      this.dScrim.style.opacity = p < 0.005 ? '0' : p.toFixed(2);
+      this.dScrim.style.pointerEvents = p > 0.02 ? 'auto' : 'none';
+    }
+  }
+
+  animateDuo(goal, smooth = true) {
+    this.stopDuoAnim();
+    const from = this.duoX;
+    if (!smooth || this.reduce || Math.abs(goal - from) < 0.005) {
+      this.duoX = goal;
+      this.duoMenu = goal >= 0.5 ? this.duoSide : null;
+      this.placeDuo();
+      return;
+    }
+    const ms = Math.max(110, Math.min(TURN_MS, Math.abs(goal - from) * TURN_MS * 1.1));
+    const t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / ms);
+      this.duoX = from + (goal - from) * (1 - Math.pow(1 - k, 3));
+      this.placeDuo();
+      if (k < 1) this.duoAnim = requestAnimationFrame(step);
+      else {
+        this.duoAnim = 0;
+        this.duoMenu = goal >= 0.5 ? this.duoSide : null;
+        this.placeDuo();
+      }
+    };
+    this.duoAnim = requestAnimationFrame(step);
+  }
+
+  openDuoMenu(side = 'left', smooth = true) {
+    if (!this.duo) return;
+    const next = side === 'right' ? 'right' : 'left';
+    if (this.duoSide !== next && this.duoX < 0.01) this.duoSide = next;
+    else if (this.duoSide !== next) {
+      this.stopDuoAnim();
+      this.duoX = 0;
+      this.duoSide = next;
+    }
+    this.duoMenu = this.duoSide;
+    this.pager.classList.add('duo-open');
+    this.pager.classList.toggle('duo-right', this.duoSide === 'right');
+    this.animateDuo(1, smooth);
+  }
+
+  closeDuoMenu(smooth = true) {
+    if (!this.duo) return;
+    this.duoMenu = null;
+    this.animateDuo(0, smooth);
+  }
+
+  duoBlockedOverlay() {
+    return !!document.querySelector('.modal:not([hidden]), .hz-card, .lightbox, .diff-panel:not([hidden]), .model-menu:not([hidden]), #worker-log:not([hidden])');
+  }
+
+  duoTouchStart(e) {
+    this.duoDrag = null;
+    if (!this.duo || e.touches.length !== 1) return;
+    const open = !!this.duoMenu;
+    if (!open && this.duoBlockedOverlay()) return;
+    const target = e.target;
+    if (!open && target && target.closest && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    const p = e.touches[0];
+    const now = performance.now();
+    this.duoDrag = {
+      x0: p.clientX,
+      y0: p.clientY,
+      lastX: p.clientX,
+      t0: now,
+      mode: null,
+      side: open ? this.duoMenu : null,
+      startOpen: open,
+      mw: 0,
+      target,
+      pts: [[p.clientX, now]],
+    };
+  }
+
+  duoTouchMove(e) {
+    const d = this.duoDrag;
+    if (!d || !this.duo || e.touches.length !== 1) return;
+    const p = e.touches[0];
+    if (!d.mode) {
+      const dx = p.clientX - d.x0;
+      const dy = p.clientY - d.y0;
+      if (Math.abs(dx) < DUO_DRAG && Math.abs(dy) < DUO_DRAG) return;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.25) {
+        d.mode = 'other';
+        return;
+      }
+      if (this.innerTakes(d.target, dx)) {
+        d.mode = 'other';
+        return;
+      }
+      if (!d.startOpen && d.target && d.target.closest && d.target.closest('.arena-panel') && performance.now() - d.t0 > DUO_ARENA_HOLD_MS) {
+        d.mode = 'other';
+        return;
+      }
+      if (d.startOpen) {
+        // close only when swiping back toward the edge the drawer came from
+        const closing = (d.side === 'left' && dx < 0) || (d.side === 'right' && dx > 0);
+        if (!closing) {
+          d.mode = 'other';
+          return;
+        }
+      } else {
+        const W = window.innerWidth || 1;
+        // accept swipes starting inside the pane (not just 0..24px) so iOS Safari back/forward edge gestures do not steal them
+        if (dx > 0 && d.x0 <= W * 0.65) d.side = 'left';
+        else if (dx < 0 && d.x0 >= W * 0.35) d.side = 'right';
+        else {
+          d.mode = 'other';
+          return;
+        }
+      }
+      d.mode = 'duo';
+      this.stopDuoAnim();
+      if (this.onSwipeStart) this.onSwipeStart();
+      this.duoSide = d.side;
+      this.pager.classList.add('duo-open');
+      this.pager.classList.toggle('duo-right', d.side === 'right');
+      d.mw = this.duoMenuWidth();
+      d.lastX = p.clientX;
+    }
+    if (d.mode !== 'duo') return;
+    if (e.cancelable) e.preventDefault();
+    const step = p.clientX - d.lastX;
+    d.lastX = p.clientX;
+    const now = performance.now();
+    d.pts.push([p.clientX, now]);
+    if (d.pts.length > 12) d.pts.shift();
+    const dir = d.side === 'left' ? 1 : -1;
+    this.duoX = Math.max(0, Math.min(1, this.duoX + (dir * step) / (d.mw || 320)));
+    this.placeDuo();
+  }
+
+  duoTouchEnd(e, cancelled = false) {
+    const d = this.duoDrag;
+    this.duoDrag = null;
+    if (!d || d.mode !== 'duo') return;
+    if (cancelled) {
+      // Safari edge navigation or system gesture took over: snap cleanly back to prior state
+      this.animateDuo(d.startOpen ? 1 : 0, false);
+      return;
+    }
+    const last = d.pts[d.pts.length - 1];
+    const total = last[0] - d.x0;
+    let first = d.pts.find((q) => last[1] - q[1] <= 100);
+    if (!first || last[1] - first[1] < 8) first = d.pts[0];
+    const v = last[1] > first[1] ? (last[0] - first[0]) / (last[1] - first[1]) : 0;
+    const dir = d.side === 'left' ? 1 : -1;
+    const vDir = v * dir;
+    const tDir = total * dir;
+    let open = this.duoX >= 0.32;
+    if (vDir > FLICK && tDir >= FLICK_MIN) open = true;
+    else if (vDir < -FLICK && tDir <= -FLICK_MIN) open = false;
+    this.animateDuo(open ? 1 : 0, true);
+  }
+
   // the bar on the LOG page, read from the session tabs the menu already shows
   sync({ combo = 0 } = {}) {
-    if (!this.on) return;
+    if (!this.touch) return;
     // (GameMaster's own tab is not a .stab: sessions.js renderGm)
     const active = document.querySelector('#sessions .stab.active') || document.querySelector('#sessions .gmaster-tab.active');
     const title = active ? (active.querySelector('.stab-title, .gmaster-body b') || {}).textContent || '' : '';

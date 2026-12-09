@@ -169,8 +169,8 @@ export function showBanner(title, { level = 2, color = C.pink, rainbow = false, 
   hold = hold ?? 650 + level * 330;
   const total = hold + 650;
   let [from, land] = BANNER_IN[entrance] || BANNER_IN.slam;
-  // phones: no filter in the motion either (Safari renders a filtered layer at low resolution: blurry words)
-  const phone = root.classList.contains('is-mobile');
+  // phones and open foldables: no filter in the motion either (Safari renders a filtered layer at low resolution: blurry words)
+  const phone = root.classList.contains('is-mobile') || root.classList.contains('is-duo');
   const noBlur = (k) => {
     if (!phone) return k;
     const { filter, ...rest } = k; // eslint-disable-line no-unused-vars
