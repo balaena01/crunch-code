@@ -13,6 +13,7 @@
 import { api } from './api.js';
 import { t, LANGS, lang, setLang } from './i18n.js';
 import { stagesOff } from './look.js';
+import { setupExtensionsStep } from './extensions.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -22,7 +23,7 @@ const el = (tag, cls, text) => {
 };
 // text for a translation whose words hold markup (the trial agents' install line)
 const htmlText = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-const STEPS = ['hx', 'model', 'fx'];
+const STEPS = ['hx', 'model', 'ext', 'fx'];
 // One-click visual/audio presets for step 3 (this browser's prefs, synced with OPTIONS → VISUAL / SOUND)
 const FX_PRESETS = [
   {
@@ -173,6 +174,7 @@ export class SetupGuide {
     c.appendChild(body);
     if (id === 'hx') this.buildHarnesses(body);
     else if (id === 'model') this.buildModels(body);
+    else if (id === 'ext') setupExtensionsStep(body, { toast: (m) => this.toast(m) });
     else this.buildFx(body);
     // foot: Later on the left; Back and Next (Start on the last step) on the right
     const foot = el('div', 'su-foot');

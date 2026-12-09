@@ -25,6 +25,15 @@ const DICT = {
     // crunch-mouse computer-use (server/routes/computer-use.js)
     'computerUse.localOnly': 'crunch-mouse の状態確認と緊急停止は、この PC（127.0.0.1）で開いたときだけ使えます',
     'err.computerUseMcpLocked': 'CRUNCH_COMPUTER_USE_MCP で固定されています',
+    // optional extensions (server/routes/extensions.js, server/extensions.js)
+    'extensions.localOnly': '拡張機能の確認・インストール・削除は、この PC（127.0.0.1）で開いたときだけ使えます',
+    'err.ext.unknown': '指定された拡張機能は見つかりません',
+    'err.ext.busy': 'この拡張機能は現在インストール中です。終わるまでお待ちください',
+    'err.ext.unsupportedPlatform': 'この拡張機能は Windows 専用です',
+    'err.ext.unreleased': 'この拡張機能の配布版はまだ公開されていません。公開後にインストールできるようになります',
+    'err.ext.sha256Mismatch': 'ダウンロードしたファイルの整合性確認に失敗しました。安全のため配置を中止しました',
+    'err.ext.sourceMismatch': '現在の本体バージョンに一致する配布版が見つかりませんでした',
+    'err.ext.downloadFailed': '拡張機能をダウンロードできませんでした。ネットワーク接続を確認してもう一度お試しください',
     'signin.qrNoUrl': 'その URL は QR コードにできません（CRUNCH_ALLOWED_HOSTS に入っていません）',
     'signin.page.title': 'サインイン',
     'signin.page.sub': '別の PC・スマホから開いた Crunch Code',
@@ -518,6 +527,15 @@ const DICT = {
     // crunch-mouse computer-use (server/routes/computer-use.js)
     'computerUse.localOnly': 'crunch-mouse status and emergency stop are available only when Crunch Code is opened on this PC (127.0.0.1)',
     'err.computerUseMcpLocked': 'Fixed by CRUNCH_COMPUTER_USE_MCP.',
+    // optional extensions (server/routes/extensions.js, server/extensions.js)
+    'extensions.localOnly': 'Viewing, installing, and uninstalling extensions are available only when Crunch Code is opened on this PC (127.0.0.1)',
+    'err.ext.unknown': 'Unknown extension',
+    'err.ext.busy': 'This extension is already being installed. Please wait until it finishes',
+    'err.ext.unsupportedPlatform': 'This extension is available on Windows only',
+    'err.ext.unreleased': 'A downloadable build for this extension has not been published yet',
+    'err.ext.sha256Mismatch': 'Integrity verification failed for the downloaded file; installation was cancelled',
+    'err.ext.sourceMismatch': 'No matching prebuilt binary was found for this Crunch Code version',
+    'err.ext.downloadFailed': 'Could not download the extension. Check your network connection and try again',
     'signin.qrNoUrl': 'That URL cannot be a QR code (it is not in CRUNCH_ALLOWED_HOSTS)',
     'signin.page.title': 'Sign in',
     'signin.page.sub': 'Crunch Code opened from another computer or a phone',

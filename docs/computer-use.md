@@ -8,15 +8,15 @@ Crunch Code は、外部の Windows 向けマルチエージェント GUI 操作
 - `server/computer-use-mcp.js`: 単一の共有 `crunch-mouse` を全セッション・GameMaster へ公開する Streamable HTTP MCP ホスト（`POST /api/computer-use/mcp`）およびハーネス用キット（`computerUseKit`）。
 - `server/gm/computer-use.js`: GameMaster の `crunch` MCP サーバーへ登録する `mouse_*` 管理ツール群。
 - `server/routes/computer-use.js`: ローカル PC 専用のステータス確認・緊急停止 REST API。
-- `web/js/computer-use.js`: `OPTIONS → SAFETY` 内の状態表示・緊急停止ボタン・MCP 自動接続スイッチ。
+- `web/js/extensions.js`: `OPTIONS → EXTENSIONS` 内の状態表示・インストール／アンインストール・緊急停止・MCP 自動接続スイッチ、および `SETUP` の任意拡張機能ステップ。
 
 ## バイナリと Lean 4 カーネルの自動探索
 
 `crunch-mouse` のバイナリは次の順で探します。
 
 1. 環境変数 `CRUNCH_MOUSE_BIN`（`off` / `0` / `false` / `none` の場合は無効。存在しないパスを指定した場合は未導入として扱う）
-2. リポジトリ内の `binaries/crunch-mouse.exe`
-3. 兄弟フォルダの `../crunch-mouse/target/release/crunch-mouse.exe`
+2. ローカル開発ビルド（`binaries/crunch-mouse.exe` および兄弟フォルダの `../crunch-mouse/target/release/crunch-mouse.exe`）
+3. ダウンロード済み拡張バイナリ（`DATA_DIR/extensions/crunch-mouse/<tag>/win32-x64/crunch-mouse.exe`、SHA-256 検証済み）
 4. `PATH` 上の `crunch-mouse.exe`
 
 Lean 4 形式検証カーネル（`crunch-mouse-kernel.exe`）は次の順で探し、見つかった場合は `--kernel <path>` を自動で渡します。
@@ -32,7 +32,7 @@ Lean 4 形式検証カーネル（`crunch-mouse-kernel.exe`）は次の順で探
 
 ## 共有 Streamable HTTP MCP（`POST /api/computer-use/mcp`）
 
-`OPTIONS → SAFETY` の「AI セッションへ自動接続（crunch-mouse MCP）」を ON（`settings.computerUseMcp = true`、初期値は **OFF**、環境変数 `CRUNCH_COMPUTER_USE_MCP` で固定可能）にすると、対応ハーネス（Claude Code / Codex / Grok Build / Gemini CLI / ACP）のセッションと GameMaster のターンへ `crunch-mouse` MCP（Codex では `crunch_mouse`）を自動接続します。
+`OPTIONS → EXTENSIONS` の「Crunch Mouse」カードで「AI セッションへ自動接続」を ON（`settings.computerUseMcp = true`、初期値は **OFF**、環境変数 `CRUNCH_COMPUTER_USE_MCP` で固定可能）にすると、対応ハーネス（Claude Code / Codex / Grok Build / Gemini CLI / ACP）のセッションと GameMaster のターンへ `crunch-mouse` MCP（Codex では `crunch_mouse`）を自動接続します。
 
 全セッションと GameMaster は Crunch Code 本体の単一 `crunch-mouse` 子プロセスを共有するため、Lean 4 カーネル・排他ロック表・仮想カーソルオーバーレイ・緊急停止状態が 1 つに統一されます。
 
@@ -94,7 +94,7 @@ REST API および MCP エンドポイントは `server/security.js` の `isLoca
 - `POST /api/computer-use/emergency-stop`: 緊急停止の実行（`{ "reason": "...", "reset": false }`）。Crunch Code 画面のページパス（`X-Crunch-Pass`）と JSON リクエストが必要
 - `POST /api/computer-use/mcp`: 共有 `crunch-mouse` Streamable HTTP MCP（ローカルループバック＋ターンごとの Bearer トークン必須）
 
-`OPTIONS → SAFETY` の「COMPUTER USE (crunch-mouse)」欄から、この PC 上でのみ状態確認・緊急停止・MCP 自動接続の ON/OFF を行えます。
+`OPTIONS → EXTENSIONS` の「Crunch Mouse」カードから、この PC 上でのみインストール・アンインストール・状態確認・ロック中ウィンドウ確認・緊急停止・MCP 自動接続の ON/OFF を行えます。
 
 ## テスト
 
