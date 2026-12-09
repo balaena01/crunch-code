@@ -36,6 +36,7 @@ const PREFIX = {
   'update.js': ['update.'],
   'groups.js': ['grp.'],
   'tailnet.js': ['tailnet.'],
+  'trajectory.js': ['traj.'],
 };
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];

@@ -49,6 +49,8 @@ import { appRoute, pageRoute } from './routes/app.js';
 import { gmRoute } from './routes/gm.js';
 import { savepointRoute } from './routes/savepoints.js';
 import { storageRoute } from './routes/storage.js';
+import { trajectoryRoute } from './routes/trajectory.js';
+import { createTrajectoryService } from './trajectory/index.js';
 import { crunchServerRoute } from './routes/crunch-server.js';
 import { tailnetRoute } from './routes/tailnet.js';
 import { NEXT } from './routes/next.js';
@@ -342,9 +344,52 @@ settings.crunchServer = crunchServer;
 // watched: the outcome guard looks at this turn's commands (sessions.js: our own loop, Claude Code, Codex and the ACP
 // CLIs in a session): the rules for changing files allow commands and scripts (with the harness's own tool names), and
 // AUTO EDIT lets them through (approvals.js O6)
-async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false }) {
+async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   const useSh = settings.crunchSh && shHost.isAvailable();
+  // Masked Trajectory Logging (server/trajectory/): OFF by default; completely isolated from normal turn execution
+  let trajCaptureId = null;
+  let trajEmit = emit;
+  let trajAborted = false;
+  let trajError = null;
+  if (trajectory && trajectory.isActiveFor(workspace)) {
+    try {
+      const sess = sessionId ? store.sessions.get(sessionId) : null;
+      const isGmTurn = !!(sess && sess.kind === 'gm') || (Array.isArray(folders) && folders.length > 0);
+      const isSwarmTurn = !!(swarmTools || (env && env.CRUNCH_SWARM_AGENT));
+      const agentRole = isGmTurn ? 'gm' : worker ? 'worker' : isSwarmTurn ? 'swarm_worker' : 'solo';
+      const taskId = (worker && worker.taskId) || turnId || undefined;
+      const resolvedParentTaskId = parentTaskId || (worker && worker.parentTaskId) || (sess && sess.parentSessionId) || null;
+      const rawToolDefs = Array.isArray(extraTools) ? extraTools.map((x) => (x && x.def) || x).filter(Boolean) : [];
+      trajCaptureId = trajectory.collector.startCapture({
+        sessionId: sessionId || '',
+        taskId,
+        parentTaskId: resolvedParentTaskId,
+        turnId,
+        agentRole,
+        model: m,
+        workspace,
+        worktree: worker || isSwarmTurn ? workspace : null,
+        gitBranch: gitBranch(workspace),
+        permission,
+        systemPrompt: system || '',
+        inputMessages: Array.isArray(messages) ? messages : [],
+        tools: rawToolDefs,
+        taskDependencies: worker && Array.isArray(worker.dependsOn) ? worker.dependsOn : [],
+        scratch,
+      });
+      if (trajCaptureId) {
+        trajEmit = (ev) => {
+          emit(ev);
+          trajectory.collector.recordEvent(trajCaptureId, ev);
+        };
+      }
+    } catch {
+      trajCaptureId = null;
+      trajEmit = emit;
+    }
+  }
+  const runBody = async () => {
   if (m.provider === 'harness') {
     const caps = harnesses.caps(m.harness);
     const canShMcp = useSh && (m.harness === 'claude-code' || m.harness === 'codex' || !!(caps && caps.acp && caps.equip !== false));
@@ -363,7 +408,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     // a limit notice of the harness: a used-up window holds its models until it resets (server/usage.js)
     const emitH = (ev) => {
       if (ev && ev.type === 'limit') noteLimit(ev);
-      emit(ev);
+      trajEmit(ev);
     };
     let shLease = null;
     let ownOutcome = null;
@@ -424,11 +469,27 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       if (ownOutcome) await ownOutcome.end({ signal }).catch(() => {});
     }
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
+  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit: trajEmit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit: trajEmit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
   // a CrunchServer partner: our own loop, with each step's request waiting in the partner's mailbox (config.relay)
   const partner = m.relay ? { relay: crunchServer.relayFor(m, sessionId), ...(m.contextLimit ? { contextLimit: m.contextLimit } : {}) } : {};
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, sessionId, shClient: shHost.client, crunchSh: useSh, ...partner, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
-  return runAgentTurn({ config, messages, emit, signal, approve, inbox });
+  return runAgentTurn({ config, messages, emit: trajEmit, signal, approve, inbox });
+  };
+  try {
+    return await runBody();
+  } catch (err) {
+    trajError = err && err.message ? err.message : String(err);
+    throw err;
+  } finally {
+    if (trajCaptureId) {
+      trajAborted = !!(signal && signal.aborted);
+      trajectory.collector.finishCapture(trajCaptureId, {
+        aborted: trajAborted,
+        error: trajAborted ? null : trajError,
+        gitBranch: gitBranch(workspace),
+      });
+    }
+  }
 }
 
 // sessions used to live under workspaces/<folder>-<hash>/sessions; fold them into one list
@@ -492,6 +553,16 @@ crunchServer.setHome(new PartnerHomes({ store, registry: crunchServer.registry, 
 // the storage (server/storage.js, OPTIONS → DATA): the scratch of sessions not used for some days is deleted by itself,
 // the sizes on the screen, and a low free space told to every page and to GameMaster
 const storage = new Storage({ store, settings, gm, scratchRoot: SCRATCH_ROOT, dataDir: DATA_DIR, tell: (ev) => store.tell(ev) });
+// Masked Trajectory Logging (server/trajectory/, OPTIONS → TRAJECTORY): OFF by default, strictly local
+const trajectory = createTrajectoryService({
+  dataDir: DATA_DIR,
+  settings,
+  getSecrets: () => [
+    ...settings.providers().map((p) => p.apiKey),
+    ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {})),
+    ...Object.entries(process.env).filter(([k]) => SECRET_ENV.test(k)).map(([, v]) => v),
+  ].filter(Boolean),
+});
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
 const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
 store.characters = studio;
@@ -1003,6 +1074,9 @@ async function route(req, res, url) {
   // the storage: sizes, free space, "clean now" (server/routes/storage.js); NEXT: none of its paths matched
   const stor = await storageRoute(req, res, url, p, m, deps);
   if (stor !== NEXT) return stor;
+  // Masked Trajectory Logging (server/routes/trajectory.js); NEXT: none of its paths matched
+  const trajr = await trajectoryRoute(req, res, url, p, m, deps);
+  if (trajr !== NEXT) return trajr;
   if (p === '/api/swarm/runs' || p.startsWith('/api/swarm/runs/')) return swarmRoute(req, res, p, m, url, deps);
   // a session's pictures, rules and prohibitions, queue and steer, choice card, waiting item, and the session itself
   // (server/routes/sessions.js); NEXT: none of its paths matched

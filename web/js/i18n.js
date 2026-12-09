@@ -29,6 +29,7 @@ import restartNs from './locales/restart.js';
 import updateNs from './locales/update.js';
 import groupsNs from './locales/groups.js';
 import tailnetNs from './locales/tailnet.js';
+import trajectoryNs from './locales/trajectory.js';
 
 export const LANGS = [
   { id: 'ja', label: '日本語' },

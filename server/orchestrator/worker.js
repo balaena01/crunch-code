@@ -315,7 +315,9 @@ export async function runDispatch(raid, d, { messages, system, worker }) {
       permission: dispatchPermission(raid, d),
       maxSteps: d.profile.maxSteps || null,
       system,
-      worker,
+      worker: worker ? { ...worker, parentTaskId: raid.id || raid.sessionId || null, dependsOn: Array.isArray(d.task && d.task.dependsOn) ? d.task.dependsOn : [] } : worker,
+      sessionId: raid.sessionId || null,
+      parentTaskId: raid.id || raid.sessionId || null,
       // the profile's own equipment, or the session's; shared servers serve every worker, folder ones run per
       // worktree (pool.js)
       equipKit: raid.equipFor(d.cwd, d.profile && d.profile.equipments),
