@@ -1106,15 +1106,38 @@ export async function crunchServerServerChecks({ check: outer, root, tmp }) {
     const diag = (await api('GET', '/api/diagnostics')).json.text || '';
     const files = [];
     const walk = (d) => {
-      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      let entries;
+      try {
+        entries = fs.readdirSync(d, { withFileTypes: true });
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return;
+        throw err;
+      }
+      for (const e of entries) {
         const f = path.join(d, e.name);
-        if (e.isDirectory()) walk(f);
-        else if (fs.statSync(f).size < 20 * 1024 * 1024) files.push(f);
+        if (e.isDirectory()) {
+          walk(f);
+          continue;
+        }
+        let st;
+        try {
+          st = fs.statSync(f);
+        } catch (err) {
+          if (err && err.code === 'ENOENT') continue;
+          throw err;
+        }
+        if (st.size < 20 * 1024 * 1024) files.push(f);
       }
     };
     walk(dataDir);
     const leaks = files.filter((f) => {
-      const text = fs.readFileSync(f, 'latin1');
+      let text;
+      try {
+        text = fs.readFileSync(f, 'latin1');
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return false;
+        throw err;
+      }
       return tokens.some((t) => t && text.includes(t));
     });
     const reg = JSON.parse(fs.readFileSync(path.join(dataDir, 'crunch-server.json'), 'utf8'));

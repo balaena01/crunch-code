@@ -1508,8 +1508,9 @@ body.calm .brand-mark { animation: none; }
    くじら and COMBO sit in the side column between ARENA and QUEST LOG (#side-row); the input row keeps its width */
 .side-row { display: none; }
 html.is-narrow #app { gap: 8px; padding: 10px 12px 12px; }
-html.is-narrow .hud { gap: 10px; flex-wrap: wrap; row-gap: 6px; }
-html.is-narrow .hud-dopa { min-width: 0; padding: 3px 10px 5px 8px; }
+html.is-narrow .hud { gap: 8px; flex-wrap: wrap; row-gap: 6px; }
+html.is-narrow .hud-spacer { display: none; }
+html.is-narrow .hud-dopa { margin-right: auto; min-width: 0; padding: 3px 10px 5px 8px; }
 html.is-narrow .hud .chip { padding: 4px 8px; }
 html.is-narrow .grid { grid-template-columns: minmax(0, 1fr) minmax(300px, 42%); gap: 10px; }
 html.is-narrow .side { grid-template-rows: minmax(150px, 1fr) auto minmax(64px, 0.4fr); gap: 14px; }
@@ -1528,8 +1529,15 @@ html.is-narrow .input-tools .tool-btn { max-width: 14em; overflow: hidden; text-
 html.is-narrow .actions { width: 92px; }
 html.is-narrow :is(.send, .stop) { font-size: 24px; }
 html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
-@media (max-width: 900px) {
+@media (max-width: 980px) {
   html.is-narrow .brand-text { display: none; }
+}
+@media (max-width: 840px) {
+  /* keep the top HUD (including TAILNET) on one row down to 700px so the BOSS card keeps its height on 720x620 */
+  html.is-narrow .hud { gap: 6px; row-gap: 5px; }
+  html.is-narrow .hud-dopa { gap: 5px; padding: 3px 8px 4px 7px; }
+  html.is-narrow .hud .hud-dopa #dopa-val { font-size: 22px; }
+  html.is-narrow .hud .chip { padding: 4px 6px; font-size: 11px; letter-spacing: 0.02em; white-space: nowrap; }
 }
 @media (max-width: 800px) {
   html.is-narrow .input-tools .tool-btn { padding: 3px 7px; }
