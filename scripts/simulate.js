@@ -513,16 +513,67 @@ try {
   };
   let lanes = null;
   let titanShattered = false;
+  let partyBgmSeen = false;
+  const partyPayouts = [];
+  const origPartyPayout = arena.onPartyPayout;
+  arena.onPartyPayout = (total, tier) => partyPayouts.push({ total, tier });
+  const partyStats = { beams: 0, buffs: 0, cutins: 0, crossfire: 0, maxShake: 0, chain: 0, charge: 0, orbs: 0, cheers: 0, waves: 0, kills: 0, multi: 0, wipes: 0, bossDying: false, bossBooms: 0, bossDetonated: false, bossCollapseDur: 0, bossStartX: 0, bossLandX: 0, tally: null };
+  let partyOrbTapped = false;
+  let partyHeroTapped = false;
   playParty(partyEvents, {
     extra: 7,
-    onFrame: () => {
+    onFrame: (fr) => {
+      if (sfx.music) partyBgmSeen = true;
       const P = arena.pm;
       if (P) {
         lanes = [...P.lanes.values()];
         if (P.titan && P.titan.shatterAt != null) titanShattered = true;
+        partyStats.beams = Math.max(partyStats.beams, P.beamCount || 0);
+        partyStats.buffs = Math.max(partyStats.buffs, P.buffCount || 0);
+        partyStats.cutins = Math.max(partyStats.cutins, P.cutinCount || 0);
+        partyStats.crossfire = Math.max(partyStats.crossfire, P.crossfireCount || 0);
+        partyStats.maxShake = Math.max(partyStats.maxShake, P.maxShake || 0);
+        partyStats.chain = Math.max(partyStats.chain, (P.chain && P.chain.best) || 0);
+        partyStats.charge = Math.max(partyStats.charge, P.charge || 0);
+        partyStats.orbs = Math.max(partyStats.orbs, P.orbsGot || 0);
+        partyStats.cheers = Math.max(partyStats.cheers, P.cheers || 0);
+        partyStats.waves = Math.max(partyStats.waves, P.wave || 0);
+        partyStats.kills = Math.max(partyStats.kills, P.kills || 0);
+        partyStats.multi = Math.max(partyStats.multi, P.multiKills || 0);
+        partyStats.wipes = Math.max(partyStats.wipes, P.wipes || 0);
+        if (P.finalBoss && P.finalBoss.active) {
+          if (!partyStats.bossStartX) partyStats.bossStartX = P.finalBoss.x;
+          if (P.finalBoss.landed && !partyStats.bossLandX) partyStats.bossLandX = P.finalBoss.x;
+          if (P.finalBoss.phase === 'dying') partyStats.bossDying = true;
+          partyStats.bossBooms = Math.max(partyStats.bossBooms, P.finalBoss.boomCount || 0);
+          if (P.finalBoss.detonated) {
+            partyStats.bossDetonated = true;
+            partyStats.bossCollapseDur = P.finalBoss.detonatedAt - P.finalBoss.burstAt;
+          }
+        }
+        if (P.tally) partyStats.tally = { kind: P.tally.kind, rows: P.tally.rows.length, done: P.tally.rows.filter((r) => r.done).length, out: P.tally.out, paid: P.tally.paid, reward: P.tally.reward, tier: P.tally.tier };
+        // spawn and tap a LUCKY DATA gold orb + cheer a live hero on the RAID FIELD
+        if (P.stage === 'field' && !partyOrbTapped && fr > 360) {
+          if (!P.orbs.length) {
+            P.orbAt = arena.t - 0.1;
+          } else {
+            const o = P.orbs[0];
+            arena.click({ clientX: 800 + o.x, clientY: 80 + o.y }, false);
+            partyOrbTapped = true;
+          }
+        }
+        if (P.stage === 'field' && partyOrbTapped && !partyHeroTapped && fr > 420) {
+          const liveL = lanes.find((L) => arena.pmLive(L) && L.hero);
+          if (liveL) {
+            const hp = arena.pmHeroCenter(liveL);
+            arena.click({ clientX: 800 + hp.x, clientY: 80 + hp.y }, false);
+            partyHeroTapped = true;
+          }
+        }
       }
     },
   });
+  arena.onPartyPayout = origPartyPayout;
   const tasks = partyEvents.find((e) => e.type === 'orch.plan').tasks.length;
   const verdicts = partyEvents.filter((e) => e.type === 'orch.verdict').length;
   const want = ['plan', 'deal', 'gate', 'field', 'judge', 'merge', 'finale'];
@@ -535,6 +586,15 @@ try {
   check(party.earlyKill === 0, `a monster died before its worker finished (${party.earlyKill} frames)`);
   check(party.overCap === 0, `a monster went past the honest cap while its worker was running (${party.overCap} frames)`);
   check(party.encounters >= 4, `worker / merge BOSS encounters on the field: ${party.encounters}`);
+  check(!partyBgmSeen && !sfx.music, 'RAID must not start a BGM loop (crisp SE only)');
+  check(partyStats.waves >= 2 && partyStats.kills >= 20 && partyStats.multi >= 2 && partyStats.wipes >= 1, `RAID sweeps diverse lane enemy waves with multi-kills and full wipes (${JSON.stringify({ waves: partyStats.waves, kills: partyStats.kills, multi: partyStats.multi, wipes: partyStats.wipes })})`);
+  check(partyStats.bossDying && partyStats.bossDetonated && partyStats.bossBooms >= 6 && partyStats.bossCollapseDur >= 0.95, `RAID Final Titan collapses through ~1.1s of chained explosions before colossal detonation (${JSON.stringify({ dying: partyStats.bossDying, booms: partyStats.bossBooms, dur: Number(partyStats.bossCollapseDur.toFixed(2)), detonated: partyStats.bossDetonated })})`);
+  check(partyStats.bossStartX > arena.w * 0.9 && partyStats.bossLandX > arena.w * 0.55 && partyStats.bossLandX < arena.w - 20, `RAID Final Titan enters horizontally from right edge and lands center-right (startX ${Math.round(partyStats.bossStartX)}, landX ${Math.round(partyStats.bossLandX)}, w ${arena.w})`);
+  check(partyStats.beams >= 12 && partyStats.buffs >= 3 && partyStats.cutins >= 3 && partyStats.crossfire >= 1, `RAID combat fires rapid lasers, mutual buffs, worker cut-ins and team CROSSFIRE (beams ${partyStats.beams}, buffs ${partyStats.buffs}, cutins ${partyStats.cutins}, crossfire ${partyStats.crossfire})`);
+  check(partyStats.maxShake >= 20 && partyStats.chain >= 10 && partyStats.charge > 0, `RAID delivers palpable screen shake, CHAIN and FINISH CHARGE (shake ${partyStats.maxShake}, chain ×${partyStats.chain}, charge ${Math.round(partyStats.charge)})`);
+  check(partyStats.orbs >= 1 && partyStats.cheers >= 1, `RAID LUCKY DATA orb and hero cheer tap work (orbs ${partyStats.orbs}, cheers ${partyStats.cheers})`);
+  check(partyStats.tally && partyStats.tally.kind === 'win' && partyStats.tally.done === partyStats.tally.rows && partyStats.tally.out && partyPayouts.length === 1 && partyPayouts[0].tier >= 1, `RAID finale counts up every row then triggers payout once (${JSON.stringify({ tally: partyStats.tally, payouts: partyPayouts })})`);
+  party.fx = `waves ${partyStats.waves} · kills ${partyStats.kills} (multi ${partyStats.multi}, wipes ${partyStats.wipes}) · boss ${partyStats.bossBooms}booms(${partyStats.bossCollapseDur.toFixed(2)}s) · beams ${partyStats.beams} · buffs ${partyStats.buffs} · cutins ${partyStats.cutins} · crossfire ${partyStats.crossfire} · shake ${partyStats.maxShake} · chain ×${partyStats.chain} · tally ${partyStats.tally && `${partyStats.tally.done}/${partyStats.tally.rows} tier ${partyStats.tally.tier}`}`;
   check(arena.scene === 'clear' && !arena.pm && !arena.queued, `after the RAID: scene ${arena.scene}, party ${!!arena.pm}, queued ${arena.queued}`);
   check(!arena.enc || arena.enc.state !== 'wait', 'a party BOSS is still waiting after the RAID');
   check(!sfx.music, 'raid music still running after the party RAID');
@@ -544,6 +604,57 @@ try {
   arena.kick(0.5, false, 'x');
   for (let k = 0; k < 30; k++) stepFrame();
   check(arena.scene === 'idle', `typing after the result should go back to idle (scene ${arena.scene})`);
+
+  // FX: CALM + 8-lane RAID on phone width (390×300): zero shake/zoom/tilt/flash/hitstop & clean crowded layout
+  {
+    arena.resetTurn();
+    const ct = 1795880000000;
+    const eightTasks = Array.from({ length: 8 }, (_, k) => ({ id: `t${k + 1}`, type: ['research', 'implement', 'test', 'ui', 'debug', 'docs', 'design', 'implement'][k], title: `Task ${k + 1}`, level: k < 4 ? 0 : 1, dependsOn: k < 4 ? [] : [`t${k - 3}`], writes: k % 2 === 1 }));
+    const eightRun = [
+      { t: ct, type: 'orch.start', run: { id: 'r8', objective: '8-lane calm test', authority: 1, isolation: 'worktree' } },
+      { t: ct + 60, type: 'orch.plan', tasks: eightTasks, source: 'model', summary: '' },
+      { t: ct + 80, type: 'orch.party', auto: true, tasks: eightTasks, slots: eightTasks.map((x) => ({ taskId: x.id, profileId: 'default', modelRef: 'mock/mock-agent' })) },
+      { t: ct + 100, type: 'workflow.start', workflow: { id: 'r8', title: 'RAID 8', phases: [{ id: 'L0', title: 'P1', members: eightTasks.slice(0, 4).map((x) => ({ id: x.id, label: x.id })) }, { id: 'L1', title: 'P2', members: eightTasks.slice(4).map((x) => ({ id: x.id, label: x.id })) }] } },
+      ...eightTasks.slice(0, 4).map((x, k) => ({ t: ct + 120 + k * 20, type: 'orch.task', taskId: x.id, status: 'dispatched', dispatchId: `d${x.id}`, attempt: 1, modelRef: 'mock/mock-agent' })),
+      { t: ct + 900, type: 'workflow.update', id: 'r8', phaseId: 'L0', memberId: 't1', status: 'running', note: '✦ edit_file app.js' },
+      { t: ct + 1200, type: 'orch.dispatch.end', dispatchId: 'dt1', taskId: 't1', outcome: 'completed', tokens: { in: 400, out: 120 }, ms: 1000 },
+      { t: ct + 1210, type: 'orch.task', taskId: 't1', status: 'completed' },
+      { t: ct + 1400, type: 'orch.end', status: 'done', tokens: { in: 400, out: 120 }, summary: { tasks: eightTasks.map((x) => ({ id: x.id, status: 'completed', verdict: { success: true, score: 0.9 } })), merge: { status: 'none' }, statsDelta: [] } },
+      { t: ct + 1420, type: 'turn.end' },
+    ];
+    const savedRect = canvas.getBoundingClientRect;
+    canvas.getBoundingClientRect = () => ({ left: 800, top: 80, width: 390, height: 300 });
+    arena.resize();
+    arena.shake = 0;
+    arena.flashAll = 0;
+    arena.hitstop = 0;
+    arena.lowFlash = true;
+    let calmViolations = 0;
+    let maxLaneCount = 0;
+    let laneOverlap = false;
+    playParty(eightRun, {
+      extra: 5,
+      player: false,
+      onFrame: () => {
+        const P = arena.pm;
+        if (!P) return;
+        const ls = arena.pmLanes();
+        maxLaneCount = Math.max(maxLaneCount, ls.length);
+        for (let k = 1; k < ls.length; k++) {
+          if (ls[k].y < ls[k - 1].y + ls[k - 1].h - 0.5) laneOverlap = true;
+        }
+        const hasGhosts = ls.some((L) => L.hero && L.hero.afterimages && L.hero.afterimages.length > 0);
+        if (arena.flashAll > 0 || arena.shake > 0 || arena.hitstop > 0 || P.cam.shake > 0 || P.cam.zoom > 0 || Math.abs(P.cam.rot) > 0 || hasGhosts || (P.enemyBlasts && P.enemyBlasts.length > 0)) {
+          calmViolations++;
+        }
+      },
+    });
+    arena.lowFlash = false;
+    canvas.getBoundingClientRect = savedRect;
+    arena.resize();
+    check(maxLaneCount === 8 && !laneOverlap, `8-lane RAID fits on 390×300 without lane overlap (lanes ${maxLaneCount}, overlap ${laneOverlap})`);
+    check(calmViolations === 0, `FX: CALM zeroes RAID shake/zoom/tilt/flash/hitstop/afterimages/speedlines (${calmViolations} frame violations)`);
+  }
 
   // joining mid-RAID: the backlog up to a moment inside the field, then the live rest
   arena.resetTurn();
@@ -1704,17 +1815,351 @@ const unseen = { coins: 0, waitTicks: 0, draws: 0, off: null, back: null };
   const argVids = imagesInArgs({ path: 'out/demo.mp4', command: 'ffmpeg -i a.mov b.mp4' });
   check(JSON.stringify(vidUrls) === '[true,true,true,false,false,false]' && JSON.stringify(clocks) === '["0:07","12:34","1:02:03","",""]' && JSON.stringify(vidNames) === '["録画.webm","video.mov","clip.mp4"]' && JSON.stringify(argVids) === '["out/demo.mp4"]', `videos: known by the URL's path, their length, a saved video's name, a tool's argument (${JSON.stringify({ vidUrls, clocks, vidNames, argVids })})`);
 }
+// ── the Swarm board (swarm.js, swarm-draw.js, audio-swarm.js): a scripted Swarm through the real board, a player
+// tapping the core, the gold orb and an agent; then a near miss, a quiet join, FX: CALM, the music's stops and a
+// phone-width canvas. Every frame is drawn on the canvas stub (it refuses bad radii)
+const swarmSum = { live: '', near: '', quiet: '', music: '' };
+{
+  const { SwarmBoard, CHARGE, SYNERGY_MAX } = await import('../web/js/swarm.js');
+  const S = sfx.swarm;
+  const proto = Object.getPrototypeOf(S);
+  const heard = {};
+  const kept = {};
+  for (const k of Object.getOwnPropertyNames(proto)) {
+    const d = Object.getOwnPropertyDescriptor(proto, k);
+    if (k === 'constructor' || k.startsWith('_') || typeof d.value !== 'function') continue;
+    kept[k] = d.value;
+    proto[k] = function (...args) {
+      heard[k] = (heard[k] || 0) + 1;
+      return d.value.apply(this, args);
+    };
+  }
+  const sounds = () => Object.values(heard).reduce((a, n) => a + n, 0);
+  const crit = econ.effect.bind(econ);
+  econ.effect = (k) => (k === 'crit' ? 0 : crit(k)); // no random crits: the charge is checked
+  const onLoot = arena.onLoot;
+  const onReward = arena.onReward;
+  const looted = [];
+  const paid = [];
+  arena.onLoot = (o) => looted.push(o.amount);
+  arena.onReward = (amount) => paid.push(amount);
+  const payouts = [];
+  let wins = 0;
+  const hooks = { refusal: (e) => `rule ${e}`, quiet: () => false, onWin: () => wins++, onPayout: (total, tier) => payouts.push({ total, tier }) };
+  let board = null;
+  let hpZero = 0;
+  const step = (sec) => {
+    for (let k = 0; k < Math.round(sec * 60); k++) {
+      stepFrame();
+      if (board && board.core.hp <= 0.001 && board.openCount() > 0) hpZero++;
+    }
+  };
+  const tapAt = (x, y) => {
+    arena.click({ clientX: 800 + x, clientY: 80 + y });
+    arena.hold = null;
+  };
+  const agents = [
+    { id: 'A', role: 'free', model: { ref: 'claude-code/opus', label: 'Claude Code · Opus 5.5' } },
+    { id: 'B', role: 'free', model: { ref: 'codex/gpt-5.5', label: 'Codex · GPT-5.5' } },
+    { id: 'C', role: 'free', model: { ref: 'grok/grok-5', label: 'Grok · Grok 5' } },
+  ];
+  const criteria = ['The list page opens in 1 s', 'All tests pass', 'Reviewed and merged'];
+  const newBoard = () => {
+    board = new SwarmBoard(arena, hooks);
+    arena.swarmBoard = board;
+    arena.setScene('swarm');
+    return board;
+  };
+  try {
+    arena.resetTurn();
+    arena.lockUntil = 0;
+    arena.lowFlash = false;
+    arena.reduceMotion = false;
+    newBoard();
+    const ev = (o) => board.onEvent(o);
+    const post = (agent, task, deps = [], extra = {}) => ev({ type: 'swarm.post', agent, task, title: `task ${task}`, deps, ...extra });
+    const status = (agent, task, st) => ev({ type: 'swarm.status', agent, task, status: st });
+    const celebBefore = celebrations.length;
+    ev({ type: 'swarm.start', id: 'sim', goal: 'Make the list page fast', agents, kernel: { version: '0.4.0', theorems: 31 } });
+    ev({ type: 'swarm.criteria', agent: 'A', criteria, check: 'npm test' });
+    step(0.5);
+    const noBgm = !S.bgm && !S.playing;
+    post('A', 1);
+    post('A', 2);
+    post('B', 3, [{ on: 1, kind: 'hard' }]);
+    post('C', 4, [{ on: 2, kind: 'art', name: 'report' }]);
+    post('C', 5, [{ on: 1, kind: 'hard' }, { on: 3, kind: 'hard' }]);
+    const armour = board.openCount();
+    status('A', 1, 'claimed');
+    status('A', 1, 'running');
+    ev({ type: 'swarm.move', agent: 'A', move: 'start', task: 1 });
+    status('B', 2, 'running');
+    ev({ type: 'swarm.agent', agent: 'C', state: 'working' });
+    ev({ type: 'swarm.say', agent: 'A', text: 'looking for what is slow' });
+    ev({ type: 'swarm.cmd', agent: 'A', command: 'rg -n SELECT src/', ok: true });
+    ev({ type: 'swarm.cmd', agent: 'B', command: 'npm run build', ok: false });
+    ev({ type: 'swarm.refused', agent: 'C', move: 'start', task: 4, error: 'depsNotMet' });
+    const shields = board.shields.length;
+    ev({ type: 'swarm.fence', agent: 'B', command: 'curl example.com', why: 'network' });
+    ev({ type: 'swarm.lock', agent: 'A', task: 1, key: 'src/db.js', on: true });
+    ev({ type: 'swarm.usage', agent: 'B', level: 'near', pct: 85 });
+    step(1);
+    const cmdShake = board.maxShake;
+    // the player: 12 taps on the core, a hold, a key
+    const P = board.L().core;
+    const paidBefore = paid.length;
+    for (let i = 0; i < 12; i++) {
+      tapAt(P.x, P.y);
+      step(0.12);
+    }
+    step(0.6);
+    const chargeTaps = board.charge;
+    arena.click({ clientX: 800 + P.x, clientY: 80 + P.y }); // held down for 1 s: the rapid repeat
+    step(1);
+    arena.hold = null;
+    step(0.6);
+    const chargeHeld = board.charge;
+    const stageBefore = board.chargeStage();
+    const tapsPaid = paid.length - paidBefore;
+    const items0 = board.armory.items.length;
+    arena.kick(0.5, false, 'a');
+    const typed = board.armory.items.length > items0;
+    step(0.6);
+    // a task done, then hand-offs: an artifact (flow) and finished tasks other agents waited on → SYNERGY ×4
+    status('A', 1, 'done');
+    ev({ type: 'swarm.flow', from: 'B', to: 'C', artifact: 'report' });
+    status('B', 3, 'running');
+    step(1.2);
+    status('B', 2, 'done');
+    status('B', 3, 'done');
+    status('C', 5, 'running');
+    step(2);
+    const synergy = board.synergy.best;
+    // the check command fails; its fix round is posted
+    ev({ type: 'swarm.check', state: 'running', command: 'npm test', by: 'C', round: 0 });
+    step(1.3);
+    ev({ type: 'swarm.check', state: 'failed', command: 'npm test', by: 'C', code: 1, round: 0 });
+    post('CHECK', 6, [], { check: true });
+    const banner = board.banners.map((b) => b.text).join();
+    step(0.5);
+    // a merge pays the FINISH CHARGE
+    ev({ type: 'swarm.merge', agent: 'C', task: 3 });
+    const released = board.charge === 0 && celebrations.slice(celebBefore).some((c) => /FINISH ×/.test(c));
+    step(1);
+    // FX: CALM: a merge without flash, shake, camera punch or freeze (the sound and the numbers stay)
+    arena.lowFlash = true;
+    arena.flashAll = 0;
+    arena.shake = 0;
+    arena.hitstop = 0;
+    board.cam.shake = 0;
+    board.cam.zoom = 0;
+    board.enemyBlasts = [];
+    const heardCalm = heard.mergeSlam || 0;
+    ev({ type: 'swarm.merge', agent: 'C', task: 2 });
+    const calmOk = arena.flashAll === 0 && arena.shake === 0 && board.cam.shake === 0 && board.cam.zoom === 0 && arena.hitstop === 0 && board.enemyBlasts.length === 0 && (heard.mergeSlam || 0) === heardCalm + 1;
+    step(0.5);
+    arena.lowFlash = false;
+    // the last task: the core glows and its HP stays above 0
+    status('C', 4, 'running');
+    status('C', 4, 'done');
+    status('C', 5, 'done');
+    status('A', 6, 'running');
+    step(1);
+    const last = { open: board.openCount(), hp: board.core.hp, heat: board.core.heat };
+    status('A', 6, 'done');
+    ev({ type: 'swarm.check', state: 'passed', command: 'npm test', by: 'A', code: 0, round: 1 });
+    ev({ type: 'swarm.verifying', turns: 1 });
+    step(1);
+    const hpOpen = board.core.hp;
+    // LUCKY DATA: an orb due now; a tap on it pays and cheers every agent. A tap on an agent cheers it
+    board.orbAt = arena.t;
+    step(0.3);
+    const orb = board.orbs[0];
+    const lootOrb = looted.length;
+    if (orb) tapAt(orb.x, orb.y);
+    const orbOk = !!orb && board.orbsGot === 1 && looted.length > lootOrb && [...board.agents.values()].every((x) => x.cheer > 0.5);
+    step(1.2);
+    const A = board.agents.get('A');
+    const ap = board.agentPos(A);
+    tapAt(ap.x, ap.y);
+    const cheered = A.cheer > 0.5;
+    const hintLive = arena.tapHint();
+    const bossHiddenDuringWork = !board.boss.active;
+    const waveBeforeEnd = { wave: board.wave, kills: board.kills, multi: board.multiKills, wipes: board.wipes };
+    // the end: Final Boss descends → FINAL BURST hit → ~1.1s chained explosions → colossal detonation → count-up & payout
+    ev({ type: 'swarm.end', id: 'sim', status: 'met', counts: { moves: 9, refused: 1 }, tasks: { done: 6, failed: 0, left: 0 }, verification: { status: 'met', results: criteria.map((c) => ({ criterion: c, verdict: 'met' })), check: { command: 'npm test', ok: true } } });
+    const bossSpawned = board.boss.active && !board.boss.landed && !board.boss.fired;
+    const locked = arena.lockUntil - arena.t;
+    const F = board.finale;
+    step(1.25); // mid-collapse (~0.55s after FINAL BURST hit): boss must still be alive & exploding in chains
+    const midCollapse = { phase: board.boss.phase, dead: board.core.dead, booms: board.boss.boomCount, prog: Number(board.boss.dyingProg.toFixed(2)) };
+    step(F.span);
+    const collapseDur = board.boss.detonatedAt - board.boss.burstAt;
+    const hintEnd = arena.tapHint();
+    const winCelebs = celebrations.slice(celebBefore).filter((c) => /GOAL CLEAR|SYNERGY ×\d|FIX|FINISH/.test(c));
+    const need = ['star', 'armor', 'laser', 'superLaser', 'shot', 'hit', 'autoShot', 'autoHit', 'chainStep', 'buff', 'cutin', 'crossfire', 'fizz', 'crystal', 'hex', 'relay', 'synergy', 'crack', 'fixRound', 'nearMiss', 'checkStart', 'checkTick', 'checkPass', 'verifyRoll', 'mergeSlam', 'chargeUp', 'orbAppear', 'orbGrab', 'cheer', 'lastTask', 'stamp', 'coreBlast', 'multiKill', 'bossWarn', 'bossLand', 'finalBurst', 'bossBoom'];
+    const missing = need.filter((k) => !heard[k]);
+    swarmSum.live = `waves ${waveBeforeEnd.wave} · kills ${waveBeforeEnd.kills} (multi ${waveBeforeEnd.multi}, wipes ${waveBeforeEnd.wipes}) · boss ${bossHiddenDuringWork && bossSpawned && board.boss.detonated ? `descend→${board.boss.boomCount}booms(${collapseDur.toFixed(2)}s)→shatter` : 'err'} · shields ${shields} · beams ${board.beamCount} · maxShake ${board.maxShake} · chain ×${board.chain.best} · buffs ${board.buffCount} · cutins ${board.cutinCount} · crossfire ${board.crossfireCount} · charge ${Math.round(chargeTaps)}→${Math.round(chargeHeld)} (×${CHARGE[stageBefore].m}) · SYNERGY ×${synergy} · ${banner} · rows ${F.rows.length} ${F.kind} tier ${F.tier} +${F.reward}`;
+    check(noBgm && !S.bgm && !S.playing, `Swarm plays crisp SEs without a BGM loop (${noBgm})`);
+    check(bossHiddenDuringWork && waveBeforeEnd.wave >= 2 && waveBeforeEnd.kills >= 25 && waveBeforeEnd.multi >= 3 && waveBeforeEnd.wipes >= 1, `Swarm sweeps diverse enemy waves in multi-kill bursts and full wipes while hiding the boss during work (${JSON.stringify({ bossHiddenDuringWork, ...waveBeforeEnd })})`);
+    check(bossSpawned && midCollapse.phase === 'dying' && !midCollapse.dead && midCollapse.booms >= 2 && board.boss.detonated && board.boss.boomCount >= 6 && collapseDur >= 0.95 && board.boss.phase === 'dead' && board.core.dead, `Final Boss collapses over ~1.1s of chained explosions before colossal detonation (${JSON.stringify({ bossSpawned, midCollapse, booms: board.boss.boomCount, collapseDur: Number(collapseDur.toFixed(2)), detonated: board.boss.detonated, dead: board.core.dead })})`);
+    check(board.beamCount >= 10 && board.maxShake >= 24 && cmdShake >= 14, `high-frequency lasers and strong palpable screen shake fire during Swarm combat (beams ${board.beamCount}, cmdShake ${cmdShake}, maxShake ${board.maxShake})`);
+    check(board.chain.best >= 8 && board.buffCount >= 4 && board.cutinCount >= 3 && board.crossfireCount >= 1, `working agents auto-attack to build CHAIN, buff each other, show ARENA-local cut-ins and fire CROSSFIRE (chain ×${board.chain.best}, buffs ${board.buffCount}, cutins ${board.cutinCount}, crossfire ${board.crossfireCount})`);
+    check(armour === 5 && shields === 1 && board.moves >= 1 && board.refused === 1, `posts add tasks and a refusal raises a shield (${armour} tasks, ${shields} shield)`);
+    check(tapsPaid >= 12 && chargeTaps >= CHARGE[2].at && chargeHeld > chargeTaps && typed, `taps and a hold blast enemy waves, pay Cr and fill the FINISH CHARGE; a key flies too (${tapsPaid} paid, charge ${Math.round(chargeTaps)} → ${Math.round(chargeHeld)}, key ${typed})`);
+    check(released && stageBefore >= 2, `a merge pays the FINISH CHARGE (stage ${stageBefore}, released ${released})`);
+    check(synergy === SYNERGY_MAX && winCelebs.some((c) => c === `2:SYNERGY ×${SYNERGY_MAX}!`), `hand-offs in a row reach SYNERGY ×${SYNERGY_MAX} (${synergy}; ${winCelebs.join(' | ')})`);
+    check(board.fixRounds === 1 && banner === 'FIX ROUND #1!', `a failed check with its fix task shows FIX ROUND #1 (${board.fixRounds}, ${banner})`);
+    check(calmOk, `FX: CALM: a merge has no flash, shake, camera punch, blast rings or freeze, and keeps its sound (flash ${arena.flashAll}, shake ${arena.shake}, cam ${board.cam.shake}, stop ${arena.hitstop})`);
+    check(last.open === 1 && last.hp > 0.02 && last.heat > 0.5 && hpOpen > 0 && hpZero === 0, `the last task: honest HP stays above 0 while a task is open and heat rises (${JSON.stringify(last)}, frames at 0: ${hpZero})`);
+    check(orbOk && cheered, `the gold orb pays and cheers every agent; a tap on an agent cheers it (orb ${orbOk}, cheer ${cheered})`);
+    check(hintLive.tap === 'arena.tap.swarm' && hintLive.hold === 'arena.tap.rush' && hintEnd.tap === 'arena.tap.strike', `the tap line says what a tap does on the Swarm board (${hintLive.tap} / ${hintEnd.tap})`);
+    check(locked > 3, `the RESULT waits for the boss burst and count-up (${locked.toFixed(1)} s)`);
+    check(F.kind === 'win' && F.rows.length === criteria.length + 1 && F.rows.every((r) => r.done && r.ok) && F.out && F.paid && board.core.dead && wins === 1 && payouts.length === 1 && payouts[0].total === F.reward && payouts[0].tier >= 1, `the goal met: every row is stamped, the Final Core breaks, then one payout finale (${JSON.stringify({ kind: F.kind, rows: F.rows.length, wins, payouts })})`);
+    check(winCelebs.some((c) => /^[45]:GOAL CLEAR!!$/.test(c)) && (heard.stamp || 0) === F.rows.length, `GOAL CLEAR is a celebrate() of level 4 or 5, with one stamp sound per row (${winCelebs.join(' | ')}, stamps ${heard.stamp})`);
+    check(!missing.length, `every Swarm sound is played in the script (missing: ${missing.join(', ') || '-'})`);
+    const bs = S.boss && S.boss.stats;
+    check(bs && bs.waveshapers >= 20 && bs.fmNodes >= 10 && bs.ducks >= 2, `dedicated native WebAudio BossSfx invokes WaveShaper distortion, FM modulation and 55ms suction bus ducking across Swarm + RAID (${JSON.stringify(bs)})`);
+    // a near miss: some criteria not met → Final Boss cracks & retreats, PARTIAL CLEAR and "N left"
+    arena.lockUntil = 0;
+    newBoard();
+    ev({ type: 'swarm.start', id: 'sim2', goal: 'x', agents, kernel: null });
+    ev({ type: 'swarm.criteria', agent: 'A', criteria });
+    post('A', 1);
+    status('A', 1, 'done');
+    step(0.3);
+    const nearBefore = heard.nearMiss || 0;
+    const c2 = celebrations.length;
+    ev({ type: 'swarm.end', id: 'sim2', status: 'partial', tasks: { done: 1, failed: 0, left: 0 }, verification: { status: 'partial', results: [{ criterion: criteria[0], verdict: 'met' }, { criterion: criteria[1], verdict: 'unmet' }, { criterion: criteria[2], verdict: 'unknown' }] } });
+    step(board.finale.span + 0.3);
+    const N = board.finale;
+    swarmSum.near = `${N.kind} · ${N.okN}/${N.total} · left ${N.left} · retreat ${board.boss.retreat} · ${celebrations.slice(c2).join(' | ')}`;
+    check(N.kind === 'near' && N.left === 2 && !board.core.dead && board.boss.retreat && (heard.nearMiss || 0) > nearBefore && celebrations.slice(c2).includes('2:PARTIAL CLEAR'), `a partial goal: the Final Boss cracks and retreats, rows are counted, a near-miss sound and "2 left" (${swarmSum.near})`);
+    // joining a Swarm under way: the state only (no sound, effect, Cr or celebration)
+    arena.lockUntil = 0;
+    const quiet = new SwarmBoard(arena, hooks);
+    quiet.quiet = true;
+    const q0 = { s: sounds(), c: celebrations.length, l: looted.length, pops: arena.pops.length, parts: arena.parts.length, rings: arena.rings.length };
+    const qev = (o) => quiet.onEvent(o);
+    qev({ type: 'swarm.start', id: 'sim3', goal: 'x', agents, kernel: null });
+    qev({ type: 'swarm.criteria', agent: 'A', criteria, check: 'npm test' });
+    qev({ type: 'swarm.post', agent: 'A', task: 1, title: 'a', deps: [] });
+    qev({ type: 'swarm.post', agent: 'B', task: 2, title: 'b', deps: [{ on: 1, kind: 'hard' }] });
+    qev({ type: 'swarm.status', agent: 'A', task: 1, status: 'done' });
+    qev({ type: 'swarm.status', agent: 'B', task: 2, status: 'running' });
+    qev({ type: 'swarm.flow', from: 'A', to: 'B', artifact: 'r' });
+    qev({ type: 'swarm.refused', agent: 'C', move: 'claim', task: 2, error: 'badState' });
+    qev({ type: 'swarm.cmd', agent: 'B', command: 'npm test', ok: true });
+    qev({ type: 'swarm.check', state: 'failed', command: 'npm test', round: 0 });
+    qev({ type: 'swarm.post', agent: 'CHECK', task: 3, title: 'fix', deps: [], check: true });
+    qev({ type: 'swarm.merge', agent: 'B', task: 1 });
+    qev({ type: 'swarm.status', agent: 'B', task: 2, status: 'done' });
+    qev({ type: 'swarm.status', agent: 'C', task: 3, status: 'done' });
+    qev({ type: 'swarm.end', id: 'sim3', status: 'met', verification: { status: 'met', results: criteria.map((c) => ({ criterion: c, verdict: 'met' })) } });
+    const q1 = { s: sounds(), c: celebrations.length, l: looted.length, pops: arena.pops.length, parts: arena.parts.length, rings: arena.rings.length };
+    quiet.quiet = false;
+    swarmSum.quiet = `tasks ${quiet.tasks.size} · scars ${quiet.core.scars.length} · finale ${quiet.finale && quiet.finale.kind} · sounds +${q1.s - q0.s} · pops +${q1.pops - q0.pops}`;
+    check(JSON.stringify(q0) === JSON.stringify(q1) && quiet.tasks.size === 3 && quiet.core.scars.length === 1 && quiet.fixRounds === 1 && quiet.core.dead && quiet.finale.rows.every((r) => r.done) && quiet.finale.paid && !quiet.shields.length && !quiet.relays.length && !quiet.cutinCount && !quiet.buffCount && !quiet.crossfireCount && !quiet.beamCount && !quiet.maxShake && !quiet.kills && !quiet.enemies.length, `a quiet join sets the state only (${swarmSum.quiet}; before ${JSON.stringify(q0)} after ${JSON.stringify(q1)})`);
+    // scene switch + phone-width layout (390 × 300): board disposes cleanly and lays out without overlap
+    arena.lockUntil = 0;
+    newBoard();
+    board.onEvent({ type: 'swarm.start', id: 'sim4', goal: 'x', agents, kernel: null });
+    step(0.3);
+    arena.setScene('idle');
+    step(0.2);
+    arena.setScene('swarm');
+    step(0.2);
+    // a phone-width canvas (390 × 300): the board is laid out again and drawn
+    const rect = canvas.getBoundingClientRect;
+    canvas.getBoundingClientRect = () => ({ left: 800, top: 80, width: 390, height: 300 });
+    arena.resize();
+    board.onEvent({ type: 'swarm.criteria', agent: 'A', criteria: [...criteria, 'four', 'five', 'six', 'seven'], check: 'npm test' });
+    for (let i = 1; i <= 9; i++) board.onEvent({ type: 'swarm.post', agent: agents[i % 3].id, task: i, title: `a long task title number ${i}`, deps: i > 2 ? [{ on: i - 2, kind: 'hard' }] : [] });
+    board.onEvent({ type: 'swarm.say', agent: 'B', text: 'a long line that the bubble has to cut at its width' });
+    board.onEvent({ type: 'swarm.check', state: 'running', command: 'npm test -- --runInBand', by: 'B', round: 0 });
+    step(1);
+    const narrow = board.L();
+    // 10-agent Swarm 2-row staggered V-formation check on desktop (640×320) and phone (390×300)
+    {
+      arena.lockUntil = 0;
+      newBoard();
+      const tenAgents = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'].map((id, idx) => ({
+        id,
+        role: idx === 0 ? 'lead' : 'worker',
+        provider: ['claude', 'codex', 'gemini'][idx % 3],
+        label: idx === 0 ? 'Lead' : `Worker ${id}`,
+      }));
+      board.onEvent({ type: 'swarm.start', id: 'sim10', goal: '10-agent formation', agents: tenAgents, kernel: null });
+      for (let i = 1; i <= 10; i++) {
+        const ag = tenAgents[i - 1].id;
+        board.onEvent({ type: 'swarm.post', agent: ag, task: i, title: `T${i}`, deps: [] });
+        board.onEvent({ type: 'swarm.status', agent: ag, task: i, status: 'running' });
+      }
+      board.onEvent({ type: 'swarm.lock', agent: 'A', files: ['a.js'] });
+      board.onEvent({ type: 'swarm.lock', agent: 'F', files: ['f.js'] });
+      board.onEvent({ type: 'swarm.say', agent: 'B', text: 'front row' });
+      board.onEvent({ type: 'swarm.say', agent: 'G', text: 'back row' });
+      const checkFormation = (w, h) => {
+        canvas.getBoundingClientRect = () => ({ left: 800, top: 80, width: w, height: h });
+        arena.resize();
+        step(1.2);
+        const lay = board.L();
+        const pts = [...board.agents.values()].map((A) => board.agentPos(A));
+        let minDist = Infinity;
+        for (let i = 0; i < pts.length; i++) {
+          for (let j = i + 1; j < pts.length; j++) {
+            const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+            if (d < minDist) minDist = d;
+          }
+        }
+        const rows = new Set(pts.map((p) => p.row)).size;
+        const inBounds = pts.every((p) => p.x >= 10 && p.x <= w - 10 && p.y > lay.core.y + lay.core.R && p.y < lay.stars.y0);
+        return { twoRow: lay.ag.twoRow, compact: lay.ag.compact, rows, minDist, s: lay.ag.s, inBounds, beams: board.beams.length, beamCount: board.beamCount, maxShake: board.maxShake };
+      };
+      const desk10 = checkFormation(640, 320);
+      const phone10 = checkFormation(390, 300);
+      canvas.getBoundingClientRect = rect;
+      arena.resize();
+      arena.resetTurn();
+      swarmSum.ten = `desk minDist ${desk10.minDist.toFixed(1)} (s ${desk10.s.toFixed(1)}) · phone minDist ${phone10.minDist.toFixed(1)} (s ${phone10.s.toFixed(1)}) · beams ${phone10.beamCount} (live ${phone10.beams}) · maxShake ${phone10.maxShake}`;
+      check(desk10.twoRow && desk10.compact && desk10.rows === 2 && desk10.inBounds && desk10.minDist >= desk10.s * 2.1, `10-agent Swarm desktop 2-row formation has no overlap (${JSON.stringify(desk10)})`);
+      check(phone10.twoRow && phone10.compact && phone10.rows === 2 && phone10.inBounds && phone10.minDist >= phone10.s * 2.0, `10-agent Swarm phone 390px 2-row formation has no overlap (${JSON.stringify(phone10)})`);
+      check(phone10.beamCount >= 8 && phone10.beams <= 30 && phone10.maxShake <= 42, `10-agent Swarm keeps laser density and shake bounded (${swarmSum.ten})`);
+    }
+    canvas.getBoundingClientRect = rect;
+    arena.resize();
+    arena.resetTurn();
+    swarmSum.music = `bgm none · beams ${board.beams.length} · phone ${narrow.w}×${narrow.h} R ${narrow.core.R.toFixed(0)}`;
+    check(!S.bgm && !arena.swarmBoard && arena.scene === 'idle' && !board.beams.length, `the Swarm board clears cleanly when leaving (${swarmSum.music})`);
+    check(narrow.narrow && narrow.list && narrow.list.x0 > narrow.stars.x0 && narrow.core.y + narrow.core.R < narrow.ag.y - narrow.ag.s, `the phone-width layout keeps the core above the agents and the checklist beside the stars (${JSON.stringify({ core: narrow.core, ag: narrow.ag, list: narrow.list })})`);
+  } catch (err) {
+    failures.push(`swarm board: ${err.stack || err}`);
+  }
+  for (const [k, fn] of Object.entries(kept)) proto[k] = fn;
+  econ.effect = crit;
+  arena.onLoot = onLoot;
+  arena.onReward = onReward;
+  arena.lowFlash = false;
+  arena.resetTurn();
+  arena.setScene('idle');
+}
 check(maxActive < 700, `audio voice budget exceeded in party mode: ${maxActive} active sources`);
 check(fx.rockets.length === 0 && fx.stars.length === 0 && fx.bolts.length === 0 && fx.queue.length === 0, 'fx styles left objects behind after the party RAID');
 
 Object.assign(summary, {
   party: `${party.stages.join('→')} · KO ${party.kos} · retry ${party.retries} · BOSS ${party.encounters} (queue ${party.maxQueue})`,
+  partyFx: party.fx,
   partyJoin: party.restore,
   partyBenched: party.benched,
   partyStop: party.stop,
   waiting: `wait ticks ${waits.waitTicks} · think pulses ${waits.thinkPulses} · cast ticks ${waits.castPulses} · grand stages ${waits.marks.join('/')} · release LV ${waits.release} · ${waits.heat || 'heat ?'}`,
   tapRush: `amounts ${rush.amounts} · paid in ${rush.scenesPaid.join('/')} · ${rush.cast} · spin ${rush.spin} · ${rush.hot}`,
   offScreen: `RESULT coins ${unseen.coins} · wait ticks ${unseen.waitTicks} · frames drawn off screen ${unseen.off} · back on screen ${unseen.back}`,
+  swarm: swarmSum.live,
+  swarmNear: swarmSum.near,
+  swarmJoin: swarmSum.quiet,
+  swarmMusic: swarmSum.music,
+  swarm10: swarmSum.ten,
   maxActiveVoices: maxActive,
 });
 

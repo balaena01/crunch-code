@@ -235,6 +235,7 @@ const arena = new Arena($('arena'), {
     phaseEl.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.2,1.6,.4,1)' });
     if (casino) casino.sync();
   },
+  onPartyPayout: (total, tier) => payoutFinale(total, tier),
 });
 // the agent of the session on screen has answered and only work it started runs in the background (meta.phase 'bg':
 // a long test, training a model; the STOP button says STOP BACKGROUND), with no BOSS, PARTY, RAID or Swarm waiting on
@@ -1120,6 +1121,10 @@ function handle(ev) {
       if (ev.type.startsWith('orch.')) {
         arena.orchEvent(ev); // the party arena: WAR ROOM → RAID FIELD → JUDGEMENT → MERGE TITAN
         orchEvent(T, ev);
+        if (ev.type === 'orch.end' && arena.pm && arena.pm.tally && arena.pm.tally.kind === 'win') {
+          T.partyFinale = true;
+          T.holdFinale = Math.round(arena.pm.tally.span * 1000);
+        }
       } else if (ev.type.startsWith('swarm.')) swarmEvent(T, ev);
       // the SAVE POINT check waits for the user (a folder with more to record than the limits; a Swarm or a RAID)
       else if (ev.type === 'savepoint.gate') {
@@ -1130,11 +1135,20 @@ function handle(ev) {
   }
 }
 
+// what the Swarm board (swarm.js) asks of the page: the kernel's rule in words, whether the page is catching up (no
+// effects then), the cut-in when the goal is reached, and the payout finale after its count-up
+const swarmHooks = () => ({
+  refusal: refusalText,
+  quiet: () => catchingUp,
+  onWin: () => cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' }),
+  onPayout: (total, tier) => payoutFinale(total, tier),
+});
+
 // a live Swarm turn (server/swarm/run.js): its board takes the arena, the moments go to the QUEST LOG
 function swarmEvent(T, ev) {
   if (ev.type === 'swarm.start') {
     T.swarm = { id: ev.id, agents: (ev.agents || []).map((a) => a.id) };
-    const board = new SwarmBoard(arena);
+    const board = new SwarmBoard(arena, swarmHooks());
     arena.swarmBoard = board;
     arena.setScene('swarm');
     T.swarmBoard = board;
@@ -1142,7 +1156,14 @@ function swarmEvent(T, ev) {
     quest('🐝', t('main.swarm.goal', { goal: ev.goal, n: (ev.agents || []).length }), C.mint);
     cutin.show('go', { stage: Number(root.dataset.tier || 0), text: 'SWARM START' });
   }
-  if (T.swarmBoard) T.swarmBoard.onEvent(ev);
+  if (T.swarmBoard) {
+    T.swarmBoard.onEvent(ev);
+    // the board counts the goal's checklist up, then pays with its own finale: the RESULT and its finale wait
+    if (ev.type === 'swarm.end' && T.swarmBoard.payoutDue) {
+      T.swarmFinale = true;
+      T.holdFinale = Math.round(T.swarmBoard.finale.span * 1000);
+    }
+  }
   switch (ev.type) {
     case 'swarm.msg':
       quest('›', `#${ev.n} ${ev.from === 'you' ? 'YOU' : ev.from} → ${ev.to === 'all' ? t('orch.sw.all') : ev.to === 'you' ? 'YOU' : ev.to}: ${ev.text}`, ev.to === 'you' ? C.lemon : C.ink);
@@ -1163,21 +1184,18 @@ function swarmEvent(T, ev) {
     case 'swarm.mergefail':
       quest('✗', t('main.swarm.mergeFail', { agent: ev.agent, task: ev.task, why: ev.why }), C.red);
       break;
-    case 'swarm.refused': {
-      const why = refusalText(ev.error);
-      arena.shield(why);
-      sfx.shield();
-      quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why }), C.mint);
+    case 'swarm.refused':
+      // the board shows the kernel's hexagon shield (swarm.js hex)
+      quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why: refusalText(ev.error) }), C.mint);
       break;
-    }
     case 'swarm.agent':
       if (ev.state === 'error') quest('✗', t('main.swarm.error', { agent: ev.agent, message: ev.why || '?' }), C.red);
       break;
     case 'swarm.end': {
       const k = ev.tasks || {};
+      // (the SWARM CLEAR cut-in comes from the board after its count-up: swarmHooks onWin)
       if (ev.status === 'done') {
         quest('★', t('main.swarm.clear', { moves: (ev.counts || {}).moves || 0, refused: (ev.counts || {}).refused || 0 }), C.mint);
-        cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
       } else if (ev.status === 'stopped') quest('■', t('main.swarm.stopped', { moves: (ev.counts || {}).moves || 0 }), C.dim);
       else {
         const failed = ev.status === 'failed' || ev.status === 'kernel-down';
@@ -1954,7 +1972,7 @@ function catchUp(back) {
   if (back.swarm && back.swarm.length && turn) {
     const start = back.swarm[0];
     turn.swarm = { id: start.id, agents: (start.agents || []).map((a) => a.id) };
-    const board = new SwarmBoard(arena);
+    const board = new SwarmBoard(arena, swarmHooks());
     board.quiet = true;
     for (const ev of back.swarm) board.onEvent(ev);
     board.quiet = false;
@@ -2104,7 +2122,8 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   T.view.finish(stats);
   const loot = arena.wr ? { jackpots: arena.wr.jackpots, cashouts: arena.wr.cashouts } : { jackpots: 0, cashouts: 0 };
   let finale = 0;
-  if (cleared) {
+  // a Swarm or RAID that reached its goal already ran its payout finale on the arena: no second one here
+  if (cleared && !T.swarmFinale && !T.partyFinale) {
     if (loot.jackpots >= 3 || ratio >= 0.6 || (rank === 'S' && loot.jackpots >= 1)) finale = 3;
     else if (loot.jackpots >= 2 || loot.cashouts >= 1 || ratio >= 0.3) finale = 2;
     else if (loot.jackpots >= 1 || ratio >= 0.15) finale = 1;
@@ -2113,7 +2132,8 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   else if (finale) {
     quest('★', `CLEAR · RANK ${rank} · ${['', 'BIG WIN', 'MEGA WIN', 'GRAND JACKPOT'][finale]} +${fmt(dopa)} ◆`, C.lemon);
     setTimeout(() => payoutFinale(dopa, finale, rank), 600 + (T.holdFinale || 0)); // let a RAID rank-up banner finish first
-  } else {
+  } else if (T.swarmFinale || T.partyFinale) quest('★', `CLEAR · RANK ${rank} · +${fmt(dopa)} ◆`, C.lemon);
+  else {
     sfx.clear(rank);
     quest('★', `CLEAR · RANK ${rank} · +${fmt(dopa)} ◆`, C.lemon);
     if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank' });
@@ -4130,11 +4150,10 @@ async function startSwarm() {
     toast(t('main.swarm.noKernel'), C.red);
     return;
   }
-  const board = new SwarmBoard(arena);
+  const board = new SwarmBoard(arena, swarmHooks());
   arena.swarmBoard = board;
   arena.setScene('swarm');
   mobile.showStatus();
-  sfx.raidStart?.();
   const ac = new AbortController();
   swarmRun = ac;
   quest('▶', t('main.swarm.start'), C.mint);
@@ -4158,22 +4177,20 @@ async function startSwarm() {
         board.onEvent(ev);
         if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
         else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
-        else if (ev.type === 'swarm.refused') {
-          const why = refusalText(ev.error);
-          arena.shield(why);
-          sfx.shield();
-          quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why }), C.mint);
-        } else if (ev.type === 'swarm.end') {
+        else if (ev.type === 'swarm.refused') quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why: refusalText(ev.error) }), C.mint);
+        else if (ev.type === 'swarm.end') {
+          // (the board shows the shield, counts the checklist up and brings the SWARM CLEAR cut-in: swarmHooks)
           stopBtn.remove();
           if (ev.status === 'done') quest('★', t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }), C.mint);
           else quest('✗', t('main.swarm.failed', { why: ev.status }), C.red);
-          if (ev.status === 'done') cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' });
         }
       },
     });
   } catch {
     /* stopped */
   }
+  // stopped before its end: the board ends too (its music stops)
+  if (!board.ended) board.onEvent({ type: 'swarm.end', status: 'stopped' });
   stopBtn.remove();
   if (swarmRun === ac) swarmRun = null;
 }

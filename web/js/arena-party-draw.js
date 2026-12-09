@@ -563,6 +563,18 @@ export class ArenaPartyDraw {
     const t = this.t;
     const lanes = this.pmLanes();
     const E = this.enc && this.enc.party && this.enc.state === 'wait' ? this.enc : null;
+    // palpable RAID camera jolt: sustained shake + zoom punch + micro-tilt (strictly 0 in FX: CALM)
+    g.save();
+    const cam = P.cam;
+    if (!this.pmCalm() && cam && (cam.shake > 0.35 || cam.zoom > 0.0015 || Math.abs(cam.rot) > 0.0005)) {
+      const ox = (Math.random() - 0.5) * cam.shake * 1.35;
+      const oy = (Math.random() - 0.5) * cam.shake * 1.35;
+      g.translate(W / 2 + ox, H / 2 + oy);
+      if (cam.zoom > 0.0015) g.scale(1 + cam.zoom, 1 + cam.zoom);
+      if (Math.abs(cam.rot) > 0.0005) g.rotate(cam.rot);
+      g.translate(-W / 2, -H / 2);
+    }
+    this.drawPartySpeed(g);
     // header
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
@@ -574,7 +586,8 @@ export class ArenaPartyDraw {
     const done = lanes.filter((L) => L.status === 'completed').length;
     g.font = `10px ${E ? FONT_DISPLAY : FONT_MONO}`;
     g.fillStyle = E ? E.color : C.dim;
-    glyphText(g, E ? (E.titan ? `⛙ ${(P.titan && P.titan.n) || ''}` : E.name || '') : `${fighting ? `⚔ ${fighting}  ` : ''}✓ ${done}/${lanes.length}`, tx, 21);
+    const subW = glyphText(g, E ? (E.titan ? `⛙ ${(P.titan && P.titan.n) || ''}` : E.name || '') : `${fighting ? `⚔ ${fighting}  ` : ''}✓ ${done}/${lanes.length}`, tx, 21);
+    P._hdrLeftX = tx + subW + 10;
     // phase brackets
     let i0 = 0;
     const levels = [...new Set(lanes.map((L) => L.level))];
@@ -662,10 +675,16 @@ export class ArenaPartyDraw {
       }
       g.restore();
     }
+    this.drawPartyWaves(g);
+    this.drawPartyBeams(g);
+    this.drawPartyCrossfire(g);
     this.armory.draw(g);
+    this.drawPartyOrbs(g);
     if (P.titan) this.drawTitanStage(g, E);
     if (P.judge && P.stage === 'judge') this.drawJudge(g);
+    if (!E) this.drawPartyHud(g);
     if (!E) this.drawFieldFooter(g);
+    g.restore();
   }
 
   drawLane(g, L, E) {
@@ -738,6 +757,17 @@ export class ArenaPartyDraw {
           g.font = `8px ${FONT_DISPLAY}`;
           g.fillStyle = E.color;
           g.fillText(E.name || '', mx, L.y + 10);
+        }
+      } else if (L.status === 'running' && P.stage === 'field' && !M.dead) {
+        // Active lane fights endless diverse enemy waves (drawn by drawPartyWaves) instead of one static tanky boss
+        if (L.wait && !asking) {
+          const boss = BOSS_LOOK[L.wait.tool] || { color: String(L.wait.tool || '').startsWith('use_equipment:') ? '#00e5ff' : C.red };
+          g.textAlign = 'center';
+          g.font = `${Math.round(clamp(R, 9, 14))}px ${FONT_DISPLAY}`;
+          g.fillStyle = boss.color;
+          g.globalAlpha = 0.6 + 0.4 * Math.sin(now * 6);
+          glyphText(g, '⚠', mx + R + 8, mid - R * 0.5);
+          g.globalAlpha = 1;
         }
       } else {
         g.save();
@@ -815,7 +845,9 @@ export class ArenaPartyDraw {
     const Hh = L.hero;
     if (Hh) {
       const ek = clamp((now - Hh.enterAt) / 0.75, 0, 1);
-      const x = ek < 1 ? -20 + (hx + 20) * ease(ek) : hx;
+      const dx = !this.pmCalm() ? Hh.dx || 0 : 0;
+      const x = (ek < 1 ? -20 + (hx + 20) * ease(ek) : hx) + dx;
+      this.drawPartyHeroFx(g, L, x, feet, s);
       this.drawHero(g, x, feet, s, Hh, L.locked ? 0.55 : 1);
       if (Hh.state === 'wait') {
         // frozen, waiting for your call: a "!" over the head

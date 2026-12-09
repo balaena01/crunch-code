@@ -91,7 +91,7 @@ export class ArenaParty {
   pmHero({ ref = null, label = '', attempt = 1 } = {}) {
     const provider = providerOfRef(ref) || providerOfLabel(label);
     const look = PROVIDERS[provider] || { color: HERO_PALETTE[hashOf(ref || label) % HERO_PALETTE.length], glyph: '◆' };
-    return { ref, label, provider, color: look.color, glyph: look.glyph, name: heroName(label, ref), attempt, state: 'idle', enterAt: -9, phase: Math.random() * TAU, atkT: 0.4 + Math.random() * 0.9, swingAt: -9, hurt: 0, tokens: 0, mana: 0, note: '', noteAt: -9, noteColor: C.ink, skill: null, koAt: -9, goneAt: -9, waitAt: -9 };
+    return { ref, label, provider, color: look.color, glyph: look.glyph, name: heroName(label, ref), attempt, state: 'idle', enterAt: -9, phase: Math.random() * TAU, atkT: 0.16 + Math.random() * 0.35, dashT: 0.7 + Math.random() * 1.2, dx: 0, afterimages: [], buffs: new Map(), buffFlash: 0, cheer: 0, swingAt: -9, hurt: 0, tokens: 0, mana: 0, note: '', noteAt: -9, noteColor: C.ink, skill: null, koAt: -9, goneAt: -9, waitAt: -9 };
   }
 
   // who is planned for a lane: formation slots (modelRef), member labels, later the dispatch itself
@@ -166,6 +166,7 @@ export class ArenaParty {
       lastEvent: this.t,
       cancelled: null,
     };
+    this.pmInitFx(this.pm);
     this.pmInk(`${this.pm.objective} `);
     this.lockUntil = 0;
     this.queued = null;
@@ -279,7 +280,6 @@ export class ArenaParty {
     P.marchAt = -9;
     if (P.titan) P.titan.at = -9;
     if (P.judge) P.judge.at = -9;
-    if (P.marched && !P.finale) this.sfx.musicStart();
     this.pops = [];
     this.parts = [];
     this.rings = [];
@@ -479,18 +479,32 @@ export class ArenaParty {
     const levels = [...new Set(this.pmLanes().map((L) => L.level))].sort((a, b) => a - b);
     const n = levels.indexOf(level) + 1;
     const y = lanes.reduce((a, L) => a + L.y + L.h / 2, 0) / lanes.length;
+    const lead = lanes.find((L) => L.hero && L.status === 'completed') || lanes[0];
+    this.pmJolt(26, { zoom: 0.065, rot: 0.022, flash: 0.34, stop: 0.08 });
+    this.pmTriggerCutin(lead, `PHASE ${n} CLEAR!!`, levels.length > 1 ? `PHASE ${n} / ${levels.length}` : 'ALL LANES CLEARED', 2);
     this.celebrate(2, 'PHASE CLEAR!', { sub: `PHASE ${n}${levels.length > 1 ? ` / ${levels.length}` : ''}`, color: C.mint, x: this.w / 2, y, kind: 'raid' });
-    this.ring(this.w / 2, y, this.w * 0.4, C.mint, 0.5, 5);
-    this.sfx.musicAdvance();
+    this.ring(this.w / 2, y, this.w * 0.45, C.mint, 0.55, 6);
     if (P.doneCount) this.pmUnlockFx();
   }
 
   pmUnlockFx() {
+    const P = this.pm;
     for (const L of this.pmLanes()) {
       const lk = this.pmLocked(L);
       if (L.locked && !lk && L.status === 'pending') {
         L.unlockAt = this.t;
         this.sfx.unlock();
+        // dependency hand-off: completed dependency heroes fire a buff beam to the unlocked lane
+        if (!this.pmQuiet && L.hero) {
+          for (const d of L.deps) {
+            const D = P.lanes.get(d);
+            if (D && D.hero && D.status === 'completed') {
+              this.pmBuffAlly(D, L, 'atk', 10);
+              this.pmApplyBuff(L, 'sync', 10, false);
+              break;
+            }
+          }
+        }
       }
       L.locked = lk;
     }
@@ -589,10 +603,11 @@ export class ArenaParty {
       P.slam = { text: 'RAID START!', color: C.lemon, at: t };
       if (!this.pmQuiet) {
         this.sfx.raidHorn();
-        this.shake = Math.max(this.shake, 6);
+        this.pmJolt(18, { zoom: 0.045, flash: 0.22 });
       }
-      if (!P.finale) this.sfx.musicStart();
     }
+    const liveN = lanes.filter((L) => this.pmLive(L)).length;
+    const rateScale = liveN >= 5 ? Math.sqrt(liveN / 3.5) : 1;
     let running = 0;
     for (const L of lanes) {
       const lk = this.pmLocked(L);
@@ -625,17 +640,30 @@ export class ArenaParty {
       if (!this.pmLive(L)) continue;
       running++;
       if (Hh.state !== 'fight' || t < Hh.enterAt + 0.75 || dt <= 0) continue;
-      // auto-attack: a slash wave every ~second, so a working lane is never still
-      Hh.atkT -= dt;
+      const haste = this.pmHasBuff(Hh, 'haste') ? 1.75 : 1;
+      // snappy lunge dashes with afterimage trail
+      Hh.dashT = (Hh.dashT || 0.8) - dt * haste;
+      if (Hh.dashT <= 0) {
+        Hh.dashT = (0.9 + Math.random() * 0.9) * rateScale;
+        this.pmDashHero(L);
+      }
+      // high-speed autonomous combat: flashy neon lasers + rapid slash waves (respecting honest HP cap)
+      Hh.atkT -= dt * haste;
       if (Hh.atkT > 0) continue;
-      Hh.atkT = 0.8 + Math.random() * 0.55;
-      Hh.swingAt = t;
+      Hh.atkT = (0.24 + Math.random() * 0.22) * rateScale;
       const room = SHARE * 0.95 - M.dealt - M.inflight;
       const dmg = Math.max(0, Math.min(room, Math.max(0, this.pmTarget(L) - M.dealt - M.inflight) * 0.35 + 1.5 + Math.random() * 2.5));
-      M.inflight += dmg;
-      P.shots.push({ L, kind: 'wave', color: Hh.color, born: t + 0.08, dur: 0.4, dmg, weight: 'light' });
+      const hasAtk = this.pmHasBuff(Hh, 'atk');
+      if (Math.random() < (hasAtk ? 0.58 : 0.48)) {
+        this.pmFireBeam(L, { color: Hh.color, width: hasAtk ? 6.5 : 4.8, dur: 0.22, dmg });
+        if (hasAtk) this.pmFireBeam(L, { color: C.pink, width: 4.5, dur: 0.2, dmg: 0, silent: true });
+      } else {
+        Hh.swingAt = t;
+        M.inflight += dmg;
+        P.shots.push({ L, kind: 'wave', color: hasAtk ? C.lemon : Hh.color, born: t + 0.04, dur: 0.22, dmg, weight: 'light' });
+      }
     }
-    if (P.stage === 'field' && running) this.sfx.musicIntensity(1 + running);
+    this.pmUpdateFx(dt);
     // projectiles: slash waves, skills, mana
     for (let i = P.shots.length - 1; i >= 0; i--) {
       const s = P.shots[i];

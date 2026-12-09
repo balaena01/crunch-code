@@ -40,8 +40,11 @@ export class ArenaPartyFight {
         if (L.mon) L.mon.laugh = -9;
         if (!this.pmQuiet) {
           const g = this.pmGeo(L);
-          this.pop(g.hx + 30, g.mid - 10, `RETRY #${attempt}`, C.orange, 15);
+          this.pop(g.hx + 30, g.mid - 10, `RETRY #${attempt}`, C.orange, 16);
           this.sfx.heroArrive();
+          this.pmApplyBuff(L, 'atk', 10, false);
+          this.pmApplyBuff(L, 'haste', 10, false);
+          this.pmTriggerCutin(L, `COUNTER RETRY #${attempt}!`, L.title || L.id, 2);
         }
         return;
       }
@@ -55,6 +58,10 @@ export class ArenaPartyFight {
           Object.assign(L.hero, { ref: f.ref, provider: f.provider, color: f.color, glyph: f.glyph, name: f.name });
         }
         L.hero.state = 'fight';
+        if (!this.pmQuiet && !P.startedCutin) {
+          P.startedCutin = true;
+          this.pmTriggerCutin(L, 'RAID ASSAULT!', L.title || P.objective || L.id, 1);
+        }
       }
       if (wasLocked && !this.pmQuiet) {
         L.unlockAt = this.t;
@@ -129,20 +136,31 @@ export class ArenaPartyFight {
     const g = this.pmGeo(L);
     const x = g.mx;
     const y = g.mid;
-    this.spawn(x, y, 36, { colors: [M.color, C.lemon, '#fff'], speed: 300, g: 260, life: 0.8 });
-    this.spawn(x, y, 20, { colors: ['#ffd23f', '#fff3a8'], speed: 280, g: 650, life: 1.3, kind: 'coin' });
-    this.ring(x, y, 40 + 40 * g.s, M.color, 0.45, 5);
-    this.shake = Math.max(this.shake, 6);
-    this.hitstopReq(0.05);
-    this.pop(x, y - g.R - 6, 'CLEAR!', C.mint, 16);
+    // real completion: blinding finisher super-laser + full lane enemy wipe + heavy jolt + ally victory buffs
+    if (L.hero) this.pmFireBeam(L, { color: C.mint, width: 18, dur: 0.44, superBeam: true, silent: true });
+    this.pmWipeLane(L, { color: C.mint, label: 'LANE WIPE', big: true });
+    this.spawn(x, y, 48, { colors: [M.color, C.lemon, C.mint, '#fff'], speed: 360, g: 260, life: 0.85 });
+    this.spawn(x, y, 24, { colors: ['#ffd23f', '#fff3a8'], speed: 320, g: 650, life: 1.3, kind: 'coin' });
+    this.ring(x, y, 52 + 44 * g.s, M.color, 0.48, 6);
+    this.ring(x, y, 30 + 26 * g.s, '#ffffff', 0.34, 4);
+    this.pmJolt(24, { zoom: 0.06, rot: 0.02, flash: 0.3, stop: 0.075 });
+    this.pop(x, y - g.R - 6, 'CLEAR!!', C.mint, 19);
     if (ev && ev.tokens) {
       const tok = (Number(ev.tokens.in) || 0) + (Number(ev.tokens.out) || 0);
       const sec = ev.ms ? ` · ${Math.round(ev.ms / 1000)}s` : '';
       if (tok) this.pop(x, y + g.R + 12, `${fmtK(tok)} tok${sec}`, C.dim, 11);
     }
+    const sws = this.pmSfx();
+    if (sws) sws.superLaser(1.1);
     this.sfx.monsterDown(P.doneCount);
-    this.sfx.musicAdvance();
     this.loot(Math.ceil(3 * this.econ.effect('dividend')), x, y, 6);
+    this.pmHitChain(3);
+    this.pmAddOverdrive(22, L);
+    this.pmReleaseCharge('defeat', { x, y });
+    // send victory buff beams to running teammates
+    const allies = this.pmLanes().filter((A) => A.id !== L.id && this.pmLive(A));
+    allies.slice(0, 2).forEach((ally, idx) => this.pmBuffAlly(L, ally, idx === 0 ? 'atk' : 'crit', 8.5));
+    if (L.hero && this.t - P.cutinAt >= 2.6) this.pmTriggerCutin(L, 'LANE CLEAR!!', `✓ ${L.id} ${L.title || ''}`.trim(), 2);
   }
 
   pmKO(L, outcome) {
@@ -154,9 +172,10 @@ export class ArenaPartyFight {
     if (L.mon) L.mon.laugh = this.t;
     if (this.pmQuiet) return;
     const g = this.pmGeo(L);
-    this.spawn(g.hx, g.feet - 14 * g.s, 14, { colors: [C.red, '#5a1020', H.color], speed: 180, g: 500, life: 0.7, kind: 'debris', size: 2 });
-    this.pop(g.hx + 12, g.feet - 34 * g.s, outcome === 'timeout' ? 'TIME UP' : 'KO', C.red, 16);
-    this.shake = Math.max(this.shake, 5);
+    this.spawn(g.hx, g.feet - 14 * g.s, 22, { colors: [C.red, '#5a1020', H.color], speed: 240, g: 500, life: 0.75, kind: 'debris', size: 2.5 });
+    this.ring(g.hx, g.feet - 14 * g.s, 36, C.red, 0.4, 4);
+    this.pop(g.hx + 12, g.feet - 34 * g.s, outcome === 'timeout' ? 'TIME UP' : 'KO!', C.red, 18);
+    this.pmJolt(18, { zoom: 0.04, flash: 0.22, stop: 0.06 });
     this.sfx.heroKO();
   }
 
@@ -192,8 +211,21 @@ export class ArenaPartyFight {
     const dmg = Math.max(0, Math.min(room, room * 0.16 + 10));
     M.inflight += dmg;
     const kind = r.tier >= 4 ? 'bolt' : r.tier >= 3 ? 'hammer' : r.tier >= 2 ? 'missile' : 'orb';
-    this.pm.shots.push({ L, kind, color: r.color, born: this.t + 0.1, dur: 0.34, dmg, weight: 'medium', tier: r.tier });
+    // real tool call: thick super rail-laser sweeping 6-10 lane enemies + heavy rarity projectile + strong jolt
+    const hc = this.pmHeroCenter(L);
+    const tgt = this.pmPickLaneTarget(L);
+    this.pmFireBeam(L, { color: r.color, width: 13 + r.tier, dur: 0.36, superBeam: true, silent: true });
+    this.pmPierceLane(L, hc.x, hc.y, tgt.x, tgt.y, { width: 34, splash: 66, maxKills: 10, color: r.color, power: 2, big: true });
+    this.pmJolt(14, { zoom: 0.034, flash: 0.14, stop: 0.04 });
+    const sws = this.pmSfx();
+    if (sws) sws.superLaser(0.95);
+    this.pm.shots.push({ L, kind, color: r.color, born: this.t + 0.06, dur: 0.24, dmg, weight: 'heavy', tier: r.tier });
     this.sfx.heroSkill(r.tier);
+    this.pmHitChain(2);
+    this.pmAddOverdrive(10, L);
+    // skilled cast shares HASTE with a live teammate
+    const ally = this.pmLanes().find((A) => A.id !== L.id && this.pmLive(A));
+    if (ally) this.pmBuffAlly(L, ally, 'haste', 7.5);
   }
 
   // streamed tokens = mana flowing from the hero into the fight
@@ -281,13 +313,15 @@ export class ArenaPartyFight {
     const x = g.hx + 14 * g.s;
     const y = g.feet - 18 * g.s;
     if (kind === 'parry') {
-      this.ring(x, y, 18 + 22 * g.s, C.lemon, 0.35, 3);
-      this.spawn(x, y, auto ? 6 : 14, { colors: [C.lemon, '#fff'], speed: 200, g: 120, life: 0.4 });
-      this.pop(x + 18, y - 16 * g.s, auto ? 'AUTO-PARRY' : 'PARRY!', C.lemon, auto ? 10 : 14);
+      this.ring(x, y, 22 + 26 * g.s, C.lemon, 0.38, 4);
+      this.spawn(x, y, auto ? 8 : 18, { colors: [C.lemon, '#fff'], speed: 230, g: 120, life: 0.45 });
+      this.pop(x + 18, y - 16 * g.s, auto ? 'AUTO-PARRY' : 'PARRY!', C.lemon, auto ? 11 : 16);
+      if (!auto) this.pmJolt(12, { zoom: 0.028, flash: 0.14 });
+      this.pmApplyBuff(L, 'shield', 8, false);
       if (L.hero) L.hero.swingAt = this.t;
     } else {
-      this.spawn(x, y, auto ? 6 : 12, { colors: [C.cyan, '#fff'], speed: 220, g: 0, life: 0.4, angle: Math.PI, spread: 0.9 });
-      this.pop(x + 18, y - 16 * g.s, auto ? 'AUTO-DODGE' : 'DODGE', C.cyan, auto ? 10 : 14);
+      this.spawn(x, y, auto ? 6 : 14, { colors: [C.cyan, '#fff'], speed: 240, g: 0, life: 0.42, angle: Math.PI, spread: 0.9 });
+      this.pop(x + 18, y - 16 * g.s, auto ? 'AUTO-DODGE' : 'DODGE', C.cyan, auto ? 11 : 15);
     }
   }
 
@@ -310,8 +344,7 @@ export class ArenaPartyFight {
       if (!P.titan.wait) P.titan.wait = { id: o.id, at: this.t };
     }
     if (!this.pmQuiet) {
-      this.shake = Math.max(this.shake, o.risk === 'high' ? 8 : 5);
-      this.flashAll = Math.max(this.flashAll, 0.16);
+      this.pmJolt(o.risk === 'high' ? 14 : 9, { zoom: o.risk === 'high' ? 0.032 : 0.02, flash: 0.16 });
     }
   }
 
@@ -353,8 +386,8 @@ export class ArenaPartyFight {
     const g = this.pmGeo(L);
     const x = this.w - 24;
     this.sfx.stamp(!!ev.success);
-    this.shake = Math.max(this.shake, 4);
-    this.ring(x, g.mid, 26, ev.success ? C.mint : C.red, 0.3, 3);
+    this.pmJolt(ev.success ? 11 : 14, { zoom: 0.026, flash: ev.success ? 0.1 : 0.14 });
+    this.ring(x, g.mid, 32, ev.success ? C.mint : C.red, 0.36, 4);
     if (ev.success) {
       this.spawn(x, g.mid, 10, { colors: ['#ffd23f', '#fff3a8'], speed: 200, g: 600, life: 1.0, kind: 'coin' });
       this.sfx.jangle(8, 0.3, 0.04, 0.06);
@@ -369,7 +402,7 @@ export class ArenaPartyFight {
       P.titan = { at: this.t, status: 'rising', wait: null, crack: 0, roarAt: -9, stagger: -9, shatterAt: null, wall: null, n: 0, commit: '' };
       if (!this.pmQuiet) {
         this.sfx.titanRise();
-        this.shake = Math.max(this.shake, 6);
+        this.pmJolt(11, { zoom: 0.024 });
       }
     }
     const m = /⛙\s*(\d+)/.exec(String(note || ''));
@@ -405,7 +438,7 @@ export class ArenaPartyFight {
     const key = { denied: 'party.arena.denied', conflict: 'party.arena.conflict', 'blocked-dirty': 'party.arena.dirty', kept: 'party.arena.kept' }[st] || 'party.arena.mergeFailed';
     this.pop(tp.x, tp.y - tp.R - 10, t(key), st === 'denied' ? C.cyan : C.orange, 13);
     this.sfx.titanRoar();
-    this.shake = Math.max(this.shake, 9);
+    this.pmJolt(15, { zoom: 0.034, flash: 0.12 });
     this.ring(tp.x, tp.y, tp.R * 2.4, st === 'denied' ? C.cyan : C.orange, 0.6, 5);
   }
 
@@ -419,17 +452,22 @@ export class ArenaPartyFight {
     T.commit = String(ev.commit || '').slice(0, 7);
     if (this.pmQuiet) return;
     const tp = this.pmTitanPos();
-    this.spawn(tp.x, tp.y, 46, { kind: 'debris', colors: ['#2b3f66', '#4a6aa0', TITAN_COLOR], speed: 420, g: 800, life: 1.6, size: 4, w: tp.R, h: tp.R });
-    this.spawn(tp.x, tp.y, 60, { colors: [TITAN_COLOR, C.lemon, '#fff'], speed: 460, g: 200, life: 1.1 });
-    this.spawn(tp.x, tp.y, 40, { colors: ['#ffd23f', '#fff3a8'], speed: 380, g: 650, life: 1.6, kind: 'coin' });
-    this.ring(tp.x, tp.y, tp.R * 3.2, TITAN_COLOR, 0.6, 8);
-    this.ring(tp.x, tp.y, tp.R * 2, '#ffffff', 0.4, 5);
-    this.flashAll = Math.max(this.flashAll, 0.5);
-    this.hitstopReq(0.12);
-    this.shake = Math.max(this.shake, 16);
+    // converged golden mega-lasers from every winning hero shatter the MERGE TITAN
+    const winners = this.pmLanes().filter((L) => L.hero && L.status === 'completed');
+    winners.forEach((L) => this.pmFireBeam(L, { color: TITAN_COLOR, width: 22, dur: 0.56, superBeam: true, titan: true, silent: true }));
+    if (winners.length) this.pmTriggerCutin(winners[0], 'MERGE BREAK!!', T.commit ? `COMMIT ${T.commit}` : 'BRANCHES MERGED', 3);
+    this.spawn(tp.x, tp.y, 58, { kind: 'debris', colors: ['#2b3f66', '#4a6aa0', TITAN_COLOR], speed: 460, g: 800, life: 1.6, size: 4, w: tp.R, h: tp.R });
+    this.spawn(tp.x, tp.y, 74, { colors: [TITAN_COLOR, C.lemon, '#fff'], speed: 500, g: 200, life: 1.15 });
+    this.spawn(tp.x, tp.y, 44, { colors: ['#ffd23f', '#fff3a8'], speed: 400, g: 650, life: 1.6, kind: 'coin' });
+    this.ring(tp.x, tp.y, tp.R * 3.5, TITAN_COLOR, 0.65, 9);
+    this.ring(tp.x, tp.y, tp.R * 2.2, '#ffffff', 0.45, 6);
+    this.pmJolt(34, { zoom: 0.085, rot: 0.03, flash: 0.55, stop: 0.12 });
+    const sws = this.pmSfx();
+    if (sws) sws.superLaser(1.4);
     this.sfx.titanShatter();
     this.celebrate(3, 'MERGED!', { sub: T.commit, color: TITAN_COLOR, x: tp.x, y: tp.y, kind: 'raid' });
     this.loot(Math.ceil(15 * this.econ.effect('dividend')), tp.x, tp.y, 14);
+    this.pmReleaseCharge('merge', { x: tp.x, y: tp.y });
   }
 
   pmTitanPos() {
@@ -471,18 +509,13 @@ export class ArenaPartyFight {
     const ORDER = { '?': 0, D: 1, C: 2, B: 3, A: 4, S: 5 };
     P.sparkQ = (Array.isArray(s.statsDelta) ? s.statsDelta : []).filter((d) => d && d.before && d.after && (ORDER[d.after.rank] || 0) > (ORDER[d.before.rank] || 0));
     P.nextSpark = this.t + 0.9;
+    P.cutin = null;
+    P.crossfire = null;
     this.pmStage('finale');
+    this.pmStartFinalBoss(P.finale);
+    const T = this.pmStartTally(P.finale);
     if (this.pmQuiet) return;
-    this.sfx.musicStop(status === 'done' || status === 'partial');
-    this.lockUntil = Math.max(this.lockUntil, this.t + 2.8);
-    const f = FINALE[status];
-    if (f.level) {
-      this.celebrate(f.level, f.title, { sub: `✓ ${ok} / ${tasks.length}`, color: f.color, x: this.w / 2, y: this.h * 0.4, kind: 'raid' });
-      this.spawn(this.w / 2, this.h * 0.4, 60, { colors: [C.pink, C.lemon, C.mint, C.cyan], speed: 360, g: 260, life: 1.1 });
-    } else {
-      this.sfx.castDone(false);
-      this.shake = Math.max(this.shake, 6);
-    }
+    this.lockUntil = Math.max(this.lockUntil, this.t + T.span);
   }
 
   // ── player attacks on the field ──
@@ -535,6 +568,22 @@ export class ArenaPartyFight {
         return { base: Math.ceil(3 * this.econ.effect('insight')) };
       }
       return { base: this.tapBase() };
+    }
+    // LUCKY DATA gold orb tap on the RAID FIELD
+    if (P.stage === 'field' && P.orbs && P.orbs.length) {
+      const orb = P.orbs.find((o) => Math.hypot(o.x - x, o.y - y) <= Math.max(24, o.r * 2.4));
+      if (orb) {
+        this.pmGrabOrb(orb);
+        return { base: this.tapBase(), fx: 'light' };
+      }
+    }
+    // hero cheer tap on the RAID FIELD
+    if (P.stage === 'field' && !repeat) {
+      const hl = this.pmHeroAt(x, y);
+      if (hl) {
+        this.pmCheerHero(hl);
+        return { base: this.tapBase(), fx: 'light' };
+      }
     }
     const L = P.stage === 'field' ? this.pmPickLane(x, y) : null;
     if (!L) return repeat ? null : { base: this.tapBase() }; // JUDGEMENT, MERGE TITAN, the finale: a plain strike
@@ -602,7 +651,7 @@ export class ArenaPartyFight {
     const info = SPECIAL_INFO[name];
     const drill = this.econ.effect('drill');
     this.celebrate({ rain: 2, storm: 3, meteor: 4, omni: 5 }[name] || 2, info.label, { color: info.color, rainbow: name === 'omni', x: this.w / 2, y: this.h / 2, kind: 'special' });
-    this.flashAll = Math.max(this.flashAll, 0.3);
+    this.pmJolt(18, { zoom: 0.042, flash: 0.28 });
     live.forEach((L, li) => {
       const m = this.pmMonPos(L);
       const hit = (dmg, weight) => (it) => this.pmImpact(L, { x: it.hx, y: it.hy, dmg: dmg * drill, weight, kind: it.kind, by: 'player', color: it.color });
@@ -646,9 +695,7 @@ export class ArenaPartyFight {
       M.flash = Math.max(M.flash, W8.flash * lf * (by === 'hero' ? 0.6 : 1));
       M.flinch = Math.min(1, M.flinch + W8.flinch);
       if (by === 'player') {
-        this.hitstopReq(W8.stop);
-        this.shake = Math.max(this.shake, W8.shake * 0.8);
-        if (W8.flashAll) this.flashAll = Math.max(this.flashAll, W8.flashAll * 0.6);
+        this.pmJolt(Math.max(4, W8.shake * 1.15), { zoom: weight === 'ultra' ? 0.045 : weight === 'heavy' ? 0.025 : 0.008, flash: W8.flashAll ? W8.flashAll * 0.6 : 0, stop: W8.stop });
       }
       this.spawn(x, y, Math.round(W8.sparks * (by === 'hero' ? 0.45 : 0.8)), { colors: [color, '#fff', C.lemon], speed: 150 + W8.shake * 25, g: 250, life: 0.4 });
       if (weight === 'heavy' || weight === 'ultra') {
@@ -663,7 +710,11 @@ export class ArenaPartyFight {
       const col = shielded ? C.cyan : crit ? C.lemon : weight === 'ultra' ? C.orange : weight === 'heavy' ? C.lemon : by === 'player' ? C.pink : L.hero ? L.hero.color : C.ink;
       this.pop(x + (Math.random() - 0.5) * 20, y - 10 - Math.random() * 8, `${fmtBig(shown)}${crit ? '!' : ''}`, col, size, crit ? -0.22 : (Math.random() - 0.5) * 0.3);
       if (by === 'player') {
+        const rad = weight === 'ultra' ? 92 : weight === 'heavy' ? 72 : weight === 'light' ? 50 : 62;
+        const killed = this.pmBlastArea(x, y, { radius: rad, maxKills: weight === 'ultra' ? 12 : weight === 'light' ? 5 : 8, color: crit ? '#fff3a8' : C.lemon, power: 2, big: weight === 'ultra' });
         this.sfx.weapon(kind, weight, this.pc.n);
+        if (!killed) this.pmHitChain(1);
+        this.pmAddCharge(dmg + killed * 2);
         this.playerHit(shown, x, y, weight, crit);
         return;
       }

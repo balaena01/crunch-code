@@ -96,10 +96,26 @@ Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the 
 | Dealing the cards | the plan is ready | Task cards are dealt one at a time into the phase columns. Dependencies are joined by threads |
 | **AWAITING ORDERS** | waiting for PARTY SELECT | Empty slots glow and the waiting heroes sit on a bench. Clicking the ARENA opens PARTY SELECT again |
 | Setting out | the party is chosen | The cards turn into monsters, and the heroes run in: RAID START |
-| **RAID FIELD** | the workers are running | One lane per task. Heroes (their colour shows the provider) keep fighting their own monsters, and use skill attacks when they use tools. A wait for approval stops with "!". Done: the monster is defeated and drops loot. Failed: the hero goes down. A retry brings in another hero. Later phases are in fog |
-| **JUDGEMENT** | review | The judge lights up each lane and stamps ✓/✗ and a score |
-| **MERGE TITAN** | merge | A titan appears, and the successful branches flow into it. It shatters at the merge. On a refusal or a conflict it roars and cracks |
-| Finale | the end | RAID CLEAR (it can also be partial, failed or interrupted), and sparkles for heroes whose rank went up |
+| **RAID FIELD** | the workers are running | One lane per task. Six diverse enemy types rush from the right in waves; heroes (their colour shows the provider) dash with afterimages and fire rapid piercing lasers shattering 3–8 enemies per shot, climbing `KILLS` and **CHAIN**. Real events (tool skills, lane clears, retries, phase clears) trigger thick super-lasers, full lane wipes (`LANE WIPE!!`), screen shake and zoom punch. Parallel work, dependency unlocks, skills and retries cast mutual buffs (`ATK UP`, `HASTE`, `CRIT UP`, `SYNC`, `SHIELD`); a full SYNC gauge unleashes a team **CROSSFIRE BURST** wiping every lane (`TOTAL WIPEOUT!!`). Major moments show an ARENA-local worker cut-in. Lane progress stays honest until completion. Approval waits stop with "!". Later phases stay in fog |
+| **JUDGEMENT** | review | The judge lights up each lane and slams ✓/✗ stamps and a score with screen shake |
+| **MERGE TITAN** | merge | A titan appears, and the successful branches flow into it. On merge, converged golden lasers and a cut-in shatter the titan and pay out the stored FINISH CHARGE. On a refusal or a conflict it roars and cracks |
+| Final Boss & Finale | the end | Under a `WARNING // FINAL TITAN` alert, the Final Titan slams down and takes a converged **FINAL BURST!!** hyper-beam, collapsing through ~1.1 seconds of chained explosions and fracturing hull before a colossal detonation (`TITAN SHATTERED!!`). After it settles, `RAID TALLY` stamps task and merge rows one by one into **RAID CLEAR!!** and BIG WIN / MEGA WIN / GRAND JACKPOT payout (or a damaged retreat for PARTIAL CLEAR), with sparkles for rank-ups |
+
+- Sound (RAID): no background music loop plays in RAID; crisp sound effects play for lasers, multi-kill bursts, buffs, cut-ins, crossfire volleys and judgement stamps, plus the dedicated heavy WebAudio boss synth (WaveShaper saturation, FM metallic roar, chained booms and a 55 ms silent suction duck before the colossal detonation).
+- With `FX: CALM` and the setting that reduces motion, white flashes, screen shakes, zoom punches, tilts, hit stops, afterimages and speedlines are left out (the colours, sounds, numbers and text stay).
+
+**The ARENA of a Swarm** sweeps through endless diverse enemy waves during active work, then drops the final boss **FINAL CORE** right before the goal finale to shatter it in one converged shot.
+
+| Part | What it shows |
+|---|---|
+| Enemy waves (top) | Six enemy types (triangle darts, spinning rings, tumbling cubes, hex troopers, zigzag runners and elite cruisers) rush in varied formations; when few remain, the next wave (`WAVE 2`, `WAVE 3`…) floods right in. Each beam or blast shatters 3–12 enemies at once, popping `4 KILL!`, `WIPEOUT!!` and climbing `KILLS` and `CHAIN`. With 1 task left, the zone glows red-hot (`LAST!`) |
+| Agents (middle) | The provider's colour and a mark for the role. With 6–10 agents, they switch to a 2-row staggered V-formation (compact labels from 7 up) so nothing overlaps. Working agents dash with afterimages and fire piercing lasers and blast volleys. Holding files shows a turning hex ring; messages show in bubbles. Real commands fire thick piercing rail-lasers clearing 6–12 foes; finished tasks trigger `WAVE BREAK!`; merges unleash a golden `MERGE DRIVE!!` mega-laser wiping the whole wave (`FULL WIPE!!`) and paying `FINISH CHARGE`. Hand-offs, messages, kernel move chains and parallel work cast mutual buffs (`ATK UP`, `HASTE`, `CRIT UP`, `SYNC`); a full `SYNC` gauge or `SYNERGY ×3+` fires a criss-cross **CROSSFIRE BURST** vaporizing every enemy on screen (`TOTAL WIPEOUT!!`). Refusals, fenced commands, stray files and failed merges deflect off a blue hexagon shield |
+| Tasks and checklist (bottom) | Honest task progress stays visible in the top-right `TASKS done/total` readout, the task constellation DAG, the goal checklist and the check command gauge. A failed check with a fix task posts `FIX ROUND #1!` |
+| Final Boss & end | When the goal concludes, leftover foes sweep clear and the giant polyhedron **FINAL CORE** slams down under a `WARNING // FINAL CORE` alert. All agents converge their energy and `FINISH CHARGE` into a single blinding **FINAL BURST!!** hyper-beam to one-shot the boss, followed by accelerating `✓ MET` / `△ UNMET` count-up stamps and the `GOAL CLEAR!!` BIG WIN / MEGA WIN / GRAND JACKPOT payout (or the cracked boss retreating for PARTIAL CLEAR and "N LEFT") |
+
+- Sound: no background music loop plays in Swarm; crisp sound effects play for lasers, super-lasers, cascading multi-kill bursts, buffs, cut-ins, crossfire volleys, shield deflects, Final Boss warning/slam/FINAL BURST, count-up stamps and clear fanfares.
+- When you open a Swarm already under way, only its state up to then is shown (no sounds, effects or Cr).
+- With `FX: CALM` and the setting that reduces motion, the white flashes, shakes and short stops are left out (the colours, sounds, numbers and text stay).
 
 ## ARENA taps (clicks)
 
@@ -115,10 +131,10 @@ The line under the ARENA shows what a tap does in the current scene ("tap" on a 
 | WORKFLOW · RAID | a hammer on the boss; minions vanish when tapped (Cr); after the RAID, a normal tap for Cr | rush (about 12 hits a second) |
 | PARTY · WAR ROOM | pop the glowing letters (Cr 3); taps anywhere else earn Cr too | — |
 | PARTY · AWAITING ORDERS | open PARTY SELECT again (Cr too) | — |
-| PARTY · RAID FIELD | hit the monster in the lane at the height you tapped | rush |
+| PARTY · RAID FIELD | throw area-blast weapons into the enemy waves to shatter groups at once (Cr). Lane progress stays honest until completion; tap damage stores **FINISH CHARGE** (×1.5 to ×5) paid on clear, merge or final burst. Tapping the gold orb (LUCKY DATA) pays Cr and cheers every hero. Tapping an ally cheers it | sweeping rush |
 | PARTY · JUDGEMENT / MERGE TITAN / RAID CLEAR | tap for Cr | — |
 | APPROVAL · BOSS ENCOUNTER | tap for Cr; allowing and refusing are the dialog's buttons | — |
-| SWARM · RAID FIELD | tap for Cr | — |
+| SWARM · RAID FIELD | throw area-blast weapons into the enemy waves to shatter groups at once (Cr) and store **FINISH CHARGE** (×1.5 to ×5), paid on the next merge or final burst. Tapping the gold orb (LUCKY DATA) pays Cr and cheers every agent. Tapping an AI cheers it. After the Swarm ends, a normal tap for Cr | sweeping rush |
 
 **TAP RUSH (rapid taps)**: taps less than one second apart raise the tap count, and each stage pays more Cr per tap (a normal tap is 2 Cr). A critical hit is ×5 on top of that.
 

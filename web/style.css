@@ -2138,7 +2138,7 @@ html.is-mobile .ps-arrow { width: auto; transform: rotate(90deg); line-height: 1
 /* the box its content is in while it slides (<marq-in>): moved by transform (the compositor, no layout on each frame) */
 .marq-in { display: inline-block; will-change: transform; }
 /* STOP on the arena while a Swarm runs (main.js startSwarm) */
-.swarm-stop { position: absolute; bottom: 8px; right: 8px; z-index: 5; font: 700 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); background: color-mix(in srgb, var(--bg) 82%, transparent); border: 2px solid var(--red); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.swarm-stop { position: absolute; top: 40px; right: 8px; z-index: 5; font: 700 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); background: color-mix(in srgb, var(--bg) 82%, transparent); border: 2px solid var(--red); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .swarm-stop:hover { background: color-mix(in srgb, var(--red) 22%, var(--bg)); }
 .swarm-stop:disabled { opacity: 0.6; cursor: default; }
 /* a BOSS on the arena (the merge into the folder) has its own DODGE: STOP steps aside */

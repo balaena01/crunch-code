@@ -39,7 +39,6 @@ export class ArenaSolo {
       this.lockUntil = 0;
       this.setScene('workflow');
     }
-    this.sfx.musicStart();
   }
 
   raidPhase() {
@@ -126,7 +125,6 @@ export class ArenaSolo {
       ph.status = ev.status;
       if (ev.status === 'running') this.ensureBoss(ph);
       if (ev.status === 'done' || ev.status === 'failed') this.defeatBoss(ph);
-      this.sfx.musicIntensity(1 + this.raidRunning());
       return;
     }
     const m = ph.members.find((x) => x.id === ev.memberId);
@@ -151,13 +149,11 @@ export class ArenaSolo {
         if (rest > 0) this.memberAttack(m, ph, Math.round(rest), true);
         this.spawn(m.x, m.y, 18, { colors: [C.mint, C.lemon, '#fff'], speed: 180, g: 100, life: 0.6 });
         this.pop(m.x + 40, m.y - 20, 'FINISH!', C.mint, 16);
-        this.sfx.musicAdvance();
       } else if (ev.status === 'failed') {
         this.sfx.castDone(false);
         this.spawn(m.x, m.y, 18, { colors: [C.red, '#5a1020'], speed: 200, g: 600, life: 0.8, kind: 'debris' });
       }
     }
-    this.sfx.musicIntensity(1 + this.raidRunning());
   }
 
   // ── party attacks ──
@@ -428,7 +424,6 @@ export class ArenaSolo {
     }
     Wf.done = true;
     Wf.minions = [];
-    this.sfx.musicStop(true);
     this.sfx.fanfare();
     this.lockUntil = this.t + 1.6;
     this.spawn(this.w / 2, this.h / 2, 70, { colors: [C.pink, C.lemon, C.mint, C.cyan], speed: 380, g: 250, life: 1.1 });
