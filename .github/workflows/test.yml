@@ -1,6 +1,8 @@
 # npm test on every push and pull request: syntax, secrets, i18n, the effect simulation, the kernel's tests, the
 # server tests, SHIP IT's balance (slot-sim.mjs --check), focused harness/desktop checks, crunch-sh tests (when a
-# pinned binary is available), the RAID and Swarm tests (server-test.js --orch) and every screen at phone size.
+# pinned binary is available), the RAID and Swarm tests (server-test.js --orch), every screen at phone size and the
+# relative links in the Markdown files (links-check.mjs). Two jobs side by side: test (Linux) and test-windows (the
+# same tests on Windows; the links are checked once, on Linux).
 # Fake Claude Code / Codex / Grok / Gemini, no real model and no API key. No dependencies to install.
 # kernel.yml builds and checks the Lean kernel on Linux and Windows. sh.yml builds and checks Rust crunch-sh and desktop.
 name: test
@@ -26,7 +28,7 @@ jobs:
           node-version: 22
       # the RAID tests commit in throwaway repositories
       - run: git config --global user.name ci && git config --global user.email ci@example.invalid
-      # the kernel pinned in kernel/release.json, from the repository's own release (gh with this run's token),
+      # the kernel pinned in kernel/release.json, fetched via HTTPS (falling back to curl / gh),
       # put where a build would be: only when the pin is for this source and its SHA-256 matches. Otherwise a
       # warning, and the kernel's tests and the Swarm checks are skipped (kernel.yml builds a changed kernel and runs
       # them with it)
@@ -51,6 +53,7 @@ jobs:
       - run: node scripts/lib/acp-checks.mjs
       - run: node scripts/harness-abort-test.mjs
       - run: node scripts/codex-sandbox-test.mjs
+      - run: node scripts/kernel-fetch-test.mjs
       - run: node scripts/desktop-test.mjs
       # Rust-backed crunch-sh / crunch-guard / crunch-fs / crunch-img checks: run whenever a matching binary is
       # present (pinned release or local build), skip with a warning otherwise (enforced with CRUNCH_SH_REQUIRE=1 in sh.yml)
@@ -61,4 +64,55 @@ jobs:
       - run: node scripts/server-test.js --orch
       # every screen at phone size in headless Chrome: nothing sticking out, scrolling sideways, cut off or
       # squeezed into vertical text (scripts/sweep.mjs, same fake AIs)
+      - run: npm run sweep
+      # relative links and #anchors in README.md, README.ja.md, SECURITY.md and docs/ (GitHub's heading rules).
+      # Runs even when a step above failed (a broken link is reported in the same run), not when the run was cancelled
+      - run: node scripts/links-check.mjs
+        if: ${{ !cancelled() }}
+
+  # the same tests on Windows, next to the Linux job.
+  # The default shell here is PowerShell 7: "&&" works as in bash.
+  # core.autocrlf stays as the runner has it (true, as on a Windows PC; sh.yml and kernel.yml do the same): the
+  # kernel's files are LF by .gitattributes, and crunch-sh's source hash reads CRLF as LF
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # the RAID tests commit in throwaway repositories
+      - run: git config --global user.name ci && git config --global user.email ci@example.invalid
+      # TEMP / TMP on a Windows runner are an 8.3 short path (C:\Users\RUNNER~1\AppData\Local\Temp). The tests make
+      # their throwaway folders there (os.tmpdir()), and the server and the tests compare some paths with their real
+      # form (fs.realpathSync), which has the long name: use the runner's own temp folder, a long path, instead
+      - run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # the pinned kernel and crunch-sh binaries for win32-x64 (as in the Linux job: a warning and skipped checks
+      # when the pin is not for this source)
+      - run: node scripts/kernel-release.mjs place
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: node scripts/sh-release.mjs place
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: npm test
+        env:
+          CRUNCH_TEST_NO_ORCH: '1'
+      - run: node scripts/slot-sim.mjs --check
+      - run: node scripts/lib/acp-checks.mjs
+      - run: node scripts/harness-abort-test.mjs
+      - run: node scripts/codex-sandbox-test.mjs
+      - run: node scripts/kernel-fetch-test.mjs
+      - run: node scripts/desktop-test.mjs
+      - run: node scripts/sh-test.mjs
+      - run: node scripts/guard-rust-test.mjs
+      - run: node scripts/fs-img-rust-test.mjs
+      - run: node scripts/server-test.js --orch
+      # sweep passes with a "skip" line when it finds no Chrome / Edge: fail here instead, so a runner image without
+      # a browser cannot turn the sweep into a pass that checked nothing (same lookup as sweep: scripts/lib/cdp.mjs)
+      - run: |
+          node -e "import('./scripts/lib/cdp.mjs').then((m) => { const b = m.findBrowser(); console.log('browser: ' + b); if (!b) process.exit(1); })"
       - run: npm run sweep
