@@ -92,10 +92,19 @@ export async function skillsUnitChecks({ check }) {
   check(lc2 && !lc2.names.includes('shot') && sk.listSkills(work, { cli: false }).skills.filter((s) => s.name === 'shot').every((s) => s.problems.includes('sameName')), `a name Claude Code reads in .claude/skills is not linked again (it would see two); every one of that name is marked (${lc2 && lc2.names})`);
   lc2.dispose();
   fs.rmSync(path.join(repo, '.claude', 'skills', 'shot'), { recursive: true, force: true });
-  for (let i = 0; i < 30; i++) makeSkill(RS(work), `many-${String(i).padStart(2, '0')}`, `A long description number ${i} `.repeat(6).trim());
-  const long = sk.skillsText(work, { usesOf: (k) => (k.endsWith(':many-29') ? 50 : 0) });
-  const order = [...long.matchAll(/^- (many-\d\d)/gm)].map((m) => m[1]);
-  check(long.length <= sk.LIMITS.text && /- many-29: A long description number 29/.test(long) && /^- many-\d\d — /m.test(long) && /more skills not listed here/.test(long) && order.join() === [...order].sort().join(), `past ${sk.LIMITS.text} characters: the most used keep their description, then names only, then left out (said in a last line); the list keeps its order (${long.length} characters)`);
+  for (let i = 0; i < 30; i++) makeSkill(RS(work), `many-${String(i).padStart(2, '0')}`, `A long description number ${i} `.repeat(11).trim());
+  // Try two many-29 description lengths (160 chars apart): depending on os.tmpdir()'s path length, a single fixed
+  // length can leave less than one bare line of room after the last full line; at least one of the two always lands
+  // in the name-only band.
+  const runs = [40, 200].map((len) => {
+    makeSkill(RS(work), 'many-29', (`A long description number 29 ` + 'x'.repeat(300)).slice(0, len));
+    const text = sk.skillsText(work, { usesOf: (k) => (k.endsWith(':many-29') ? 50 : 0) });
+    const order = [...text.matchAll(/^- (many-\d\d)/gm)].map((m) => m[1]);
+    return { text, order };
+  });
+  const okAll = runs.every(({ text, order }) => text.length <= sk.LIMITS.text && /- many-29: A long description number 29/.test(text) && /more skills not listed here/.test(text) && order.join() === [...order].sort().join());
+  const sawBare = runs.some(({ text }) => /^- many-\d\d — /m.test(text));
+  check(okAll && sawBare, `past ${sk.LIMITS.text} characters: the most used keep their description, then names only, then left out (said in a last line); the list keeps its order (${runs.map((r) => r.text.length).join('/')} characters)`);
   for (let i = 0; i < 30; i++) fs.rmSync(path.join(RS(work), `many-${String(i).padStart(2, '0')}`), { recursive: true });
 
   // use_skill
