@@ -1,6 +1,6 @@
 {
   "name": "crunch-code",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Crunch Code — a game-feel coding agent harness (code · combo · crunch)",
   "type": "module",
   "private": true,
