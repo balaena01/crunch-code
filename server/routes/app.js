@@ -79,7 +79,7 @@ function writeGlobalInstructions(text) {
   return readGlobalInstructions();
 }
 
-export async function appRoute(req, res, url, p, m, { settings, harnesses, restarter, updates, readJson, sendJson, wrap, publicConfig, publicSettings, workspaceList, localModels }) {
+export async function appRoute(req, res, url, p, m, { store, settings, harnesses, restarter, updates, readJson, sendJson, wrap, publicConfig, publicSettings, workspaceList, localModels }) {
   if (p === '/api/health' && m === 'GET') return sendJson(res, 200, { ok: true, pid: process.pid, bootId: restarter.view().bootId });
   if (p === '/api/config' && m === 'GET') return sendJson(res, 200, publicConfig(req));
   // ── a new version of Crunch Code (server/update.js) ──
@@ -186,10 +186,12 @@ export async function appRoute(req, res, url, p, m, { settings, harnesses, resta
     if (!discover && m === 'PUT') {
       const body = await readJson(req, 256 * 1024);
       wrap(() => settings.upsertProvider(id, body));
+      if (store) store.broadcastSessions();
       return sendJson(res, 200, publicSettings(req));
     }
     if (!discover && m === 'DELETE') {
       wrap(() => settings.removeProvider(id));
+      if (store) store.broadcastSessions();
       return sendJson(res, 200, publicSettings(req));
     }
   }

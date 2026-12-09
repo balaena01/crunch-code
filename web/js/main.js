@@ -2450,12 +2450,30 @@ function checkSendable() {
     setupSession();
     return false;
   }
-  if (!s.modelReady) {
-    toast(t('main.toast.modelNoKey', { model: s.modelLabel }), C.red);
-    modelMenu.open(s);
-    return false;
+  if (s.modelReady) return true;
+  return verifyModelSendable(s);
+}
+
+async function verifyModelSendable(cached) {
+  let s = cached;
+  try {
+    const r = await api('GET', '/api/sessions');
+    if (r && Array.isArray(r.sessions)) {
+      for (const m of r.sessions) hub.upsert(m);
+      const fresh = hub.get(cached.id);
+      if (fresh) s = fresh;
+    }
+  } catch {
+    /* keep cached state if server is unreachable */
   }
-  return true;
+  if (focusId !== cached.id) return false;
+  if (s.modelReady) return true;
+  // A harness probe is still running right after server boot: let POST /turn wait for it
+  // instead of blocking locally with an "API key not set" toast.
+  if (s.modelReason === 'checking') return true;
+  toast(t('main.toast.modelNoKey', { model: s.modelLabel }), C.red);
+  modelMenu.open(s);
+  return false;
 }
 
 function switchFx(s) {
@@ -3174,8 +3192,13 @@ function onSessionChange(meta, prev, initial) {
   if (meta.id === focusId && casino && (!prev || prev.phase !== meta.phase)) casino.sync();
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
   if (meta.id === focusId) paintGmNote(); // GameMaster's lines on this session's BOSS (boss_note)
-  // the model changed: the skill candidates' "made by" line follows
+  // the model changed: the skill candidates' "made by" line follows, and an empty session's hint clears any stale no-key warning
   if (meta.id === focusId && prev && (prev.modelLabel !== meta.modelLabel || prev.effort !== meta.effort)) transcript.repaintSkillCandidates();
+  if (meta.id === focusId && prev && !meta.turns && (prev.modelReady !== meta.modelReady || prev.modelLabel !== meta.modelLabel)) {
+    const hint = transcript.el.querySelector('.msg.sys.empty-hint');
+    const ml = hint && hint.querySelectorAll('.setup-line')[1];
+    if (ml) ml.innerHTML = `🤖 <b>${escHtml(meta.modelLabel)}</b>${meta.modelReady ? '' : ` <span class="c-red">${t('main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button>`;
+  }
   // the session on screen runs a turn this page does not follow: it began elsewhere (the phone, another tab)
   if (meta.id === focusId && !REPLAY && !turn && isRunning(meta) && sendingTo !== meta.id && focusLoading !== meta.id) joinElsewhere(meta.id);
   if (initial || !prev || prev.state === meta.state) return;

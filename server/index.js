@@ -316,7 +316,7 @@ const harnesses = new HarnessRegistry();
 // each turn starts, so a change needs no restart
 setBgLimit(() => settings.bgLimitMin * 60000);
 settings.harness = harnesses;
-harnesses.refreshAll().catch(() => {});
+const bootHarnessRefresh = harnesses.refreshAll().catch(() => {});
 // CrunchServer: outside AI partners as models (server/crunch-server/, docs/internal/crunch-server.md). Their models
 // come into settings' lists; a turn of one waits in its partner's mailbox (runTurn below)
 // (CRUNCH_SERVER_LISTEN=127.0.0.1:<port>: tests only, one door there and no Tailscale; never the page's port. A test or
@@ -551,6 +551,13 @@ function migrateLegacySessions() {
 }
 migrateLegacySessions();
 const store = new SessionStore({ dir: SESSIONS_DIR, runner: runTurn, settings });
+// Re-broadcast sessions to connected /api/events clients when background harness probing
+// finishes or readiness changes, so idle clients reconnected right after a restart do not
+// stay stuck with stale modelReady: false.
+harnesses.onChange(({ id } = {}) => {
+  if (!id || store.usesModelPrefix(`${id}/`)) store.broadcastSessions();
+});
+bootHarnessRefresh.then(() => store.broadcastSessions());
 // orchestrator mode: a RAID is a session turn whose workers are child dispatches of runTurn
 const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
@@ -1312,7 +1319,10 @@ if (DESKTOP_SUPERVISED) {
 // CrunchServer's partner doors open once this server listens (again, after a restart that failed: server/restart.js),
 // and the pages hear when a partner comes, goes or waits (GET /api/crunch-server has the same view)
 server.on('listening', () => crunchServer.doors.start());
-crunchServer.onChange(() => store.tell({ type: 'crunchserver', view: crunchServer.view() }));
+crunchServer.onChange(() => {
+  store.tell({ type: 'crunchserver', view: crunchServer.view() });
+  if (store.usesModelPrefix('crunchserver/')) store.broadcastSessions();
+});
 
 server.listen(PORT, HOST, () => {
   // USAGE: the server reads every agent every 30 minutes by itself, so the 7-day graph goes on while no page is

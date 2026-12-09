@@ -32,14 +32,39 @@ function testHarnessFilter() {
 
 export const HARNESS_IDS = MODULES.map((m) => m.ID);
 
+function providerSig(s) {
+  const ready = !!(s.installed && s.loggedIn);
+  const reason = s.installed === false ? 'notInstalled' : s.installed && !s.loggedIn ? 'notLoggedIn' : s.installed == null ? 'checking' : '';
+  const models = (s.models || []).map((m) => `${m.id}\0${m.label || ''}\0${m.vision !== false ? 1 : 0}\0${Array.isArray(m.efforts) ? m.efforts.join(',') : ''}`).join('\n');
+  return `${ready ? 1 : 0}|${reason}|${models}`;
+}
+
 export class HarnessRegistry {
-  constructor() {
-    this.state = new Map(MODULES.map((m) => [m.ID, { id: m.ID, label: m.LABEL, installHint: m.INSTALL_HINT, loginMethods: m.LOGIN_METHODS.map((x) => x.id), ...(m.TRIAL ? { trial: true, missing: m.MISSING || [], helper: m.HELPER !== false, checked: m.CHECKED || null, backstage: m.BACKSTAGE || null } : {}), checking: false, checkedAt: 0, installed: null, loggedIn: false, version: '', account: null, models: [], error: null }]));
+  constructor(modules = MODULES) {
+    this._modules = modules;
+    this.state = new Map(modules.map((m) => [m.ID, { id: m.ID, label: m.LABEL, installHint: m.INSTALL_HINT, loginMethods: m.LOGIN_METHODS.map((x) => x.id), ...(m.TRIAL ? { trial: true, missing: m.MISSING || [], helper: m.HELPER !== false, checked: m.CHECKED || null, backstage: m.BACKSTAGE || null } : {}), checking: false, checkedAt: 0, installed: null, loggedIn: false, version: '', account: null, models: [], error: null }]));
     this.pending = new Map();
+    this.listeners = new Set();
+  }
+
+  onChange(fn) {
+    if (typeof fn !== 'function') return () => {};
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  notify(info) {
+    for (const fn of this.listeners) {
+      try {
+        fn(info);
+      } catch {
+        /* listener errors must not break probing */
+      }
+    }
   }
 
   mod(id) {
-    return MODULES.find((m) => m.ID === id) || null;
+    return this._modules.find((m) => m.ID === id) || null;
   }
 
   has(id) {
@@ -54,6 +79,27 @@ export class HarnessRegistry {
     return this.state.get(id) || null;
   }
 
+  // Wait briefly for an initial or in-flight probe of one harness to settle,
+  // so a send right after boot does not fail with "checking" while the CLI check finishes.
+  waitProbe(id, timeoutMs = 5000) {
+    const s = this.state.get(id);
+    if (!s) return Promise.resolve(null);
+    const job = this.pending.get(id) || (s.installed == null ? this.refresh(id) : null);
+    if (!job) return Promise.resolve(s);
+    if (!(timeoutMs > 0)) return job;
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(this.state.get(id) || null);
+      };
+      const timer = setTimeout(done, timeoutMs);
+      job.then(done, done);
+    });
+  }
+
   // re-check one harness: status, then (when signed in) its model list
   refresh(id, { force = false } = {}) {
     const s = this.state.get(id);
@@ -63,6 +109,7 @@ export class HarnessRegistry {
     const m = this.mod(id);
     s.checking = true;
     const job = (async () => {
+      const before = providerSig(s);
       try {
         const st = await m.status();
         Object.assign(s, { installed: !!st.installed, loggedIn: !!st.loggedIn, version: st.version || '', account: st.account || null, error: st.error || null });
@@ -83,6 +130,7 @@ export class HarnessRegistry {
         s.checkedAt = Date.now();
         this.pending.delete(id);
       }
+      if (providerSig(s) !== before) this.notify({ id, state: { ...s, models: s.models.slice() } });
       return s;
     })();
     this.pending.set(id, job);
@@ -90,15 +138,18 @@ export class HarnessRegistry {
   }
 
   refreshAll(opts) {
+    const ids = [...this.state.keys()];
     const allow = testHarnessFilter();
-    if (!allow) return Promise.all(HARNESS_IDS.map((id) => this.refresh(id, opts)));
+    if (!allow) return Promise.all(ids.map((id) => this.refresh(id, opts)));
     const now = Date.now();
     return Promise.all(
-      HARNESS_IDS.map((id) => {
+      ids.map((id) => {
         if (allow.has(id)) return this.refresh(id, opts);
         const s = this.state.get(id);
         if (s && !s.checkedAt) {
+          const before = providerSig(s);
           Object.assign(s, { checking: false, checkedAt: now, installed: false, loggedIn: false, version: '', account: null, models: [], error: null });
+          if (providerSig(s) !== before) this.notify({ id, state: { ...s, models: s.models.slice() } });
         }
         return Promise.resolve(s);
       }),
