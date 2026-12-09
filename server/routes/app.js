@@ -80,7 +80,7 @@ function writeGlobalInstructions(text) {
 
 export async function appRoute(req, res, url, p, m, { settings, harnesses, restarter, updates, readJson, sendJson, wrap, publicConfig, publicSettings, workspaceList, localModels }) {
   if (p === '/api/health' && m === 'GET') return sendJson(res, 200, { ok: true, pid: process.pid, bootId: restarter.view().bootId });
-  if (p === '/api/config' && m === 'GET') return sendJson(res, 200, publicConfig());
+  if (p === '/api/config' && m === 'GET') return sendJson(res, 200, publicConfig(req));
   // ── a new version of Crunch Code (server/update.js) ──
   //   GET  /api/update                    { on, locked, current, latest, newer, skipped, show, checkedAt, failed, root }
   //   PUT  /api/update {on?, skip?}       OPTIONS → DATA's switch; the bar's "don't tell me about this version"
