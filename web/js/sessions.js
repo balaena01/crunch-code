@@ -736,7 +736,7 @@ export class SessionBar {
     tab.classList.toggle('perm-read', s.permission === 'read');
     tab.classList.toggle('stab-skill', s.kind === 'skill'); // a skill session: a smaller tab after its parent
     tab.classList.toggle('stab-partner', !!s.partner); // a CrunchServer partner's own session: pinned, no ×
-    tab.classList.toggle('by-gmaster',!!(s.gmBy || s.gmWatched)); // GameMaster made it or watches it: its mark on the corner
+    tab.classList.toggle('by-gmaster', !!s.gmWatched); // GameMaster watches it: its mark on the corner
     tab.classList.toggle('raiding', s.runKind === 'orch'); // it runs a RAID: the RAID mark on the same corner
     const no = s.seq ? `#${s.seq}` : '';
     const noEl = tab.querySelector('.stab-no');
@@ -746,7 +746,7 @@ export class SessionBar {
     tab.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);
     const draft = !!this.hasDraft(s.id);
     tab.classList.toggle('has-draft', draft);
-    tab.title = `${no ? `${no} ` : ''}${s.title}${s.runKind === 'orch' ? ' · RAID' : ''}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}${draft ? `\n${t('ses.tab.draft')}` : ''}${s.gmBy ? `\n${t('gmaster.child')}` : s.gmWatched ? `\n${t('gmaster.watched')}` : ''}${s.partner ? `\n${t('ses.tab.partner')}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
+    tab.title = `${no ? `${no} ` : ''}${s.title}${s.runKind === 'orch' ? ' · RAID' : ''}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}${draft ? `\n${t('ses.tab.draft')}` : ''}${s.gmWatched ? `\n${t(s.gmBy ? 'gmaster.child' : 'gmaster.watched')}` : ''}${s.partner ? `\n${t('ses.tab.partner')}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
   }
 
   // the folder only earns tab space when sessions span more than one folder

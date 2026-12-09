@@ -113,7 +113,7 @@ export const DEFS = [
   { name: 'session_archive', level: 'normal', description: 'Archive a session (archived: true, the default) or bring it back (false). A running session cannot be archived.', properties: { id, archived: { type: 'boolean' } }, required: ['id'] },
   { name: 'session_delete', level: 'danger', description: 'Delete sessions for good: their LOG, conversation and scratch folder. id: one session; ids: several at once, and the user is asked once for all of them (the card lists each). The user is asked first, every time. A running session (or a skill session still making its skill) is not deleted: it comes back in refused with the reason, and the others are deleted. ' + DEFER, properties: { id, ids: { type: 'array', items: { type: 'string' }, description: 'Several sessions (ids, or numbers written as "#3"), up to 50.' } } },
   { name: 'session_set', level: 'normal', description: 'Change a session\'s model, effort, permission (read, ask, edit, full) or group (group name, created if it does not exist; "" removes it from its group). Setting full asks the user first (unless you are in FULL ACCESS yourself: then it is not asked); lowering never asks. ' + DEFER, properties: { id, model: str, effort: str, permission: { type: 'string', enum: PERMS }, group: { type: 'string', description: 'Session group name (created if it does not exist), or "" to remove from its group.' } }, required: ['id'] },
-  { name: 'session_watch', level: 'normal', description: 'Watch a session you did not make (on: true, the default) or stop watching it: you get a notice when it ends a turn, waits for the user, or fails.', properties: { id, on: { type: 'boolean' } }, required: ['id'] },
+  { name: 'session_watch', level: 'normal', description: 'Watch a session (on: true, the default) or stop watching it (on: false), including sessions you made: you get a notice when it ends a turn, waits for the user, or fails.', properties: { id, on: { type: 'boolean' } }, required: ['id'] },
   { name: 'boss_list', level: 'read', description: 'Everything the sessions wait for: approvals (BOSS), prohibition warnings, gates such as PARTY SELECT, choice cards. Never answer them: explain them to the user.', properties: {} },
   { name: 'boss_detail', level: 'read', description: 'One waiting item in full: the whole command, the preview of what it writes, why it asks, the prohibition it hit; for a choice card, its questions; for PARTY SELECT, the plan that waits (each task, what it waits for, the worker proposed). Read only: you never answer it.', properties: { id, item: { type: 'string', description: 'The waiting item\'s id (from boss_list).' } }, required: ['id', 'item'] },
   { name: 'boss_note', level: 'normal', description: "Add your reading of one waiting item to its card in the user's chat with you, and to the BOSS in its own session: 1 to 3 short lines (what it writes or runs, where, the risk; for a prohibition warning, whether it looks like a false alarm). The user answers on the card. A new note replaces the last one. It never answers the item.", properties: { id, item: { type: 'string', description: "The waiting item's id (from boss_list)." }, note: { type: 'string', description: 'Up to 3 lines, 300 characters.' } }, required: ['id', 'item', 'note'] },
@@ -817,7 +817,8 @@ export function handlers(deps) {
       if (f.err) return fail(f.err);
       const on = a.on !== false;
       host.watch(f.s.id, on);
-      return ok({ n: f.s.seq, watched: on }, `#${f.s.seq} ${on ? 'watched' : 'not watched'}`);
+      const watched = host.watching(f.s.id);
+      return ok({ n: f.s.seq, watched }, `#${f.s.seq} ${watched ? 'watched' : 'not watched'}`);
     },
 
     boss_list: async () => {

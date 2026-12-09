@@ -53,7 +53,7 @@ const FILE = () => path.join(DATA_DIR, 'gm.json');
 // card's answer, or its menu's list). review: the weekly look at what it told (docs/internal/gm-always-on.md 6): since
 // (when the counting started: the first card comes a week after), lastAt (the last weekly look), card (the proposal
 // waiting for the user's answer: { id, at, rows }), answered ({ id, at, how: applied | kept, kinds })
-const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null, digest: [] }, dream: { on: false, at: '03:00', last: null }, review: { since: null, lastAt: null, card: null, answered: null }, watch: [] };
+const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null, digest: [] }, dream: { on: false, at: '03:00', last: null }, review: { since: null, lastAt: null, card: null, answered: null }, watch: [], unwatch: [] };
 const DREAM_SKIP_PCT = 70; // D9: the nightly tidy only under this much of its model's plan
 const DREAM_MATERIAL = 6000; // characters of what happened since the last tidy, at most
 const NOTES_LOOK_MS = 5000; // the notes' shape in its view: looked at again after this long
@@ -1105,9 +1105,9 @@ export class GmHost {
       const d = JSON.parse(fs.readFileSync(FILE(), 'utf8'));
       const n = d.notify && typeof d.notify === 'object' ? d.notify : {};
       const dr = d.dream && typeof d.dream === 'object' ? d.dream : {};
-      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on), at: cleanAt(d.morning && d.morning.at) || DEFAULT.morning.at }, notify: { level: LEVELS.includes(n.level) ? n.level : 'normal', quiet: cleanQuiet(n.quiet) || null, digest: cleanDigest(n.digest) || [] }, dream: { ...DEFAULT.dream, on: !!dr.on, at: cleanAt(dr.at) || DEFAULT.dream.at, last: dr.last && typeof dr.last === 'object' && Number.isFinite(dr.last.at) ? dr.last : null }, review: cleanReview(d.review), watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [] };
+      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on), at: cleanAt(d.morning && d.morning.at) || DEFAULT.morning.at }, notify: { level: LEVELS.includes(n.level) ? n.level : 'normal', quiet: cleanQuiet(n.quiet) || null, digest: cleanDigest(n.digest) || [] }, dream: { ...DEFAULT.dream, on: !!dr.on, at: cleanAt(dr.at) || DEFAULT.dream.at, last: dr.last && typeof dr.last === 'object' && Number.isFinite(dr.last.at) ? dr.last : null }, review: cleanReview(d.review), watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [], unwatch: Array.isArray(d.unwatch) ? d.unwatch.filter((x) => typeof x === 'string') : [] };
     } catch {
-      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, notify: { ...DEFAULT.notify, digest: [] }, dream: { ...DEFAULT.dream }, review: { ...DEFAULT.review }, watch: [] };
+      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, notify: { ...DEFAULT.notify, digest: [] }, dream: { ...DEFAULT.dream }, review: { ...DEFAULT.review }, watch: [], unwatch: [] };
     }
   }
 
@@ -1272,17 +1272,32 @@ export class GmHost {
   // ── the sessions it made or watches ──
   watching(id) {
     const s = this.store.sessions.get(id);
-    return !!s && (!!s.gmBy || this.data.watch.includes(id));
+    if (!s || s.kind === 'gm') return false;
+    if (this.data.unwatch.includes(id)) return false;
+    return !!s.gmBy || this.data.watch.includes(id);
   }
 
-  watch(id, on) {
+  watch(id, on, { broadcast = true } = {}) {
+    const s = this.store.sessions.get(id);
     this.data.watch = this.data.watch.filter((x) => x !== id && this.store.sessions.has(x));
-    if (on) this.data.watch.push(id);
+    this.data.unwatch = this.data.unwatch.filter((x) => x !== id && this.store.sessions.has(x));
+    if (s && s.kind !== 'gm') {
+      if (on) {
+        if (!s.gmBy) this.data.watch.push(id);
+      } else if (s.gmBy) {
+        this.data.unwatch.push(id);
+      }
+    }
     this.save();
+    if (broadcast && s && s.kind !== 'gm') this.store.broadcast(s);
   }
 
   adopt(s) {
     s.gmBy = { at: Date.now() };
+    if (this.data.unwatch.includes(s.id)) {
+      this.data.unwatch = this.data.unwatch.filter((x) => x !== s.id);
+      this.save();
+    }
     this.store.save(s, true);
     this.store.broadcast(s);
   }

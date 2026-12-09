@@ -184,7 +184,7 @@ export function heldLine(g) {
 
 // how GameMaster's children are doing, for the line above its input: "子 3: 作業中 1 · 待ち 1 · 完了 1"
 export function kidsLine(hub) {
-  const kids = hub.all().filter((s) => s.kind !== 'gm' && !s.archived && (s.gmBy || s.gmWatched));
+  const kids = hub.all().filter((s) => s.kind !== 'gm' && !s.archived && s.gmWatched);
   if (!kids.length) return '';
   const n = (st) => kids.filter((s) => s.state === st).length;
   const parts = [

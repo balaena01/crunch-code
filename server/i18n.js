@@ -495,6 +495,9 @@ const DICT = {
     'err.group.exists': '「{name}」というグループがもうあります',
     'err.group.limit': 'グループは {n} 個までです',
     'err.gm.group': 'GameMaster はグループに入れられません',
+    'err.gm.watch': 'GameMaster 自身には GM ウォッチを設定できません',
+    'err.gm.watchValue': 'GM ウォッチは true か false で送ってください',
+    'err.gm.watchArchived': 'アーカイブ済みのセッションには GM ウォッチを付けられません',
   },
   en: {
     unset: '(not set)',
@@ -980,6 +983,9 @@ const DICT = {
     'err.group.exists': 'A group named “{name}” already exists',
     'err.group.limit': 'You can keep up to {n} groups',
     'err.gm.group': 'GameMaster cannot be placed in a group',
+    'err.gm.watch': 'GameMaster itself cannot be GM-watched.',
+    'err.gm.watchValue': 'Send gmWatched as true or false.',
+    'err.gm.watchArchived': 'An archived session cannot be GM-watched.',
   },
 };
 

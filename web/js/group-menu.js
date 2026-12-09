@@ -109,6 +109,15 @@ export class GroupMenu {
         });
       }
       this.addSep();
+      if (!s.archived && (this.hub.gm() || s.gmWatched)) {
+        const next = !s.gmWatched;
+        this.addItem(t(next ? 'grp.menu.gmWatch' : 'grp.menu.gmUnwatch'), async () => {
+          const m = await api('PATCH', `/api/sessions/${s.id}`, { gmWatched: next });
+          this.hub.upsert(m);
+          this.toast(t(next ? 'grp.toast.gmWatched' : 'grp.toast.gmUnwatched'), this.colors.mint);
+          if (this.onAfterChange) this.onAfterChange();
+        });
+      }
       this.addItem(t('grp.menu.renameSession'), () => {
         if (this.onRenameSession) this.onRenameSession(s.id);
       });

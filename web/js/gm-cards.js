@@ -113,7 +113,7 @@ export class GmCards {
   }
 
   isKid(s) {
-    return !!s && s.kind !== 'gm' && !!(s.gmBy || s.gmWatched);
+    return !!s && s.kind !== 'gm' && !!s.gmWatched;
   }
 
   // this session's waiting items are cards in the chat on screen now (main.js: no card of another session for them,

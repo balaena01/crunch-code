@@ -49,7 +49,7 @@ export function waitCount(hub) {
   if (!g) return 0;
   let n = pendingsOf(g).length + (g.gm && Array.isArray(g.gm.todo) ? g.gm.todo.filter((x) => x.kind === 'ask' && !x.done).length : 0) + (heldLine(g) ? 1 : 0);
   for (const s of hub.all()) {
-    if (s.kind === 'gm' || !(s.gmBy || s.gmWatched) || s.archived) continue;
+    if (s.kind === 'gm' || !s.gmWatched || s.archived) continue;
     n += pendingsOf(s).length;
     if (s.lootDue && s.lootDue.amount > 0) n++;
   }
@@ -128,7 +128,7 @@ export class GmTodo {
   }
 
   kids() {
-    return this.hub.all().filter((s) => s.kind !== 'gm' && (s.gmBy || s.gmWatched) && !s.archived);
+    return this.hub.all().filter((s) => s.kind !== 'gm' && s.gmWatched && !s.archived);
   }
 
   // ── what waits for the user ──

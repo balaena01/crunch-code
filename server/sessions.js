@@ -893,6 +893,7 @@ export class SessionStore {
       // a CrunchServer partner is not one of GameMaster's own models at first (docs/internal/crunch-server.md)
       if (typeof body.modelRef === 'string' && isPartnerRef(body.modelRef)) throw httpError(400, 'err.gm.partnerModel');
       if ((body.group !== undefined && body.group !== null && body.group !== '') || (typeof body.groupName === 'string' && body.groupName.trim())) throw httpError(400, 'err.gm.group');
+      if (body.gmWatched !== undefined) throw httpError(400, 'err.gm.watch');
     }
     // a CrunchServer partner's own session (server/crunch-server/home.js): never archived, named as the partner, its
     // model that partner, no PARTY lever (as GameMaster's: a lever turned on is refused; one left off changes nothing,
@@ -915,6 +916,12 @@ export class SessionStore {
     if (typeof body.archived === 'boolean') {
       if (body.archived && this.runs.has(id)) throw httpError(409, 'err.archiveRunning');
       s.archived = body.archived;
+    }
+    if (body.gmWatched !== undefined) {
+      if (typeof body.gmWatched !== 'boolean') throw httpError(400, 'err.gm.watchValue');
+      if (!this.gm) throw httpError(409, 'err.gm.none');
+      if (body.gmWatched && s.archived) throw httpError(409, 'err.gm.watchArchived');
+      this.gm.watch(s.id, body.gmWatched, { broadcast: false });
     }
     if (body.groupName !== undefined) {
       if (typeof body.groupName === 'string' && body.groupName.trim()) {
