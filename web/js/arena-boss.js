@@ -2,7 +2,7 @@
 // a boss (start, resolve, dismiss, close, the heartbeat, the scene), and the bosses themselves (REPO KRAKEN, RELIC
 // WARDEN, dragon, golem, hydra). arena.js adds these methods to Arena with mixin(Arena, ArenaBoss): `this` is the Arena.
 import { C, FONT_DISPLAY, FONT_MONO } from './theme.js';
-import { ease, clamp, glyphText } from './arena-common.js';
+import { ease, clamp, glyphText, drawGlow } from './arena-common.js';
 import { drawIcon, isKrakenEquip, equipGlyph } from './icons.js';
 
 export class ArenaBoss {
@@ -124,8 +124,11 @@ export class ArenaBoss {
     g.save();
     g.translate(x + dx, y + dy);
     g.scale(k * breathe, k * breathe);
-    g.shadowColor = E.color;
-    g.shadowBlur = 20 + beat * 20;
+    // Soft radial aura behind the boss instead of shadowBlur=20..40 across 100+ sub-paths
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    drawGlow(g, 0, 0, R * (1.55 + beat * 0.25), E.color, 0.34 + beat * 0.2);
+    g.restore();
     if (E.tool === 'run_command') this.drawDragon(g, R, E.color);
     else if (E.tool === 'write_file') this.drawGolem(g, R, E.color);
     else if (/^(use_equipment|mcp):/.test(String(E.tool || ''))) {

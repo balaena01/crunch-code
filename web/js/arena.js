@@ -111,6 +111,17 @@ export class Arena {
     // does not count: its backdrop is see-through, so the arena behind it stays visible and keeps being drawn.
     this.seen = true;
     this.covered = false; // the DIFF panel is in its place (setCovered)
+    this.paused = false; // external display pause/off hook (setPaused / setEnabled)
+    this.hidden = typeof document !== 'undefined' ? !!document.hidden : false;
+    this.maxDpr = 1.5; // PC DPR cap: keeps text crisp and Bayer cells integer (2 * 1.5 = 3 px) with 44% fewer pixels than 2x
+    this.fpsCap = 0; // optional external FPS cap (0 = automatic per-scene pacing)
+    if (typeof document !== 'undefined') {
+      this._onVis = () => {
+        this.hidden = !!document.hidden;
+        if (!this.hidden) this.drawNow = true;
+      };
+      document.addEventListener('visibilitychange', this._onVis);
+    }
     if (typeof IntersectionObserver === 'function') {
       new IntersectionObserver((entries) => this.setSeen(entries[entries.length - 1].isIntersecting)).observe(canvas);
     }
@@ -172,16 +183,49 @@ export class Arena {
 
   resize() {
     const r = this.c.getBoundingClientRect();
-    // a phone (also held sideways, in the wide layout: a finger is its pointer) draws one canvas pixel per CSS px: every
-    // drawn frame is copied whole to the monitor pass (screen.js), and at DPR 2 that was 4 times the pixels (728×569,
-    // 1.66 MB a copy on a 390 px phone); the pass shows 2 px cells
+    // a phone (also held sideways, in the wide layout: a finger is its pointer) draws one canvas pixel per CSS px.
+    // On high-DPR PCs, cap at maxDpr (default 1.5 so screen.js's 2 CSS px Bayer cells stay integer 3 px cells) and
+    // drop to 1x on very large canvases so texImage2D uploads stay fast and bounded.
     const finger = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    this.dpr = this.touch || finger ? 1 : Math.min(2, window.devicePixelRatio || 1);
+    const rawDpr = window.devicePixelRatio || 1;
     this.w = Math.max(10, r.width);
     this.h = Math.max(10, r.height);
-    this.c.width = Math.round(this.w * this.dpr);
-    this.c.height = Math.round(this.h * this.dpr);
-    this.drawNow = true; // a resize clears the canvas
+    let dpr = this.touch || finger ? 1 : Math.min(this.maxDpr || 1.5, rawDpr);
+    if (dpr > 1 && this.w * this.h * dpr * dpr > 520000) dpr = 1;
+    this.dpr = dpr;
+    const cw = Math.round(this.w * this.dpr);
+    const ch = Math.round(this.h * this.dpr);
+    if (this.c.width !== cw || this.c.height !== ch) {
+      this.c.width = cw;
+      this.c.height = ch;
+      this.drawNow = true; // a resize clears the canvas
+    }
+  }
+
+  // external pause/off hook for callers (e.g. ARENA display OFF): stops drawing and GPU uploads while keeping
+  // simulation state consistent; resuming repaints on the very next frame
+  setPaused(on) {
+    const next = !!on;
+    if (!next && this.paused) this.drawNow = true;
+    this.paused = next;
+  }
+
+  setEnabled(on) {
+    this.setPaused(!on);
+  }
+
+  // optional quality hook (e.g. effect presets): update maxDpr / fpsCap safely at runtime
+  setQuality({ maxDpr, fpsCap } = {}) {
+    if (typeof maxDpr === 'number' && maxDpr > 0) {
+      this.maxDpr = maxDpr;
+      this.resize();
+    }
+    if (typeof fpsCap === 'number' && fpsCap >= 0) this.fpsCap = fpsCap;
+    this.drawNow = true;
+  }
+
+  isDrawing() {
+    return this.seen && !this.covered && !this.hidden && !this.paused;
   }
 
   // the arena came on screen or went off it. Coming back, the next frame draws the present picture.
@@ -292,11 +336,13 @@ export class Arena {
 
   updateParts(dt) {
     const floor = this.h - 18;
-    for (let i = this.parts.length - 1; i >= 0; i--) {
-      const p = this.parts[i];
+    const parts = this.parts;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.parts.splice(i, 1);
+        parts[i] = parts[parts.length - 1];
+        parts.pop();
         continue;
       }
       p.vy += p.g * dt;
@@ -314,43 +360,68 @@ export class Arena {
   }
 
   drawParts(g) {
-    g.save();
-    for (const p of this.parts) {
-      const a = clamp(p.life / (p.max * 0.5), 0, 1);
-      g.globalAlpha = a;
-      if (p.kind === 'debris') {
-        g.save();
-        g.translate(p.x, p.y);
-        g.rotate(p.rot);
-        g.fillStyle = p.color;
-        g.fillRect(-p.size, -p.size * 0.7, p.size * 2, p.size * 1.4);
-        g.restore();
-      } else if (p.kind === 'coin') {
-        // a spinning gold coin: squash the x scale with the spin angle
-        g.save();
-        g.translate(p.x, p.y);
-        g.scale(Math.max(0.15, Math.abs(Math.cos(p.rot))), 1);
-        g.fillStyle = p.color;
-        g.beginPath();
-        g.arc(0, 0, 3 + p.size * 0.6, 0, TAU);
-        g.fill();
-        g.strokeStyle = '#7a4d00';
-        g.lineWidth = 1;
-        g.stroke();
-        g.restore();
-      } else {
-        g.globalCompositeOperation = 'lighter';
-        g.strokeStyle = p.color;
-        g.lineWidth = p.size;
-        g.lineCap = 'round';
-        g.beginPath();
-        g.moveTo(p.x, p.y);
-        g.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03);
-        g.stroke();
-        g.globalCompositeOperation = 'source-over';
+    if (this.parts.length) {
+      g.save();
+      let hasSparks = false;
+      // Pass 1: opaque particles (debris & coins) in source-over without toggling composite modes per particle
+      for (let i = 0; i < this.parts.length; i++) {
+        const p = this.parts[i];
+        if (p.kind !== 'debris' && p.kind !== 'coin') {
+          hasSparks = true;
+          continue;
+        }
+        g.globalAlpha = clamp(p.life / (p.max * 0.5), 0, 1);
+        if (p.kind === 'debris') {
+          // Direct 4-corner rotated quad avoids save/translate/rotate/restore per debris particle
+          const c = Math.cos(p.rot);
+          const s = Math.sin(p.rot);
+          const hw = p.size;
+          const hh = p.size * 0.7;
+          const cx = c * hw;
+          const sx = s * hw;
+          const cy = -s * hh;
+          const sy = c * hh;
+          g.fillStyle = p.color;
+          g.beginPath();
+          g.moveTo(p.x - cx - cy, p.y - sx - sy);
+          g.lineTo(p.x + cx - cy, p.y + sx - sy);
+          g.lineTo(p.x + cx + cy, p.y + sx + sy);
+          g.lineTo(p.x - cx + cy, p.y - sx + sy);
+          g.closePath();
+          g.fill();
+        } else {
+          // a spinning gold coin: squash the x scale with the spin angle
+          g.save();
+          g.translate(p.x, p.y);
+          g.scale(Math.max(0.15, Math.abs(Math.cos(p.rot))), 1);
+          g.fillStyle = p.color;
+          g.beginPath();
+          g.arc(0, 0, 3 + p.size * 0.6, 0, TAU);
+          g.fill();
+          g.strokeStyle = '#7a4d00';
+          g.lineWidth = 1;
+          g.stroke();
+          g.restore();
+        }
       }
+      // Pass 2: all additive sparks under a single lighter composite switch and lineCap
+      if (hasSparks) {
+        g.globalCompositeOperation = 'lighter';
+        g.lineCap = 'round';
+        for (let i = 0; i < this.parts.length; i++) {
+          const p = this.parts[i];
+          if (p.kind === 'debris' || p.kind === 'coin') continue;
+          g.globalAlpha = clamp(p.life / (p.max * 0.5), 0, 1);
+          g.strokeStyle = p.color;
+          g.lineWidth = p.size;
+          g.beginPath();
+          g.moveTo(p.x, p.y);
+          g.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03);
+          g.stroke();
+        }
+      }
+      g.restore();
     }
-    g.restore();
     // shockwave rings
     g.save();
     for (let i = this.rings.length - 1; i >= 0; i--) {
@@ -368,32 +439,70 @@ export class Arena {
       g.stroke();
     }
     g.restore();
-    g.save();
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    for (let i = this.pops.length - 1; i >= 0; i--) {
-      const p = this.pops[i];
-      const age = this.t - p.born;
-      if (age > p.life) {
-        this.pops.splice(i, 1);
-        continue;
-      }
-      // pop in big, settle, drift up
-      const s = age < 0.08 ? 0.4 + age * 13 : 1.45 - Math.min(0.45, (age - 0.08) * 3);
-      g.globalAlpha = clamp((p.life - age) / 0.35, 0, 1);
+    if (this.pops.length) {
       g.save();
-      g.translate(p.x, p.y - age * 34);
-      if (p.rot) g.rotate(p.rot);
-      g.font = `${Math.round(p.size * s)}px ${FONT_DISPLAY}`;
-      g.lineWidth = 4;
-      g.lineJoin = 'round';
-      g.strokeStyle = '#0b0717';
-      g.strokeText(p.str, 0, 0);
-      g.fillStyle = p.color;
-      g.fillText(p.str, 0, 0);
+      const canSprite = typeof document !== 'undefined';
+      for (let i = this.pops.length - 1; i >= 0; i--) {
+        const p = this.pops[i];
+        const age = this.t - p.born;
+        if (age > p.life) {
+          this.pops.splice(i, 1);
+          continue;
+        }
+        // pop in big, settle, drift up
+        const s = age < 0.08 ? 0.4 + age * 13 : 1.45 - Math.min(0.45, (age - 0.08) * 3);
+        g.globalAlpha = clamp((p.life - age) / 0.35, 0, 1);
+        if (canSprite) {
+          // Bake strokeText + fillText once per pop at constant p.size so animated pops blit via drawImage
+          let sp = p._sp;
+          if (!sp) {
+            const sc = Math.min(2, this.dpr || 1);
+            const pad = 8;
+            g.font = `${p.size}px ${FONT_DISPLAY}`;
+            const tw = Math.ceil(g.measureText(p.str).width);
+            const lw = tw + pad * 2;
+            const lh = Math.ceil(p.size * 1.35) + pad * 2;
+            const c = document.createElement('canvas');
+            c.width = Math.max(2, Math.ceil(lw * sc));
+            c.height = Math.max(2, Math.ceil(lh * sc));
+            const cg = c.getContext('2d');
+            cg.setTransform(sc, 0, 0, sc, 0, 0);
+            cg.textAlign = 'center';
+            cg.textBaseline = 'middle';
+            cg.font = `${p.size}px ${FONT_DISPLAY}`;
+            cg.lineWidth = 4;
+            cg.lineJoin = 'round';
+            cg.strokeStyle = '#0b0717';
+            cg.strokeText(p.str, lw / 2, lh / 2);
+            cg.fillStyle = p.color;
+            cg.fillText(p.str, lw / 2, lh / 2);
+            sp = p._sp = { c, w: lw, h: lh };
+          }
+          g.save();
+          g.translate(p.x, p.y - age * 34);
+          if (p.rot) g.rotate(p.rot);
+          g.scale(s, s);
+          g.drawImage(sp.c, -sp.w / 2, -sp.h / 2, sp.w, sp.h);
+          g.restore();
+        } else {
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.save();
+          g.translate(p.x, p.y - age * 34);
+          if (p.rot) g.rotate(p.rot);
+          g.scale(s, s);
+          g.font = `${p.size}px ${FONT_DISPLAY}`;
+          g.lineWidth = 4;
+          g.lineJoin = 'round';
+          g.strokeStyle = '#0b0717';
+          g.strokeText(p.str, 0, 0);
+          g.fillStyle = p.color;
+          g.fillText(p.str, 0, 0);
+          g.restore();
+        }
+      }
       g.restore();
     }
-    g.restore();
   }
 
   // ── idle: charge ────────────────────────────────────────────────────
@@ -742,19 +851,21 @@ export class Arena {
     this.updateClear();
     this.updateParts(simDt);
 
-    // not on screen (or covered by the DIFF panel): nothing is drawn or sent to the GPU
-    if (!this.seen || this.covered) {
+    // not on screen (covered by the DIFF panel, tab hidden, or externally paused): nothing is drawn or sent to the GPU
+    if (!this.seen || this.covered || this.hidden || this.paused) {
       this.fadeUnseen(dt);
       this.sinceDraw = 0;
       this.syncTapHint(dt);
       return;
     }
-    // a calm screen is drawn CALM_FPS times a second; on the frames in between the 2D canvas keeps its picture
+    // calm screens draw at CALM_FPS, slow waiting animations (blind thinking, waiting boss) draw at 30 fps,
+    // and active gameplay / taps / effects draw on every frame; on skipped frames the 2D canvas keeps its picture
     // and the screen pass only draws again if its own look changed (the colour stage)
     this.sinceDraw += dt;
     const tier = typeof document !== 'undefined' ? Number(document.documentElement.dataset.tier || 0) : 0;
     const screenT = this.t * (this.lowFlash ? 0.25 : 1);
-    if (!this.drawNow && this.sinceDraw < CALM_STEP && !this.everyFrame()) {
+    const step = this.targetStep();
+    if (!this.drawNow && step > 0 && this.sinceDraw < step) {
       if (this.screen.ok) this.screen.render(tier, screenT, { dpr: this.dpr, fresh: false });
       this.syncTapHint(dt);
       return;
@@ -867,16 +978,53 @@ export class Arena {
     }
   }
 
+  // minimum seconds between 2D canvas draws + WebGL uploads:
+  //   0         → every frame (60 fps): taps, typing, particles, SKILL CAST, RAID, Swarm, streaming write/think
+  //   ~1/30 s   → 30 fps: slow ambient waiting scenes (hidden thinking without spin, waiting BOSS between heartbeats)
+  //   CALM_STEP → 10 fps: calm IDLE, settled RESULT, WAITING box
+  targetStep() {
+    const cap = this.fpsCap > 0 ? 1 / this.fpsCap - 0.004 : 0;
+    if (!this.everyFrame()) return Math.max(CALM_STEP, cap);
+    const interactive =
+      this.wipe > 0 ||
+      this.flashAll > 0 ||
+      this.hitstop > 0 ||
+      this.shake > 0.3 ||
+      this.hold ||
+      this.shieldFx ||
+      Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2 ||
+      this.pops.length > 0 ||
+      this.impacts.length > 0 ||
+      this.spells.length > 0 ||
+      this.idle.kick > 0.02 ||
+      (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW);
+    if (interactive) return cap;
+    // hidden thinking (no streamed nodes/words, no tap spin): breathing core + slow sweep + gentle 2.5s pulse ring is smooth at 30 fps
+    if (this.scene === 'think' && this.thinkBlind && !this.parts.length && (!this.th || (this.th.spin < 0.05 && !this.th.nodes.length && !this.th.words.length && this.th.coreHit <= 0.01))) {
+      return Math.max(1 / 30 - 0.004, cap);
+    }
+    // waiting BOSS encounter ("no time limit"): gentle breathe + ambient embers are smooth at 30 fps, jumping to 60 fps on tap/parry/dodge
+    if (this.scene === 'boss' && this.enc && this.enc.state === 'wait' && (!this.enc.beatAt || this.t - this.enc.beatAt > 0.36)) {
+      return Math.max(1 / 30 - 0.004, cap);
+    }
+    return cap;
+  }
+
+  hasActiveFx() {
+    if (this.wipe > 0 || this.flashAll > 0 || this.hitstop > 0 || this.shake > 0.3 || this.hold || this.shieldFx) return true;
+    if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) return true;
+    if (this.parts.length || this.rings.length || this.pops.length || this.impacts.length || this.spells.length) return true;
+    if (this.idle.kick > 0.02) return true;
+    if (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW) return true;
+    return false;
+  }
+
   // true while something on the arena moves fast: then it is drawn on every animation frame. Calm (false):
   // IDLE, RESULT after its entrance, and any scene while it shows the WAITING box, with no effect running.
   // The rainbow colour stages alone do not make every frame drawn: the monitor pass (screen.js) turns their colours on
   // every frame by itself, without the 2D canvas being drawn or copied again
   everyFrame() {
-    if (this.wipe > 0 || this.flashAll > 0 || this.hitstop > 0 || this.shake > 0.3 || this.hold || this.shieldFx) return true;
-    if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) return true;
-    if (this.parts.length || this.rings.length || this.pops.length || this.impacts.length || this.spells.length) return true;
-    if (this.idle.kick > 0.02) return true; // typing: the crystal answers each key
-    if (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW) return true; // the TAP RUSH bar runs down
+    if (this.hasActiveFx()) return true;
     if (this.scene === 'idle') return !!this.cz; // a Cr game's table: its bulbs and beams move all the time
     if (this.scene === 'clear') return !this.res || this.t - this.res.born < CLEAR_INTRO;
     return !this.waitShown();

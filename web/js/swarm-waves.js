@@ -3,7 +3,7 @@
 // command rail-beams, merges, CROSSFIRE bursts and player taps shatter 3-12+ enemies per shot.
 // Task progress stays 100% honest in the constellation DAG, checklist and TASKS badge.
 import { C, FONT_DISPLAY, FONT_MONO, fmt } from './theme.js';
-import { TAU, clamp, ease } from './arena-common.js';
+import { TAU, clamp, ease, drawGlow } from './arena-common.js';
 
 const GOLD = '#ffd23f';
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -440,12 +440,8 @@ export function drawWaves(B, g, L, now) {
     g.translate(e.x, e.y);
 
     if (e.elite) {
-      // Elite cruiser pulsing aura
-      const aura = g.createRadialGradient(0, 0, 2, 0, 0, r * 1.9);
-      aura.addColorStop(0, 'rgba(255,59,92,0.42)');
-      aura.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = aura;
-      g.fillRect(-r * 2, -r * 2, r * 4, r * 4);
+      // Elite cruiser pulsing aura (cached glow stamp)
+      drawGlow(g, 0, 0, r * 1.9, C.red, 0.42);
       // Armored octagon hull + twin wings
       g.strokeStyle = GOLD;
       g.lineWidth = 2;

@@ -195,7 +195,9 @@ econ.on('gain', () => {
   const now = performance.now();
   if (now - lastBump < 90) return;
   lastBump = now;
-  hudInView().animate([{ transform: 'scale(1.08)' }, { transform: 'scale(1)' }], { duration: 160, easing: 'ease-out' });
+  if (!(settings.fx === 2 && settings.cutin === false)) {
+    hudInView().animate([{ transform: 'scale(1.08)' }, { transform: 'scale(1)' }], { duration: 160, easing: 'ease-out' });
+  }
   refreshShopBadge();
 });
 
@@ -260,7 +262,7 @@ casino = new Casino({
   // the mode buttons show on the RESULT of a turn too: any of them leaves the RESULT for the IDLE arena (TAP) or a game.
   // In background work they show over the AI's scene; a game there holds the IDLE scene (a scene of the AI coming back
   // means the AI goes on: back to TAP)
-  isIdle: () => !REPLAY && ((!busy && (arena.scene === 'idle' || arena.scene === 'clear')) || (bgOnly() && (!casino || casino.mode === 'tap' || arena.scene === 'idle'))),
+  isIdle: () => !REPLAY && !settings.arenaOff && ((!busy && (arena.scene === 'idle' || arena.scene === 'clear')) || (bgOnly() && (!casino || casino.mode === 'tap' || arena.scene === 'idle'))),
   onPick: () => arena.scene === 'clear' && arena.setScene('idle'),
   onMode: (mode) => {
     arena.hintOver = mode === 'tap' ? null : { tap: `casino.hint.${mode}`, hold: null };
@@ -329,7 +331,7 @@ const studio = new Studio($('studio'), {
     const info = { power: 0, mult: 1, lines: 0 };
     transcript.addUser(label, info, [], { at: Date.now() });
     setBusy(true);
-    mobile.turnStarted({ auto: !!settings.autoArena });
+    if (!settings.arenaOff) mobile.turnStarted({ auto: !!settings.autoArena });
     attachRun(id, { turnId, startedAt: Date.now(), display: { text: label, info }, model: { label: 'STUDIO' } }, { own: true, info });
   },
   sfx,
@@ -1296,7 +1298,7 @@ async function runTurn(text, info) {
   transcript.addUser(userText(text, sent), info, sent, { at: Date.now() });
   attachments.clear();
   setBusy(true);
-  mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
+  if (!settings.arenaOff) mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
   mobile.ticker('▶', text ? lastLine(text) || text : t('main.m.sent'));
   quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
   let r;
@@ -3694,6 +3696,16 @@ function applyMusic() {
   sfx.musicOff = !settings.music;
   if (!settings.music) sfx.musicStop(false);
 }
+function applyCutin() {
+  cutin.enabled = settings.cutin !== false;
+}
+function applyArenaOff() {
+  const off = !!settings.arenaOff;
+  root.classList.toggle('arena-off', off);
+  arena.setEnabled(!off);
+  if (!off) requestAnimationFrame(() => arena.resize());
+  if (casino) casino.sync();
+}
 function applyPref(key) {
   saveSettings();
   if (key === 'volume') sfx.setVolume(settings.volume);
@@ -3702,6 +3714,9 @@ function applyPref(key) {
     paintSound();
   } else if (key === 'music') applyMusic();
   else if (key === 'fx') applyFx();
+  else if (key === 'cutin') applyCutin();
+  else if (key === 'arenaOff') applyArenaOff();
+  else if (key === 'kujira') kujira.root.hidden = settings.kujira === false;
   else if (key === 'typingSound') sfx.typingOff = !settings.typingSound;
   else if (key === 'titleBadge') updateBadge();
   else if (key === 'voiceLang') voice.lang = settings.voiceLang;
@@ -3896,6 +3911,8 @@ voice.lang = settings.voiceLang;
 paintSound();
 applyFx();
 applyMusic();
+applyCutin();
+applyArenaOff();
 applyLook();
 refreshShopBadge();
 

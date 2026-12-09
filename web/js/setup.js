@@ -12,6 +12,7 @@
 
 import { api } from './api.js';
 import { t, LANGS, lang, setLang } from './i18n.js';
+import { stagesOff } from './look.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -22,6 +23,32 @@ const el = (tag, cls, text) => {
 // text for a translation whose words hold markup (the trial agents' install line)
 const htmlText = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const STEPS = ['hx', 'model', 'fx'];
+// One-click visual/audio presets for step 3 (this browser's prefs, synced with OPTIONS → VISUAL / SOUND)
+const FX_PRESETS = [
+  {
+    id: 'default',
+    prefs: { fx: 0, arenaOff: false, shake: true, lowFlash: false, cutin: true, muted: false, music: true, typingSound: true, colorFix: 'auto', colorOff: [], kujira: true },
+  },
+  {
+    id: 'devPick',
+    prefs: { fx: 2, arenaOff: false, shake: false, lowFlash: false, cutin: true, muted: false, music: true, typingSound: true, colorFix: 'auto', colorOff: [5, 6], kujira: true },
+  },
+  {
+    id: 'focus',
+    prefs: { fx: 2, arenaOff: true, shake: false, lowFlash: true, cutin: false, muted: false, music: false, typingSound: false, colorFix: 4, colorOff: [], kujira: false },
+  },
+];
+const PREF_DEFAULT_TRUE = new Set(['shake', 'cutin', 'music', 'typingSound', 'kujira']);
+const matchesPreset = (preset, prefs) =>
+  Object.entries(preset.prefs).every(([k, v]) => {
+    if (k === 'colorOff') {
+      const cur = stagesOff(prefs);
+      return cur.length === v.length && v.every((x, i) => cur[i] === x);
+    }
+    if (k === 'colorFix') return String(prefs.colorFix == null ? 'auto' : prefs.colorFix) === String(v);
+    if (typeof v === 'boolean') return (PREF_DEFAULT_TRUE.has(k) ? prefs[k] !== false : !!prefs[k]) === v;
+    return Number(prefs[k] || 0) === v;
+  });
 // a language switch reloads the page (i18n.js): the step to open again after it
 const REOPEN_KEY = 'crunch:setup-reopen';
 
@@ -454,9 +481,24 @@ export class SetupGuide {
   // ── 3. Screen effects (this device) ─────────────────────────────────
   buildFx(body) {
     body.appendChild(el('p', 'su-help', t('setup.fx.help')));
+
+    // 1) One-click presets (Default / Developer's pick / Focus mode)
+    const presetSec = el('div', 'su-block');
+    presetSec.appendChild(el('h4', 'su-label', t('setup.fx.presets')));
+    const presetsWrap = el('div', 'su-presets');
+    presetsWrap.setAttribute('role', 'group');
+    presetsWrap.setAttribute('aria-label', t('setup.fx.presets'));
+    const presetBtns = [];
+    const saved = el('p', 'su-saved');
+    saved.setAttribute('aria-live', 'polite');
+
+    // 2) Individual fine-tuning controls (stay in sync with presets in both directions)
+    const detailSec = el('div', 'su-block');
+    detailSec.appendChild(el('h4', 'su-label', t('setup.fx.custom')));
     const group = el('div', 'su-radios su-fx');
     group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-label', t('setup.fx.title'));
+    const fxRadios = [];
     [
       [0, 'FULL', t('setup.fx.full')],
       [1, 'LITE', t('setup.fx.lite')],
@@ -467,7 +509,6 @@ export class SetupGuide {
       r.type = 'radio';
       r.name = 'su-fx';
       r.value = String(v);
-      r.checked = Number(this.prefs.fx || 0) === v;
       const text = el('span', 'su-radio-text');
       text.appendChild(el('b', '', label));
       text.appendChild(el('small', '', help));
@@ -476,23 +517,74 @@ export class SetupGuide {
         if (!r.checked) return;
         this.prefs.fx = v;
         this.onPref('fx');
+        syncUi();
       });
       group.appendChild(l);
+      fxRadios.push([v, r]);
     });
-    body.appendChild(group);
-    const flash = el('label', 'su-check');
-    const cb = el('input');
-    cb.type = 'checkbox';
-    cb.checked = !!this.prefs.lowFlash;
-    const text = el('span', 'su-radio-text');
-    text.appendChild(el('b', '', t('setup.fx.lowFlash')));
-    text.appendChild(el('small', '', t('setup.fx.lowFlashHelp')));
-    flash.append(cb, text);
-    cb.addEventListener('change', () => {
-      this.prefs.lowFlash = cb.checked;
-      this.onPref('lowFlash');
-    });
-    body.appendChild(flash);
+    detailSec.appendChild(group);
+
+    const checks = el('div', 'su-checks');
+    const makeCheck = (key, labelKey, helpKey, { def = false } = {}) => {
+      const lab = el('label', 'su-check');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.dataset.pref = key;
+      const text = el('span', 'su-radio-text');
+      text.appendChild(el('b', '', t(labelKey)));
+      text.appendChild(el('small', '', t(helpKey)));
+      lab.append(cb, text);
+      cb.addEventListener('change', () => {
+        this.prefs[key] = cb.checked;
+        this.onPref(key);
+        syncUi();
+      });
+      checks.appendChild(lab);
+      return { key, cb, def };
+    };
+    const checkList = [
+      makeCheck('arenaOff', 'setup.fx.arenaOff', 'setup.fx.arenaOffHelp'),
+      makeCheck('shake', 'setup.fx.shake', 'setup.fx.shakeHelp', { def: true }),
+      makeCheck('lowFlash', 'setup.fx.lowFlash', 'setup.fx.lowFlashHelp'),
+      makeCheck('cutin', 'setup.fx.cutin', 'setup.fx.cutinHelp', { def: true }),
+      makeCheck('muted', 'setup.fx.muted', 'setup.fx.mutedHelp'),
+    ];
+    detailSec.appendChild(checks);
+
+    const syncUi = () => {
+      for (const [p, b] of presetBtns) {
+        const on = matchesPreset(p, this.prefs);
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+      const fxVal = Number(this.prefs.fx || 0);
+      for (const [v, r] of fxRadios) r.checked = fxVal === v;
+      for (const { key, cb, def } of checkList) cb.checked = def ? this.prefs[key] !== false : !!this.prefs[key];
+    };
+
+    for (const p of FX_PRESETS) {
+      const b = el('button', 'su-preset');
+      b.type = 'button';
+      b.dataset.preset = p.id;
+      const head = el('span', 'su-preset-head');
+      head.appendChild(el('b', '', t(`setup.fx.preset.${p.id}`)));
+      head.appendChild(el('span', 'su-preset-badge', t('setup.fx.preset.active')));
+      b.append(head, el('small', '', t(`setup.fx.preset.${p.id}Help`)));
+      b.addEventListener('click', () => {
+        for (const [k, v] of Object.entries(p.prefs)) {
+          this.prefs[k] = Array.isArray(v) ? [...v] : v;
+          this.onPref(k);
+        }
+        syncUi();
+        saved.textContent = `✓ ${t('setup.fx.presetApplied', { name: t(`setup.fx.preset.${p.id}`) })}`;
+      });
+      presetsWrap.appendChild(b);
+      presetBtns.push([p, b]);
+    }
+    presetSec.append(presetsWrap, saved);
+    body.append(presetSec, detailSec);
+    syncUi();
+
     const row = el('div', 'su-row');
     const tryBtn = el('button', 'su-btn', t('setup.fx.try'));
     tryBtn.type = 'button';

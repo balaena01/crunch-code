@@ -2,7 +2,7 @@
 // Arena with mixin(Arena, ArenaWrite): `this` is the Arena. celebrate() and loot(), which every scene uses, stay in
 // arena.js.
 import { C, fmt, FONT_DISPLAY, FONT_MONO } from './theme.js';
-import { clamp, pick, TAU } from './arena-common.js';
+import { clamp, pick, TAU, drawGlow } from './arena-common.js';
 
 export class ArenaWrite {
   // ── decode: loot stream ─────────────────────────────────────────────
@@ -68,6 +68,8 @@ export class ArenaWrite {
       this.spawn(c.x * this.w, c.y, 1, { colors: ['#ffd23f', '#fff3a8'], speed: 380, g: -120, life: 1.0, kind: 'coin', angle: -Math.PI / 2, spread: 1.4 });
     }
     Wr.coins = [];
+    Wr._hoardBaked = 0;
+    if (Wr._hoard) Wr._hoard.g.clearRect(0, 0, Wr._hoard.c.width, Wr._hoard.c.height);
     Wr.cols.fill(0);
     Wr.glow = 1;
     this.pop(this.w / 2, this.h * 0.45, `CASH OUT! +${fmt(bonus)}`, C.lemon, 24);
@@ -109,7 +111,11 @@ export class ArenaWrite {
     for (let i = 0; i < COLS; i++) peak = Math.max(peak, Wr.cols[i]);
     Wr.peak = peak;
     if (peak > this.cashLine()) this.cashOut();
-    if (Wr.coins.length > 1400) Wr.coins.splice(0, 300);
+    if (Wr.coins.length > 1400) {
+      Wr.coins.splice(0, 300);
+      Wr._hoardBaked = 0;
+      if (Wr._hoard) Wr._hoard.g.clearRect(0, 0, Wr._hoard.c.width, Wr._hoard.c.height);
+    }
   }
 
   // pile height (px above the floor) that triggers a cash out
@@ -158,17 +164,54 @@ export class ArenaWrite {
     g.fillStyle = close > 0.75 ? C.lemon : 'rgba(255,225,79,0.55)';
     g.fillText(`CASH OUT ${Math.round(close * 100)}%`, W - 10, lineY - 5);
 
-    // the hoard
+    // the hoard: settled coins (>0.12s old) are baked incrementally into an offscreen canvas (1 blit vs 2,800 draws)
     const SHADES = ['#e09f1c', '#f5b82e', '#ffd23f'];
-    g.lineWidth = 0.8;
-    g.strokeStyle = '#7a4d00';
-    for (const c of Wr.coins) {
-      const pop = Math.min(1, (this.t - c.born) / 0.1);
-      g.fillStyle = SHADES[Math.floor(c.shade * 3)];
-      g.beginPath();
-      g.ellipse(c.x * W, c.y - 2, 5.5 * (0.5 + 0.5 * pop), 2.5, c.tilt, 0, TAU);
-      g.fill();
-      g.stroke();
+    const drawCoin = (ctx, c, pop) => {
+      ctx.fillStyle = SHADES[Math.floor(c.shade * 3)];
+      ctx.beginPath();
+      ctx.ellipse(c.x * W, c.y - 2, 5.5 * (0.5 + 0.5 * pop), 2.5, c.tilt, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+    };
+    if (typeof document !== 'undefined' && Wr.coins.length) {
+      const cw = Math.max(1, Math.round(W));
+      const ch = Math.max(1, Math.round(H));
+      let Hc = Wr._hoard;
+      if (!Hc) {
+        const c = document.createElement('canvas');
+        Hc = Wr._hoard = { c, g: c.getContext('2d'), w: 0, h: 0 };
+      }
+      if (Hc.w !== cw || Hc.h !== ch) {
+        Hc.c.width = cw;
+        Hc.c.height = ch;
+        Hc.w = cw;
+        Hc.h = ch;
+        Wr._hoardBaked = 0;
+      }
+      let baked = Wr._hoardBaked || 0;
+      if (baked < Wr.coins.length) {
+        const hg = Hc.g;
+        hg.lineWidth = 0.8;
+        hg.strokeStyle = '#7a4d00';
+        while (baked < Wr.coins.length && this.t - Wr.coins[baked].born >= 0.12) {
+          drawCoin(hg, Wr.coins[baked], 1);
+          baked++;
+        }
+        Wr._hoardBaked = baked;
+      }
+      if (baked > 0) g.drawImage(Hc.c, 0, 0, W, H);
+      if (baked < Wr.coins.length) {
+        g.lineWidth = 0.8;
+        g.strokeStyle = '#7a4d00';
+        for (let i = baked; i < Wr.coins.length; i++) {
+          const c = Wr.coins[i];
+          drawCoin(g, c, Math.min(1, (this.t - c.born) / 0.1));
+        }
+      }
+    } else {
+      g.lineWidth = 0.8;
+      g.strokeStyle = '#7a4d00';
+      for (const c of Wr.coins) drawCoin(g, c, Math.min(1, (this.t - c.born) / 0.1));
     }
     // fresh coins glint
     g.fillStyle = '#fff';
@@ -181,20 +224,32 @@ export class ArenaWrite {
     }
     g.globalAlpha = 1;
 
-    // falling glyphs turn gold as they near the hoard
+    // falling glyphs turn gold as they near the hoard (no per-glyph shadowBlur across up to 220 glyphs)
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
     const COLS = Wr.cols.length;
-    for (const f of Wr.falling) {
+    const monoFont = `15px ${FONT_MONO}`;
+    const luckyFont = `22px ${FONT_DISPLAY}`;
+    let curFont = '';
+    for (let i = 0; i < Wr.falling.length; i++) {
+      const f = Wr.falling[i];
+      const fx = f.x * W;
       const col = clamp(Math.floor(f.x * COLS), 0, COLS - 1);
       const near = clamp(1 - (H - 18 - Wr.cols[col] - f.y) / 70, 0, 1);
-      g.font = `${f.lucky ? 22 : 15}px ${f.lucky ? FONT_DISPLAY : FONT_MONO}`;
-      g.shadowColor = f.lucky ? C.grape : near > 0.4 ? C.lemon : C.mint;
-      g.shadowBlur = f.lucky ? 16 : 8;
+      const wantFont = f.lucky ? luckyFont : monoFont;
+      if (curFont !== wantFont) {
+        g.font = wantFont;
+        curFont = wantFont;
+      }
+      if (f.lucky) {
+        g.save();
+        g.globalCompositeOperation = 'lighter';
+        drawGlow(g, fx, f.y - 6, 22, C.grape, 0.55);
+        g.restore();
+      }
       g.fillStyle = f.lucky ? C.grape : near > 0.4 ? C.lemon : f.color;
-      g.fillText(f.ch, f.x * W, f.y);
+      g.fillText(f.ch, fx, f.y);
     }
-    g.shadowBlur = 0;
 
     // HUD: title, loot counter, jackpot gauge, speedometer
     const tps = Wr.hist.reduce((a, [, n]) => a + n, 0) / 1.2;

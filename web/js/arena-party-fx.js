@@ -5,7 +5,7 @@
 // Mixed into Arena by arena.js (`this` is the Arena); uses crisp SEs from sfx.swarm (no BGM loop).
 // Respects honest HP caps (M.dealt <= SHARE * 0.95 while running) and zeroes all shake/zoom/tilt/flash/stop in FX: CALM.
 import { C, FONT_DISPLAY, FONT_MONO, fmt, fmtBig } from './theme.js';
-import { TAU, SHARE, DISPLAY, clamp, ease, fitText, stepOf, stepColor, FONT_BODY, glyph, TITAN_COLOR, FINALE, fmtK } from './arena-common.js';
+import { TAU, SHARE, DISPLAY, clamp, ease, fitText, stepOf, stepColor, FONT_BODY, glyph, TITAN_COLOR, FINALE, fmtK, drawGlow } from './arena-common.js';
 import { BUFF_LOOK, GOLD } from './swarm-draw.js';
 import { t } from './i18n.js';
 
@@ -602,16 +602,16 @@ export class ArenaPartyFx {
     g.globalCompositeOperation = 'lighter';
     g.strokeStyle = ch >= 32 ? GOLD : C.cyan;
     g.lineWidth = 1.2;
+    g.globalAlpha = 0.08 + k * 0.14;
+    g.beginPath();
     for (let i = 0; i < n; i++) {
       const y = 34 + ((i * 73.1 + 19) % Math.max(20, this.h - 54));
       const len = 28 + ((i * 41) % 60) * k;
       const x = ((now * (320 + (i % 5) * 95) + i * 113) % (this.w + len)) - len;
-      g.globalAlpha = 0.08 + k * 0.14;
-      g.beginPath();
       g.moveTo(x, y);
       g.lineTo(x + len, y);
-      g.stroke();
     }
+    g.stroke();
     g.restore();
   }
 
@@ -811,12 +811,10 @@ export class ArenaPartyFx {
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
     g.font = `bold ${compact ? 8 : 9}px ${FONT_MONO}`;
-    g.lineWidth = 3;
-    g.lineJoin = 'round';
-    g.strokeStyle = '#0b0717';
     const bx = x + 13 * s + 4;
     const by = Math.max(L.y + 10, feet - 24 * s);
-    g.strokeText(txt, bx, by);
+    g.fillStyle = '#0b0717';
+    g.fillText(txt, bx + 1, by + 1);
     g.fillStyle = lead.color;
     g.fillText(txt, bx, by);
     g.restore();
@@ -832,11 +830,7 @@ export class ArenaPartyFx {
       const blink = exitK > 0.8 && !calm ? (Math.sin(now * 22) > 0 ? 1 : 0.45) : 1;
       g.save();
       g.globalAlpha = blink;
-      const gr = g.createRadialGradient(o.x, o.y, 1, o.x, o.y, Math.max(2, o.r * 2.5));
-      gr.addColorStop(0, 'rgba(255,225,120,0.75)');
-      gr.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = gr;
-      g.fillRect(o.x - o.r * 2.5, o.y - o.r * 2.5, o.r * 5, o.r * 5);
+      drawGlow(g, o.x, o.y, Math.max(2, o.r * 2.5), '#ffe178', 0.75);
       g.fillStyle = GOLD;
       g.beginPath();
       g.arc(o.x, o.y, Math.max(1, o.r), 0, TAU);

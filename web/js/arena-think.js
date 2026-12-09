@@ -170,12 +170,13 @@ export class ArenaThink {
     const R = Math.min(W * 0.42, H * 0.42);
     const pulse = 0.85 + T.energy * 0.5 + 0.06 * Math.sin(this.t * 4);
 
-    const glow = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.75 * pulse);
+    const gr = R * 0.75 * pulse;
+    const glow = g.createRadialGradient(cx, cy, 0, cx, cy, gr);
     glow.addColorStop(0, 'rgba(163,123,255,0.55)');
     glow.addColorStop(0.4, 'rgba(163,123,255,0.12)');
     glow.addColorStop(1, 'rgba(163,123,255,0)');
     g.fillStyle = glow;
-    g.fillRect(0, 0, W, H);
+    g.fillRect(cx - gr, cy - gr, gr * 2, gr * 2);
 
     g.save();
     g.strokeStyle = 'rgba(163,123,255,0.18)';
@@ -221,25 +222,40 @@ export class ArenaThink {
       }
       g.stroke();
     }
-    g.lineWidth = 1;
-    for (let i = 1; i < T.nodes.length; i++) {
-      const a = T.nodes[i];
-      const b = T.nodes[i - 1];
-      g.strokeStyle = `rgba(160,200,255,${0.22 * a.p})`;
-      g.beginPath();
-      g.moveTo(a.sx, a.sy);
-      g.lineTo(b.sx, b.sy);
-      g.stroke();
-      if (i % 3 === 0 && i >= 3) {
-        const c = T.nodes[i - 3];
-        g.strokeStyle = `rgba(255,120,200,${0.12 * a.p})`;
+    // Batch constellation edges into 3 depth alpha bands (~6 stroke calls instead of ~320 per frame)
+    if (T.nodes.length > 1) {
+      g.lineWidth = 1;
+      const bands = [0.75, 1.05, 1.45];
+      for (let bi = 0; bi < 3; bi++) {
+        const lo = bi === 0 ? -1 : bi === 1 ? 0.88 : 1.2;
+        const hi = bi === 0 ? 0.88 : bi === 1 ? 1.2 : 99;
+        g.strokeStyle = `rgba(160,200,255,${(0.22 * bands[bi]).toFixed(2)})`;
         g.beginPath();
+        let any = false;
+        for (let i = 1; i < T.nodes.length; i++) {
+          const a = T.nodes[i];
+          if (a.p < lo || a.p >= hi) continue;
+          const b = T.nodes[i - 1];
+          g.moveTo(a.sx, a.sy);
+          g.lineTo(b.sx, b.sy);
+          any = true;
+        }
+        if (any) g.stroke();
+      }
+      g.strokeStyle = 'rgba(255,120,200,0.13)';
+      g.beginPath();
+      let anySkip = false;
+      for (let i = 3; i < T.nodes.length; i += 3) {
+        const a = T.nodes[i];
+        const c = T.nodes[i - 3];
         g.moveTo(a.sx, a.sy);
         g.lineTo(c.sx, c.sy);
-        g.stroke();
+        anySkip = true;
       }
+      if (anySkip) g.stroke();
     }
-    for (const n of T.nodes) {
+    for (let i = 0; i < T.nodes.length; i++) {
+      const n = T.nodes[i];
       const age = this.t - n.born;
       if (age < 0.35) {
         g.strokeStyle = `rgba(255,255,255,${0.5 * (1 - age / 0.35)})`;
@@ -302,11 +318,12 @@ export class ArenaThink {
       g.stroke();
       g.globalAlpha = alpha;
       g.font = `${Math.round(10 + 5 * (1 - k))}px ${FONT_MONO}`;
-      g.shadowColor = w.color;
-      g.shadowBlur = 10;
+      g.lineWidth = 3;
+      g.lineJoin = 'round';
+      g.strokeStyle = '#0b0717';
+      g.strokeText(w.text, x, y);
       g.fillStyle = w.color;
       g.fillText(w.text, x, y);
-      g.shadowBlur = 0;
     }
     g.restore();
 
@@ -319,18 +336,38 @@ export class ArenaThink {
     g.fillStyle = C.ink;
     g.fillText(`${fmt(T.tokens)} tok · ${T.insights} IDEAS`, W - 12, 24);
 
-    // thought ticker
-    const line = T.text.replace(/\s+/g, ' ');
-    g.font = `11px ${FONT_MONO}`;
-    g.textAlign = 'right';
-    g.fillStyle = 'rgba(246,239,255,0.75)';
-    let s = line;
-    while (s.length > 1 && g.measureText(s).width > W - 30) s = s.slice(1);
-    g.fillText(s, W - 12, H - 14);
-    const fade = g.createLinearGradient(0, 0, W * 0.35, 0);
-    fade.addColorStop(0, C.bg);
-    fade.addColorStop(1, 'rgba(14,10,28,0)');
-    g.fillStyle = fade;
-    g.fillRect(0, H - 28, W * 0.35, 20);
+    // thought ticker (cached per text & width with binary search instead of linear measureText loop every frame)
+    if (T.text) {
+      g.font = `11px ${FONT_MONO}`;
+      g.textAlign = 'right';
+      g.fillStyle = 'rgba(246,239,255,0.75)';
+      const maxW = W - 30;
+      if (T._tickSrc !== T.text || T._tickW !== maxW) {
+        const line = T.text.replace(/\s+/g, ' ');
+        let s = line;
+        if (s.length > 1 && g.measureText(s).width > maxW) {
+          let lo = 1;
+          let hi = s.length;
+          let best = 1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (g.measureText(s.slice(-mid)).width <= maxW) {
+              best = mid;
+              lo = mid + 1;
+            } else hi = mid - 1;
+          }
+          s = s.slice(-best);
+        }
+        T._tickSrc = T.text;
+        T._tickW = maxW;
+        T._tickOut = s;
+      }
+      g.fillText(T._tickOut, W - 12, H - 14);
+      const fade = g.createLinearGradient(0, 0, W * 0.35, 0);
+      fade.addColorStop(0, C.bg);
+      fade.addColorStop(1, 'rgba(14,10,28,0)');
+      g.fillStyle = fade;
+      g.fillRect(0, H - 28, W * 0.35, 20);
+    }
   }
 }

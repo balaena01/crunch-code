@@ -53,11 +53,14 @@ export const hudTarget = () => {
   return { x: r.left + Math.min(22, r.width / 2), y: r.top + r.height / 2 };
 };
 export const arenaCenter = () => {
-  const r = $('arena').getBoundingClientRect();
+  const el = $('arena');
+  const r = el ? el.getBoundingClientRect() : null;
+  if (!r || r.width <= 0 || r.height <= 0) return { x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 };
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 };
 
 export function flyCoins(n, from, color = C.lemon) {
+  if (settings.fx === 2 && settings.cutin === false) return;
   const to = hudTarget();
   for (let i = 0; i < n; i++) {
     fx.coin(from.x + (Math.random() - 0.5) * 60, from.y + (Math.random() - 0.5) * 40, to.x, to.y, { color, delay: i * 0.04, onArrive: () => sfx.coin() });
@@ -144,6 +147,7 @@ const BANNER_IN = {
 };
 
 export function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '', kind = '', entrance = 'slam', hold } = {}) {
+  if (settings.cutin === false) return;
   const el = $('banner');
   const titleEl = el.querySelector('.b-title');
   el.getAnimations({ subtree: true }).forEach((a) => a.cancel());
@@ -190,6 +194,7 @@ export function showBanner(title, { level = 2, color = C.pink, rainbow = false, 
 // in and the counter rolls up under a siren and riser, then the tier name lands with a huge hit,
 // fireworks, a coin fountain and a long fanfare over a victory beat.
 export function payoutFinale(total, tier, rank) {
+  if (settings.fx === 2 && settings.cutin === false) return;
   const NAMES = ['', 'BIG WIN!', 'MEGA WIN!!', 'GRAND JACKPOT!!!'];
   const COLORS = ['', '#ffd23f', '#ff3b5c', '#ffd23f'];
   const hit = sfx.jackpotFinale(tier);

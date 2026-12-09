@@ -281,8 +281,10 @@ export class OptionsMenu {
 
   buildVisual() {
     this.row(t('opt.visual.fx'), t('opt.visual.fxHelp'), this.segmented('fx', [{ value: 0, label: 'FULL' }, { value: 1, label: 'LITE' }, { value: 2, label: 'CALM' }]));
+    this.row(t('opt.visual.arenaOff'), t('opt.visual.arenaOffHelp'), this.toggle('arenaOff'));
     this.row(t('opt.visual.shake'), t('opt.visual.shakeHelp'), this.toggle('shake'));
     this.row(t('opt.visual.lowFlash'), t('opt.visual.lowFlashHelp'), this.toggle('lowFlash'));
+    this.row(t('opt.visual.cutin'), t('opt.visual.cutinHelp'), this.toggle('cutin'));
     // how the colour stages look (web/js/look.js): one stage fixed (AUTO: the battle's), and which stages the screen
     // shows. Only the look: the battle's stage, the COMBO box's words and the score stay
     const color = el('select', 'opt-select');

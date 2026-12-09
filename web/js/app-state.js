@@ -15,7 +15,7 @@ export let model = 'mock-agent';
 export let serverVision = true;
 export let turn = null;
 // the settings of this browser: main.js adds the saved ones (localStorage) at start
-export let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, crossCard: true, alertOS: false, titleBadge: true, voiceLang: 'auto', colorFix: 'auto' };
+export let settings = { volume: 0.7, muted: false, fx: 0, music: true, typingSound: true, shake: true, lowFlash: false, cutin: true, arenaOff: false, kujira: true, mascot: 'kujira', cast: {}, autoArena: false, alertToast: true, alertSound: true, crossCard: true, alertOS: false, titleBadge: true, voiceLang: 'auto', colorFix: 'auto' };
 // celebrations (celebrate.js since stage M6; main.js's loop plays the shake): the screen shake still to play, and the
 // last moment shown
 export let appShake = 0;

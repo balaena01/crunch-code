@@ -22,16 +22,28 @@ export class FX {
     this.marquee = null;
     this.t = 0;
     this.density = 1;
+    this.paused = false;
+    this.hidden = typeof document !== 'undefined' ? !!document.hidden : false;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        this.hidden = !!document.hidden;
+      });
+    }
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
 
   resize() {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    // Full-viewport particle/celebration overlay: 1x DPR cuts 4K/Retina clear & fill bandwidth by 4x without softening particles
+    this.dpr = 1;
     this.w = window.innerWidth;
     this.h = window.innerHeight;
-    this.c.width = Math.round(this.w * this.dpr);
-    this.c.height = Math.round(this.h * this.dpr);
+    const cw = Math.max(1, Math.round(this.w * this.dpr));
+    const ch = Math.max(1, Math.round(this.h * this.dpr));
+    if (this.c.width !== cw || this.c.height !== ch) {
+      this.c.width = cw;
+      this.c.height = ch;
+    }
   }
 
   burst(x, y, { count = 10, colors = [C.pink, C.lemon, C.cyan], speed = 260, life = 0.6, size = 2.4, gravity = 520, angle = -Math.PI / 2, spread = TAU } = {}) {
@@ -195,6 +207,31 @@ export class FX {
     // nothing to show: the overlay was cleared once and is left alone until something starts
     const empty = !(this.parts.length || this.texts.length || this.rings.length || this.coins.length || this.rays.length || this.flashes.length || this.falls.length || this.stars.length || this.bolts.length || this.rockets.length || this.queue.length || this.marquee);
     if (empty && this.blank) return;
+    if (this.hidden || this.paused) {
+      // Advance expiry & coin callbacks while hidden so Cr never stalls, without touching the canvas
+      for (let i = this.queue.length - 1; i >= 0; i--) {
+        if (this.t >= this.queue[i].at) this.queue.splice(i, 1)[0].fn();
+      }
+      for (let i = this.coins.length - 1; i >= 0; i--) {
+        const c = this.coins[i];
+        c.t += dt;
+        if (c.t >= c.dur) {
+          this.coins.splice(i, 1);
+          if (c.onArrive) c.onArrive();
+        }
+      }
+      this.parts.length = 0;
+      this.falls.length = 0;
+      this.stars.length = 0;
+      this.bolts.length = 0;
+      this.rockets.length = 0;
+      this.rays.length = 0;
+      this.rings.length = 0;
+      this.texts.length = 0;
+      this.flashes.length = 0;
+      if (this.marquee && this.t >= this.marquee.until) this.marquee = null;
+      return;
+    }
     this.blank = empty;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
@@ -370,22 +407,23 @@ export class FX {
     g.globalAlpha = 1;
 
     g.globalCompositeOperation = 'lighter';
+    g.lineCap = 'round';
     for (let i = this.parts.length - 1; i >= 0; i--) {
       const p = this.parts[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.parts.splice(i, 1);
+        this.parts[i] = this.parts[this.parts.length - 1];
+        this.parts.pop();
         continue;
       }
       p.vy += p.g * dt;
       p.vx *= 0.985;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      const a = Math.min(1, p.life / p.max) ;
+      const a = Math.min(1, p.life / p.max);
       g.globalAlpha = a;
       g.strokeStyle = p.color;
       g.lineWidth = p.size;
-      g.lineCap = 'round';
       g.beginPath();
       g.moveTo(p.x, p.y);
       g.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025);
@@ -450,15 +488,19 @@ export class FX {
       t.vy *= 0.96;
       const pop = age < 0.12 ? 0.6 + (age / 0.12) * 0.6 : Math.max(1, 1.2 - (age - 0.12) * 2);
       g.globalAlpha = Math.min(1, t.life / (t.max * 0.4));
-      g.font = `${Math.round(t.size * pop)}px ${FONT_DISPLAY}`;
+      g.save();
+      g.translate(t.x, t.y);
+      g.scale(pop, pop);
+      g.font = `${t.size}px ${FONT_DISPLAY}`;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.lineWidth = 5;
       g.lineJoin = 'round';
       g.strokeStyle = t.stroke;
-      g.strokeText(t.str, t.x, t.y);
+      g.strokeText(t.str, 0, 0);
       g.fillStyle = t.color;
-      g.fillText(t.str, t.x, t.y);
+      g.fillText(t.str, 0, 0);
+      g.restore();
     }
     g.globalAlpha = 1;
 

@@ -2475,3 +2475,99 @@ html.is-mobile .us-foot { padding: 6px 14px 10px; }
 /* HEROES: a model whose plan window is used up */
 .gd-held { margin-top: 6px; font-size: 11px; color: var(--red); line-height: 1.4; }
 .log-conn:not([hidden]) ~ .log-newest { bottom: 76px; }
+
+/* ── ARENA OFF (prefs.arenaOff: hide ARENA & stop rendering; widen LOG while keeping QUEST LOG, TODO, DIFF/FILE and BOSS intact) ── */
+html.arena-off .arena-panel { display: none; }
+html.arena-off #arena,
+html.arena-off .arena-screen,
+html.arena-off .arena-panel > .panel-title,
+html.arena-off .arena-wrap::after,
+html.arena-off .arena-tap { display: none; }
+/* When a BOSS approval waits, .arena-panel reappears only as a clean host for #encounter (no blank canvas) */
+html.arena-off .arena-panel:has(.encounter:not([hidden])) {
+  display: flex;
+  min-height: 0;
+  max-height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+html.arena-off .arena-panel:has(.encounter:not([hidden])) .arena-wrap {
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  min-height: 0;
+}
+html.arena-off .arena-panel:has(.encounter:not([hidden])) .encounter {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  max-height: 100%;
+}
+/* Desktop wide: slim right column so LOG gets ~76% width; expands automatically when DIFF/FILE or BOSS opens */
+html.arena-off:not(.is-mobile):not(.is-narrow) .grid:not(.side-sized) {
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 24%);
+}
+html.arena-off:not(.is-mobile):not(.is-narrow) .grid:not(.side-sized):has(.side.diff-open, .encounter:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) minmax(380px, 44%);
+}
+html.arena-off:not(.is-mobile):not(.is-narrow) .side {
+  grid-template-rows: minmax(0, 1fr);
+}
+html.arena-off:not(.is-mobile):not(.is-narrow) .side:has(.encounter:not([hidden])) {
+  grid-template-rows: minmax(0, max-content) minmax(120px, 1fr);
+}
+/* Desktop narrow (700-1100px): side-row (Kujira+COMBO) on top + full-height QUEST LOG / TODO below */
+html.arena-off.is-narrow .grid:not(.side-sized) {
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 28%);
+}
+html.arena-off.is-narrow .grid:not(.side-sized):has(.side.diff-open, .encounter:not([hidden])) {
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 42%);
+}
+html.arena-off.is-narrow .side {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+html.arena-off.is-narrow .side:has(.encounter:not([hidden])) {
+  grid-template-rows: minmax(0, max-content) auto minmax(64px, 1fr);
+}
+@media (max-height: 760px) {
+  html.arena-off.is-narrow .side:has(.encounter:not([hidden])) {
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  html.arena-off.is-narrow .side:has(.encounter:not([hidden])) .quest-panel {
+    display: none;
+  }
+}
+/* Phone (STATUS page): QUEST LOG / TODO takes full height; BOSS card fits cleanly when open */
+html.arena-off.is-mobile .arena-panel:has(.encounter:not([hidden])) {
+  flex: 0 1 auto;
+  max-height: 72%;
+  min-height: 0;
+  margin-top: 10px;
+}
+@media (orientation: landscape) {
+  html.arena-off.is-mobile .m-side {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html.arena-off.is-mobile .m-side > .m-row,
+  html.arena-off.is-mobile .m-side > .quest-panel,
+  html.arena-off.is-mobile .m-side > .m-ticker {
+    grid-column: 1;
+  }
+  html.arena-off.is-mobile .m-side:has(.encounter:not([hidden])) {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  }
+  html.arena-off.is-mobile .m-side:has(.encounter:not([hidden])) > .arena-panel {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    max-height: none;
+    margin-top: 0;
+  }
+  html.arena-off.is-mobile .m-side:has(.encounter:not([hidden])) > .m-row,
+  html.arena-off.is-mobile .m-side:has(.encounter:not([hidden])) > .quest-panel,
+  html.arena-off.is-mobile .m-side:has(.encounter:not([hidden])) > .m-ticker {
+    grid-column: 2;
+  }
+}

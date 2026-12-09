@@ -17,9 +17,11 @@ const FOG = [3, 8, 16];
 // the whale's body: [position along it 0..1 from the head, radius]
 const PROF = [[0, 0.12], [0.06, 0.4], [0.17, 0.54], [0.32, 0.57], [0.48, 0.5], [0.63, 0.37], [0.77, 0.23], [0.89, 0.12], [1, 0.06]];
 const SIDES = 6;
-// the backdrop's still layer (DeepSea.layerFor) is painted again once something in it has moved this many canvas
-// pixels: half a pixel, below what the screen pass shows (a phone's pass draws 2-pixel cells)
-const LAYER_STEP = 0.5;
+// the backdrop's still layer (DeepSea.layerFor) is painted again once something in it has moved this many CSS
+// pixels: 2 CSS px matches the screen pass's 2 CSS px Bayer dither cells, cutting ~43 repaints/s down to ~5/s
+const LAYER_STEP = 2;
+const SNOW_ALPHA = [0.3, 0.5, 0.7, 0.85];
+const SNOW_CSS = SNOW_ALPHA.map((a) => `rgba(225, 238, 255, ${a})`);
 
 export class DeepSea {
   constructor() {
@@ -27,23 +29,74 @@ export class DeepSea {
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const XS = 21;
     const ZS = 12;
-    const hgt = [];
+    const vCount = XS * ZS;
+    // Flat typed grid of seabed vertices so repainting projects 252 points instead of 1,320 triangle corners
+    const vx = new Float32Array(vCount);
+    const vy = new Float32Array(vCount);
+    const vz = new Float32Array(vCount);
     for (let j = 0; j < ZS; j++) {
-      const row = [];
-      for (let i = 0; i < XS; i++) row.push(-1.35 + rnd() * 0.75 + Math.max(0, j - 7) * 0.16);
-      hgt.push(row);
-    }
-    const P = (i, j) => [-10 + i, hgt[j][i], 2.6 + j * 1.25];
-    this.sea = [];
-    for (let j = 0; j < ZS - 1; j++) {
-      for (let i = 0; i < XS - 1; i++) {
-        const a = P(i, j), b = P(i + 1, j), c = P(i, j + 1), d = P(i + 1, j + 1);
-        this.sea.push({ p: [a, c, b], col: [38, 47, 68], floor: true }, { p: [b, c, d], col: [38, 47, 68], floor: true });
+      const z = 2.6 + j * 1.25;
+      const lift = Math.max(0, j - 7) * 0.16;
+      for (let i = 0; i < XS; i++) {
+        const idx = j * XS + i;
+        vx[idx] = -10 + i;
+        vy[idx] = -1.35 + rnd() * 0.75 + lift;
+        vz[idx] = z;
       }
     }
+    this._vx = vx;
+    this._vy = vy;
+    this._vz = vz;
+    this._px = new Float32Array(vCount);
+    this._py = new Float32Array(vCount);
+
+    // Precompute seabed normals, flat-shaded colours, fog and back-to-front draw order once (seabed & light never move)
+    const seaTris = [];
+    const addSeaTri = (i0, i1, i2) => {
+      const ax = vx[i0], ay = vy[i0], az = vz[i0];
+      const bx = vx[i1], by = vy[i1], bz = vz[i1];
+      const cx = vx[i2], cy = vy[i2], cz = vz[i2];
+      const czm = (az + bz + cz) / 3;
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+      const lam = Math.max(0, nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]);
+      const sh = 0.18 + 0.82 * lam;
+      const fog = Math.min(0.92, Math.max(0, (czm - 3.5) / 11));
+      const r = (38 * sh + (FOG[0] - 38 * sh) * fog) | 0;
+      const g = (47 * sh + (FOG[1] - 47 * sh) * fog) | 0;
+      const b = (68 * sh + (FOG[2] - 68 * sh) * fog) | 0;
+      seaTris.push({ i0, i1, i2, z: czm, css: `rgb(${r},${g},${b})` });
+    };
+    for (let j = 0; j < ZS - 1; j++) {
+      for (let i = 0; i < XS - 1; i++) {
+        const a = j * XS + i, b = a + 1, c = a + XS, d = c + 1;
+        addSeaTri(a, c, b);
+        addSeaTri(b, c, d);
+      }
+    }
+    seaTris.sort((p, q) => q.z - p.z);
+    this._seaTris = seaTris;
+
+    // Bucket marine snow into 4 fixed alpha levels so drawing uses 4 fillStyle changes instead of 80 per frame
     this.snow = [];
-    for (let i = 0; i < 80; i++) this.snow.push({ x: Math.random(), y: Math.random(), v: 0.01 + Math.random() * 0.025, a: 0.25 + Math.random() * 0.6 });
+    this._snowBuckets = SNOW_ALPHA.map(() => []);
+    for (let i = 0; i < 80; i++) {
+      const a = 0.25 + Math.random() * 0.6;
+      const b = Math.min(SNOW_ALPHA.length - 1, Math.floor(((a - 0.25) / 0.6) * SNOW_ALPHA.length));
+      const s = { x: Math.random(), y: Math.random(), v: 0.01 + Math.random() * 0.025, a, b };
+      this.snow.push(s);
+      this._snowBuckets[b].push(s);
+    }
     this.reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this._waterGradH = 0;
+    this._waterGrad = null;
+    this._paintBuf = [];
   }
 
   view(W, H, t) {
@@ -53,7 +106,7 @@ export class DeepSea {
       const z = p[2] - cam[2];
       return [W / 2 + (f * (p[0] - cam[0])) / z, H * 0.4 - (f * (p[1] - cam[1])) / z];
     };
-    return { f, cam, proj };
+    return { f, cam, proj, W, H };
   }
 
   whale(t, out) {
@@ -102,43 +155,96 @@ export class DeepSea {
     }
   }
 
-  // flat-shade and paint a list of triangles, far to near
+  // flat-shade and paint a list of triangles, far to near (scalar math avoids per-triangle array allocations)
   paint(g, tris, view) {
-    const { cam, proj } = view;
-    const items = [];
-    for (const tr of tris) {
-      const [a, b, c] = tr.p;
-      const cen = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
-      if (cen[2] - cam[2] < 0.6) continue;
-      let n = norm(cross(sub(b, a), sub(c, a)));
-      const v = sub(cen, cam);
+    const { f, cam } = view;
+    const camX = cam[0], camY = cam[1], camZ = cam[2];
+    const halfW = view.W * 0.5;
+    const baseH = view.H * 0.4;
+    const items = this._paintBuf;
+    items.length = 0;
+    for (let idx = 0; idx < tris.length; idx++) {
+      const tr = tris[idx];
+      const a = tr.p[0], b = tr.p[1], c = tr.p[2];
+      const cx = (a[0] + b[0] + c[0]) / 3;
+      const cy = (a[1] + b[1] + c[1]) / 3;
+      const cz = (a[2] + b[2] + c[2]) / 3;
+      if (cz - camZ < 0.6) continue;
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      const vx = cx - camX, vy = cy - camY, vz = cz - camZ;
       if (tr.floor) {
-        if (n[1] < 0) n = neg(n);
+        if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
       } else if (tr.two) {
-        if (dot(n, v) > 0) n = neg(n);
+        if (nx * vx + ny * vy + nz * vz > 0) { nx = -nx; ny = -ny; nz = -nz; }
       } else {
-        if (dot(n, sub(cen, tr.center)) < 0) n = neg(n);
-        if (dot(n, v) > 0) continue;
+        const tc = tr.center;
+        if (nx * (cx - tc[0]) + ny * (cy - tc[1]) + nz * (cz - tc[2]) < 0) { nx = -nx; ny = -ny; nz = -nz; }
+        if (nx * vx + ny * vy + nz * vz > 0) continue;
       }
-      const lam = Math.max(0, dot(n, LIGHT));
+      const lam = Math.max(0, nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]);
       const sh = tr.emi ? 0.55 + 0.45 * lam : 0.18 + 0.82 * lam;
-      const fog = Math.min(0.92, Math.max(0, (cen[2] - 3.5) / 11));
-      const col = [0, 1, 2].map((i) => {
-        const x = tr.col[i] * sh;
-        return x + (FOG[i] - x) * fog;
+      const fog = Math.min(0.92, Math.max(0, (cz - 3.5) / 11));
+      const r0 = tr.col[0] * sh, g0 = tr.col[1] * sh, b0 = tr.col[2] * sh;
+      const r = (r0 + (FOG[0] - r0) * fog) | 0;
+      const gg = (g0 + (FOG[1] - g0) * fog) | 0;
+      const bb = (b0 + (FOG[2] - b0) * fog) | 0;
+      const za = a[2] - camZ, zb = b[2] - camZ, zc = c[2] - camZ;
+      items.push({
+        z: cz,
+        ax: halfW + (f * (a[0] - camX)) / za,
+        ay: baseH - (f * (a[1] - camY)) / za,
+        bx: halfW + (f * (b[0] - camX)) / zb,
+        by: baseH - (f * (b[1] - camY)) / zb,
+        cx: halfW + (f * (c[0] - camX)) / zc,
+        cy: baseH - (f * (c[1] - camY)) / zc,
+        css: `rgb(${r},${gg},${bb})`,
       });
-      items.push({ z: cen[2], a: proj(a), b: proj(b), c: proj(c), col });
     }
     items.sort((p, q) => q.z - p.z);
     g.lineWidth = 0.8;
-    for (const it of items) {
-      const css = `rgb(${it.col[0] | 0},${it.col[1] | 0},${it.col[2] | 0})`;
-      g.fillStyle = css;
-      g.strokeStyle = css;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      g.fillStyle = it.css;
+      g.strokeStyle = it.css;
       g.beginPath();
-      g.moveTo(it.a[0], it.a[1]);
-      g.lineTo(it.b[0], it.b[1]);
-      g.lineTo(it.c[0], it.c[1]);
+      g.moveTo(it.ax, it.ay);
+      g.lineTo(it.bx, it.by);
+      g.lineTo(it.cx, it.cy);
+      g.closePath();
+      g.fill();
+      g.stroke();
+    }
+  }
+
+  // Fast path for the static seabed: project the 252 shared grid vertices and paint pre-shaded, pre-sorted triangles
+  paintSea(g, W, H, view) {
+    const { f, cam } = view;
+    const camX = cam[0], camY = cam[1];
+    const halfW = W * 0.5;
+    const baseH = H * 0.4;
+    const vx = this._vx, vy = this._vy, vz = this._vz;
+    const px = this._px, py = this._py;
+    for (let i = 0; i < vx.length; i++) {
+      const invZ = f / vz[i];
+      px[i] = halfW + (vx[i] - camX) * invZ;
+      py[i] = baseH - (vy[i] - camY) * invZ;
+    }
+    const tris = this._seaTris;
+    g.lineWidth = 0.8;
+    for (let i = 0; i < tris.length; i++) {
+      const tr = tris[i];
+      g.fillStyle = tr.css;
+      g.strokeStyle = tr.css;
+      g.beginPath();
+      g.moveTo(px[tr.i0], py[tr.i0]);
+      g.lineTo(px[tr.i1], py[tr.i1]);
+      g.lineTo(px[tr.i2], py[tr.i2]);
       g.closePath();
       g.fill();
       g.stroke();
@@ -158,38 +264,32 @@ export class DeepSea {
     grd.addColorStop(1, '#010203');
     g.fillStyle = grd;
     g.fillRect(0, 0, W, H);
-    // shafts of light from the surface, far above
+    // shafts of light from the surface, far above (batched into one path)
     g.globalCompositeOperation = 'lighter';
-    for (const x0 of shafts) {
-      g.fillStyle = 'rgba(150, 205, 255, 0.06)';
-      g.beginPath();
+    g.fillStyle = 'rgba(150, 205, 255, 0.06)';
+    g.beginPath();
+    for (let i = 0; i < shafts.length; i++) {
+      const x0 = shafts[i];
       g.moveTo(x0 - 0.02 * W, 0);
       g.lineTo(x0 + 0.04 * W, 0);
       g.lineTo(x0 + 0.21 * W, H * 0.92);
       g.lineTo(x0 + 0.07 * W, H * 0.92);
       g.closePath();
-      g.fill();
     }
+    g.fill();
     g.globalCompositeOperation = 'source-over';
-    this.paint(g, this.sea, view);
+    this.paintSea(g, W, H, view);
     g.restore();
   }
 
-  // The water, the shafts and the floor (water()) are painted into a layer of their own, the size of the arena's
-  // canvas, and copied onto the arena on every frame: about 960 fills and strokes of small triangles a frame become one
-  // copy (the SKILL CAST and every scene that moves fast draw the backdrop 60 times a second). The layer is painted
-  // again when the sway or the drift has moved something by LAYER_STEP canvas pixels or more since it was painted (at
-  // the nearest row of the floor, which moves the most), or the size or the intensity changed. The whale and the marine
-  // snow are drawn on every frame as before, after the floor: the part of the floor nearer than the whale is always
-  // well below it on the screen, so drawing the whole floor first gives the same picture. Without a document (the
-  // tests in Node) everything is painted straight onto the arena, as before.
+  // The water, the shafts and the floor (water()) are painted into an offscreen layer at 1x CSS resolution (the
+  // low-poly backdrop passes through the 2 CSS px Bayer screen pass anyway, so 1x cuts raster + blit pixels by up to
+  // 4x on high-DPR PCs). The layer is repainted only when the sway or shaft drift exceeds LAYER_STEP CSS pixels
+  // (~5 times/s instead of ~43 times/s), or when size/intensity changes.
   layerFor(g, W, H, view, shafts, intensity) {
-    if (typeof document === 'undefined' || !g.getTransform || !g.canvas) return false;
-    const m = g.getTransform();
-    const sx = m.a;
-    const sy = m.d;
-    const cw = g.canvas.width;
-    const ch = g.canvas.height;
+    if (typeof document === 'undefined' || !g.canvas) return false;
+    const lw = Math.max(1, Math.round(W));
+    const lh = Math.max(1, Math.round(H));
     let L = this.layer;
     if (!L) {
       const c = document.createElement('canvas');
@@ -197,53 +297,59 @@ export class DeepSea {
       if (!lg) return false;
       L = this.layer = { c, g: lg, key: '', cam: null, shafts: null };
     }
-    const key = `${cw}x${ch}|${W}x${H}|${sx},${sy}|${intensity}`;
+    const key = `${lw}x${lh}|${intensity}`;
     let stale = L.key !== key;
     if (!stale) {
-      // how far the nearest floor row (z 2.6) and the shafts have moved on the canvas since the layer was painted
+      // how far the nearest floor row (z 2.6) and the shafts have moved in CSS pixels since the layer was painted
       const near = (view.f / 2.6) * Math.hypot(view.cam[0] - L.cam[0], view.cam[1] - L.cam[1]);
       let drift = 0;
       for (let i = 0; i < shafts.length; i++) drift = Math.max(drift, Math.abs(shafts[i] - L.shafts[i]));
-      stale = Math.max(near, drift) * Math.max(sx, sy) >= LAYER_STEP;
+      stale = Math.max(near, drift) >= LAYER_STEP;
     }
     if (stale) {
-      if (L.c.width !== cw || L.c.height !== ch) {
-        L.c.width = cw;
-        L.c.height = ch;
+      if (L.c.width !== lw || L.c.height !== lh) {
+        L.c.width = lw;
+        L.c.height = lh;
       }
-      L.g.setTransform(sx, 0, 0, sy, 0, 0);
-      this.water(L.g, W, H, view, shafts, intensity);
+      L.g.setTransform(1, 0, 0, 1, 0, 0);
+      this.water(L.g, lw, lh, view, shafts, intensity);
       L.key = key;
       L.cam = view.cam.slice();
       L.shafts = shafts.slice();
     }
-    g.save();
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.drawImage(L.c, 0, 0);
-    g.restore();
+    g.drawImage(L.c, 0, 0, W, H);
     return true;
   }
 
   backdrop(g, W, H, t, { intensity = 1, dt = 1 / 60 } = {}) {
     const view = this.view(W, H, t);
-    const shafts = [0, 1, 2].map((i) => W * (0.18 + i * 0.3) + Math.sin(t * 0.3 + i * 2) * W * 0.04);
+    const shafts = [
+      W * 0.18 + Math.sin(t * 0.3) * W * 0.04,
+      W * 0.48 + Math.sin(t * 0.3 + 2) * W * 0.04,
+      W * 0.78 + Math.sin(t * 0.3 + 4) * W * 0.04,
+    ];
     if (!this.layerFor(g, W, H, view, shafts, intensity)) this.water(g, W, H, view, shafts, intensity);
     g.save();
     g.globalAlpha = intensity;
     const tris = [];
     this.whale(t, tris);
     this.paint(g, tris, view);
-    // marine snow (the sideways drift is per second, as at 60 frames a second, so a calm arena drawn less often
-    // drifts the same)
-    for (const s of this.snow) {
-      s.y += s.v * dt * 2;
-      s.x += Math.sin(t * 0.7 + s.y * 9) * 0.0004 * dt * 60;
-      if (s.y > 1) {
-        s.y = 0;
-        s.x = Math.random();
+    // marine snow: advance all particles, then paint in 4 alpha buckets (4 fillStyle switches instead of 80)
+    const driftScale = 0.0004 * dt * 60;
+    const stepY = dt * 2;
+    for (let b = 0; b < this._snowBuckets.length; b++) {
+      const list = this._snowBuckets[b];
+      g.fillStyle = SNOW_CSS[b];
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        s.y += s.v * stepY;
+        s.x += Math.sin(t * 0.7 + s.y * 9) * driftScale;
+        if (s.y > 1) {
+          s.y = 0;
+          s.x = Math.random();
+        }
+        g.fillRect(Math.round(s.x * W), Math.round(s.y * H), 2, 2);
       }
-      g.fillStyle = `rgba(225, 238, 255, ${s.a})`;
-      g.fillRect(Math.round(s.x * W), Math.round(s.y * H), 2, 2);
     }
     g.restore();
   }
