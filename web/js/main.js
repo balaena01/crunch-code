@@ -57,6 +57,7 @@ import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { StorageBar } from './storage-bar.js';
 import { crunchServerFeed } from './crunch-server.js';
+import { TailnetPanel } from './tailnet.js';
 import { Splitter } from './split.js';
 import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, setLastCelebration, logPage, setLogPage, recPage, setRecPage, setLastScore, queueEditId, setQueueEditId, catchingUp, setCatchingUpState } from './app-state.js';
 import { $ } from './dom.js';
@@ -3434,6 +3435,8 @@ const hub = new SessionHub({
     if (ev.type === 'storage') return storageBar.state(ev.storage);
     // CrunchServer's partners changed (a partner came, went, took a request): OPTIONS → MODELS draws it at once
     if (ev.type === 'crunchserver') return crunchServerFeed(ev.view);
+    // On-demand Tailnet door changed (another PC tab toggled it): sync HUD dot and modal
+    if (ev.type === 'tailnet') return tailnetPanel.onFeed(ev);
     // a notice line in GameMaster's chat while it does not run (a skill candidate): drawn now when its LOG is on screen
     if (ev.type === 'gm.notice') {
       if (ev.sessionId === focusId && !focusLoading) transcript.addGmNotice(ev);
@@ -3794,6 +3797,11 @@ $('btn-usage').addEventListener('click', () => {
   sfx.init();
   usage.open();
 });
+const tailnetPanel = new TailnetPanel($('tailnet'), { btn: $('btn-tailnet'), sfx, toast, colors: C });
+$('btn-tailnet').addEventListener('click', () => {
+  sfx.init();
+  tailnetPanel.open();
+});
 $('btn-options').addEventListener('click', () => {
   sfx.init();
   options.open();
@@ -3824,6 +3832,7 @@ window.addEventListener('keydown', (e) => {
     else party.minimize();
   } else if (guild.isOpen) guild.close();
   else if (usage.isOpen) usage.close();
+  else if (tailnetPanel.isOpen) tailnetPanel.close();
   else if (grimoire.isOpen) grimoire.close();
   else if (workerLog.isOpen) workerLog.close();
   else if (openPopover()) openPopover().close();
@@ -3920,6 +3929,7 @@ async function boot() {
   let setupNow = false;
   try {
     const cfg = await api('GET', '/api/config');
+    tailnetPanel.setLocal(!REPLAY && !!cfg.local);
     setupNow = !!cfg.setup; // the first-run setup is pending (server/settings.js setupPending)
     setModel(REPLAY ? 'replay' : cfg.model);
     setServerVision(cfg.vision !== false);
@@ -4292,6 +4302,7 @@ if (params.has('permmenu')) setTimeout(() => permMenu.open(hub.get(focusId)), 18
 if (params.has('equipmenu')) setTimeout(() => equipMenu.open(hub.get(focusId)), 1800);
 if (params.has('modelmenu')) setTimeout(() => modelMenu.open(hub.get(focusId)), 1800);
 if (params.has('options')) setTimeout(() => options.open(params.get('options') || 'sound'), 900);
+if (params.has('tailnet')) setTimeout(() => tailnetPanel.open(), 900);
 if (params.has('orchmenu')) setTimeout(() => toggleOrchMenu(), 1800);
 // dev: ?party=demo (Ⅱ DRAFT) | manual (Ⅲ) | auto (Ⅰ formation; add &hold to keep it) | report
 // (a finished RAID in the log), ?workerlog=demo: fixture data, no engine needed

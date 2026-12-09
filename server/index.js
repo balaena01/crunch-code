@@ -31,6 +31,8 @@ import { listFiles, readTextFile } from './scratch-files.js';
 import { CharacterStudio } from './characters/studio.js';
 import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
+import { RequestGuard, isLocalRequest } from './security.js';
+import { TailnetDoor, createStubTailscaleRunner } from './tailnet-door.js';
 import { SignIn, whereFrom } from './signin.js';
 import { PagePass, needsPass } from './pass.js';
 import { Equipments } from './equipments/index.js';
@@ -48,6 +50,7 @@ import { gmRoute } from './routes/gm.js';
 import { savepointRoute } from './routes/savepoints.js';
 import { storageRoute } from './routes/storage.js';
 import { crunchServerRoute } from './routes/crunch-server.js';
+import { tailnetRoute } from './routes/tailnet.js';
 import { NEXT } from './routes/next.js';
 import { Storage } from './storage.js';
 import { SCRATCH_ROOT } from './tools.js';
@@ -578,29 +581,11 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
-// ── request guard ─────────────────────────────────────────────────────────
-// The agent can write files and run commands, so the API must only answer this app's own page:
-//  - Host must be the local address (blocks DNS-rebinding pages from reading the API)
-//  - writes must come from our own origin with a JSON body (blocks cross-site form / no-cors POSTs)
-const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`, ...String(envOf('ALLOWED_HOSTS') || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)]);
-function guard(req) {
-  const host = String(req.headers.host || '').toLowerCase();
-  if (!allowedHosts.has(host)) return [421, `unexpected Host "${host}" (set CRUNCH_ALLOWED_HOSTS to allow it)`];
-  if (req.method === 'GET' || req.method === 'HEAD') return null;
-  const origin = req.headers.origin;
-  if (origin && origin !== 'null') {
-    let oh = '';
-    try {
-      oh = new URL(origin).host.toLowerCase();
-    } catch {
-      oh = '';
-    }
-    if (!allowedHosts.has(oh)) return [403, 'cross-origin request refused'];
-  } else if (origin === 'null') return [403, 'opaque-origin request refused'];
-  // only POST can be sent cross-site without a CORS preflight (forms, no-cors fetch), and never as JSON
-  if (req.method === 'POST' && !/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return [415, 'send JSON (Content-Type: application/json)'];
-  return null;
-}
+// ── request guard (server/security.js) ───────────────────────────────────
+// Dynamic hosts (added/revoked at runtime by server/tailnet-door.js) share this live Set.
+const hostGuard = new RequestGuard({ port: PORT, extraHosts: String(envOf('ALLOWED_HOSTS') || '').split(',') });
+const allowedHosts = hostGuard.allowedHosts;
+const guard = (req) => hostGuard.check(req);
 
 function readBody(req, limit = 32 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -823,10 +808,11 @@ function serveStatic(req, res, pathname) {
   });
 }
 
-const publicConfig = () => {
+const publicConfig = (req) => {
   const m = settings.resolve(settings.defaultModel);
   // setup: the page opens the first-run setup by itself (web/js/setup.js; server/settings.js setupPending)
-  return { model: m.label, modelRef: m.ref, provider: m.provider, workspace: path.basename(DEFAULT_WORKSPACE), vision: m.vision, approvals: approvalState(), setup: settings.setupPending };
+  // local: true only on genuine PC loopback requests (used to show PC-only Tailnet toggle without remote 403 noise)
+  return { model: m.label, modelRef: m.ref, provider: m.provider, workspace: path.basename(DEFAULT_WORKSPACE), vision: m.vision, approvals: approvalState(), setup: settings.setupPending, local: req ? isLocalRequest(req) : false };
 };
 
 function workspaceList() {
@@ -996,6 +982,11 @@ async function route(req, res, url) {
     const cr = await crunchServerRoute(req, res, url, p, m, deps);
     if (cr !== NEXT) return cr;
   }
+  // on-demand Tailnet door (server/routes/tailnet.js, server/tailnet-door.js): loopback PC only
+  if (p === '/api/tailnet') {
+    const tr = await tailnetRoute(req, res, p, m, deps);
+    if (tr !== NEXT) return tr;
+  }
   // the skills (GUILD → SKILLS, server/skills/api.js)
   if (p === '/api/skills' || p.startsWith('/api/skills/')) return skillsRoute(req, res, url, p, m, { store, harnesses, scout, smith, readJson, sendJson });
   if (p === '/api/kernel' && m === 'GET') return sendJson(res, 200, await kernelInfo());
@@ -1033,7 +1024,7 @@ const SIGNIN_PATHS = (p) => p === '/signin' || p === '/api/signout' || p === '/a
 // program on this PC (a command an AI runs answering its own BOSS)
 const pagePass = new PagePass({ dataDir: DATA_DIR });
 
-const server = http.createServer(async (req, res) => {
+const handleRequest = async (req, res) => {
   const blocked = guard(req) || (await tailnet.check(req).catch(() => [503, 'could not check the Tailscale user']));
   if (blocked) {
     const page = (req.method === 'GET' || req.method === 'HEAD') && !String(req.url).startsWith('/api/');
@@ -1075,6 +1066,17 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) sendJson(res, status, { error: err.key ? msg(reqLang(req), err.key, err.vars || {}) : err.message || String(err) });
     else if (!res.writableEnded) res.end();
   });
+};
+const server = http.createServer(handleRequest);
+// on-demand Tailnet door (server/tailnet-door.js): opens HTTPS `tailscale serve` or a secondary Tailnet-IP listener
+const tailnetStub = process.env.CRUNCH_TEST_HOOKS === '1' && process.env.CRUNCH_TEST_TAILNET_STUB ? createStubTailscaleRunner(process.env.CRUNCH_TEST_TAILNET_STUB, PORT) : null;
+const tailnetDoor = new TailnetDoor({
+  port: PORT,
+  host: HOST,
+  requestHandler: handleRequest,
+  hostGuard,
+  ...(tailnetStub ? { run: tailnetStub.run, runSync: tailnetStub.runSync } : noTailscale ? { disabled: true } : {}),
+  onChange: (view) => store.tell({ type: 'tailnet', open: !!(view && view.open) }),
 });
 
 // this server's own restart (OPTIONS → DATA, GameMaster's server_restart; server/restart.js)
@@ -1089,6 +1091,7 @@ const restarter = new Restarter({
     equipments.pool.stopAll(); // the MCP servers end with this process (the new one starts its own)
     shHost.stop();
     crunchServer.doors.close({ keepServe: true }); // the new server opens the partner doors again (the same entry)
+    tailnetDoor.close({ keepServe: true }); // keep tailscale serve intact across self-restart
   },
   tell: (ev) => store.tell(ev),
   releaseLock: releaseDataLock,
@@ -1125,6 +1128,7 @@ function shutdown(reason = 'signal') {
     equipments.pool.stopAll(); // the MCP servers end with us
     shHost.stop();
     crunchServer.doors.closeNow(); // and the partner doors (the tailscale serve entry they added goes)
+    tailnetDoor.closeNow(); // closes secondary Tailnet-IP listener and removes our tailscale serve entry
   } finally {
     releaseDataLock();
   }

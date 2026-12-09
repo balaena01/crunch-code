@@ -34,6 +34,7 @@
   <link rel="stylesheet" href="/storage.css">
   <link rel="stylesheet" href="/crunch-server.css">
   <link rel="stylesheet" href="/groups.css">
+  <link rel="stylesheet" href="/tailnet.css">
 </head>
 <body>
   <div id="app">
@@ -53,6 +54,7 @@
       <button class="chip guild-btn" id="btn-guild">⚔ GUILD</button>
       <button class="chip usage-btn" id="btn-usage" title="Usage and limits of each agent" data-i18n-title="html.usage.title">◔ USAGE</button>
       <button class="chip icon" id="btn-sound" aria-label="Sound on/off" title="Mute on/off" data-i18n-aria-label="html.sound.aria" data-i18n-title="html.sound.title">🔊</button>
+      <button class="chip tailnet-btn" id="btn-tailnet" hidden title="Open from your own devices over Tailscale" data-i18n-title="html.tailnet.title"><i class="tn-dot" aria-hidden="true"></i><span>TAILNET</span></button>
       <button class="chip" id="btn-options" title="OPTIONS (Ctrl+,)">⚙ OPTIONS</button>
     </header>
 
@@ -205,6 +207,7 @@
   <div class="modal party" id="party" hidden></div>
   <div class="modal guild" id="guild" hidden></div>
   <div class="modal usage" id="usage" hidden></div>
+  <div class="modal tailnet-modal" id="tailnet" hidden></div>
   <aside class="worker-log" id="worker-log" hidden></aside>
 
   <div id="toast" class="toast"></div>
