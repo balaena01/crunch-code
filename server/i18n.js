@@ -24,6 +24,7 @@ const DICT = {
     'err.tailnet.serveOffFailed': 'tailscale serve を止められませんでした: {detail}',
     // crunch-mouse computer-use (server/routes/computer-use.js)
     'computerUse.localOnly': 'crunch-mouse の状態確認と緊急停止は、この PC（127.0.0.1）で開いたときだけ使えます',
+    'err.computerUseMcpLocked': 'CRUNCH_COMPUTER_USE_MCP で固定されています',
     'signin.qrNoUrl': 'その URL は QR コードにできません（CRUNCH_ALLOWED_HOSTS に入っていません）',
     'signin.page.title': 'サインイン',
     'signin.page.sub': '別の PC・スマホから開いた Crunch Code',
@@ -513,6 +514,7 @@ const DICT = {
     'err.tailnet.serveOffFailed': 'Could not stop tailscale serve: {detail}',
     // crunch-mouse computer-use (server/routes/computer-use.js)
     'computerUse.localOnly': 'crunch-mouse status and emergency stop are available only when Crunch Code is opened on this PC (127.0.0.1)',
+    'err.computerUseMcpLocked': 'Fixed by CRUNCH_COMPUTER_USE_MCP.',
     'signin.qrNoUrl': 'That URL cannot be a QR code (it is not in CRUNCH_ALLOWED_HOSTS)',
     'signin.page.title': 'Sign in',
     'signin.page.sub': 'Crunch Code opened from another computer or a phone',

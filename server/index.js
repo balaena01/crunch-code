@@ -23,7 +23,7 @@ import { setBgLimit } from './harness/claude.js';
 import { usageList, noteLimit, startAutoRecord, nearLimit, limitHolds } from './usage.js';
 import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, PRESETS, gitBranch } from './settings.js';
 import { envOf } from './env.js';
-import { replyRules, scratchRules, editRules, prohibitionRules, crunchShRules, GLOBAL_INSTRUCTIONS } from './prompt.js';
+import { replyRules, scratchRules, editRules, prohibitionRules, crunchShRules, computerUseMcpRules, GLOBAL_INSTRUCTIONS } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
 import { runMockWorker } from './orchestrator/mockplay.js';
 import { resolveMedia, sendMedia, MEDIA_TYPES } from './media.js';
@@ -55,6 +55,7 @@ import { crunchServerRoute } from './routes/crunch-server.js';
 import { tailnetRoute } from './routes/tailnet.js';
 import { computerUseRoute } from './routes/computer-use.js';
 import { createComputerUseClient } from './computer-use.js';
+import { ComputerUseHost, computerUseKit } from './computer-use-mcp.js';
 import { NEXT } from './routes/next.js';
 import { Storage } from './storage.js';
 import { SCRATCH_ROOT } from './tools.js';
@@ -394,13 +395,16 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
   const runBody = async () => {
   if (m.provider === 'harness') {
     const caps = harnesses.caps(m.harness);
-    const canShMcp = useSh && (m.harness === 'claude-code' || m.harness === 'codex' || !!(caps && caps.acp && caps.equip !== false));
+    const supportsHttpMcp = m.harness === 'claude-code' || m.harness === 'codex' || !!(caps && caps.acp && caps.equip !== false);
+    const canShMcp = useSh && supportsHttpMcp;
+    const canCuMcp = settings.computerUseMcp && computerUseHost.isAvailable() && supportsHttpMcp;
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
     // and prohibitions (.crunch-code/) and our reply rules to its prompt
     const appended = [
       ...(system ? [system, ''] : []),
       ...(scratch ? [...scratchRules(scratch), ''] : []),
       ...(canShMcp ? [...crunchShRules(), ''] : []),
+      ...(canCuMcp ? [...computerUseMcpRules(), ''] : []),
       ...editRules(undefined, { watched, harness: m.harness }),
       '',
       ...prohibitionRules(promptMaterial(workspace)),
@@ -416,17 +420,20 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     let ownOutcome = null;
     let shTurnId = null;
     let onShAbort = null;
+    let cuLease = null;
+    let onCuAbort = null;
     let kit = equipKit;
+    const sess = sessionId ? store.sessions.get(sessionId) : null;
+    const isGmTurn = !!(sess && sess.kind === 'gm') || (Array.isArray(folders) && folders.length > 0);
+    const liveMode = () => {
+      try {
+        return (sessionId && store.sessions.get(sessionId)?.permission) || permission;
+      } catch {
+        return permission;
+      }
+    };
     if (canShMcp) {
       shTurnId = `sh-${sessionId || 'anon'}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-      const isGmTurn = Array.isArray(folders) && folders.length > 0;
-      const liveMode = () => {
-        try {
-          return (sessionId && store.sessions.get(sessionId)?.permission) || permission;
-        } catch {
-          return permission;
-        }
-      };
       // Reuse the session's outcome guard when present (a session's turn: Claude Code, Codex, an ACP CLI; the guard
       // then sees each crunch-sh command once, here, and the harness opens no second window for it); for a turn without
       // one (a RAID worker, a Swarm agent), attach a per-turn outcome guard inside POST /api/sh/mcp so protected-file
@@ -456,11 +463,32 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
         outcome: shOutcome,
         signal,
       });
-      kit = shKit({ url: shLease.url, token: shLease.token, base: equipKit });
+      kit = shKit({ url: shLease.url, token: shLease.token, base: kit });
       if (signal) {
         onShAbort = () => shHost.cancelTurn(shTurnId);
         if (signal.aborted) onShAbort();
         else signal.addEventListener('abort', onShAbort, { once: true });
+      }
+    }
+    if (canCuMcp) {
+      const cuTurnId = `cu-${sessionId || 'anon'}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+      cuLease = computerUseHost.issue(cuTurnId, {
+        turnId: cuTurnId,
+        sessionId: sessionId || '',
+        session: sess,
+        agentId: isGmTurn ? 'gamemaster' : (sessionId || cuTurnId),
+        scratch,
+        permission,
+        getPermission: liveMode,
+        approve,
+        emit: emitH,
+        signal,
+      });
+      kit = computerUseKit({ url: cuLease.url, token: cuLease.token, base: kit });
+      if (signal) {
+        onCuAbort = () => { computerUseHost.cancelTurn(cuTurnId).catch(() => {}); };
+        if (signal.aborted) onCuAbort();
+        else signal.addEventListener('abort', onCuAbort, { once: true });
       }
     }
     const cuEnv = computerUse.sessionEnv();
@@ -468,6 +496,8 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     try {
       return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(turnEnv ? { env: turnEnv } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
     } finally {
+      if (signal && onCuAbort) signal.removeEventListener('abort', onCuAbort);
+      if (cuLease) cuLease.revoke();
       if (signal && onShAbort) signal.removeEventListener('abort', onShAbort);
       if (shLease) shLease.revoke();
       if (ownOutcome) await ownOutcome.end({ signal }).catch(() => {});
@@ -526,9 +556,15 @@ const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
 // dedicated Rust shell host (server/sh/): resident crunch-sh process and Streamable HTTP MCP at /api/sh/mcp
 const shHost = new ShHost({ mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/sh/mcp` });
-// crunch-mouse computer-use bridge (server/computer-use.js): lazy-started stdio MCP client, local PC only
+// crunch-mouse computer-use bridge (server/computer-use.js) and shared Streamable HTTP MCP host at /api/computer-use/mcp
 const computerUse = createComputerUseClient();
 store.computerUse = computerUse;
+const computerUseHost = new ComputerUseHost({
+  client: computerUse,
+  mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/computer-use/mcp`,
+  getStudio: () => store.characters,
+  onTell: (ev) => store.tell(ev),
+});
 // a Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
 const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
@@ -1065,6 +1101,8 @@ async function route(req, res, url) {
     const tr = await tailnetRoute(req, res, p, m, deps);
     if (tr !== NEXT) return tr;
   }
+  // crunch-mouse Streamable HTTP MCP endpoint (server/computer-use-mcp.js): local PC + per-turn Bearer token
+  if (p === '/api/computer-use/mcp') return computerUseHost.route(req, res);
   // crunch-mouse computer-use status & emergency stop (server/routes/computer-use.js): loopback PC only
   if (p.startsWith('/api/computer-use/')) {
     const cur = await computerUseRoute(req, res, url, p, m, deps);
@@ -1176,7 +1214,7 @@ const restarter = new Restarter({
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with this process (the new one starts its own)
     shHost.stop();
-    computerUse.stop();
+    computerUseHost.stop();
     crunchServer.doors.close({ keepServe: true }); // the new server opens the partner doors again (the same entry)
     tailnetDoor.close({ keepServe: true }); // keep tailscale serve intact across self-restart
   },
@@ -1214,7 +1252,7 @@ function shutdown(reason = 'signal') {
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with us
     shHost.stop();
-    computerUse.stop();
+    computerUseHost.stop();
     crunchServer.doors.closeNow(); // and the partner doors (the tailscale serve entry they added goes)
     tailnetDoor.closeNow(); // closes secondary Tailnet-IP listener and removes our tailscale serve entry
   } finally {

@@ -5,9 +5,10 @@ Crunch Code は、外部の Windows 向けマルチエージェント GUI 操作
 ## 構成
 
 - `server/computer-use.js`: `crunch-mouse mcp` の遅延起動 stdio MCP クライアントと、セッションのキャラクター画像解決。
-- `server/gm/computer-use.js`: GameMaster の `crunch` MCP サーバーへ登録する `mouse_*` ツール群。
+- `server/computer-use-mcp.js`: 単一の共有 `crunch-mouse` を全セッション・GameMaster へ公開する Streamable HTTP MCP ホスト（`POST /api/computer-use/mcp`）およびハーネス用キット（`computerUseKit`）。
+- `server/gm/computer-use.js`: GameMaster の `crunch` MCP サーバーへ登録する `mouse_*` 管理ツール群。
 - `server/routes/computer-use.js`: ローカル PC 専用のステータス確認・緊急停止 REST API。
-- `web/js/computer-use.js`: `OPTIONS → SAFETY` 内の状態表示と緊急停止ボタン。
+- `web/js/computer-use.js`: `OPTIONS → SAFETY` 内の状態表示・緊急停止ボタン・MCP 自動接続スイッチ。
 
 ## バイナリと Lean 4 カーネルの自動探索
 
@@ -29,7 +30,41 @@ Lean 4 形式検証カーネル（`crunch-mouse-kernel.exe`）は次の順で探
 
 エージェントセッションで `crunch-mouse` が見つかる場合、セッションの環境変数に `CRUNCH_MOUSE_BIN`（および見つかっていれば `CRUNCH_MOUSE_KERNEL`）を渡します。
 
-## GameMaster の MCP ツール（`mouse_*`）
+## 共有 Streamable HTTP MCP（`POST /api/computer-use/mcp`）
+
+`OPTIONS → SAFETY` の「AI セッションへ自動接続（crunch-mouse MCP）」を ON（`settings.computerUseMcp = true`、初期値は **OFF**、環境変数 `CRUNCH_COMPUTER_USE_MCP` で固定可能）にすると、対応ハーネス（Claude Code / Codex / Grok Build / Gemini CLI / ACP）のセッションと GameMaster のターンへ `crunch-mouse` MCP（Codex では `crunch_mouse`）を自動接続します。
+
+全セッションと GameMaster は Crunch Code 本体の単一 `crunch-mouse` 子プロセスを共有するため、Lean 4 カーネル・排他ロック表・仮想カーソルオーバーレイ・緊急停止状態が 1 つに統一されます。
+
+### 公開ツール（17 種・フラット JSON スキーマ）
+
+| 区分 | ツール名 |
+| --- | --- |
+| 読み取り（5 種） | `list_windows`（`verbose` 対応）, `get_state`, `get_kernel_status`, `screenshot`（`grid` / `grid_step` 対応）, `get_ui_tree` |
+| 割り当て・進捗（3 種） | `assign_window`, `unassign_window`, `update_task_progress` |
+| 非干渉操作（7 種・`STRICT_ISOLATED`） | `move`（`duration_ms` 対応）, `click`（`duration_ms` / `wait_after_ms` 対応）, `drag`, `scroll`, `type_text`, `press_key`, `invoke_element` |
+| 安全・再開（2 種） | `resume`（自セッションの一時停止解除）, `emergency_stop` |
+
+### セッション紐付け・自動補完・中断クリーンアップ
+
+- **認証**: ローカルループバック（`isLocalRequest(req)`）かつターンごとの 32 バイトランダム Bearer トークンのみ許可します。リモート・Tailnet・プロキシ経由は `403` を返します。
+- **`agent_id` 強制**: サーバー側でトークンに紐づく `sessionId`（GameMaster は `gamemaster`）を強制設定し、AI による他セッションの `agent_id` 詐称を防ぎます。
+- **キャラクター・`cursor_id` 自動補完**: `assign_window` 時にセッションのキャラクター名と PNG アイコンを自動付与し、発行された `cursor_id` を記憶します。後続の `move` / `click` / `screenshot` / `get_ui_tree` / `update_task_progress` 等で `cursor_id` を省略しても自動補完します。
+- **スクリーンショット保存**: `screenshot` は MCP の `image` ブロックとメタデータ JSON を両方返し、セッションの `scratch` フォルダがあれば `scratch/cu-snap-<n>.png` にも保存して `saved_path` を返します。
+- **外部データの隔離**: `list_windows` と `get_ui_tree` の出力は `<session-output>` で包みます。
+- **中断時の自動解放**: ターンが中断（`signal.aborted`）された場合、そのターンで新たに `assign_window` したウィンドウを自動で `unassign_window` します。
+
+### 権限モード連動（自己ガード済み MCP）
+
+`crunch-mouse` MCP は `selfGuarded: true` としてハーネスへ登録されるため、ハーネス側で二重の承認ダイアログは出ず、`POST /api/computer-use/mcp` 内で権限モードを一度だけ判定します。
+
+| 権限モード | 動作 |
+| --- | --- |
+| `read` | 読み取り 5 ツールと `emergency_stop`（`reset: false`）のみ許可。それ以外（`resume` を含む）は即座に拒否 |
+| `ask` / `edit` | 読み取り 5 ツール・`update_task_progress`・`unassign_window`・`emergency_stop`（`reset: false`）はそのまま実行。GUI 操作・`resume`・`emergency_stop`（`reset: true`）は BOSS カードで確認 |
+| `full` | そのまま実行（Lean 4 カーネル・`STRICT_ISOLATED`・昇格ウィンドウ拒否・緊急停止ホットキーは常に有効） |
+
+## GameMaster の管理ツール（`mouse_*`）
 
 | ツール名 | 権限レベル | 役割 |
 | --- | --- | --- |
@@ -43,7 +78,7 @@ Lean 4 形式検証カーネル（`crunch-mouse-kernel.exe`）は次の順で探
 
 ## キャラクターのカーソルアイコン解決
 
-`mouse_assign` と `mouse_handoff` は、次の優先順でキャラクターを選びます。
+`mouse_assign`、`mouse_handoff`、および共有 MCP の `assign_window` は、次の優先順でキャラクターを選びます。
 
 1. 引数で明示された `character_id`
 2. 対象セッションの `session.character`
@@ -53,12 +88,13 @@ Lean 4 形式検証カーネル（`crunch-mouse-kernel.exe`）は次の順で探
 
 ## ローカル限定セキュリティ境界と緊急停止
 
-REST API は `server/security.js` の `isLocalRequest(req)` で保護され、この PC のループバック（`127.0.0.1` / `::1`）からの直接リクエストのみ許可します。Tailnet、LAN、または `X-Forwarded-For` / `Tailscale-User-Login` ヘッダを含むリモート経由のリクエストには常に `403` を返します。
+REST API および MCP エンドポイントは `server/security.js` の `isLocalRequest(req)` で保護され、この PC のループバック（`127.0.0.1` / `::1`）からの直接リクエストのみ許可します。Tailnet、LAN、または `X-Forwarded-For` / `Tailscale-User-Login` ヘッダを含むリモート経由のリクエストには常に `403` を返します。
 
 - `GET /api/computer-use/status`: 状態取得（未起動時は起動せずに待機状態を返す。`?live=1` でライブ問い合わせ）
 - `POST /api/computer-use/emergency-stop`: 緊急停止の実行（`{ "reason": "...", "reset": false }`）。Crunch Code 画面のページパス（`X-Crunch-Pass`）と JSON リクエストが必要
+- `POST /api/computer-use/mcp`: 共有 `crunch-mouse` Streamable HTTP MCP（ローカルループバック＋ターンごとの Bearer トークン必須）
 
-`OPTIONS → SAFETY` の「COMPUTER USE (crunch-mouse)」欄から、この PC 上でのみ状態確認と緊急停止ボタンを使えます。
+`OPTIONS → SAFETY` の「COMPUTER USE (crunch-mouse)」欄から、この PC 上でのみ状態確認・緊急停止・MCP 自動接続の ON/OFF を行えます。
 
 ## テスト
 

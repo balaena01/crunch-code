@@ -7,7 +7,7 @@ import { isLocalRequest } from '../security.js';
 import { msg, reqLang } from '../i18n.js';
 import { NEXT } from './next.js';
 
-export async function computerUseRoute(req, res, url, p, m, { computerUse, store, readJson, sendJson }) {
+export async function computerUseRoute(req, res, url, p, m, { computerUse, settings, store, readJson, sendJson }) {
   if (p !== '/api/computer-use/status' && p !== '/api/computer-use/emergency-stop') return NEXT;
 
   const lang = reqLang(req);
@@ -17,6 +17,10 @@ export async function computerUseRoute(req, res, url, p, m, { computerUse, store
 
   if (p === '/api/computer-use/status') {
     if (m !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
+    const mcpFlags = {
+      mcp_enabled: !!(settings && settings.computerUseMcp),
+      mcp_locked: !!(settings && settings.env && settings.env.locks && settings.env.locks.computerUseMcp),
+    };
     if (!computerUse) {
       return sendJson(res, 200, {
         available: false,
@@ -26,17 +30,19 @@ export async function computerUseRoute(req, res, url, p, m, { computerUse, store
         emergency_stopped: false,
         cursors: [],
         assigned_windows: [],
+        ...mcpFlags,
       });
     }
     const ensureRunning = url.searchParams.get('live') === '1';
     try {
       const status = await computerUse.getStatus({ ensureRunning });
-      return sendJson(res, 200, status);
+      return sendJson(res, 200, { ...status, ...mcpFlags });
     } catch (err) {
       return sendJson(res, 503, {
         available: true,
         running: computerUse.isRunning(),
         error: String((err && err.message) || err),
+        ...mcpFlags,
       });
     }
   }

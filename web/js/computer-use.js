@@ -1,5 +1,5 @@
-// Minimal local-only crunch-mouse status & Emergency Stop block inside OPTIONS -> SAFETY.
-// Talks to GET /api/computer-use/status and POST /api/computer-use/emergency-stop.
+// Minimal local-only crunch-mouse status, Emergency Stop, and MCP auto-connect toggle inside OPTIONS -> SAFETY.
+// Talks to GET /api/computer-use/status, POST /api/computer-use/emergency-stop, and PUT /api/settings.
 import { api } from './api.js';
 import { t } from './i18n.js';
 
@@ -33,8 +33,28 @@ export function computerUseSection(parent, { tick = () => {}, flash = () => {} }
   row.append(lab, ctl);
   parent.appendChild(row);
 
+  // Local-only toggle row: auto-connect shared crunch-mouse MCP to AI sessions & GameMaster (default OFF).
+  const mcpRow = el('div', 'opt-row');
+  mcpRow.hidden = true;
+  const mcpLab = el('div', 'opt-label');
+  mcpLab.appendChild(el('b', '', t('cu.mcpLabel')));
+  const mcpHelp = el('small', '', t('cu.mcpHelp'));
+  mcpLab.appendChild(mcpHelp);
+  const mcpSwitch = el('button', 'switch');
+  mcpSwitch.type = 'button';
+  mcpSwitch.dataset.cuMcpSwitch = '1';
+  const paintSwitch = (on) => {
+    mcpSwitch.setAttribute('aria-pressed', on ? 'true' : 'false');
+    mcpSwitch.textContent = '';
+    mcpSwitch.append(el('i'), el('span', '', on ? 'ON' : 'OFF'));
+  };
+  paintSwitch(false);
+  mcpRow.append(mcpLab, mcpSwitch);
+  parent.appendChild(mcpRow);
+
   let state = null;
   let busy = false;
+  let mcpBusy = false;
 
   const paint = () => {
     if (!state) return;
@@ -44,8 +64,15 @@ export function computerUseSection(parent, { tick = () => {}, flash = () => {} }
       meta.textContent = '';
       refreshBtn.hidden = true;
       stopBtn.hidden = true;
+      mcpRow.hidden = true;
       return;
     }
+
+    mcpRow.hidden = false;
+    paintSwitch(!!state.mcp_enabled);
+    mcpHelp.textContent = state.mcp_locked ? t('cu.mcpLocked') : t('cu.mcpHelp');
+    mcpSwitch.disabled = mcpBusy || !!state.mcp_locked;
+
     if (!state.available) {
       badge.className = 'opt-dim';
       badge.textContent = t('cu.unavailable');
@@ -110,6 +137,24 @@ export function computerUseSection(parent, { tick = () => {}, flash = () => {} }
       flash((err && err.message) || t('cu.err', { detail: '?' }));
     } finally {
       busy = false;
+      paint();
+    }
+  });
+
+  mcpSwitch.addEventListener('click', async () => {
+    if (mcpBusy || !state || state.localOnly || state.mcp_locked) return;
+    const next = !state.mcp_enabled;
+    mcpBusy = true;
+    paint();
+    try {
+      const updated = await api('PUT', '/api/settings', { computerUseMcp: next });
+      state.mcp_enabled = !!updated.computerUseMcp;
+      tick();
+      flash(state.mcp_enabled ? t('cu.mcpOnDone') : t('cu.mcpOffDone'));
+    } catch (err) {
+      flash((err && err.message) || t('cu.err', { detail: '?' }));
+    } finally {
+      mcpBusy = false;
       paint();
     }
   });

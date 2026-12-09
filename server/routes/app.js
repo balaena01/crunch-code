@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { HttpError, httpError } from '../sessions.js';
 import { reqLang } from '../i18n.js';
+import { isLocalRequest } from '../security.js';
 import { usageList, usageItem, usageHistory } from '../usage.js';
 import { listDirs } from '../settings.js';
 import { GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from '../prompt.js';
@@ -147,6 +148,10 @@ export async function appRoute(req, res, url, p, m, { settings, harnesses, resta
       if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps);
       if (body.usageAuto !== undefined) settings.setUsageAuto(body.usageAuto === true);
       if (body.crunchSh !== undefined) settings.setCrunchSh(body.crunchSh === true);
+      if (body.computerUseMcp !== undefined) {
+        if (!isLocalRequest(req)) throw httpError(403, 'computerUse.localOnly');
+        settings.setComputerUseMcp(body.computerUseMcp === true);
+      }
       if (body.bgLimitMin !== undefined) settings.setBgLimitMin(body.bgLimitMin);
       // the storage (server/storage.js): days a session's scratch is kept, and the free space that is told of
       if (body.cleanupDays !== undefined) settings.setCleanupDays(body.cleanupDays);

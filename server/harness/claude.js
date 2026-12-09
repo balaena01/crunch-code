@@ -518,7 +518,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     const m = /^mcp__(.+?)__(.+)$/.exec(String(name || ''));
     if (!m || !mcp) return null;
     const srv = m[1];
-    if (!mcp.ids.includes(srv) && !(srv === 'crunch_sh' && mcp.ids.includes('crunch-sh'))) return null;
+    if (!mcp.ids.includes(srv) && !(srv === 'crunch_sh' && mcp.ids.includes('crunch-sh')) && !(srv === 'crunch_mouse' && mcp.ids.includes('crunch-mouse'))) return null;
     return equipKit.resolve(`${srv}/${m[2]}`);
   };
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: the hook is registered then
@@ -1009,8 +1009,8 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 break;
               }
               const eq = asEquip(req.tool_name);
-              // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp runs approval, prohibitions,
-              // and outcome guard once, so pass through here without a second BOSS encounter.
+              // Self-guarded built-in MCP servers (crunch-sh, crunch-mouse): their HTTP MCP endpoints run approval,
+              // prohibitions, and outcome guard once, so pass through here without a second BOSS encounter.
               if (eq && eq.selfGuarded) {
                 if (signal) signal.removeEventListener('abort', onTurnAbort);
                 asking.delete(msg.request_id);

@@ -395,7 +395,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     if (!ax || !u || !cfg.mcpTool) return null;
     const x = cfg.mcpTool(u, ax.ids);
     if (!x) return null;
-    if (!ax.ids.includes(x.server) && !(x.server === 'crunch_sh' && ax.ids.includes('crunch-sh'))) return null;
+    if (!ax.ids.includes(x.server) && !(x.server === 'crunch_sh' && ax.ids.includes('crunch-sh')) && !(x.server === 'crunch_mouse' && ax.ids.includes('crunch-mouse'))) return null;
     return equipKit.resolve(`${x.server}/${x.tool}`);
   };
   // an MCP call's arguments: Grok's rawInput.tool_input, else rawInput without the agent's own words about the call
@@ -622,8 +622,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     let edit = null; // the files an edit writes
     try {
       const eq = asEquip(u);
-      // Self-guarded built-in MCP servers (crunch-sh): POST /api/sh/mcp handles approval, prohibitions,
-      // and outcome guard once, so allow here without a second BOSS encounter.
+      // Self-guarded built-in MCP servers (crunch-sh, crunch-mouse): their HTTP MCP endpoints handle approval,
+      // prohibitions, and outcome guard once, so allow here without a second BOSS encounter.
       if (eq && eq.selfGuarded) {
         decision = 'allow';
       } else if (guard && guard.hit) {

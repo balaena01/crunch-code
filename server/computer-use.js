@@ -543,11 +543,12 @@ export class ComputerUseClient {
     });
   }
 
-  async callTool(name, args = {}, opts = {}) {
+  async callToolRaw(name, args = {}, opts = {}) {
     await this.ensureReady();
     const res = await this._sendRpc('tools/call', { name, arguments: args || {} }, opts);
     const items = res && Array.isArray(res.content) ? res.content : [];
     const textItem = items.find((c) => c && c.type === 'text' && typeof c.text === 'string');
+    const images = items.filter((c) => c && c.type === 'image' && typeof c.data === 'string');
     let parsed = null;
     if (textItem) {
       try {
@@ -563,8 +564,18 @@ export class ComputerUseClient {
       err.data = parsed;
       throw err;
     }
-    if (parsed !== null) return parsed;
-    return { text: textItem ? textItem.text : '', content: items };
+    return {
+      parsed,
+      text: textItem ? textItem.text : '',
+      images,
+      content: items,
+    };
+  }
+
+  async callTool(name, args = {}, opts = {}) {
+    const raw = await this.callToolRaw(name, args, opts);
+    if (raw.parsed !== null) return raw.parsed;
+    return { text: raw.text, content: raw.content };
   }
 
   async getStatus({ ensureRunning = false } = {}) {
@@ -643,8 +654,11 @@ export class ComputerUseClient {
     };
   }
 
-  async listWindows({ include_invisible = false } = {}) {
-    return this.callTool('list_windows', { include_invisible: !!include_invisible });
+  async listWindows({ include_invisible = false, verbose } = {}) {
+    return this.callTool('list_windows', {
+      include_invisible: !!include_invisible,
+      ...(verbose !== undefined ? { verbose: !!verbose } : {}),
+    });
   }
 
   async assignWindow(params) {
