@@ -67,7 +67,7 @@ export default {
     'main.split.label': 'LOG と右の列（ARENA・QUEST LOG）の幅',
     'main.split.title': 'ドラッグで幅を変える。ダブルクリックで元の幅。←・→ でも動く（Enter で元の幅）',
     'main.perm.caption': '許可',
-    'main.perm.knobHint': '押すと 読むだけ → 毎回聞く → 編集は自動 と回ります。右クリック・長押し・Alt+P で詳しく選べます。フルアクセスは保護カバーの奥にあります。',
+    'main.perm.knobHint': '押すたびに「読み取り専用 → 毎回確認 → 自動編集」の順に切り替わります。右クリック・長押し・Alt+P でメニューを開くと、すべてのモードから選べます。フルアクセスは、メニューの保護カバーの下にあります。',
     'main.party.leverHint': '押すと OFF → Ⅰ → Ⅱ → Ⅲ と切り替わります。右クリック・長押しでワークフローなども選べます。',
     'main.kujira.normal': '待機中',
     'main.kujira.watch': '見てる',
@@ -134,14 +134,14 @@ export default {
     'main.auto.taskRead': '調べるだけのタスク',
     'main.auto.swarmFence': 'Swarm で断る操作',
     'main.auto.roleRead': '計画・レビュー役',
-    'main.perm.chipHint': 'クリック / Alt+P で許可モードを変える（すぐ効く）',
+    'main.perm.chipHint': 'クリックか Alt+P で許可モードを変更（すぐに反映）',
     // quest log
-    'main.quest.prefillTitle': 'AI が読んでいる中身を見る（GRIMOIRE）',
-    'main.quest.thinkHidden': 'THINKING {s}秒 · 中身は届かなかった',
+    'main.quest.prefillTitle': 'AI に渡している内容を表示（GRIMOIRE）',
+    'main.quest.thinkHidden': 'THINKING {s}秒 · 内容は送信されていません',
     'main.quest.join': 'JOIN · {name} — 進行中のターンに合流',
     'main.quest.insUpdated': '指示書を更新 ×{n} · {tokens} tok',
     'main.quest.insEquipped': '指示書を装備 ×{n} · {tokens} tok',
-    'main.quest.insCleared': '指示書が外れました',
+    'main.quest.insCleared': '指示書: なし',
 
     // system lines in the log (HTML; vars are escaped by the caller)
     'main.sys.sendFailed': '<b>✗</b> 送信できませんでした: {error}',
@@ -169,8 +169,8 @@ export default {
     'main.ctx.none': 'AGENTS なし',
     'main.ctx.fileGlobal': '全体: {path}',
     'main.ctx.fileFolder': 'フォルダ: {path}',
-    'main.ctx.noneHint': '指示書なし — OPTIONS → AGENTS.md か、作業フォルダに AGENTS.md を置く',
-    'main.ctx.pending': '⟳ 次のターンで送ります',
+    'main.ctx.noneHint': '指示書なし — OPTIONS → AGENTS.md で書くか、作業フォルダに AGENTS.md を作成してください',
+    'main.ctx.pending': '⟳ 次のターンで送信',
     'main.ctx.title': 'AI に渡す指示書・システムプロンプト（Alt+I）',
 
     // folder + model chips
@@ -183,7 +183,7 @@ export default {
 
     // toasts
     'main.toast.stopFailed': '中断できませんでした: {error}',
-    'main.toast.grimoireNoSession': 'セッションを始めると、AI に渡す指示書・システムプロンプトが見られます',
+    'main.toast.grimoireNoSession': 'セッションを開始すると、AI に渡す指示書とシステムプロンプトを表示できます',
     'main.toast.wsMissing': 'このセッションの作業フォルダが見つかりません — 選び直してください',
     'main.toast.modelNoKey': '{model} は使えません（API キー未設定）— 持ち替えるか OPTIONS → MODELS で設定',
     'main.toast.createFailed': 'セッションを作れません: {error}',
@@ -248,7 +248,7 @@ export default {
     'main.enc.scopeCmd': 'ALWAYS で許可: {heads} で始まるコマンド（このセッションだけ）',
     'main.enc.scopeTool': 'ALWAYS で許可: このセッションの {tool} すべて',
     'main.enc.headsOr': ' か ',
-    'main.enc.headRo': '（読むだけの形）',
+    'main.enc.headRo': '（読み取りだけの形）',
     'main.enc.scopeHigh': '高危険のコマンドは毎回確認します。ALWAYS は出ません。',
     'main.enc.scopeWhy.subst': '$( )、`、( ) を含むコマンドは毎回確認します。ALWAYS は出ません。',
     'main.enc.scopeWhy.block': '{ } を含むコマンドと、cmd.exe の if・for は毎回確認します。ALWAYS は出ません。',
@@ -431,7 +431,7 @@ export default {
     'main.split.label': 'Width of the LOG and the right column (ARENA, QUEST LOG)',
     'main.split.title': 'Drag to change the width. Double-click: back to the default. ← / → move it too (Enter: the default)',
     'main.perm.caption': 'PERMS',
-    'main.perm.knobHint': 'Click to turn it: read only → ask → auto edit. Right-click, long-press or Alt+P for the full menu. Full access sits behind the safety cover there.',
+    'main.perm.knobHint': 'Click to cycle through Read-only → Ask → Auto edit.Right-click, long-press or Alt+P opens the menu with every mode. Full access is behind the safety cover in that menu.',
     'main.party.leverHint': 'Click to move it: OFF → Ⅰ → Ⅱ → Ⅲ. Right-click or long-press for workflows and more.',
     'main.kujira.normal': 'STANDBY',
     'main.kujira.watch': 'WATCHING',
@@ -497,14 +497,14 @@ export default {
     'main.auto.taskRead': 'read-only task',
     'main.auto.swarmFence': 'refused in a Swarm',
     'main.auto.roleRead': 'planner / reviewer',
-    'main.perm.chipHint': 'Click or Alt+P to change permissions (takes effect now)',
+    'main.perm.chipHint': 'Click or Alt+P to change the permission mode (takes effect now)',
     // quest log
-    'main.quest.prefillTitle': 'See what the AI is reading (GRIMOIRE)',
-    'main.quest.thinkHidden': 'THINKING {s}s · text not sent',
+    'main.quest.prefillTitle': 'Show what the AI is given (GRIMOIRE)',
+    'main.quest.thinkHidden': 'THINKING {s}s · content not sent',
     'main.quest.join': 'JOIN · {name} — joined the turn in progress',
     'main.quest.insUpdated': 'Instructions updated ×{n} · {tokens} tok',
     'main.quest.insEquipped': 'Instructions equipped ×{n} · {tokens} tok',
-    'main.quest.insCleared': 'Instructions removed',
+    'main.quest.insCleared': 'Instructions: none',
 
     // system lines in the log (HTML; vars are escaped by the caller)
     'main.sys.sendFailed': '<b>✗</b> Could not send: {error}',
@@ -531,8 +531,8 @@ export default {
     'main.ctx.none': 'no AGENTS',
     'main.ctx.fileGlobal': 'Global: {path}',
     'main.ctx.fileFolder': 'Folder: {path}',
-    'main.ctx.noneHint': 'No instructions — set them in OPTIONS → AGENTS.md, or put an AGENTS.md file in the working folder',
-    'main.ctx.pending': '⟳ Sent with the next turn',
+    'main.ctx.noneHint': 'No instructions — write them in OPTIONS → AGENTS.md, or create an AGENTS.md file in the working folder',
+    'main.ctx.pending': '⟳ Sent next turn',
     'main.ctx.title': 'Instructions and system prompt for the AI (Alt+I)',
 
     // folder + model chips

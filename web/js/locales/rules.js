@@ -386,7 +386,7 @@ export default {
     'rules.sg.r.stopped': 'Stopped',
     'rules.sg.r.error': "Couldn't create candidates: {error}",
     'rules.gm.title': 'Rules and prohibitions',
-    'rules.gm.help': "Saved in .crunch-code/ of the work folder's repository ({dir}). Rules describe how to work; prohibitions list what must not be done. Every harness gets the same text.",
+    'rules.gm.help': "Saved in .crunch-code/ of the working folder's repository ({dir}). Rules describe how to work; prohibitions list what must not be done. Every harness gets the same text.",
     'rules.gm.brick': '.crunch-code/',
     'rules.gm.count': '{n} items',
     'rules.gm.unreadable': "Couldn't read .crunch-code/prohibitions.json. The last list that was read is used. This page will not change the file until it is fixed: {error}",
