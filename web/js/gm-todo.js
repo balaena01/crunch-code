@@ -75,7 +75,8 @@ export function partyLine(p) {
 export class GmTodo {
   // hub: SessionHub; focused(): the session on screen; open(id): go to that session; cards: GmCards (its chat's cards:
   // reveal, the candidates); bossOf / toolShown: main.js; toLog(): a phone goes to its LOG page; toast(text);
-  // pickTodo({ id, kind, text }): put an item on the input as a tag; picked(): the ids of the items on it now
+  // pickTodo({ id, kind, text }): put an item on the input as a tag, or take it off when it is on; picked(): the ids of
+  // the items on it now
   constructor(deps) {
     Object.assign(this, deps);
     this.panel = document.querySelector('.quest-panel');
@@ -328,8 +329,8 @@ export class GmTodo {
   }
 
   // an item GameMaster wrote (later, ask): tick it, remove it. Pressing its words puts it on GameMaster's input as a
-  // tag (main.js pickTodo: the prompt then tells GameMaster which item; an item already on it is marked). Its session,
-  // if any, opens with the ↗ beside it
+  // tag (main.js pickTodo: the prompt then tells GameMaster which item; an item already on it is marked "添付中");
+  // pressing them again takes the tag off the input. Its session, if any, opens with the ↗ beside it
   memo(x, isAsk) {
     const on = this.picked ? this.picked().has(x.id) : false;
     const working = !!x.working && !x.done;
@@ -344,10 +345,11 @@ export class GmTodo {
     const s = x.sessionId ? this.hub.get(x.sessionId) : null;
     const words = el('button', 'todo-text');
     words.type = 'button';
-    words.title = t(on ? 'gmaster.todo.tag.there' : 'gmaster.todo.tag.add');
+    words.title = t(on ? 'gmaster.todo.tag.on' : 'gmaster.todo.tag.add');
     words.setAttribute('aria-pressed', String(on));
     words.addEventListener('click', () => this.pickTodo && this.pickTodo({ id: x.id, kind: x.kind, text: x.text }));
     words.append(isAsk ? el('b', 'todo-q', '?') : '', x.text);
+    if (on) words.appendChild(el('small', 'todo-on', t('gmaster.todo.tag.onMark')));
     if (s && !working) words.appendChild(el('small', 'todo-ses', ` #${s.seq} ${s.title}`));
     const parts = [box, words];
     // A working item's badge opens its session.

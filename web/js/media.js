@@ -80,6 +80,60 @@ export function fileUrlPath(url) {
   if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1); // Windows: /C:/… → C:/…
   return looksLikeMedia(p) ? p : null;
 }
+// ── links to text files (the LOG's file view: diffview.js showFile; server/media.js resolveText) ──
+// The extensions the server reads as text (server/media.js TEXT_EXTS, TEXT_NAMES): Markdown, plain text, data files,
+// logs and source code. Never .env, .pem, .key or a file without an extension outside those names
+export const TEXT_PATH =
+  /(?:\.(?:md|markdown|mdx|txt|text|rst|adoc|json|jsonc|jsonl|ndjson|ya?ml|toml|csv|tsv|log|xml|html?|css|scss|sass|less|[mc]?js|jsx|[mc]?ts|tsx|py|pyi|rb|go|rs|java|kts?|swift|c|h|cc|cpp|cxx|hpp|hh|cs|fs|php|sh|bash|zsh|fish|ps1|psm1|bat|cmd|sql|lua|r|dart|vue|svelte|scala|pl|exs?|erl|hs|ml|clj|zig|nim|gradle|tf|hcl|proto|graphql|gql|diff|patch|tex|lean)|(?:^|[\\/])(?:Dockerfile|Makefile|LICENSE|\.gitignore|\.gitattributes|\.editorconfig))$/i;
+// "#L10", "#L10-L20", "#L10-20", "#L10C3-L20C5" (a column is not used) → { from, to } (lines, from 1), else null
+export function linesOf(hash) {
+  const m = /^#?L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(String(hash || '').trim());
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = m[2] ? Number(m[2]) : a;
+  if (!a || !b) return null;
+  return { from: Math.min(a, b), to: Math.max(a, b) };
+}
+// a link's target, when it is a text file on this computer → { path, from, to } (from/to: the lines it points at, or
+// 0), else null:
+//   file:///C:/x/notes.md#L10-L20 → C:/x/notes.md (decoded; file://localhost/ the same; another computer: null)
+//   C:\x\a.js, /home/me/a.py, src/a.js#L5, ./README.md: a path without a scheme
+// A web URL (http:, https:) or any other scheme (javascript:, data:, mailto:) is never one. The server still shows only
+// text files in the session's own folders, and never a key file or a file that may hold a secret
+export function textLinkOf(target) {
+  const raw = String(target || '').trim();
+  if (!raw || raw.length > 2048 || /[\n\r\0<>"]/.test(raw)) return null;
+  const hashAt = raw.indexOf('#');
+  const hash = hashAt >= 0 ? raw.slice(hashAt) : '';
+  let p;
+  if (/^file:/i.test(raw)) {
+    const m = /^file:\/\/(?:localhost)?(\/[^?#]*)/i.exec(raw);
+    if (!m) return null;
+    try {
+      p = decodeURIComponent(m[1]);
+    } catch {
+      return null;
+    }
+    if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1); // Windows: /C:/… → C:/…
+  } else {
+    // any scheme but a Windows drive ("C:") is not a file on this computer
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^[A-Za-z]:[\\/]/.test(raw)) return null;
+    if (/^\/\//.test(raw)) return null; // //host/…: a web address without its scheme
+    p = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+    p = p.split('?')[0];
+    if (/%[0-9a-f]{2}/i.test(p)) {
+      try {
+        p = decodeURIComponent(p);
+      } catch {
+        return null;
+      }
+    }
+  }
+  if (!p || /[\n\r\0]/.test(p) || !TEXT_PATH.test(p)) return null;
+  const lines = linesOf(hash);
+  return { path: p, from: lines ? lines.from : 0, to: lines ? lines.to : 0 };
+}
+
 // a file:// URL written in the text: it ends right after the picture's or video's extension (before a bracket, a
 // sentence's punctuation or Japanese written right after it)
 const FILE_URL = /file:\/\/[^\s<>"'`]*?\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov)(?=$|[^\w%/.\-])/gi;

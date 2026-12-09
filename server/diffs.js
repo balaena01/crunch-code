@@ -5,6 +5,7 @@
 //     NotebookEdit (the new text, every line added), our edit_file / write_file, an ACP CLI's edit with the same names
 //   - a command's: the files it really changed, from its files.changed events (server/outcome.js), one "── path" each
 //   - else from the preview of the approval asked for that call (Codex's apply_patch: a unified diff per file)
+//   - Claude Code's ExitPlanMode: not a change, its plan's text (kind 'text': the panel shows it as a file)
 // Lines: "  text" (unchanged), "- text", "+ text", "… N lines" (unchanged lines not shown), "@@ …" (a hunk of a unified
 // diff), "── path" (the next file). An Edit is a replacement inside a file: its lines are the replaced text and a few
 // unchanged lines inside it, not the file's line numbers. A Write's old text is not kept: its new text is all "+".
@@ -83,6 +84,12 @@ export function toolDiff(events, toolId) {
     args = call && typeof call.args === 'string' ? JSON.parse(call.args) : call ? call.args : null;
   } catch {
     args = null;
+  }
+  // the plan Claude Code wrote in plan mode (ExitPlanMode's plan): no file change, its text for the panel's file view
+  // (web/js/diffview.js, kind 'text'). The page has only the start of it (sessions.js leanArgs); the record has all of it
+  if (call && call.name === 'ExitPlanMode' && args && typeof args.plan === 'string') {
+    const text = args.plan.length > MAX_CHARS ? args.plan.slice(0, MAX_CHARS) : args.plan;
+    return { tool: call.name, file: 'plan.md', kind: 'text', text, lines: [], add: 0, del: 0, cut: 0, cutChars: args.plan.length - text.length };
   }
   let got = call ? fromArgs(call.name, args) : null;
   if (!got && changed.length) {

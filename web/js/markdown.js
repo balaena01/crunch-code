@@ -1,13 +1,13 @@
 // The LOG's Markdown (transcript.js): a small, safe subset. Everything is escaped first; only these come back as
 // HTML: code blocks (```), headings (# … ####), lists (- * 1., nested, task boxes - [ ] / - [x]), tables (GFM: a row of cells, then a row of dashes),
 // quotes (lines starting with ">", below), paragraphs, maths (LaTeX, below), and inline code, bold, italic,
-// http(s) links (below) and a picture's name. No raw HTML (a <br> in a table cell is the one exception: tables
-// cannot hold a line break otherwise).
+// http(s) links (below), links to text files on this computer (a button: below) and a picture's name. No raw HTML
+// (a <br> in a table cell is the one exception: tables cannot hold a line break otherwise).
 // It is called again and again while the text streams in: a table shows once its row of dashes is complete, a
 // formula once its closing delimiter has come. A code block and a quote have a COPY button (below).
 import { ic } from './icons.js';
 import { t } from './i18n.js';
-import { isVideo } from './media.js';
+import { isVideo, textLinkOf } from './media.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -171,7 +171,8 @@ function findMath(t, hold) {
 
 // ── links ──
 // "[text](https://…)", "<https://…>" and a bare http(s) URL become a link that opens in a new tab, with
-// rel="noopener noreferrer". Only http and https: any other scheme (javascript:, data:, file:) stays text. Code is
+// rel="noopener noreferrer". Only http and https: any other scheme (javascript:, data:, file:) stays text (a file: link
+// to a text file is the file view's button instead: "links to text files" below). Code is
 // never a link, and a URL inside a formula stays part of the formula. A bare URL ends at a space, a quote, "<",
 // ">", "`", a full-width punctuation mark or bracket, or hiragana (Japanese written right after it); its host name
 // ends at the first character a host name cannot have. A sentence's punctuation at its end (. , ; : ! ? * _ ~ ' ")
@@ -202,6 +203,19 @@ function cleanUrl(u) {
   }
 }
 
+// ── links to text files ──
+// "[x-post.md](file:///C:/…/x-post.md)", "[a.js:10](src/a.js#L10)" and a bare "file:///…/notes.md#L3-L9" whose
+// target is a text file (media.js textLinkOf: Markdown, plain text, data files, logs, source code) become a button
+// that opens the file in the side panel (diffview.js showFile; transcript.js hands the press to main.js). The path and
+// the lines it points at are in data-path / data-from / data-to; nothing is fetched until it is pressed. A link to any
+// other file, a web page or another scheme (javascript:, data:) is left as it was
+const FILE_MD_LINK = /\[([^\]\n]+)\]\(\s*<?([^)\s<>]+)>?(?:\s+"[^"\n]*")?\s*\)/g;
+const FILE_BARE = /file:\/\/[^\s<>"'`\u{3000}-\u{309f}\u{e000}\u{e001}\u{ff01}-\u{ff0f}\u{ff1a}-\u{ff20}\u{ff3b}-\u{ff40}\u{ff5b}-\u{ff65}]+/giu;
+const fileHtml = (link, textHtml) => {
+  const lines = link.from ? (link.to > link.from ? `#L${link.from}-L${link.to}` : `#L${link.from}`) : '';
+  return `<button type="button" class="md-file" data-path="${esc(link.path)}"${link.from ? ` data-from="${link.from}" data-to="${link.to}"` : ''} title="${esc(t('tr.view.linkTitle', { path: link.path + lines }))}">${ic('file')}<span>${textHtml}</span></button>`;
+};
+
 const emphasis = (h) => h.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
 // inline Markdown of one line. Code spans, a picture's name, links and formulas are held out of the escaping and
 // the bold / italic rules (a formula has "<", "&" and "*" of its own, a URL has "_" and "*") and put back at the end
@@ -214,11 +228,27 @@ const inline = (s) => {
   t = findMath(t, hold);
   // (a picture's or a video's name in the text, with its mark; the thumbnail is under the reply: media.js)
   t = t.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (_, alt, src) => hold(`<span class="md-imgref">${ic(isVideo(src) ? 'play' : 'image')}${esc(alt || src.split(/[\\/]/).pop())}</span>`));
+  // a link to a text file on this computer: the side panel's button (above)
+  t = t.replace(FILE_MD_LINK, (m, text, target) => {
+    const link = textLinkOf(target);
+    return link ? hold(fileHtml(link, emphasis(esc(text)))) : m;
+  });
   t = t.replace(MD_LINK, (m, text, url) => (hostOk(url) ? hold(linkHtml(url, emphasis(esc(text)))) : m));
   t = t.replace(ANGLE_LINK, (m, url) => (hostOk(url) ? hold(linkHtml(url, esc(url))) : m));
   t = t.replace(BARE_URL, (m) => {
     const u = cleanUrl(m);
     return hostOk(u) ? hold(linkHtml(u, esc(u))) + m.slice(u.length) : m;
+  });
+  t = t.replace(FILE_BARE, (m) => {
+    // the sentence's punctuation and a ")" or "]" with no opening one in it are not part of it
+    let u = m;
+    for (;;) {
+      const last = u[u.length - 1];
+      if (/[.,;:!?*_~'"]/.test(last) || (last === ')' && count(u, '(') < count(u, ')')) || (last === ']' && count(u, '[') < count(u, ']'))) u = u.slice(0, -1);
+      else break;
+    }
+    const link = textLinkOf(u);
+    return link ? hold(fileHtml(link, esc(u))) + m.slice(u.length) : m;
   });
   let html = emphasis(esc(t));
   // a held piece may hold another (a code span in a link's text)
@@ -602,8 +632,9 @@ async function copyCode(btn) {
 }
 
 // the clipboard API where the page may use it (https, or this computer); else (a phone over plain http, e.g. through
-// Tailscale without https) the old way: a hidden text box, selected, and the browser's copy command
-async function copyText(text) {
+// Tailscale without https) the old way: a hidden text box, selected, and the browser's copy command. (The file view's
+// COPY uses it too: diffview.js)
+export async function copyText(text) {
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
