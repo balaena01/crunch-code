@@ -308,12 +308,13 @@ export class CrossBoss {
     this.foldT = setTimeout(() => !this.hover && !this.card.hidden && this.fold(), FOLD_MS);
   }
 
-  // computer: in the right column, from just under the ARENA, as wide as the column allows (480 px at most) and no
-  // lower than the QUEST LOG when that leaves room for it, else down to the window's bottom. Phone: style.css
+  // computer (and duo landscape): in the right column, from just under the ARENA, as wide as the column allows (480 px at most) and no
+  // lower than the QUEST LOG when that leaves room for it, else down to the window's bottom. Phone (and duo portrait): CSS
   place() {
     const cs = this.card.style;
     const ts = this.tab.style;
-    if (this.phone()) {
+    const duoPortrait = document.documentElement.classList.contains('is-duo') && window.innerHeight > window.innerWidth;
+    if (this.phone() || duoPortrait) {
       cs.top = cs.left = cs.width = cs.maxHeight = ts.top = '';
       return;
     }

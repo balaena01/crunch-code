@@ -396,17 +396,18 @@ window.addEventListener('crunch:log-image', (e) => {
 function paintSound() {
   $('btn-sound').innerHTML = `${settings.muted ? '🔇' : '🔊'}<span class="snd-label"> ${t(settings.muted ? 'main.sound.off' : 'main.sound.on')}</span>`;
 }
-// phones: MENU ← LOG → STATUS swipe pages (mobile.js)
+// phones (html.is-mobile): MENU ← LOG → STATUS; open foldables (html.is-duo): 2 panes + edge-swiped MENU (mobile.js)
 const mobile = new Mobile({
   onLayout: () => {
     arena.resize();
-    paintInputHint(); // phone ↔ computer: the input's hint with or without the keys
-    questToBottom(); // a computer's QUEST LOG scrolls again: to its newest line (a phone's does not scroll)
+    paintInputHint(); // phone / duo ↔ computer: the input's hint with or without the keys
+    questToBottom(); // a computer's / duo's QUEST LOG scrolls again: to its newest line (a phone's does not scroll)
     setTimeout(() => {
-      composerRest(); // a phone's composer rests; the computer's never (after this file has run)
+      composerRest(); // a phone's / duo's composer rests; the computer's never (after this file has run)
       pushPrompt(); // the queued prompts' list may have another height now
     }, 0);
   },
+  onSwipeStart: () => arena.cancelHold && arena.cancelHold(),
 });
 // a computer: the splitter between the LOG and the right column, its width kept in this browser (web/js/split.js)
 new Splitter(document.querySelector('#app > .grid'));
@@ -1542,7 +1543,7 @@ function queueEditStart(row) {
   ta.value = item.text || '';
   row.querySelector('[data-act="save"]').textContent = t('main.queue.save');
   row.querySelector('[data-act="stop"]').textContent = t('main.queue.keep');
-  if (!mobile.on) row.querySelector('[data-act="save"]').title = 'Ctrl + ⏎';
+  if (!mobile.touch) row.querySelector('[data-act="save"]').title = 'Ctrl + ⏎';
   ta.addEventListener('keydown', (e) => {
     // its own keys: they never reach the composer, STOP (Esc) or a BOSS (Enter)
     e.stopPropagation();
@@ -2715,7 +2716,7 @@ const backToInput = () => $('input').focus({ preventScroll: true });
 // back to the composer after something closed. Never on a phone: focusing would turn the page to the LOG (the
 // pager scrolls to show it) and could open the keyboard while you are watching the arena.
 function focusInput() {
-  if (mobile.on) return;
+  if (mobile.touch) return;
   $('input').focus({ preventScroll: true });
 }
 
@@ -2994,7 +2995,7 @@ function paintSendBtn() {
 function paintInputHint() {
   if (root.classList.contains('studio-mode')) return; // studio.js shows its own
   const raid = Number($('btn-send').dataset.raid || 0) > 0;
-  const phone = mobile.on;
+  const phone = mobile.touch;
   // the composer at rest on a phone has one line: a short hint (composerRest)
   const rest = phone && document.querySelector('.composer').classList.contains('rest');
   const kind = rest ? 'Rest' : phone ? 'Touch' : '';
@@ -3492,6 +3493,7 @@ const bar = new SessionBar($('sessions'), {
   focused: () => focusId,
   onSelect: (id) => {
     if (mobile.on) mobile.go(1);
+    else if (mobile.duo) mobile.closeDuoMenu();
     focusSession(id);
   },
   onNew: () => newSession(),
@@ -3513,6 +3515,7 @@ const switcher = new Switcher($('switcher'), {
   focused: () => focusId,
   onSelect: (id) => {
     if (mobile.on) mobile.go(1);
+    else if (mobile.duo) mobile.closeDuoMenu();
     focusSession(id);
   },
   onRename: (id, title) => renameSession(id, title),
@@ -3522,6 +3525,7 @@ const switcher = new Switcher($('switcher'), {
   hasDraft: (id) => drafts.has(id),
   onGm: () => {
     if (mobile.on && hub.gm()) mobile.go(1);
+    else if (mobile.duo && hub.gm()) mobile.closeDuoMenu();
     gmUi.open();
   },
 });
@@ -3536,6 +3540,7 @@ const gmCards = new GmCards({
   ready: () => focusLoading !== focusId,
   open: (id) => {
     if (mobile.on) mobile.go(1, false); // its BOSS then opens on the STATUS page and comes back to the LOG
+    else if (mobile.duo) mobile.closeDuoMenu(false);
     focusSession(id);
   },
   bossOf: (ev) => bossOf(ev),
@@ -3554,6 +3559,7 @@ const gmTodo = new GmTodo({
   focused: () => focusId,
   open: (id) => {
     if (mobile.on) mobile.go(1, false);
+    else if (mobile.duo) mobile.closeDuoMenu(false);
     focusSession(id);
   },
   cards: gmCards,
@@ -3580,6 +3586,7 @@ const xboss = new CrossBoss({
   inChat: (s) => gmCards.inChat(s),
   open: (id) => {
     if (mobile.on) mobile.go(1, false); // its BOSS then opens on the STATUS page and comes back to the LOG
+    else if (mobile.duo) mobile.closeDuoMenu(false);
     focusSession(id);
   },
   sfx,
@@ -4078,7 +4085,7 @@ const fingerPointer = typeof matchMedia === 'function' && matchMedia('(pointer: 
 const PHONE_ASK = 0.006;
 let stepAcc = 0;
 function nextFrame(now) {
-  if (mobile.on || fingerPointer) {
+  if (mobile.touch || fingerPointer) {
     const wait = now + (PHONE_STEP - stepAcc - PHONE_ASK) * 1000 - performance.now();
     if (wait > 1) {
       setTimeout(() => requestAnimationFrame(loop), wait);
@@ -4090,7 +4097,7 @@ function nextFrame(now) {
 function loop(now) {
   const elapsed = Math.max(0, (now - lastT) / 1000);
   lastT = now;
-  if (mobile.on || fingerPointer) {
+  if (mobile.touch || fingerPointer) {
     stepAcc += elapsed;
     if (stepAcc < PHONE_STEP) {
       nextFrame(now);
@@ -4134,7 +4141,7 @@ function loop(now) {
   if (kujira.root.hidden === kujiraOn) kujira.root.hidden = !kujiraOn;
   kujira.frame(dt, { tier: tierNow, needYou: !!(encounter.active || party.pendingGate || rulesReview.pendingGate), scene: arena.scene, busy });
   mobileSyncT -= dt;
-  if (mobile.on && mobileSyncT <= 0) {
+  if (mobile.touch && mobileSyncT <= 0) {
     mobileSyncT = 0.25;
     mobile.sync({ combo: composer.combo });
   }

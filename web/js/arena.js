@@ -141,6 +141,7 @@ export class Arena {
       this.hold = null;
       this.flurryN = 0;
     };
+    this.cancelHold = release;
     ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => canvas.addEventListener(t, release));
     // wheel = rocket barrage in RAID
     canvas.addEventListener('wheel', (e) => {
@@ -176,9 +177,11 @@ export class Arena {
     if (this.scene === 'party' || this.scene === 'swarm') this.setScene('idle');
   }
 
-  // a phone (mobile.js sets html.is-mobile): taps instead of clicks, no wheel or keys
+  // a phone or open foldable (mobile.js sets html.is-mobile / html.is-duo): taps instead of clicks, no wheel or keys
   get touch() {
-    return typeof document !== 'undefined' && document.documentElement.classList.contains('is-mobile');
+    if (typeof document === 'undefined') return false;
+    const cl = document.documentElement.classList;
+    return cl.contains('is-mobile') || cl.contains('is-duo');
   }
 
   resize() {

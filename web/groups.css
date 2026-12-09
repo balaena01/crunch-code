@@ -268,15 +268,15 @@
 
 /* Narrow desktop tab height parity */
 @media (max-height: 760px) {
-  html:not(.is-mobile) .sessions .sgrp-head { height: 38px; }
+  html:not(.is-mobile):not(.is-duo) .sessions .sgrp-head { height: 38px; }
 }
 
-/* Phone MENU vertical layout */
-html.is-mobile .m-menu .stab-group {
+/* Phone / duo MENU vertical layout */
+html:is(.is-mobile, .is-duo) .m-menu .stab-group {
   width: 100%;
   box-sizing: border-box;
 }
-html.is-mobile .m-menu .sgrp-head {
+html:is(.is-mobile, .is-duo) .m-menu .sgrp-head {
   width: 100%;
   max-width: none;
   min-width: 0;
@@ -284,15 +284,15 @@ html.is-mobile .m-menu .sgrp-head {
   height: auto;
   box-sizing: border-box;
 }
-html.is-mobile .m-menu .stab-ungroup-drop {
+html:is(.is-mobile, .is-duo) .m-menu .stab-ungroup-drop {
   width: 100%;
   box-sizing: border-box;
   justify-content: center;
 }
-html.is-mobile .sgrp-pop {
+html:is(.is-mobile, .is-duo) .sgrp-pop {
   width: min(350px, calc(100vw - 16px));
 }
-html.is-mobile .sgrp-pop-more {
+html:is(.is-mobile, .is-duo) .sgrp-pop-more {
   width: 34px;
   height: 32px;
 }

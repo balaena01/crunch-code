@@ -87,7 +87,7 @@
 .gmaster-ask-acts .gmaster-ask-yes { border-color: var(--orange); color: var(--orange); }
 .gmaster-ask-acts button:hover { border-color: var(--ink2); color: var(--ink); }
 .gmaster-ask-acts button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
-html.is-mobile .gmaster-ask-acts button { min-height: 36px; padding: 4px 14px; }
+html:is(.is-mobile, .is-duo) .gmaster-ask-acts button { min-height: 36px; padding: 4px 14px; }
 
 /* its settings screen (web/js/gm-settings.js): four parts; each item has its name, a line and its switch on the right
    (wide items: their choices under the words). "Saved" shows in the head for a moment */
@@ -123,10 +123,10 @@ html.is-mobile .gmaster-ask-acts button { min-height: 36px; padding: 4px 14px; }
 .gms-btn:hover { border-color: var(--ink2); color: var(--ink); }
 /* the review's page in the screen (web/js/gm-review.js weekPanel) */
 .gms-body > .gmaster-week { margin-top: 6px; }
-html.is-mobile .modal.gms-modal { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
-html.is-mobile .gms-card { max-height: calc(100vh - 16px); }
-html.is-mobile .gms-time input { min-height: 36px; font-size: 15px; }
-html.is-mobile .gms-btn { min-height: 36px; }
+html:is(.is-mobile, .is-duo) .modal.gms-modal { padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom)); }
+html:is(.is-mobile, .is-duo) .gms-card { max-height: calc(100dvh - 16px); }
+html:is(.is-mobile, .is-duo) .gms-time input { min-height: 36px; font-size: 15px; }
+html:is(.is-mobile, .is-duo) .gms-btn { min-height: 36px; }
 /* its menu's page "what it told you" (web/js/gm-review.js weekPanel): the last 7 days, a table by kind, the kinds kept
    for later with "Put back", the checks of its reports */
 .gmaster-week { display: grid; gap: 6px; min-width: 0; font: 12px/1.5 var(--body); color: var(--ink); }
@@ -135,7 +135,7 @@ html.is-mobile .gms-btn { min-height: 36px; }
 .gmaster-week-back, .gmaster-week-put { flex: none; padding: 2px 8px; border: 1px solid var(--line); background: none; color: var(--ink2); font: 11px/1.4 var(--mono); cursor: pointer; }
 .gmaster-week-back:hover, .gmaster-week-put:hover { border-color: var(--ink2); color: var(--ink); }
 .gmaster-week-back:focus-visible, .gmaster-week-put:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
-html.is-mobile :is(.gmaster-week-back, .gmaster-week-put) { min-height: 32px; padding: 2px 10px; }
+html:is(.is-mobile, .is-duo) :is(.gmaster-week-back, .gmaster-week-put) { min-height: 32px; padding: 2px 10px; }
 .gmaster-week-line { margin: 0 4px; overflow-wrap: anywhere; }
 .gmaster-week-line.dim { color: var(--dim); font-size: 11px; }
 .gmaster-week-table { width: calc(100% - 8px); margin: 0 4px; border-collapse: collapse; font: 11px/1.4 var(--mono); }
@@ -159,7 +159,7 @@ html.is-mobile :is(.gmaster-week-back, .gmaster-week-put) { min-height: 32px; pa
 .gmaster-rate-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--on); }
 .gmaster-rate-btn[aria-pressed="true"]::before { content: "✓ "; }
 .gmaster-rate[data-busy="1"] .gmaster-rate-btn { cursor: progress; }
-html.is-mobile .gmaster-rate-btn { min-height: 32px; padding: 2px 12px; font-size: 11px; }
+html:is(.is-mobile, .is-duo) .gmaster-rate-btn { min-height: 32px; padding: 2px 12px; font-size: 11px; }
 
 /* above its input: how its sessions are doing; pressing it opens SESSION SELECT */
 .gmaster-kids { display: flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; padding: 2px 8px; border: 1px dashed var(--line); background: none; color: var(--ink2); font: 11px/1.5 var(--mono); text-align: left; cursor: pointer; }
@@ -180,7 +180,7 @@ html.is-mobile .gmaster-rate-btn { min-height: 32px; padding: 2px 12px; font-siz
 .gmaster-held-on { flex: none; padding: 1px 8px; border: 1px solid var(--lemon); background: none; color: var(--lemon); font: 700 11px/1.4 var(--mono); cursor: pointer; }
 .gmaster-held-on[hidden] { display: none; }
 .gmaster-held-on:disabled { opacity: 0.6; cursor: progress; }
-html.is-mobile :is(.gmaster-held-now, .gmaster-held-on) { min-height: 32px; padding: 2px 10px; }
+html:is(.is-mobile, .is-duo) :is(.gmaster-held-now, .gmaster-held-on) { min-height: 32px; padding: 2px 10px; }
 
 /* LOG: a prompt that came from GameMaster (in a child session) or the notices that woke it (in its own LOG) */
 .msg.user:is(.from-gm, .from-notice) { border-left-style: double; }
@@ -215,8 +215,8 @@ html.is-mobile :is(.gmaster-held-now, .gmaster-held-on) { min-height: 32px; padd
 .newsession[data-mode="gm"] .ns-body { grid-template-columns: 1fr; }
 .newsession[data-mode="gm"] .ns-col + .ns-col { border-left: 0; border-top: 0; }
 .newsession[data-mode="gm"] .ns-card { width: min(560px, 100%); }
-/* on the phone's MENU page the tab is a full-width row above the other tabs */
-html.is-mobile .m-menu .gmaster-tab { width: auto; margin: 0; }
+/* on the phone's / duo's MENU drawer the tab is a full-width row above the other tabs */
+html:is(.is-mobile, .is-duo) .m-menu .gmaster-tab { width: auto; margin: 0; }
 
 /* ── the cards of what its sessions wait for, in its chat (web/js/gm-cards.js). Class names start with "gmc-". The
    kind by its edge (BOSS: the session's colour; high risk and warnings: red; a choice card: dashed), the state by a
@@ -296,7 +296,7 @@ html.is-mobile .m-menu .gmaster-tab { width: auto; margin: 0; }
 .gmc-week { --c: var(--cyan); border-style: dashed; }
 .gmc-week-list { margin-top: 8px; }
 .gmc-week-row input { flex: none; margin: 0; align-self: center; }
-html.is-mobile .gmc-week-row input { width: 20px; height: 20px; }
+html:is(.is-mobile, .is-duo) .gmc-week-row input { width: 20px; height: 20px; }
 /* a skill candidate of its sessions, and a skill session's "install it?" */
 .gmc-cand, .gmc-review { --c: var(--lemon); }
 .gmc-cand-title { margin: 4px 0 0; overflow-wrap: anywhere; }
@@ -339,7 +339,7 @@ html.is-mobile .gmc-week-row input { width: 20px; height: 20px; }
 .gmc:is(.compact, .folded) + .gmc:is(.compact, .folded) { margin-top: -11px; }
 /* a line just made a full card: it takes no press for 0.8 s */
 .gmc.waking :is(.gmc-body, .gmc-acts) { pointer-events: none; }
-html.is-mobile .gmc-fold { min-height: 36px; }
+html:is(.is-mobile, .is-duo) .gmc-fold { min-height: 36px; }
 /* ── its TODO (web/js/gm-todo.js): on its page the QUEST LOG's title becomes the tabs TODO | LOG ── */
 #quest-title[hidden], .qtabs[hidden] { display: none; }
 .qtabs { display: inline-flex; gap: 2px; padding: 0 4px !important; pointer-events: auto; }
@@ -411,8 +411,8 @@ button.todo-text:hover { text-decoration: underline dotted; text-underline-offse
 button.todo-working { cursor: pointer; }
 button.todo-working:hover { border-color: var(--cyan); color: var(--ink); }
 button.todo-working:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
-html.is-mobile button.todo-working { min-height: 32px; }
-html.is-mobile .todo-go { width: 32px; height: 32px; }
+html:is(.is-mobile, .is-duo) button.todo-working { min-height: 32px; }
+html:is(.is-mobile, .is-duo) .todo-go { width: 32px; height: 32px; }
 /* an open "later" item's time (gm-todo.js memo: a timer that wakes GameMaster then), and its choices on a line below */
 .todo-at { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 5px; background: none; border: 1px solid var(--line); color: var(--ink2); font: 11px/1 var(--mono); white-space: nowrap; cursor: pointer; }
 .todo-at:hover { border-color: var(--ink2); color: var(--ink); }
@@ -424,8 +424,8 @@ html.is-mobile .todo-go { width: 32px; height: 32px; }
 .todo-at-pick { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin: 4px 0 2px 22px; }
 .todo-at-pick .chip { min-height: 28px; }
 .todo-at-input { min-width: 0; max-width: 100%; padding: 2px 4px; background: var(--bg2); border: 1px solid var(--line); color: var(--ink); font: 12px var(--mono); color-scheme: dark; }
-html.is-mobile .todo-at { height: 32px; }
-html.is-mobile .todo-at-pick .chip, html.is-mobile .todo-at-input { min-height: 36px; }
+html:is(.is-mobile, .is-duo) .todo-at { height: 32px; }
+html:is(.is-mobile, .is-duo) .todo-at-pick .chip, html:is(.is-mobile, .is-duo) .todo-at-input { min-height: 36px; }
 /* one of its timers in "Scheduled": not a link (× takes it off) */
 .todo-row.todo-timer { align-items: center; cursor: default; }
 .todo-row.todo-timer:hover { border-color: transparent; border-left-color: var(--line); background: none; }
@@ -445,12 +445,12 @@ html.is-mobile .todo-at-pick .chip, html.is-mobile .todo-at-input { min-height: 
 .gmc.flash { animation: gmc-flash 1.2s ease-out; }
 @keyframes gmc-flash { 0%, 30% { box-shadow: 0 0 0 3px var(--lemon); } 100% { box-shadow: 0 0 0 0 transparent; } }
 @media (prefers-reduced-motion: reduce) { .gmc.flash { animation: none; outline: 2px solid var(--lemon); } }
-html.is-mobile .todo-row, html.is-mobile .todo-memo { min-height: 36px; }
-html.is-mobile .todo-tick { width: 20px; height: 20px; }
-html.is-mobile .todo-del { width: 32px; height: 32px; }
+html:is(.is-mobile, .is-duo) .todo-row, html:is(.is-mobile, .is-duo) .todo-memo { min-height: 36px; }
+html:is(.is-mobile, .is-duo) .todo-tick { width: 20px; height: 20px; }
+html:is(.is-mobile, .is-duo) .todo-del { width: 32px; height: 32px; }
 
 /* GameMaster's reading on the session's own BOSS (main.js paintGmNote) */
 .enc-gmnote { flex: none; padding: 3px 8px; border-left: 3px solid var(--lemon); font: 12px/1.5 var(--body); color: var(--ink); overflow-wrap: anywhere; }
 .enc-gmnote[hidden] { display: none; }
-html.is-mobile .gmc-btn { min-height: 44px; flex: 1 1 30%; }
-html.is-mobile .gmc-target, html.is-mobile .gmc-pre { max-height: 180px; }
+html:is(.is-mobile, .is-duo) .gmc-btn { min-height: 44px; flex: 1 1 30%; }
+html:is(.is-mobile, .is-duo) .gmc-target, html:is(.is-mobile, .is-duo) .gmc-pre { max-height: 180px; }

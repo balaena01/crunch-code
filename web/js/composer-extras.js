@@ -215,7 +215,7 @@ export function initComposerExtras(deps) {
   $('input').addEventListener('input', () => $('input').value && wakeComposer());
   $('input').addEventListener('input', () => $('input').value && casino.toTap()); // typing: the usual arena again
   // "/" at the start of the input: the skills this session can call by name (slash.js; server/skills/command.js)
-  new SlashMenu({ input: $('input'), host: $('input').closest('.input-wrap'), session: () => focusId, touch: () => mobile.on });
+  new SlashMenu({ input: $('input'), host: $('input').closest('.input-wrap'), session: () => focusId, touch: () => mobile.touch });
   $('input').addEventListener('blur', () => {
     setTimeout(() => {
       if (performance.now() - composerTouchAt < 600) return; // a composer button was tapped: stay as it is
@@ -226,7 +226,7 @@ export function initComposerExtras(deps) {
   document.addEventListener(
     'pointerdown',
     (e) => {
-      if (!mobile.on || composerEl.contains(e.target)) return;
+      if (!mobile.touch || composerEl.contains(e.target)) return;
       setTimeout(() => composerRest(), 0); // after the input has lost its focus
     },
     true,
@@ -291,7 +291,7 @@ let lastVoiceKick = 0;
 // waits until the tap is over. (composerEl: the composer, declared with the file drop above)
 let composerTouchAt = 0;
 export function composerRest() {
-  const rest = mobile.on && document.activeElement !== $('input') && !$('input').value.trim() && !attachments.count && !voice.on && !queueEditId; // a queued prompt being fixed keeps it awake
+  const rest = mobile.touch && document.activeElement !== $('input') && !$('input').value.trim() && !attachments.count && !voice.on && !queueEditId; // a queued prompt being fixed keeps it awake
   if (composerEl.classList.contains('rest') === rest) return;
   composerEl.classList.toggle('rest', rest);
   paintInputHint();

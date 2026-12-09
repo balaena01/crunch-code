@@ -62,6 +62,8 @@
     <nav id="sessions" class="sessions" aria-label="Sessions" data-i18n-aria-label="html.sessions.aria"></nav>
 
     <main class="grid">
+      <!-- open foldables (mobile.js html.is-duo): LOG column (mini top bar, LOG, composer) -->
+      <div class="duo-log" id="duo-log"></div>
       <section class="panel log-panel">
         <div class="panel-title"><span>LOG</span><span class="log-session" id="log-session" hidden></span></div>
         <div id="studio" class="studio" hidden></div>
@@ -69,6 +71,10 @@
         <div class="conn-box log-conn" id="log-conn" hidden role="status"><b></b><span></span><button type="button" class="chip mini" data-i18n="html.conn.retry" hidden>Reconnect</button></div>
       </section>
       <aside class="side">
+        <!-- open foldables in landscape (html.is-duo): aligns ARENA top with LOG top and gives a right-hand menu button -->
+        <div class="d-side-top" id="d-side-top">
+          <button class="m-btn d-open-r" id="d-open-menu-r" type="button" aria-label="Open the menu (sessions, options)" data-i18n-aria-label="html.m.openMenu">☰</button>
+        </div>
         <section class="panel arena-panel">
           <div class="panel-title"><span>ARENA</span><span class="phase" id="phase">IDLE · CHARGE</span></div>
           <div class="arena-wrap">
@@ -154,8 +160,9 @@
       </div>
     </footer>
 
-    <!-- phones (mobile.js): MENU ← LOG → STATUS, swiped; the desktop parts are moved in here -->
+    <!-- phones (mobile.js): MENU ← LOG → STATUS, swiped; open foldables (html.is-duo): MENU overlay drawer from left or right -->
     <div class="m-pager" id="m-pager">
+      <button class="d-scrim" id="d-scrim" type="button" tabindex="-1" aria-label="Close the menu" data-i18n-aria-label="html.m.closeMenu"></button>
       <nav class="m-pane m-menu" id="m-menu" aria-label="Menu" data-i18n-aria-label="html.m.menu"><div class="m-menu-btns" id="m-menu-btns"></div></nav>
       <div class="m-pane m-main" id="m-main">
         <div class="m-top">
@@ -171,6 +178,7 @@
           <span class="m-cr" id="m-cr"><i class="gem">◆</i><span class="m-cr-val"></span></span>
           <span class="m-dots" id="m-dots" aria-hidden="true"><i></i><i class="on"></i><i></i></span>
           <button class="m-btn" id="m-open-side" aria-label="Open the status page (arena, Kujira, combo, quest log)" data-i18n-aria-label="html.m.openSide">▦</button>
+          <button class="m-btn d-open-top-r" id="d-open-menu-top-r" type="button" aria-label="Open the menu (sessions, options)" data-i18n-aria-label="html.m.openMenu">☰</button>
         </div>
         <button class="m-scrim" id="m-scrim" tabindex="-1" aria-label="Close the menu" data-i18n-aria-label="html.m.closeMenu"></button>
       </div>

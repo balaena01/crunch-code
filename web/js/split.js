@@ -62,7 +62,8 @@ export class Splitter {
   }
 
   get phone() {
-    return document.documentElement.classList.contains('is-mobile');
+    const cl = document.documentElement.classList;
+    return cl.contains('is-mobile') || cl.contains('is-duo');
   }
 
   // the row's room and the limits for the right column, in px

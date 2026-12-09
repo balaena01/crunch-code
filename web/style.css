@@ -588,8 +588,8 @@ a.opt-credits-licence, .opt-credits-link { color: var(--cyan); text-decoration: 
 .ml-none { padding: 8px 6px; font-size: 12px; color: var(--dim); }
 .mm-list { margin: 2px 0 4px; }
 .mm-list .ml-groups { gap: 0; }
-html.is-mobile .ml-head { min-height: 40px; font-size: 12px; }
-html.is-mobile .ml-search { min-height: 40px; font-size: 16px; } /* 16 px: iPhone does not zoom into the field */
+html:is(.is-mobile, .is-duo) .ml-head { min-height: 40px; font-size: 12px; }
+html:is(.is-mobile, .is-duo) .ml-search { min-height: 40px; font-size: 16px; } /* 16 px: iPhone does not zoom into the field */
 .ns-add, .ns-back { background: none; border: 2px dashed var(--line); border-radius: 10px; padding: 8px; color: var(--dim); font-size: 12px; }
 .ns-add:hover, .ns-back:hover { border-color: var(--lemon); color: var(--lemon); border-style: solid; }
 /* a model's thinking levels, right under its row (model-list.js effortRow; NEW SESSION and the model menu): one row
@@ -601,8 +601,8 @@ html.is-mobile .ml-search { min-height: 40px; font-size: 16px; } /* 16 px: iPhon
 .ml-eff .seg button:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
 .ml-eff-unset { flex-basis: 100%; font-size: 10px; color: var(--dim); }
 .ml-now { color: var(--lemon); font-family: var(--mono); font-size: 10px; margin-right: 4px; }
-html.is-mobile .ml-eff { margin-left: 10px; }
-html.is-mobile .ml-eff .seg button { min-height: 36px; padding: 6px 14px; font-size: 12px; }
+html:is(.is-mobile, .is-duo) .ml-eff { margin-left: 10px; }
+html:is(.is-mobile, .is-duo) .ml-eff .seg button { min-height: 36px; padding: 6px 14px; font-size: 12px; }
 .ns-foot { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 2px solid var(--line); }
 .ns-name { flex: 1; min-width: 0; background: var(--bg2); border: 2px solid var(--line); border-radius: 9px; color: var(--ink); padding: 8px 10px; font: 13px var(--body); outline: none; }
 .ns-name:focus { border-color: var(--lemon); }
@@ -696,8 +696,8 @@ html.is-mobile .ml-eff .seg button { min-height: 36px; padding: 6px 14px; font-s
 html.is-narrow .split { left: -13px; }
 .split::before { content: ''; position: absolute; top: 18%; bottom: 18%; left: 7px; width: 2px; border-radius: 1px; background: var(--line); opacity: 0.55; transition: opacity 0.15s, background 0.15s, box-shadow 0.15s; }
 .split:hover::before, .split:focus-visible::before, body.split-dragging .split::before { top: 0; bottom: 0; opacity: 1; background: var(--acc); box-shadow: 0 0 8px var(--acc); }
-html.is-mobile .split { display: none; }
-html:not(.is-mobile) .grid.side-sized { grid-template-columns: minmax(0, 1fr) var(--side-w); }
+html:is(.is-mobile, .is-duo) .split { display: none; }
+html:not(.is-mobile):not(.is-duo) .grid.side-sized { grid-template-columns: minmax(0, 1fr) var(--side-w); }
 /* while dragging: the line where the edge will be, and the right column's width beside it */
 .split-ghost { position: fixed; z-index: 46; width: 2px; background: var(--acc); box-shadow: 0 0 10px var(--acc); pointer-events: none; }
 .split-ghost span { position: absolute; top: 8px; left: 6px; padding: 1px 6px; background: var(--panel2); border: 1px solid var(--acc); color: var(--ink); font: 11px var(--mono); white-space: nowrap; }
@@ -841,8 +841,8 @@ body.split-dragging, body.split-dragging * { cursor: col-resize !important; user
 .md-copy.ok { opacity: 1; color: var(--mint); border-color: var(--mint); }
 .md-copy.fail { opacity: 1; color: var(--red); border-color: var(--red); }
 @media (hover: none) { .md-copy { opacity: 1; color: var(--ink2); } }
-html.is-mobile .md-code > pre { padding-top: 46px; }
-html.is-mobile .md-copy { min-height: 36px; padding: 4px 14px; font-size: 13px; opacity: 1; color: var(--ink2); }
+html:is(.is-mobile, .is-duo) .md-code > pre { padding-top: 46px; }
+html:is(.is-mobile, .is-duo) .md-copy { min-height: 36px; padding: 4px 14px; font-size: 13px; opacity: 1; color: var(--ink2); }
 /* a quote (markdown.js quoteHtml): a thin line on the left and the text a little dimmer, in the LOG's colours. Its
    COPY button sits over the top right corner in a band of its own above the first line, as a code block's does; a
    quote inside a quote has no button and no band. A long word or URL breaks instead of running out of the LOG */
@@ -852,7 +852,7 @@ html.is-mobile .md-copy { min-height: 36px; padding: 4px 14px; font-size: 13px; 
 .md blockquote > :first-child { margin-top: 0; }
 .md blockquote > :last-child { margin-bottom: 0; }
 .md-quote:hover > .md-code-bar > .md-copy { opacity: 1; color: var(--ink); border-color: var(--ink2); }
-html.is-mobile .md-quote > blockquote { padding-top: 44px; }
+html:is(.is-mobile, .is-duo) .md-quote > blockquote { padding-top: 44px; }
 /* tables (markdown.js): every column is at least 4 letters wide (5.5em with its padding) and a long word, path or
    code wraps inside its cell; a table with more columns than the LOG has room for scrolls sideways inside its own
    box, the LOG does not. A head cell stays on one line */
@@ -931,7 +931,7 @@ code { font-family: var(--mono); }
 .arena-screen { width: 100%; height: 100%; display: block; pointer-events: none; }
 #arena.screen-src { opacity: 0; }
 /* a phone draws the arena at one pixel per CSS px (arena.js resize): enlarged as sharp blocks, not blurred */
-html.is-mobile :is(.arena-screen, #arena) { image-rendering: pixelated; }
+html:is(.is-mobile, .is-duo) :is(.arena-screen, #arena) { image-rendering: pixelated; }
 @media (pointer: coarse) { :is(.arena-screen, #arena) { image-rendering: pixelated; } }
 /* under the arena: what a tap (click) does in the scene on screen (arena.js syncTapHint). A fixed height of
    two lines, so a longer hint never resizes the arena */
@@ -942,10 +942,10 @@ html.is-mobile :is(.arena-screen, #arena) { image-rendering: pixelated; }
 .arena-tap.changed { animation: arena-tap-in 0.3s steps(3); }
 @keyframes arena-tap-in { from { opacity: 0.25; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .arena-tap.changed { animation: none; } }
-html.is-mobile .arena-tap { font-size: 12.5px; height: 44px; }
-/* the new-session text: the keys on a computer, only what is done by tapping on a phone (main.js readyHtml) */
-html.is-mobile .kb-only { display: none; }
-html:not(.is-mobile) .touch-only { display: none; }
+html:is(.is-mobile, .is-duo) .arena-tap { font-size: 12.5px; height: 44px; }
+/* the new-session text: the keys on a computer, only what is done by tapping on a phone / duo (main.js readyHtml) */
+html:is(.is-mobile, .is-duo) .kb-only { display: none; }
+html:not(.is-mobile):not(.is-duo) .touch-only { display: none; }
 
 .quest-panel { display: flex; flex-direction: column; }
 .quest {
@@ -1051,7 +1051,7 @@ body.calm .diff-panel { transform: none; opacity: 1; transition: none; }
 .tv-mode[aria-pressed="true"] { color: var(--on); background: var(--ink); border-color: var(--ink); }
 .tv-copy.ok { color: var(--mint); border-color: var(--mint); }
 .tv-copy.fail { color: var(--red); border-color: var(--red); }
-html.is-mobile .diff-tools .chip.mini { padding: 7px 12px; font-size: 12px; }
+html:is(.is-mobile, .is-duo) .diff-tools .chip.mini { padding: 7px 12px; font-size: 12px; }
 .diff-page.tv-page { content-visibility: visible; contain-intrinsic-size: none; }
 .diff-lines .tl { position: relative; min-height: 1.5em; padding-left: calc(var(--gw, 3ch) + 22px); }
 .diff-lines .tl::before { content: attr(data-n); position: absolute; left: 8px; width: var(--gw, 3ch); text-align: right; color: var(--dim); opacity: 0.7; }
@@ -1062,14 +1062,14 @@ html.is-mobile .diff-tools .chip.mini { padding: 7px 12px; font-size: 12px; }
 /* the button on a tool row that changed a file (transcript.js diffButton) */
 .tool summary > .tdiff { flex: none; font: 700 11px/1 var(--body); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; cursor: pointer; }
 .tool summary > .tdiff:hover { border-color: var(--ink2); }
-html.is-mobile .tool summary > .tdiff { padding: 7px 10px; }
+html:is(.is-mobile, .is-duo) .tool summary > .tdiff { padding: 7px 10px; }
 /* the files a command really changed (server/outcome.js), under its row */
 .tfiles { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0 6px 22px; font: 12px/1.4 var(--body); color: var(--ink2); }
 .tfiles .tfiles-head { color: var(--ink); }
 .tfiles .tfiles-list { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono, monospace); }
 .tfiles .tdiff { flex: none; font: 700 11px/1 var(--body); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; cursor: pointer; }
 .tfiles .tdiff:hover { border-color: var(--ink2); }
-html.is-mobile .tfiles .tdiff { padding: 7px 10px; }
+html:is(.is-mobile, .is-duo) .tfiles .tdiff { padding: 7px 10px; }
 .tfiles .tfiles-prot { flex: 1 1 100%; color: #7fd8ff; }
 .tfiles .tfiles-prot.restoreFailed, .tfiles .tfiles-prot.kept, .tfiles .tfiles-prot.tfiles-fix { color: #ffd400; }
 .tfiles .tfiles-who { flex: 1 1 100%; color: var(--ink2); }
@@ -1082,8 +1082,8 @@ html.is-mobile .tfiles .tdiff { padding: 7px 10px; }
    pressed into a column (720 px wide: "Always allow · Shift+Enter" in 51 px) */
 .encounter { container: enc / inline-size; }
 .enc-btn .enc-short { display: none; }
-html.is-mobile .enc-btn .enc-long { display: none; }
-html.is-mobile .enc-btn .enc-short { display: inline; }
+html:is(.is-mobile, .is-duo) .enc-btn .enc-long { display: none; }
+html:is(.is-mobile, .is-duo) .enc-btn .enc-short { display: inline; }
 @container enc (max-width: 400px) {
   .enc-btn .enc-long { display: none; }
   .enc-btn .enc-short { display: inline; }
@@ -1160,7 +1160,7 @@ html.is-mobile .enc-btn .enc-short { display: inline; }
 /* a computer: the input fills the height of its row. The くじら box, the COMBO box and, while the AI works, the three
    buttons QUEUE / TELL NOW / STOP stacked at the side make the row taller than the input; a fixed height left an empty
    band under it (a phone puts those buttons in a row under the input instead: html.is-mobile body.busy below) */
-html:not(.is-mobile) #input { flex: 1 1 0; height: auto; min-height: 86px; }
+html:not(.is-mobile):not(.is-duo) #input { flex: 1 1 0; height: auto; min-height: 86px; }
 /* the prompt */
 /* --ql-push: the queued prompts' list above the input (main.js pushPrompt) */
 .input-wrap::before { content: ">"; position: absolute; left: 4px; top: calc(7px + var(--ql-push, 0px)); font: 16px/1.4 var(--display); color: var(--acc); pointer-events: none; z-index: 1; }
@@ -1554,19 +1554,19 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 /* a short computer screen (an open foldable, a phone-sized tablet held sideways, a small window): smaller bars
    and input, so the panels keep their height */
 @media (max-height: 760px) {
-  html:not(.is-mobile) #app { gap: 8px; padding-top: 8px; padding-bottom: 10px; }
-  html:not(.is-mobile) .hud { min-height: 40px; }
-  html:not(.is-mobile) .hud-dopa #dopa-val { font-size: 24px; }
-  html:not(.is-mobile) .sessions { min-height: 44px; }
-  html:not(.is-mobile) .sessions .stab { height: 38px; }
-  html:not(.is-mobile) #input { min-height: 58px; }
-  html:not(.is-mobile) .kj-face { width: 72px; height: 72px; }
-  html:not(.is-mobile) #combo { font-size: 40px; }
+  html:not(.is-mobile):not(.is-duo) #app { gap: 8px; padding-top: 8px; padding-bottom: 10px; }
+  html:not(.is-mobile):not(.is-duo) .hud { min-height: 40px; }
+  html:not(.is-mobile):not(.is-duo) .hud-dopa #dopa-val { font-size: 24px; }
+  html:not(.is-mobile):not(.is-duo) .sessions { min-height: 44px; }
+  html:not(.is-mobile):not(.is-duo) .sessions .stab { height: 38px; }
+  html:not(.is-mobile):not(.is-duo) #input { min-height: 58px; }
+  html:not(.is-mobile):not(.is-duo) .kj-face { width: 72px; height: 72px; }
+  html:not(.is-mobile):not(.is-duo) #combo { font-size: 40px; }
 }
 /* shorter still (a window under 560px tall): the page scrolls instead of squeezing the panels */
 @media (max-height: 559px) {
-  html:not(.is-mobile), html:not(.is-mobile) body { overflow-y: auto; }
-  html:not(.is-mobile) #app { height: 560px; }
+  html:not(.is-mobile):not(.is-duo), html:not(.is-mobile):not(.is-duo) body { overflow-y: auto; }
+  html:not(.is-mobile):not(.is-duo) #app { height: 560px; }
 }
 .ns-ws, .ns-models { display: flex; flex-direction: column; gap: 6px; }
 .ns-ws-row, .ns-model, .ns-add, .ns-back { width: 100%; }
@@ -1817,34 +1817,34 @@ html.is-mobile .log-panel {
 }
 html.is-mobile .log-panel > .panel-title { left: 8px; right: 8px; }
 html.is-mobile .log-panel > .transcript { padding-left: 8px; padding-right: 8px; }
-html.is-mobile .composer { position: static; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row; gap: 8px; padding: 8px; }
-html.is-mobile #input { height: 54px; }
-html.is-mobile .input-tools { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-html.is-mobile .input-tools > * { flex: none; }
-html.is-mobile .actions { width: auto; height: auto; flex-direction: column; }
-html.is-mobile :is(.send, .stop) { font-size: 16px; padding: 0 12px; }
-html.is-mobile body.busy :is(.send, .steer, .stop) { font-size: 13px; padding: 2px 8px; }
+html:is(.is-mobile, .is-duo) .composer { position: static; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row; gap: 8px; padding: 8px; }
+html:is(.is-mobile, .is-duo) #input { height: 54px; }
+html:is(.is-mobile, .is-duo) .input-tools { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+html:is(.is-mobile, .is-duo) .input-tools > * { flex: none; }
+html:is(.is-mobile, .is-duo) .actions { width: auto; height: auto; flex-direction: column; }
+html:is(.is-mobile, .is-duo) :is(.send, .stop) { font-size: 16px; padding: 0 12px; }
+html:is(.is-mobile, .is-duo) body.busy :is(.send, .steer, .stop) { font-size: 13px; padding: 2px 8px; }
 /* the composer at rest (composer-extras.js composerRest): one line high, the mic where SEND is, only the model under it, so the
    LOG gets the room. A running turn still shows STOP; without voice input SEND stays */
 .mic { display: none; }
-html.is-mobile .composer.rest #input { height: 42px; overflow: hidden; }
-html.is-mobile .composer.rest .input-tools > :not(#btn-model) { display: none; }
-html.is-mobile .composer.rest:not(.voiceless) .send { display: none; }
-html.is-mobile .composer.rest:not(.voiceless) .mic { display: flex; align-items: center; justify-content: center; flex: 1; min-width: 52px; padding: 0 10px; border: 2px solid var(--acc); background: transparent; color: var(--acc); font-size: 20px; }
-html.is-mobile body.busy .composer.rest .mic { display: none; }
+html:is(.is-mobile, .is-duo) .composer.rest #input { height: 42px; overflow: hidden; }
+html:is(.is-mobile, .is-duo) .composer.rest .input-tools > :not(#btn-model) { display: none; }
+html:is(.is-mobile, .is-duo) .composer.rest:not(.voiceless) .send { display: none; }
+html:is(.is-mobile, .is-duo) .composer.rest:not(.voiceless) .mic { display: flex; align-items: center; justify-content: center; flex: 1; min-width: 52px; padding: 0 10px; border: 2px solid var(--acc); background: transparent; color: var(--acc); font-size: 20px; }
+html:is(.is-mobile, .is-duo) body.busy .composer.rest .mic { display: none; }
 /* at rest while the AI works: STOP only (QUEUE and TELL NOW come back when the composer wakes; also without voice
    input), and the queued prompts as their count on one line */
-html.is-mobile body.busy .composer.rest .send { display: none; }
-html.is-mobile .composer.rest .steer { display: none; }
-html.is-mobile .composer.rest .queue-list :is(.ql-row, .ql-note, .ql-head span) { display: none; }
-html.is-mobile .composer.rest .mic:active { background: var(--acc); color: var(--on); }
+html:is(.is-mobile, .is-duo) body.busy .composer.rest .send { display: none; }
+html:is(.is-mobile, .is-duo) .composer.rest .steer { display: none; }
+html:is(.is-mobile, .is-duo) .composer.rest .queue-list :is(.ql-row, .ql-note, .ql-head span) { display: none; }
+html:is(.is-mobile, .is-duo) .composer.rest .mic:active { background: var(--acc); color: var(--on); }
 /* awake while the AI works: QUEUE, TELL NOW and STOP side by side in one row under the input, and the input (with the
    queued prompts) gets the full width. Stacked at the input's side, the three buttons were taller than the input and
    left an empty band under it */
-html.is-mobile body.busy .composer:not(.rest) > .input-wrap { grid-column: 1 / -1; }
-html.is-mobile body.busy .composer:not(.rest) > .actions { grid-column: 1 / -1; grid-row: 2; flex-direction: row; }
-html.is-mobile body.busy .composer:not(.rest) > .input-tools { grid-row: 3; }
-html.is-mobile body.busy .composer:not(.rest) > .actions > :is(.send, .steer, .stop) { flex: 1 1 0; min-width: 0; min-height: 44px; font-size: 15px; }
+html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .input-wrap { grid-column: 1 / -1; }
+html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .actions { grid-column: 1 / -1; grid-row: 2; flex-direction: row; }
+html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .input-tools { grid-row: 3; }
+html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .actions > :is(.send, .steer, .stop) { flex: 1 1 0; min-width: 0; min-height: 44px; font-size: 15px; }
 /* STATUS page, top to bottom: くじら + COMBO, QUEST LOG, the ticker, ARENA (at the bottom, where the thumb
    reaches; the page's bottom padding keeps it above the home bar) */
 html.is-mobile .arena-panel { flex: 0 0 40%; margin-top: 10px; }
@@ -1867,19 +1867,19 @@ html.is-mobile .quest-panel { flex: 1; min-height: 0; margin-top: 10px; }
    It does not scroll (quest-log.js keeps the newest QUEST_PHONE lines on the page) */
 html.is-mobile .quest { overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
 html.is-mobile .quest > li { flex: none; }
-/* MENU page */
-html.is-mobile .m-menu :is(.hud-dopa, .hud-level) { width: auto; min-width: 0; }
-html.is-mobile .m-menu .hud-level { display: block; }
-html.is-mobile .m-menu #sessions { flex-direction: column; align-items: stretch; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
-html.is-mobile .m-menu .stabs { flex-direction: column; overflow: visible; mask-image: none; padding: 0; }
-html.is-mobile .m-menu .stab { max-width: none; min-width: 0; flex: none; }
+/* MENU page / drawer */
+html:is(.is-mobile, .is-duo) .m-menu :is(.hud-dopa, .hud-level) { width: auto; min-width: 0; }
+html:is(.is-mobile, .is-duo) .m-menu .hud-level { display: block; }
+html:is(.is-mobile, .is-duo) .m-menu #sessions { flex-direction: column; align-items: stretch; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+html:is(.is-mobile, .is-duo) .m-menu .stabs { flex-direction: column; overflow: visible; mask-image: none; padding: 0; }
+html:is(.is-mobile, .is-duo) .m-menu .stab { max-width: none; min-width: 0; flex: none; }
 .m-menu-btns { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; border-top: 1px solid var(--line); }
 /* the menu scrolls as one long page: nothing in it may shrink to fit (with many sessions the list was squeezed
    and ran over DEMO / SESSIONS / SHOP, more so on iPhone where buttons shrink below their text) */
-html.is-mobile .m-menu > *, html.is-mobile .m-menu #sessions > *, html.is-mobile .m-menu .stabs > *, html.is-mobile .m-menu-btns > * { flex: none; }
-html.is-mobile .m-menu #sessions .sbar-spacer { display: none; }
-html.is-mobile .m-menu { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
-html.is-mobile .m-menu-btns .chip { text-align: left; padding: 10px 12px; font-size: 13px; }
+html:is(.is-mobile, .is-duo) .m-menu > *, html:is(.is-mobile, .is-duo) .m-menu #sessions > *, html:is(.is-mobile, .is-duo) .m-menu .stabs > *, html:is(.is-mobile, .is-duo) .m-menu-btns > * { flex: none; }
+html:is(.is-mobile, .is-duo) .m-menu #sessions .sbar-spacer { display: none; }
+html:is(.is-mobile, .is-duo) .m-menu { padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
+html:is(.is-mobile, .is-duo) .m-menu-btns .chip { text-align: left; padding: 10px 12px; font-size: 13px; }
 
 /* ── the permission knob and the PARTY lever (an old machine's controls) ── */
 .tool-btn:is(.knob, .lever) { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px 1px 4px; }
@@ -1918,9 +1918,9 @@ body.calm :is(.pm-row, .perm-seg button).perm-full.cover-open { animation: none;
 @media (prefers-reduced-motion: reduce) { :is(.pm-row, .perm-seg button).perm-full.cover-open { animation: none; box-shadow: inset 0 0 0 3px var(--red); } }
 @media (prefers-reduced-motion: reduce) { .knob-ptr, .lever-knob { transition: none; } }
 
-/* the sound button says ON / OFF in words where there is room (the phone menu) */
+/* the sound button says ON / OFF in words where there is room (the phone / duo menu) */
 .snd-label { display: none; }
-html.is-mobile .m-menu .snd-label { display: inline; }
+html:is(.is-mobile, .is-duo) .m-menu .snd-label { display: inline; }
 
 /* ── cut-ins (cutin.js): Yaseki Kujira's bust slides across on a slanted band at the big moments ── */
 .cutin { position: fixed; inset: 0; z-index: 44; pointer-events: none; overflow: hidden; visibility: hidden; }
@@ -2114,14 +2114,14 @@ a.gd-export small { color: var(--dim); font-size: 11px; }
 }
 
 /* the wide layout on a phone held sideways (viewport-fit=cover): keep clear of the notch */
-html:not(.is-mobile) body { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); box-sizing: border-box; }
+html:not(.is-mobile):not(.is-duo) body { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); box-sizing: border-box; }
 
-/* ── phone layout (≤ 760px): nothing scrolls sideways unless it is a code block or a picture ── */
+/* ── phone & duo composer tools: nothing scrolls sideways unless it is a code block or a picture ── */
 /* the composer's buttons wrap onto a second row instead of scrolling (long labels scroll inside, marquee.js) */
-html.is-mobile .input-tools { flex-wrap: wrap; overflow: visible; row-gap: 6px; }
-html.is-mobile .composer > .input-tools { grid-column: 1 / -1; grid-row: 2; }
-html.is-mobile .input-tools > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
-html.is-mobile .input-tools .tool-btn { max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html:is(.is-mobile, .is-duo) .input-tools { flex-wrap: wrap; overflow: visible; row-gap: 6px; }
+html:is(.is-mobile, .is-duo) .composer > .input-tools { grid-column: 1 / -1; grid-row: 2; }
+html:is(.is-mobile, .is-duo) .input-tools > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+html:is(.is-mobile, .is-duo) .input-tools .tool-btn { max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* OPTIONS: the sections become a block of buttons on top, the page below gets the full width */
 html.is-mobile .opt-card { height: calc(100dvh - 24px); }
 html.is-mobile .opt-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -2214,16 +2214,18 @@ html.is-mobile .ps-foot .ps-btn { min-height: 40px; padding: 4px 10px; }
 html.is-mobile .ps-foot .ps-btn small { display: none; }
 html.is-mobile .ps-start { flex: 1 1 100%; order: 9; }
 html.is-mobile .ps-count { font-size: 22px; }
-/* phone composer: smaller dial and lever so the buttons fit in two rows */
-html.is-mobile .input-tools .ctx-btn { margin-left: 0; }
-html.is-mobile .input-tools .tool-btn { padding: 3px 7px; }
-html.is-mobile .dial-text b { font-size: 12px; }
-html.is-mobile .dial-text small { font-size: 8px; letter-spacing: 0.04em; }
-html.is-mobile .knob-svg { width: 18px; height: 18px; }
-html.is-mobile .lever-track { width: 30px; height: 12px; }
-html.is-mobile .lever-knob { width: 8px; height: 8px; left: calc(1px + var(--lv, 0) * (100% - 10px) / 4); }
-/* phone: the folder icon stays beside the path; the button goes under them */
-html.is-mobile .setup-line code { flex: 1 1 120px; min-width: 0; }
+/* phone & duo composer: smaller dial and lever so the buttons fit in two rows */
+html:is(.is-mobile, .is-duo) .input-tools .ctx-btn { margin-left: 0; }
+html:is(.is-mobile, .is-duo) .input-tools .tool-btn { padding: 3px 7px; }
+html:is(.is-mobile, .is-duo) .dial-text b { font-size: 12px; }
+html:is(.is-mobile, .is-duo) .dial-text small { font-size: 8px; letter-spacing: 0.04em; }
+html:is(.is-mobile, .is-duo) .knob-svg { width: 18px; height: 18px; }
+html:is(.is-mobile, .is-duo) .lever-track { width: 30px; height: 12px; }
+html:is(.is-mobile, .is-duo) .lever-knob { width: 8px; height: 8px; left: calc(1px + var(--lv, 0) * (100% - 10px) / 4); }
+/* phone & duo: the folder icon stays beside the path; the button goes under them */
+html:is(.is-mobile, .is-duo) .setup-line { flex-wrap: wrap; }
+html:is(.is-mobile, .is-duo) .setup-line button { white-space: nowrap; flex: none; }
+html:is(.is-mobile, .is-duo) .setup-line code { flex: 1 1 120px; min-width: 0; }
 /* OPTIONS → ALERTS → phone notifications */
 .opt-push-ctl { flex-wrap: wrap; justify-content: flex-end; }
 .opt-push-ctl .chip { white-space: nowrap; } /* a narrow OPTIONS (720 px wide) pressed "turn on here" into a column */
@@ -2254,8 +2256,8 @@ html.is-mobile .ns-col { max-height: none; overflow: visible; padding: 10px 12px
 html.is-mobile .ns-col + .ns-col { border-left: 0; border-top: 2px solid var(--line); }
 /* the branch line goes under the folder name (phones and narrower computers: a long branch took the whole row at
    720 px and the folder name was not seen) */
-html:is(.is-mobile, .is-narrow) .ns-ws-row { grid-template-columns: 14px minmax(0, 1fr); row-gap: 2px; }
-html:is(.is-mobile, .is-narrow) .ns-ws-meta { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+html:is(.is-mobile, .is-narrow, .is-duo) .ns-ws-row { grid-template-columns: 14px minmax(0, 1fr); row-gap: 2px; }
+html:is(.is-mobile, .is-narrow, .is-duo) .ns-ws-meta { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 html.is-mobile .ns-ws-row, html.is-mobile .ns-model { padding: 6px 10px; }
 html.is-mobile .ns-head { position: sticky; top: 0; z-index: 2; background: var(--panel2); }
 html.is-mobile .ns-sub { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2349,9 +2351,9 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
 /* while the turn runs: a dot that beats before its name */
 .turn-work.run .tw-name::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--cyan); vertical-align: middle; animation: pulse 0.9s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .turn-work.run .tw-name::before { animation: none; } }
-/* a phone: the numbers go under the name when the line is narrow */
-html.is-mobile .turn-work { flex-wrap: wrap; row-gap: 2px; }
-html.is-mobile .turn-work .tw-now { flex-basis: 100%; order: 5; }
+/* a phone or duo narrow pane: the numbers go under the name when the line is narrow */
+html:is(.is-mobile, .is-duo) .turn-work { flex-wrap: wrap; row-gap: 2px; }
+html:is(.is-mobile, .is-duo) .turn-work .tw-now { flex-basis: 100%; order: 5; }
 /* the turn's connection was lost (main.js showLink): a box over the ARENA and a line at the bottom of the LOG */
 .conn-box { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 12px; background: rgba(0, 0, 0, 0.86); border: 1px solid var(--orange); color: var(--ink); font: 12px/1.45 var(--body); z-index: 5; }
 .conn-box[hidden] { display: none; }
@@ -2383,11 +2385,11 @@ html.is-mobile .log-newest { font-size: 13px; padding: 9px 16px; }
 /* phones: the big words without filter. Safari draws an element with a CSS filter (the drop-shadow glow, the
    blur in the entrance) at a lower resolution, so MEGA WIN and friends came out blurred. Solid colour, a dark
    outline drawn under the fill, a hard offset shadow and a glow from text-shadow instead */
-html.is-mobile .banner .b-title { background: none !important; -webkit-background-clip: border-box !important; background-clip: border-box !important; color: var(--c); -webkit-text-stroke: 0.08em #05030b; paint-order: stroke fill; filter: none !important; animation: none; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em var(--c), 0 0 0.6em var(--c); }
-html.is-mobile .banner.k-money .b-title, html.is-mobile .banner.k-finale:not(.rainbow) .b-title { color: #ffd23f; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em #ffb347, 0 0 0.6em #ff8c32; }
-html.is-mobile .banner.rainbow:not(.letters) .b-title { color: #fff; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em #ff4fa3, 0 0 0.6em #4fd8ff; }
-html.is-mobile .banner.k-chain .b-title { color: #fff; -webkit-text-stroke: 0.06em var(--c); }
-html.is-mobile .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order: stroke fill; }
+html:is(.is-mobile, .is-duo) .banner .b-title { background: none !important; -webkit-background-clip: border-box !important; background-clip: border-box !important; color: var(--c); -webkit-text-stroke: 0.08em #05030b; paint-order: stroke fill; filter: none !important; animation: none; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em var(--c), 0 0 0.6em var(--c); }
+html:is(.is-mobile, .is-duo) .banner.k-money .b-title, html:is(.is-mobile, .is-duo) .banner.k-finale:not(.rainbow) .b-title { color: #ffd23f; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em #ffb347, 0 0 0.6em #ff8c32; }
+html:is(.is-mobile, .is-duo) .banner.rainbow:not(.letters) .b-title { color: #fff; text-shadow: 0.05em 0.05em 0 #05030b, 0 0 0.25em #ff4fa3, 0 0 0.6em #4fd8ff; }
+html:is(.is-mobile, .is-duo) .banner.k-chain .b-title { color: #fff; -webkit-text-stroke: 0.06em var(--c); }
+html:is(.is-mobile, .is-duo) .banner .b-sub { -webkit-text-stroke: 0.06em #05030b; paint-order: stroke fill; }
 /* YOU and AGENT apart without colour (the black-and-white stages): YOU is inverse video with a thick edge and a
    faint panel, AGENT an outlined tag on a thin edge. Colour stages tint both the usual way. */
 .msg.user { border-left-width: 4px; background: color-mix(in srgb, var(--ink) 5%, transparent); }
@@ -2515,16 +2517,16 @@ html.arena-off .arena-panel:has(.encounter:not([hidden])) .encounter {
   max-height: 100%;
 }
 /* Desktop wide: slim right column so LOG gets ~76% width; expands automatically when DIFF/FILE or BOSS opens */
-html.arena-off:not(.is-mobile):not(.is-narrow) .grid:not(.side-sized) {
+html.arena-off:not(.is-mobile):not(.is-narrow):not(.is-duo) .grid:not(.side-sized) {
   grid-template-columns: minmax(0, 1fr) minmax(240px, 24%);
 }
-html.arena-off:not(.is-mobile):not(.is-narrow) .grid:not(.side-sized):has(.side.diff-open, .encounter:not([hidden])) {
+html.arena-off:not(.is-mobile):not(.is-narrow):not(.is-duo) .grid:not(.side-sized):has(.side.diff-open, .encounter:not([hidden])) {
   grid-template-columns: minmax(0, 1fr) minmax(380px, 44%);
 }
-html.arena-off:not(.is-mobile):not(.is-narrow) .side {
+html.arena-off:not(.is-mobile):not(.is-narrow):not(.is-duo) .side {
   grid-template-rows: minmax(0, 1fr);
 }
-html.arena-off:not(.is-mobile):not(.is-narrow) .side:has(.encounter:not([hidden])) {
+html.arena-off:not(.is-mobile):not(.is-narrow):not(.is-duo) .side:has(.encounter:not([hidden])) {
   grid-template-rows: minmax(0, max-content) minmax(120px, 1fr);
 }
 /* Desktop narrow (700-1100px): side-row (Kujira+COMBO) on top + full-height QUEST LOG / TODO below */
@@ -2578,4 +2580,220 @@ html.arena-off.is-mobile .arena-panel:has(.encounter:not([hidden])) {
   html.arena-off.is-mobile .m-side:has(.encounter:not([hidden])) > .m-ticker {
     grid-column: 2;
   }
+}
+
+/* ── open foldables & small touch tablets (mobile.js html.is-duo): 2 panes (LOG + ARENA) + both-edge MENU drawer ── */
+.duo-log, .d-side-top, .d-scrim, .d-open-top-r { display: none; }
+html.is-duo, html.is-duo body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior-x: none;
+}
+html.is-duo #app {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  gap: 0;
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+  touch-action: pan-y pinch-zoom;
+}
+html.is-duo #app > .hud { display: none; }
+html.is-duo #app :is(pre, pre *, .tout, .md-table, .md-table *, table, table *, textarea, input) { touch-action: manipulation; }
+html.is-duo #app :is(.md-math.display, .md-math.display *) { touch-action: manipulation; }
+/* Landscape (unfolded spread): left 50% LOG + right 50% ARENA with a center fold gutter */
+html.is-duo .grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 0;
+  min-height: 0;
+}
+html.is-duo .duo-log {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+html.is-duo .m-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  flex: none;
+}
+html.is-duo .m-btn { width: 38px; height: 34px; }
+html.is-duo .m-bq { width: auto; min-width: 38px; padding: 0 8px; }
+html.is-duo .m-cr { display: inline-flex; align-items: center; gap: 3px; font: 14px/1 var(--display); color: var(--gold); white-space: nowrap; font-variant-numeric: tabular-nums; }
+html.is-duo .m-cr .gem { font-style: normal; font-size: 11px; color: var(--lemon); margin-right: 2px; }
+html.is-duo :is(#m-dots, #m-open-side, #m-combo) { display: none; }
+html.is-duo .duo-log > .log-panel { flex: 1; min-height: 0; margin-top: 6px; }
+html.is-duo .duo-log > .log-panel > .transcript { padding: 16px 10px 12px; }
+html.is-duo .duo-log > .composer { flex: none; }
+html.is-duo .side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(150px, 1fr) auto minmax(72px, 0.44fr);
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+html.is-duo .d-side-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 36px;
+}
+html.is-duo .side > .arena-panel { margin-top: 6px; }
+html.is-duo .side > .quest-panel { margin-top: 4px; }
+html.is-duo .side-row { display: flex; gap: 8px; min-width: 0; }
+html.is-duo .side-row .kujira { min-width: 0; padding: 3px 7px; }
+html.is-duo .side-row .kj-face { width: 48px; height: 48px; }
+html.is-duo .side-row .kj-state { font-size: 13px; }
+html.is-duo .side-row .combo-box { flex: 1; min-width: 0; gap: 8px; padding: 4px 8px; }
+html.is-duo .side-row :is(.combo-main, .combo-side) { min-width: 0; }
+html.is-duo .side-row .combo-main { flex: none; min-width: 0; }
+html.is-duo .side-row #combo { font-size: 28px; }
+html.is-duo .side-row #mult { font-size: 17px; }
+html.is-duo .side-row .stage-row { display: none; }
+/* GameMaster TODO active: give TODO ~58% and ARENA ~42% in the right pane */
+html.is-duo .side:has(.quest-panel.with-todo) {
+  grid-template-rows: auto minmax(130px, 0.42fr) auto minmax(150px, 0.58fr);
+}
+/* BOSS approval on short duo landscape: step QUEST LOG aside so the BOSS card keeps full height */
+@media (max-height: 700px) {
+  html.is-duo .side:has(.encounter:not([hidden])) {
+    grid-template-rows: auto minmax(150px, 1fr) auto;
+  }
+  html.is-duo .side:has(.encounter:not([hidden])) .quest-panel { display: none; }
+}
+/* ARENA OFF in duo mode: keep compact status + full-height QUEST LOG / TODO */
+html.arena-off.is-duo .side {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+html.arena-off.is-duo .side:has(.encounter:not([hidden])) {
+  grid-template-rows: auto minmax(0, max-content) auto minmax(64px, 1fr);
+}
+@media (max-height: 700px) {
+  html.arena-off.is-duo .side:has(.encounter:not([hidden])) {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  html.arena-off.is-duo .side:has(.encounter:not([hidden])) .quest-panel { display: none; }
+}
+/* Portrait (90-degree rotated DS layout): top ~44% ARENA/status/QUEST + bottom ~56% mini-bar/LOG/composer */
+@media (orientation: portrait) {
+  html.is-duo .grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 44fr) minmax(0, 56fr);
+    column-gap: 0;
+    row-gap: 14px;
+  }
+  html.is-duo .side {
+    order: 1;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px 10px;
+    padding-top: 6px;
+  }
+  html.is-duo .d-side-top { display: none; }
+  html.is-duo .d-open-top-r { display: inline-flex; align-items: center; justify-content: center; }
+  html.is-duo .side > .arena-panel { grid-column: 1; grid-row: 1 / -1; margin-top: 0; min-height: 0; }
+  html.is-duo .side > .side-row { grid-column: 2; grid-row: 1; }
+  html.is-duo .side > .quest-panel { grid-column: 2; grid-row: 2; margin-top: 6px; min-height: 0; }
+  html.is-duo .side:has(.quest-panel.with-todo) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  html.is-duo .side:has(.encounter:not([hidden])) {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  html.is-duo .side:has(.encounter:not([hidden])) .quest-panel { display: flex; }
+  html.arena-off.is-duo .side {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  html.arena-off.is-duo .side > .side-row { grid-column: 1; grid-row: 1; }
+  html.arena-off.is-duo .side > .quest-panel { grid-column: 1; grid-row: 2; }
+  html.arena-off.is-duo .side:has(.encounter:not([hidden])) {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  html.arena-off.is-duo .side:has(.encounter:not([hidden])) > .arena-panel { grid-column: 1; grid-row: 1 / -1; max-height: none; }
+  html.arena-off.is-duo .side:has(.encounter:not([hidden])) > .side-row { grid-column: 2; grid-row: 1; }
+  html.arena-off.is-duo .side:has(.encounter:not([hidden])) > .quest-panel { grid-column: 2; grid-row: 2; }
+  html.is-duo .duo-log { order: 2; }
+}
+/* Both-edge session MENU overlay drawer in duo mode */
+html.is-duo .m-pager {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 26;
+  overflow: hidden;
+  overflow: clip;
+  pointer-events: none;
+}
+html.is-duo .m-pager > :is(#m-main, #m-side) { display: none; }
+html.is-duo .d-scrim {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 0;
+  padding: 0;
+  background: rgba(0, 0, 0, 0.62);
+  opacity: 0;
+  pointer-events: none;
+}
+html.is-duo .m-pager > .m-menu {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: auto;
+  z-index: 2;
+  width: min(360px, 48vw);
+  border-right: 1px solid var(--line);
+  border-left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  box-shadow: 8px 0 32px rgba(0, 0, 0, 0.65);
+}
+html.is-duo .m-pager.duo-right > .m-menu {
+  left: auto;
+  right: 0;
+  border-right: 0;
+  border-left: 1px solid var(--line);
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.65);
+}
+html.is-duo .m-pager.duo-open > .m-menu {
+  visibility: visible;
+  pointer-events: auto;
+}
+@media (orientation: portrait) {
+  html.is-duo .m-pager > .m-menu { width: min(340px, 82vw); }
+}
+/* Modals in duo mode: fit dynamic viewport and safe areas cleanly */
+html.is-duo .modal {
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+}
+html.is-duo :is(.opt-card, .ns-card, .gm-card, .ps-card, .gd-card, .us-card, .modal-card) {
+  max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+}
+/* Compact portrait modal adjustments when width is ~626px */
+@media (max-width: 680px) {
+  html.is-duo .opt-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  html.is-duo .opt-nav { flex-direction: row; flex-wrap: wrap; gap: 4px; padding: 8px; border-right: 0; border-bottom: 2px solid var(--line); overflow: visible; }
+  html.is-duo .opt-tab { flex: 1 1 30%; min-width: 0; gap: 6px; padding: 6px 8px; font-size: 11px; letter-spacing: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  html.is-duo .opt-tab:hover, html.is-duo .opt-tab.on { transform: none; }
+  html.is-duo .opt-tab.on::before { display: none; }
+  html.is-duo .ns-card { height: calc(100dvh - 16px); display: block; overflow-y: auto; overflow-x: hidden; }
+  html.is-duo .ns-body { display: block; }
+  html.is-duo .ns-col { max-height: none; overflow: visible; padding: 10px 12px; min-width: 0; }
+  html.is-duo .ns-col + .ns-col { border-left: 0; border-top: 2px solid var(--line); }
+  html.is-duo .ns-head { position: sticky; top: 0; z-index: 2; background: var(--panel2); }
+  html.is-duo .ns-foot { position: sticky; bottom: 0; z-index: 2; background: var(--panel); padding: 8px 12px; }
 }
