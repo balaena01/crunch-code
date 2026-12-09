@@ -4277,7 +4277,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     // (these end before the stream is open: their turns' records say how)
     const recs = await Promise.all([H, R, P].map((x) => lastTurn(x.id)));
     const err = (rec) => ((rec && rec.events) || []).filter((e) => e.type === 'error').map((e) => e.message).join(' ');
-    check(th && tr && tp && /Gemini/.test(err(recs[0])) && /READ ONLY|読むだけ/.test(err(recs[1])) && /データフォルダ|data folder/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error') && !fs.existsSync(path.join(plain, '.git')),
+    check(th && tr && tp && /Gemini/.test(err(recs[0])) && /Read-only|読み取り専用/.test(err(recs[1])) && /データフォルダ|data folder/.test(err(recs[2])) && recs.every((rec) => rec && rec.outcome === 'error') && !fs.existsSync(path.join(plain, '.git')),
       `a Swarm does not start with a Gemini CLI model, in READ ONLY, or in the app's data folder (no SAVE POINT there), and says why (${recs.map(err).map((m) => m.slice(0, 60)).join(' | ')})`);
   }
 

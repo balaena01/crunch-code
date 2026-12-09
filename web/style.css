@@ -2227,6 +2227,10 @@ html.is-mobile .ns-sub { min-width: 0; white-space: nowrap; overflow: hidden; te
 html.is-mobile .ns-foot { position: sticky; bottom: 0; z-index: 2; background: var(--panel); padding: 8px 12px; }
 html.is-mobile .ns-hint { display: none; }
 html.is-mobile .ns-perm { padding: 8px 12px; }
+/* phone: the four permission buttons share the row with the icon above the name (like the RAID mode row below it).
+   A Japanese name stays on one line (keep-all: no break inside 読み取り専用); an English one may break at its space */
+html.is-mobile .ns-perm .perm-seg { display: flex; width: 100%; }
+html.is-mobile .ns-perm .perm-seg button { flex: 1 1 0; flex-direction: column; justify-content: center; gap: 2px; padding: 6px 2px; font-size: 11px; text-align: center; word-break: keep-all; }
 /* phone: a long celebration title wraps instead of running off both edges of the screen */
 html.is-mobile .banner { white-space: normal; width: max-content; max-width: calc(100vw - 16px); }
 html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: anywhere; }
