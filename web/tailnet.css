@@ -7,6 +7,9 @@
 }
 #btn-tailnet[hidden] { display: none; }
 html.is-mobile #btn-tailnet { display: none !important; }
+@media (max-width: 840px) {
+  html.is-narrow #btn-tailnet { gap: 4px; }
+}
 
 #btn-tailnet .tn-dot {
   width: 8px;
