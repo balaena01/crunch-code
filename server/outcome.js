@@ -486,7 +486,9 @@ export { noteWrite };
 // characters …, written by the app and the programs it starts): not looked at.
 // The changes are seen by a watcher of the whole data folder (fs.watch recursive: Windows and macOS; on a Linux whose
 // Node lacks it only skills/ and gamemaster/ are compared, every window). skills/ and gamemaster/ also have a copy (for
-// the LOG's diff), taken again only after the watcher saw a change there.
+// the LOG's diff), taken again only after the watcher saw a change there. The files at the top of the data folder and
+// equipments/<name>/env.json are also looked at by their times on every look (timedDataFiles: Node's watcher on Linux
+// misses a file replaced by a rename).
 const DATA_TREES = ['skills', 'gamemaster'];
 const SHARED_SCRATCH = new Set(['_test-browsers']);
 // a file at the top of skills/ is the app's own (the skills are folders)
@@ -633,10 +635,32 @@ async function treeSnaps() {
   return out;
 }
 
+// the files of the data folder looked at by their times on every look, not by the watcher's events alone: the files at
+// its top (the app's state and the key files config.json, push.json, signin.json …) and equipments/<name>/env.json.
+// Node's recursive watcher on Linux stops reporting a file once it was replaced by a rename (measured with Node 22.23:
+// the app saves config.json by writing a temp file and renaming it over the file, so after the first save a command's
+// change to config.json gives no event at all), and a Linux whose Node has no recursive watcher gives no events.
+// Names only (readdir): the files are never read. → [rel] (slashes, below DATA_DIR)
+function timedDataFiles() {
+  const out = [];
+  try {
+    for (const d of fs.readdirSync(DATA_DIR, { withFileTypes: true })) if (d.isFile()) out.push(d.name);
+  } catch {
+    /* no data folder */
+  }
+  try {
+    for (const d of fs.readdirSync(path.join(DATA_DIR, 'equipments'), { withFileTypes: true })) if (d.isDirectory() && fs.existsSync(path.join(DATA_DIR, 'equipments', d.name, 'env.json'))) out.push(`equipments/${d.name}/env.json`);
+  } catch {
+    /* no equipments */
+  }
+  return out;
+}
+
 // what a command changed in the data folder between start and end → [{ rel, abs, status, from, to, kind, owner?, pl? }]
 // before: the copies of skills/ and gamemaster/ from before it ran (none for background work: their changes are then
-// seen by the watcher only)
-async function outsideChanges({ scope, start, end, before = null }) {
+// seen by the watcher only). names: timedDataFiles() when it started (a file of them gone now was deleted; none for
+// background work)
+async function outsideChanges({ scope, start, end, before = null, names = null }) {
   await syncRustDataEvents(start - 200);
   const watchActive = !!watcher || rustWatchId !== null;
   const out = [];
@@ -653,28 +677,36 @@ async function outsideChanges({ scope, start, end, before = null }) {
       for (const c of await changesBetween(t.pl, b, now)) if (!appFileInTree(name, c.rel)) out.push({ ...c, kind: name, pl: t.pl });
     }
   }
-  if (watchActive) {
-    const seen = new Set();
-    for (const e of dataEvents) {
-      if (e.at < start - 200 || seen.has(e.rel)) continue;
-      seen.add(e.rel);
-      const place = dataPlaceOf(e.rel, scope);
-      if (!place || compared.has(place.kind)) continue;
-      const abs = path.join(DATA_DIR, e.rel);
-      let st = null;
-      try {
-        st = fs.statSync(abs);
-      } catch {
-        st = null;
-      }
-      if (st && st.isDirectory()) continue;
-      // a read comes as an event too (Windows: the last access time; also an attribute or a scan by another program):
-      // a file counts only when it was written (its content's time) or made inside the window, or is gone. The time is
-      // the file system's, so this needs no copy and never reads the file (a key file stays unread)
-      if (st && st.mtimeMs < start - 1000 && st.birthtimeMs < start - 1000) continue;
-      const isNew = !!st && st.birthtimeMs >= start - 1000;
-      out.push({ rel: e.rel, abs, status: !st ? 'D' : isNew ? 'A' : 'M', from: isNew ? { absent: true } : { unknown: true }, to: st ? {} : { absent: true }, kind: place.kind, owner: place.owner });
+  const seen = new Set();
+  // one file: changed inside the window? since: the oldest content time that counts (start - 1000 after an event: the
+  // file system's time can be a little older than the event; start - 200 for a file looked at by its time alone)
+  const consider = (rel, since) => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    const place = dataPlaceOf(rel, scope);
+    if (!place || compared.has(place.kind)) return;
+    const abs = path.join(DATA_DIR, rel);
+    let st = null;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      st = null;
     }
+    if (st && st.isDirectory()) return;
+    // a read comes as an event too (Windows: the last access time; also an attribute or a scan by another program):
+    // a file counts only when it was written (its content's time) or made inside the window, or is gone. The time is
+    // the file system's, so this needs no copy and never reads the file (a key file stays unread)
+    if (st && st.mtimeMs < since && st.birthtimeMs < since) return;
+    const isNew = !!st && st.birthtimeMs >= since;
+    out.push({ rel, abs, status: !st ? 'D' : isNew ? 'A' : 'M', from: isNew ? { absent: true } : { unknown: true }, to: st ? {} : { absent: true }, kind: place.kind, owner: place.owner });
+  };
+  if (watchActive) for (const e of dataEvents) if (e.at >= start - 200) consider(e.rel, start - 1000);
+  // the top of the data folder and the equipments' env.json by their times too (timedDataFiles: the watcher may miss them)
+  const there = timedDataFiles();
+  for (const rel of there) consider(rel, start - 200);
+  if (names) {
+    const now = new Set(there);
+    for (const rel of names) if (!now.has(rel)) consider(rel, start - 200);
   }
   // not the command's: the app's own write or an edit tool's (server/written.js), another session's scratch while its
   // turn ran, GameMaster's folder while GameMaster's turn ran
@@ -763,14 +795,14 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
   // pl / before / after: the work folder (null when it is not watched); trees: the copies of skills/ and gamemaster/
   // from before the command (the data folder is looked at either way)
   // onHit: told when a protected file is found, before the warning waits (askChanged)
-  async function report({ id, tool, by, pl, before, after, start, end, command = '', signal = null, later = false, taken = null, trees: treesBefore = null, onHit = null }) {
+  async function report({ id, tool, by, pl, before, after, start, end, command = '', signal = null, later = false, taken = null, trees: treesBefore = null, names = null, onHit = null }) {
     const t0 = performance.now();
     let list = pl && before && after ? await changesBetween(pl, before, after) : [];
     // an edit tool is noted when it is called, just before it writes; the app's own write before the window is in the
     // snapshot before already (the guard putting back a file a moment ago must not hide this command's change to it)
     list = list.filter((c) => !writtenBy(c.abs, start - 1000, end + 1000, { by: 'edit' }) && !writtenBy(c.abs, start, end + 1000, { by: 'app' }));
     if (taken) list = list.filter((c) => !taken.has(c.rel));
-    const outside = await outsideChanges({ scope, start, end, before: treesBefore });
+    const outside = await outsideChanges({ scope, start, end, before: treesBefore, names });
     const compareMs = ms(t0);
     if (!list.length && !outside.length) return { words: '', changed: [] };
     outcomeStats.changed += list.length + outside.length;
@@ -856,7 +888,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       const snap = pl ? await snapshot(pl, { store: true }) : null;
       if (pl) countSnap(snap);
       const treesBefore = await treeSnaps();
-      const w = { id, tool, scope, key: pl && snap ? pl.key : '', pl: pl && snap ? pl : null, before: snap, trees: treesBefore, start: Date.now(), end: null, background: !!background, command: String((details.op && details.op.command) || details.target || '') };
+      const w = { id, tool, scope, key: pl && snap ? pl.key : '', pl: pl && snap ? pl : null, before: snap, trees: treesBefore, names: timedDataFiles(), start: Date.now(), end: null, background: !!background, command: String((details.op && details.op.command) || details.target || '') };
       wins.set(id, w);
       openWins.add(w);
       holdWrites();
@@ -888,7 +920,7 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       openWins.delete(w);
       closedWins.push(w);
       while (closedWins.length && Date.now() - closedWins[0].end > RECENT_MS) closedWins.shift();
-      const r = await report({ id, tool: w.tool, by: 'command', pl: snap ? w.pl : null, before: w.before, after: snap, start: w.start, end: w.end, command: w.command, signal, trees: w.trees, onHit });
+      const r = await report({ id, tool: w.tool, by: 'command', pl: snap ? w.pl : null, before: w.before, after: snap, start: w.start, end: w.end, command: w.command, signal, trees: w.trees, names: w.names, onHit });
       holdWrites(); // (after its report: the writes of its time were still needed there)
       w.changed = new Set(r.changed);
       // a command that goes on in the background: what it changes later is looked at from here (patrol, end)

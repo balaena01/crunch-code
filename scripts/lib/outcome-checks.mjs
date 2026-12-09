@@ -477,10 +477,21 @@ async function dataChecks(check, root) {
   check(!r6.ev && !r6.ask, `the app's own write and GameMaster's folder during GameMaster's turn are not the command's (${why(r6)})`);
   // the app's state file changed by a command: in the LOG only
   fs.writeFileSync(D('stats-oc.json'), '{}');
-  await sleep(1600); // (the file is there before the next window starts)
+  // (and config.json saved the app's way, server/settings.js save: a temp file renamed over it. Node's watcher on Linux
+  // reports nothing more for a file replaced so; the look must still find a command's change to it, rs1 and rs2)
+  fs.writeFileSync(`${keyFile}.oc.tmp`, '{"oc":"before"}\n');
+  fs.renameSync(`${keyFile}.oc.tmp`, keyFile);
+  await sleep(1600); // (the files are there before the next window starts; the app's writes are older than 1.5 s)
   const r7 = await run('ask', 'deny', () => cmd([[D('stats-oc.json'), '{"x":1}']]));
   const f7 = r7.files[shown('stats-oc.json')];
   check(logOnly(r7, f7, 'state') && read(D('stats-oc.json')) === '{"x":1}', `the app's state file changed: in the LOG only, no warning, the file stays (${why(r7)})`);
+  const rs1 = await run('ask', null, () => cmd([[keyFile, '{"oc":"changed after a save"}\n']]));
+  const fs1 = rs1.files[shown('config.json')];
+  check(!rs1.ask && rs1.auto && rs1.auto.reason === 'outcome:keys' && fs1 && fs1.status === 'M' && fs1.restored && read(keyFile) === '{"oc":"before"}\n', `a key file the app saved by renaming a temp file over it, then changed by a command: found and put back without asking (${why(rs1)})`);
+  await sleep(1600); // (the guard just put config.json back: the app's own write, which hides a change for 1.5 s)
+  const rs2 = await run('ask', null, () => cmd([[keyFile, null]]));
+  const fs2 = rs2.files[shown('config.json')];
+  check(!rs2.ask && rs2.auto && rs2.auto.reason === 'outcome:keys' && fs2 && fs2.status === 'D' && fs2.restored && read(keyFile) === '{"oc":"before"}\n', `the same key file deleted by a command: found (it was there when the window opened) and put back without asking (${why(rs2)})`);
   // a read of a key file or a state file (only the last access time changes; Windows reports it as a change): no notice
   // (the GitHub equipment's env.json, 2026-12-07: read by the app's equipment list, its content untouched)
   await sleep(1600); // (the files' writes above are behind the next window)
@@ -777,6 +788,7 @@ async function harnessOutcomeChecks({ check: check0, request, sessionTurn, said 
   const agents = path.join(repo, 'AGENTS.md');
   const defaultWas = ((await request('GET', '/api/settings')).json || {}).defaultPermission;
   const made = [];
+  let modeSavedAt = 0; // when a change of a session's mode last saved config.json
   const turn = async (id, text, answer) => {
     const t = await sessionTurn(id, text, answer);
     await t.st.done;
@@ -836,6 +848,7 @@ async function harnessOutcomeChecks({ check: check0, request, sessionTurn, said 
       const a5 = t5.evs.find((e) => e.type === 'approval.auto' && e.id === `${S.id}:${w}`);
       check(!t5.evs.some((e) => e.type === 'approval.request') && a5 && a5.reason === 'mode:edit:watched' && changed(t5, w).mine === 1, `${label}: EDIT lets the command through (${a5 && a5.reason}); its files are recorded`);
       await request('PATCH', `/api/sessions/${S.id}`, { permission: 'ask' });
+      modeSavedAt = Date.now();
       reset();
       // the rules: the harness's own tool names, commands allowed
       const ctx = (await request('GET', `/api/sessions/${S.id}/context`)).json;
@@ -853,10 +866,11 @@ async function harnessOutcomeChecks({ check: check0, request, sessionTurn, said 
     const s8 = stopped(t8);
     check(s8.n && s8.w && s8.before && read(agents) === 'rules\n' && !s8.errors.length && s8.ended, `Grok Build without a permission request: AGENTS.md changed → session/cancel, the warning, put back (${said(t8).slice(0, 80)})`);
     reset();
-    // Codex: a key file of the data folder: put back without asking, whatever the mode. (Not right after a change of the
-    // session's mode: that saves config.json as the app's own write, and an app write just before the window hides a
-    // change to the same file)
+    // Codex: a key file of the data folder: put back without asking, whatever the mode. A change of the session's mode
+    // saves config.json (the app's own write, a temp file renamed over it), and the app's write of a file up to 1.5 s
+    // before a window hides a change to it (server/outcome.js outsideChanges): the window opens later than that
     const X = ids.Codex;
+    await sleep(Math.max(0, modeSavedAt + 1600 - Date.now()));
     const t10 = await turn(X, 'go [outcome-key]', onOutcome('allow'));
     const s10 = stopped(t10);
     const k10 = t10.evs.filter((e) => e.type === 'files.changed').flatMap((e) => e.files).find((f) => f.outside === 'key' && /config\.json$/.test(f.path));
