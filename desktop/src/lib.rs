@@ -10,16 +10,60 @@ pub mod protocol;
 pub mod supervisor;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, Url, WindowEvent};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, RunEvent, Url, Webview, WindowEvent};
 
 use crate::paths::RuntimePaths;
 use crate::protocol::SupervisorEvent;
 use crate::supervisor::{open_url_in_browser, SidecarSupervisor};
+
+#[derive(Debug, Clone)]
+struct SplashStatus {
+    status: String,
+    detail: String,
+    is_error: bool,
+}
+
+struct SplashStore {
+    ready_url: Mutex<Option<String>>,
+    splash: Mutex<Option<SplashStatus>>,
+}
+
+impl SplashStore {
+    fn new() -> Self {
+        Self {
+            ready_url: Mutex::new(None),
+            splash: Mutex::new(None),
+        }
+    }
+
+    fn record_ready(&self, url: &str) {
+        if let Ok(mut g) = self.ready_url.lock() {
+            *g = Some(url.to_string());
+        }
+    }
+
+    fn record_splash(&self, status: &str, detail: &str, is_error: bool) {
+        if let Ok(mut g) = self.splash.lock() {
+            *g = Some(SplashStatus {
+                status: status.to_string(),
+                detail: detail.to_string(),
+                is_error,
+            });
+        }
+    }
+
+    fn snapshot(&self) -> (Option<String>, Option<SplashStatus>) {
+        let ready = self.ready_url.lock().ok().and_then(|g| g.clone());
+        let splash = self.splash.lock().ok().and_then(|g| g.clone());
+        (ready, splash)
+    }
+}
 
 struct AppState {
     supervisor: Arc<SidecarSupervisor>,
@@ -42,16 +86,41 @@ fn navigate_main_window(app: &AppHandle, raw_url: &str) {
     }
 }
 
+fn eval_splash_on_webview(webview: &Webview, status: &str, detail: &str, is_error: bool) {
+    let s = serde_json::to_string(status).unwrap_or_else(|_| "\"\"".to_string());
+    let d = serde_json::to_string(detail).unwrap_or_else(|_| "\"\"".to_string());
+    let js = format!(
+        "if (window.__crunchDesktopStatus) window.__crunchDesktopStatus({s}, {d}, {});",
+        if is_error { "true" } else { "false" }
+    );
+    let _ = webview.eval(&js);
+}
+
 fn set_splash_status(app: &AppHandle, status: &str, detail: &str, is_error: bool) {
-    if let Some(win) = app.get_webview_window("main") {
-        let s = serde_json::to_string(status).unwrap_or_else(|_| "\"\"".to_string());
-        let d = serde_json::to_string(detail).unwrap_or_else(|_| "\"\"".to_string());
-        let js = format!(
-            "if (window.__crunchDesktopStatus) window.__crunchDesktopStatus({s}, {d}, {});",
-            if is_error { "true" } else { "false" }
-        );
-        let _ = win.eval(&js);
+    if let Some(store) = app.try_state::<SplashStore>() {
+        store.record_splash(status, detail, is_error);
     }
+    if let Some(win) = app.get_webview_window("main") {
+        eval_splash_on_webview(win.as_ref(), status, detail, is_error);
+    }
+}
+
+/// Formats a concise user-facing error detail when the local Node sidecar exits unexpectedly.
+pub fn format_exit_splash_detail(code: i32, stderr_summary: &str, log_file: &str) -> String {
+    let mut parts = vec![format!("Exit code: {code}")];
+    let trimmed = stderr_summary.trim();
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_string());
+    }
+    if !log_file.trim().is_empty() {
+        parts.push(format!("Log: {log_file}"));
+    }
+    parts.join("\n\n")
+}
+
+fn is_local_server_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
 }
 
 pub fn run() {
@@ -60,7 +129,27 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .on_page_load(|webview, payload| {
+            // Prevent early-crash / early-ready race: when the bundled splash page finishes loading,
+            // replay the latest recorded ready URL or error status if it arrived before the WebView initialized.
+            if payload.event() != PageLoadEvent::Finished || is_local_server_url(payload.url()) {
+                return;
+            }
+            if let Some(store) = webview.app_handle().try_state::<SplashStore>() {
+                let (ready_url, splash) = store.snapshot();
+                if let Some(url) = ready_url {
+                    if let Ok(parsed) = Url::parse(&url) {
+                        let _ = webview.navigate(parsed);
+                    }
+                } else if let Some(msg) = splash {
+                    eval_splash_on_webview(webview, &msg.status, &msg.detail, msg.is_error);
+                }
+            }
+        })
         .setup(|app| {
+            // Manage SplashStore BEFORE starting the sidecar so even an immediate crash is captured.
+            app.manage(SplashStore::new());
+
             let resource_dir = app.path().resource_dir().ok();
             let runtime_paths = RuntimePaths::resolve(resource_dir.as_deref())
                 .map_err(std::io::Error::other)?;
@@ -68,6 +157,9 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let sup = SidecarSupervisor::start(runtime_paths, move |ev| match ev {
                 SupervisorEvent::Ready { url, .. } => {
+                    if let Some(store) = app_handle.try_state::<SplashStore>() {
+                        store.record_ready(&url);
+                    }
                     navigate_main_window(&app_handle, &url);
                 }
                 SupervisorEvent::LockBusy { pid, port, data_dir } => {
@@ -81,6 +173,21 @@ pub fn run() {
                         &detail,
                         true,
                     );
+                }
+                SupervisorEvent::Exited {
+                    code,
+                    stderr_summary,
+                    log_file,
+                    ..
+                } => {
+                    let detail = format_exit_splash_detail(code, &stderr_summary, &log_file);
+                    set_splash_status(
+                        &app_handle,
+                        "Failed to start local server",
+                        &detail,
+                        true,
+                    );
+                    show_main_window(&app_handle);
                 }
                 SupervisorEvent::Quitting { reason, .. } => {
                     // When an external upgrade/uninstall hook (`--stop-running`) asked the server

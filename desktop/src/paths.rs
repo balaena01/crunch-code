@@ -1,8 +1,137 @@
 //! Runtime binary, resource, data-directory, and macOS PATH resolution for the desktop shell.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+/// Safely strips the Windows verbatim path prefix (`\\?\C:\...` -> `C:\...`,
+/// `\\?\UNC\server\share\...` -> `\\server\share\...`) when the resulting path is
+/// valid for standard Win32 APIs and Node.js (`fs.realpathSync`).
+///
+/// Preserves the verbatim prefix whenever stripping could break Windows path rules
+/// (paths longer than 255 UTF-16 code units, device/volume paths like `\\?\Volume{...}`,
+/// `.`/`..` segments, trailing spaces/dots, illegal chars, or reserved device names).
+pub fn strip_windows_verbatim_prefix(raw: &str) -> Cow<'_, str> {
+    let Some(rest) = raw.strip_prefix(r"\\?\") else {
+        return Cow::Borrowed(raw);
+    };
+
+    let candidate: String = if rest.len() >= 4
+        && rest[..3].eq_ignore_ascii_case("UNC")
+        && rest.as_bytes()[3] == b'\\'
+    {
+        let unc_rest = &rest[4..];
+        if unc_rest.is_empty() {
+            return Cow::Borrowed(raw);
+        }
+        format!(r"\\{unc_rest}")
+    } else {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
+        {
+            rest.to_string()
+        } else {
+            // Device/volume/pipe paths (e.g. \\?\Volume{...}\) must never be stripped.
+            return Cow::Borrowed(raw);
+        }
+    };
+
+    if is_safe_win32_non_verbatim(&candidate) {
+        Cow::Owned(candidate)
+    } else {
+        Cow::Borrowed(raw)
+    }
+}
+
+fn is_safe_win32_non_verbatim(candidate: &str) -> bool {
+    // Stay strictly below MAX_PATH (260) so long paths keep `\\?\`.
+    if candidate.encode_utf16().count() > 255 {
+        return false;
+    }
+
+    let tail = if let Some(unc) = candidate.strip_prefix(r"\\") {
+        // Skip \\server\share prefix components (check only path segments under share).
+        let mut parts = unc.split(['\\', '/']);
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        if server.is_empty() || share.is_empty() {
+            return false;
+        }
+        let consumed = 2 + server.len() + 1 + share.len();
+        candidate.get(consumed..).unwrap_or("")
+    } else {
+        // Drive path C:\...
+        candidate.get(2..).unwrap_or("")
+    };
+
+    for seg in tail.split(['\\', '/']) {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return false;
+        }
+        if seg.ends_with(' ') || seg.ends_with('.') {
+            return false;
+        }
+        if seg
+            .chars()
+            .any(|c| (c as u32) < 0x20 || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
+            return false;
+        }
+        if is_windows_reserved_name(seg) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_windows_reserved_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Normalizes a `Path` by stripping safe Windows verbatim (`\\?\`) prefixes.
+/// No-op on non-Windows platforms.
+pub fn normalize_runtime_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            return PathBuf::from(strip_windows_verbatim_prefix(s).into_owned());
+        }
+    }
+    path.to_path_buf()
+}
 
 /// Resolved runtime layout passed to the Node sidecar supervisor.
 #[derive(Debug, Clone)]
@@ -22,23 +151,32 @@ impl RuntimePaths {
     pub fn resolve(resource_dir: Option<&Path>) -> Result<Self, String> {
         let exe_dir = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf));
+            .and_then(|p| p.parent().map(normalize_runtime_path));
         let env_resource_dir = std::env::var("CRUNCH_RESOURCE_DIR")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
-        let eff_resource_dir = env_resource_dir.as_deref().or(resource_dir);
-        let repo_root = find_repo_root(exe_dir.as_deref());
+            .map(|s| normalize_runtime_path(Path::new(&s)));
+        let norm_arg_resource_dir = resource_dir.map(normalize_runtime_path);
+        let eff_resource_dir = env_resource_dir
+            .as_deref()
+            .or(norm_arg_resource_dir.as_deref());
+        let repo_root = find_repo_root(exe_dir.as_deref()).map(|p| normalize_runtime_path(&p));
 
-        let node_bin = resolve_node_bin(exe_dir.as_deref(), eff_resource_dir)?;
-        let server_entry = resolve_server_entry(exe_dir.as_deref(), eff_resource_dir, repo_root.as_deref())?;
-        let server_cwd = server_entry
-            .parent()
-            .and_then(|p| p.parent())
-            .map(Path::to_path_buf)
-            .or_else(|| repo_root.clone())
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let node_bin = normalize_runtime_path(&resolve_node_bin(exe_dir.as_deref(), eff_resource_dir)?);
+        let server_entry = normalize_runtime_path(&resolve_server_entry(
+            exe_dir.as_deref(),
+            eff_resource_dir,
+            repo_root.as_deref(),
+        )?);
+        let server_cwd = normalize_runtime_path(
+            &server_entry
+                .parent()
+                .and_then(|p| p.parent())
+                .map(Path::to_path_buf)
+                .or_else(|| repo_root.clone())
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))),
+        );
 
         let crunch_sh_bin = resolve_optional_bin(
             "CRUNCH_SH",
@@ -51,7 +189,8 @@ impl RuntimePaths {
                 "crunch-sh"
             },
             &["shell/target/release", "shell/target/debug"],
-        );
+        )
+        .map(|p| normalize_runtime_path(&p));
 
         let kernel_bin = resolve_optional_bin(
             "CRUNCH_KERNEL",
@@ -64,9 +203,10 @@ impl RuntimePaths {
                 "crunch-kernel"
             },
             &["kernel/.lake/build/bin"],
-        );
+        )
+        .map(|p| normalize_runtime_path(&p));
 
-        let data_dir = resolve_data_dir();
+        let data_dir = normalize_runtime_path(&resolve_data_dir());
         let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
         let port = std::env::var("PORT")
             .ok()
@@ -136,14 +276,14 @@ pub fn resolve_data_dir() -> PathBuf {
     if let Ok(v) = std::env::var("CRUNCH_DATA_DIR") {
         let trimmed = v.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+            return normalize_runtime_path(Path::new(trimmed));
         }
     }
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".crunch-code")
+    normalize_runtime_path(&home.join(".crunch-code"))
 }
 
 fn find_repo_root(exe_dir: Option<&Path>) -> Option<PathBuf> {
@@ -393,6 +533,82 @@ mod tests {
             env.get(&OsString::from("CRUNCH_KERNEL")),
             Some(&staged.join("binaries").join(k_name).into_os_string())
         );
+
+        let _ = std::fs::remove_dir_all(&res_dir);
+    }
+
+    #[test]
+    fn strips_windows_verbatim_drive_and_unc_prefixes_safely() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\Kujira\AppData\Local\Crunch Code\staged\server\index.js"),
+            r"C:\Users\Kujira\AppData\Local\Crunch Code\staged\server\index.js"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\crunch\staged"),
+            r"\\fileserver\share\crunch\staged"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\unc\host\vol\app"),
+            r"\\host\vol\app"
+        );
+        // Non-verbatim paths pass through unchanged.
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"C:\Users\Kujira\app"),
+            r"C:\Users\Kujira\app"
+        );
+        // Device / volume paths must NOT be stripped.
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\Volume{01234567-89ab-cdef}\file.txt"),
+            r"\\?\Volume{01234567-89ab-cdef}\file.txt"
+        );
+        // Long paths (> 255 UTF-16 code units) must keep \\?\.
+        let long_path = format!(r"\\?\C:\{}\index.js", "a".repeat(260));
+        assert_eq!(strip_windows_verbatim_prefix(&long_path), long_path);
+        // Reserved Win32 device names and trailing dots/spaces must keep \\?\.
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\dir\CON"),
+            r"\\?\C:\dir\CON"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\dir\trailing."),
+            r"\\?\C:\dir\trailing."
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\dir\..\escape"),
+            r"\\?\C:\dir\..\escape"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_verbatim_windows_resource_dir_without_prefix() {
+        let base = std::env::var_os("CRUNCH_SCRATCH")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let res_dir = normalize_runtime_path(
+            &base.join(format!("crunch-desktop-verbatim-{}", std::process::id())),
+        );
+        let staged = res_dir.join("staged");
+        let _ = std::fs::remove_dir_all(&res_dir);
+        std::fs::create_dir_all(staged.join("server")).unwrap();
+        std::fs::create_dir_all(staged.join("binaries")).unwrap();
+        std::fs::write(staged.join("server").join("index.js"), b"// bundled").unwrap();
+        std::fs::write(staged.join("binaries").join("node.exe"), b"node").unwrap();
+        std::fs::write(staged.join("binaries").join("crunch-sh.exe"), b"sh").unwrap();
+
+        let verbatim_arg = PathBuf::from(format!(r"\\?\{}", res_dir.display()));
+        let resolved = RuntimePaths::resolve(Some(&verbatim_arg)).expect("resolve verbatim");
+        for p in [
+            &resolved.node_bin,
+            &resolved.server_entry,
+            &resolved.server_cwd,
+            &resolved.data_dir,
+        ] {
+            let s = p.to_string_lossy();
+            assert!(!s.starts_with(r"\\?\"), "path still had verbatim prefix: {s}");
+        }
+        let sh = resolved.crunch_sh_bin.as_ref().expect("crunch-sh resolved");
+        assert!(!sh.to_string_lossy().starts_with(r"\\?\"));
 
         let _ = std::fs::remove_dir_all(&res_dir);
     }

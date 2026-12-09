@@ -461,7 +461,7 @@ try {
         check(true, `crunch-desktop binary not built (${deskExeName}): skipped [8] compiled E2E (set CRUNCH_DESKTOP_REQUIRE=1 to require)`);
       }
     } else {
-      const spawnDesktopHeadless = (port, dataDir) => {
+      const spawnDesktopHeadless = (port, dataDir, extraEnv = {}) => {
         const child = spawn(deskBin, ['--headless-check'], {
           cwd: stagedRoot,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -482,6 +482,7 @@ try {
             CRUNCH_SERVER_TAILSCALE: 'off',
             CRUNCH_USAGE_AUTO: 'off',
             CRUNCH_TEST_HARNESSES: 'off',
+            ...extraEnv,
           },
         });
         if (child.pid) trackedPids.add(child.pid);
@@ -583,6 +584,46 @@ try {
       }
       d2.child.stdin.write('quit\n');
       await Promise.race([d2.exited, sleep(5000)]);
+
+      // (c) Windows verbatim (\\?\) resource_dir regression: Tauri v2's resource_dir() returns \\?\C:\...
+      // Verify crunch-desktop strips \\?\ before passing paths to Node 22 (avoids EISDIR in fs.realpathSync).
+      if (WIN) {
+        const dataDir3 = mkWorld('crunch-desk-e2e-verbatim-');
+        const port3 = await getFreePort();
+        const verbatimResourceDir = `\\\\?\\${path.resolve(stagedRoot)}`;
+        const d3 = spawnDesktopHeadless(port3, dataDir3, {
+          CRUNCH_RESOURCE_DIR: verbatimResourceDir,
+        });
+        const ready3 = await d3.waitEv((e) => e.type === 'ready');
+        if (ready3 && ready3.pid) trackedPids.add(ready3.pid);
+        check(
+          !!ready3 && ready3.url === `http://127.0.0.1:${port3}`,
+          `crunch-desktop starts bundled server from verbatim CRUNCH_RESOURCE_DIR (${ready3 ? ready3.url : d3.getStderr().slice(-240)})`,
+        );
+        if (ready3) {
+          const norm = (p) => path.resolve(String(p || '')).toLowerCase();
+          check(!String(ready3.node || '').startsWith('\\\\?\\'), `verbatim resource_dir stripped from node path (${ready3.node})`);
+          check(!String(ready3.server || '').startsWith('\\\\?\\'), `verbatim resource_dir stripped from server path (${ready3.server})`);
+          check(norm(ready3.node).startsWith(norm(stagedDir)), `verbatim resource_dir resolves bundled node.exe (${ready3.node})`);
+          check(norm(ready3.server).startsWith(norm(stagedDir)), `verbatim resource_dir resolves bundled server/index.js (${ready3.server})`);
+          if (isCrunchShAvailable()) {
+            check(!String(ready3.crunchSh || '').startsWith('\\\\?\\'), `verbatim resource_dir stripped from crunch-sh path (${ready3.crunchSh})`);
+            check(norm(ready3.crunchSh).startsWith(norm(stagedDir)), `verbatim resource_dir resolves bundled crunch-sh.exe (${ready3.crunchSh})`);
+          }
+          const health3 = await httpJson(port3, 'GET', '/api/health');
+          check(
+            health3.status === 200 && health3.json && health3.json.ok === true && health3.json.pid === ready3.pid,
+            `GET /api/health returns 200 ok under verbatim CRUNCH_RESOURCE_DIR (status=${health3.status})`,
+          );
+        }
+        d3.child.stdin.write('quit\n');
+        const stopped3 = await d3.waitEv((e) => e.type === 'stopped', 10000);
+        const exit3 = await Promise.race([d3.exited, sleep(10000).then(() => null)]);
+        check(!!stopped3 && stopped3.surviving === 0, `verbatim resource_dir run exits with 0 surviving processes (${JSON.stringify(stopped3)})`);
+        check(!!exit3 && exit3.code === 0, `verbatim resource_dir run exits cleanly with code 0 (${JSON.stringify(exit3)})`);
+        check(!ready3 || !pidAlive(ready3.pid), 'verbatim resource_dir Node server PID is dead after quit');
+        check(!fs.existsSync(path.join(dataDir3, 'server.lock')), 'verbatim resource_dir server.lock removed after shutdown');
+      }
     }
   }
 } finally {
