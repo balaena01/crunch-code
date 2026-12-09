@@ -3,7 +3,7 @@
 // `this` is the Arena.
 import { C, FONT_DISPLAY, fmt, FONT_MONO } from './theme.js';
 import { t } from './i18n.js';
-import { TAU, ease, casinoColor, scoreParts, factorsShown, CASINO_POSE, back, WAIT_AFTER, WAIT_BEAT, FONT_BODY, fitText } from './arena-common.js';
+import { TAU, ease, casinoColor, scoreParts, factorsShown, CASINO_POSE, back, WAIT_AFTER, WAIT_BEAT, FONT_BODY, fitText, drawGlow } from './arena-common.js';
 
 export class ArenaIdle {
   drawIdle(g) {
@@ -273,9 +273,9 @@ export class ArenaIdle {
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       const rc = { S: C.lemon, A: C.pink, B: C.cyan, C: C.mint }[R.rank] || C.ink;
-      g.shadowColor = rc;
-      g.shadowBlur = 24;
-      g.font = `${Math.round(Math.min(90, H * 0.36))}px ${FONT_DISPLAY}`;
+      const rpx = Math.round(Math.min(90, H * 0.36));
+      drawGlow(g, 0, 0, rpx * 0.7, rc, 0.32);
+      g.font = `${rpx}px ${FONT_DISPLAY}`;
       g.fillStyle = rc;
       g.fillText(R.rank, 0, 0);
       g.restore();

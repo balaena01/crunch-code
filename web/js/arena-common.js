@@ -156,6 +156,44 @@ export function roundRect(g, x, y, w, h, r) {
   g.closePath();
 }
 
+// Cached 64x64 offscreen radial glow sprite per colour: replaces repeated per-frame createRadialGradient and
+// expensive shadowBlur passes with a single drawImage blit. Falls back to radial gradient in headless Node.
+const GLOW_SZ = 64;
+const GLOW_KEEP = 64;
+const glowCache = new Map();
+export function drawGlow(g, x, y, r, color, alpha = 1) {
+  if (!(r > 0.5) || !(alpha > 0.005)) return;
+  if (typeof document === 'undefined') {
+    const prev = g.globalAlpha;
+    g.globalAlpha = prev * alpha;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, color);
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = gr;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+    g.globalAlpha = prev;
+    return;
+  }
+  let c = glowCache.get(color);
+  if (!c) {
+    if (glowCache.size >= GLOW_KEEP) glowCache.clear();
+    c = document.createElement('canvas');
+    c.width = c.height = GLOW_SZ;
+    const cg = c.getContext('2d');
+    const half = GLOW_SZ / 2;
+    const gr = cg.createRadialGradient(half, half, 0, half, half, half);
+    gr.addColorStop(0, color);
+    gr.addColorStop(1, 'rgba(0,0,0,0)');
+    cg.fillStyle = gr;
+    cg.fillRect(0, 0, GLOW_SZ, GLOW_SZ);
+    glowCache.set(color, c);
+  }
+  const prev = g.globalAlpha;
+  g.globalAlpha = prev * alpha;
+  g.drawImage(c, x - r, y - r, r * 2, r * 2);
+  g.globalAlpha = prev;
+}
+
 // the text cut to fit `max` px with "…" (the whole text when it fits): the longest start (at least one character)
 // whose width with "…" is within max. The length is found by halving (about 11 measureText calls for 1,300
 // characters, not one per character), and the answer is kept per font, width and text: the arena draws the same lines

@@ -2,7 +2,7 @@
 // stage, the deck) and the needle game on the caster's ring. arena.js adds these methods to Arena with
 // mixin(Arena, ArenaCards): `this` is the Arena.
 import { C, FONT_DISPLAY, FONT_MONO, rarityOf, rarityColor, argsLabel } from './theme.js';
-import { TAU, clamp, roundRect, ease, stepColor, fmtMult, castMult, CAST_STAGE, castSteps, glyph, castStage, CAST_GRAZE, fitText, grandAt, skillRarity, cardArt, makeCracks, grandBonus, LONG_PULSE, fmtSecs } from './arena-common.js';
+import { TAU, clamp, roundRect, ease, stepColor, fmtMult, castMult, CAST_STAGE, castSteps, glyph, castStage, CAST_GRAZE, fitText, grandAt, skillRarity, cardArt, makeCracks, grandBonus, LONG_PULSE, fmtSecs, drawGlow } from './arena-common.js';
 import { actKind, createAct } from './theater.js';
 import { t } from './i18n.js';
 import { equipGlyph } from './icons.js';
@@ -387,13 +387,20 @@ export class ArenaCards {
   drawCard(g, c, w, h) {
     const border = rarityColor(c.r.tier, this.t);
     const name = c.equip ? c.name.slice(c.name.indexOf('/') + 1) : c.name;
+    const glowAmt = 10 + c.r.tier * 5 + c.charge * 4 + (c.kick || 0) * 14;
     g.save();
-    g.shadowColor = border;
-    g.shadowBlur = 10 + c.r.tier * 5 + c.charge * 4 + (c.kick || 0) * 14;
+    // Layered translucent outer strokes give the same neon card aura without per-frame 30-50px Gaussian shadowBlur
     roundRect(g, -w / 2, -h / 2, w, h, 10);
+    g.strokeStyle = border;
+    g.globalAlpha = 0.14;
+    g.lineWidth = Math.min(20, 6 + glowAmt * 0.35);
+    g.stroke();
+    g.globalAlpha = 0.28;
+    g.lineWidth = Math.min(11, 4 + glowAmt * 0.16);
+    g.stroke();
+    g.globalAlpha = 1;
     g.fillStyle = '#150d2c';
     g.fill();
-    g.shadowBlur = 0;
     g.lineWidth = 3;
     g.strokeStyle = border;
     g.stroke();
@@ -498,14 +505,15 @@ export class ArenaCards {
     g.translate(c.px, c.py);
     const rx = cw * 0.42 * ease(k);
     const ry = ch * 0.55 * ease(k);
-    g.shadowColor = col;
-    g.shadowBlur = 20 + tier * 8;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    drawGlow(g, 0, 0, Math.max(4, ry * 1.45), col, 0.48);
+    g.restore();
     g.globalAlpha = 0.35;
     g.fillStyle = col;
     g.beginPath();
     g.ellipse(0, 0, Math.max(1, rx), Math.max(1, ry), 0, 0, TAU);
     g.fill();
-    g.shadowBlur = 0;
     g.globalAlpha = 1;
     g.fillStyle = '#fff';
     g.beginPath();
@@ -568,14 +576,15 @@ export class ArenaCards {
     g.font = `8px ${FONT_MONO}`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    const runes = Array.from(c.runes);
-    runes.forEach((ch2, i) => {
+    const runes = c._runes || (c._runes = Array.from(c.runes));
+    const stepA = TAU / runes.length;
+    for (let i = 0; i < runes.length; i++) {
       g.save();
-      g.rotate((i / runes.length) * TAU);
+      g.rotate(i * stepA);
       g.translate(0, -(R - 6));
-      g.fillText(ch2, 0, 0);
+      g.fillText(runes[i], 0, 0);
       g.restore();
-    });
+    }
     g.restore();
     g.globalAlpha = 1;
     g.restore();
@@ -676,13 +685,15 @@ export class ArenaCards {
     g.globalAlpha = 0.5 + 0.5 * near;
     g.lineWidth = lw + 3 * near;
     arc(R, c.zone.a - c.zone.w / 2, c.zone.a + c.zone.w / 2);
+    // Soft lemon halo arc behind the white-hot core replaces per-frame shadowBlur
+    g.strokeStyle = C.lemon;
+    g.globalAlpha = 0.32 + 0.25 * near;
+    g.lineWidth = lw + 12 + 6 * near;
+    arc(R, c.zone.a - c.zone.core / 2, c.zone.a + c.zone.core / 2);
     g.globalAlpha = 1;
     g.strokeStyle = '#fff';
     g.lineWidth = lw + 4;
-    g.shadowColor = C.lemon;
-    g.shadowBlur = 10 + 10 * near;
     arc(R, c.zone.a - c.zone.core / 2, c.zone.a + c.zone.core / 2);
-    g.shadowBlur = 0;
     // the CAST CHAIN meter around the outside: one slot per step of the stage (CAST_STAGE); a GOOD fills half a
     // slot, a PERFECT a whole one
     const inStage = (K.steps % CAST_STAGE) + (K.half % 2) * 0.5;
@@ -782,15 +793,18 @@ export class ArenaCards {
     T.queue.forEach((q, i) => {
       const x = 16 + i * 20;
       const y = 44 + Math.sin(this.t * 4 + i) * 2;
+      const qc = rarityColor(q.r.tier, this.t);
       g.save();
       g.translate(x, y);
-      g.shadowColor = rarityColor(q.r.tier, this.t);
-      g.shadowBlur = 10;
       roundRect(g, -7, -10, 14, 20, 3);
+      g.strokeStyle = qc;
+      g.globalAlpha = 0.28;
+      g.lineWidth = 5;
+      g.stroke();
+      g.globalAlpha = 1;
       g.fillStyle = '#231546';
       g.fill();
-      g.shadowBlur = 0;
-      g.strokeStyle = rarityColor(q.r.tier, this.t);
+      g.strokeStyle = qc;
       g.lineWidth = 1.5;
       g.stroke();
       g.restore();

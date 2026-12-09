@@ -519,19 +519,23 @@ class SearchAct extends Act {
 
   drawCells(g, dim) {
     const G = this.grid();
+    const cw = G.cw - 4;
+    const ch = G.ch - 4;
+    g.fillStyle = 'rgba(143,132,184,0.15)';
     for (let r = 0; r < G.rows; r++) {
+      const y = G.y + r * G.ch + 2;
       for (let c = 0; c < G.cols; c++) {
-        const key = r * G.cols + c;
-        const at = this.scanned.get(key);
-        const x = G.x + c * G.cw + 2;
-        const y = G.y + r * G.ch + 2;
-        if (at == null) g.fillStyle = 'rgba(143,132,184,0.15)';
-        else {
-          const fresh = clamp(1 - (this.t - at) / 0.5, 0, 1);
-          g.fillStyle = `rgba(79,216,255,${(0.25 + fresh * 0.6) * dim})`;
-        }
-        g.fillRect(x, y, G.cw - 4, G.ch - 4);
+        if (this.scanned.has(r * G.cols + c)) continue;
+        g.fillRect(G.x + c * G.cw + 2, y, cw, ch);
       }
+    }
+    for (const [key, at] of this.scanned) {
+      const r = Math.floor(key / G.cols);
+      const c = key - r * G.cols;
+      if (r >= G.rows) continue;
+      const fresh = clamp(1 - (this.t - at) / 0.5, 0, 1);
+      g.fillStyle = `rgba(79,216,255,${((0.25 + fresh * 0.6) * dim).toFixed(2)})`;
+      g.fillRect(G.x + c * G.cw + 2, G.y + r * G.ch + 2, cw, ch);
     }
   }
 
@@ -640,12 +644,18 @@ class ExecAct extends Act {
     g.fillRect(x, y, w, h);
     g.fillStyle = '#1d1538';
     g.fillRect(x, y, w, 16);
-    [C.red, C.lemon, C.mint].forEach((c, i) => {
-      g.fillStyle = c;
-      g.beginPath();
-      g.arc(x + 10 + i * 12, y + 8, 3.5, 0, TAU);
-      g.fill();
-    });
+    g.fillStyle = C.red;
+    g.beginPath();
+    g.arc(x + 10, y + 8, 3.5, 0, TAU);
+    g.fill();
+    g.fillStyle = C.lemon;
+    g.beginPath();
+    g.arc(x + 22, y + 8, 3.5, 0, TAU);
+    g.fill();
+    g.fillStyle = C.mint;
+    g.beginPath();
+    g.arc(x + 34, y + 8, 3.5, 0, TAU);
+    g.fill();
     g.font = `9px ${FONT_MONO}`;
     g.fillStyle = C.dim;
     g.textAlign = 'center';
@@ -658,7 +668,14 @@ class ExecAct extends Act {
     g.textBaseline = 'alphabetic';
     g.font = `10px ${FONT_MONO}`;
     g.fillStyle = C.lemon;
-    g.fillText(fit(g, `$ ${(this.card.args && this.card.args.command) || this.card.label}`, w - 16), x + 8, y + 32);
+    const rawCmd = `$ ${(this.card.args && this.card.args.command) || this.card.label}`;
+    const cmdMax = w - 16;
+    if (this._cmdRaw !== rawCmd || this._cmdMax !== cmdMax) {
+      this._cmdRaw = rawCmd;
+      this._cmdMax = cmdMax;
+      this._cmdFit = fit(g, rawCmd, cmdMax);
+    }
+    g.fillText(this._cmdFit, x + 8, y + 32);
     return { x, y, w, h };
   }
 
@@ -903,8 +920,11 @@ class SummonAct extends Act {
       g.translate(x, y);
       g.scale(s, s);
       g.fillStyle = C.lemon;
-      g.shadowColor = C.lemon;
-      g.shadowBlur = 12;
+      g.globalAlpha = 0.28;
+      g.beginPath();
+      g.arc(0, 0, 11, 0, TAU);
+      g.fill();
+      g.globalAlpha = 1;
       g.font = `16px ${FONT_DISPLAY}`;
       g.textAlign = 'center';
       g.textBaseline = 'middle';

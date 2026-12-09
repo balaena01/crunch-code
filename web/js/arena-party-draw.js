@@ -2,7 +2,7 @@
 // planner's scroll, the dealt task cards) and the RAID FIELD with its lanes. arena.js adds these methods to Arena with
 // mixin(Arena, ArenaPartyDraw): `this` is the Arena.
 import { C, FONT_DISPLAY, FONT_MONO } from './theme.js';
-import { clamp, TAU, fitText, roundRect, glyphText, ease, FONT_BODY, glyph, TITAN_COLOR, back, STAGE_INFO, BOSS_LOOK, SHARE, fmtK } from './arena-common.js';
+import { clamp, TAU, fitText, roundRect, glyphText, ease, FONT_BODY, glyph, TITAN_COLOR, back, STAGE_INFO, BOSS_LOOK, SHARE, fmtK, drawGlow } from './arena-common.js';
 import { t } from './i18n.js';
 import { typeLabel } from './orch.js';
 import { plain } from './icons.js';
@@ -270,8 +270,9 @@ export class ArenaPartyDraw {
     const spin = now * (0.9 + I.energy * 3);
     const wid = s * 0.75 * Math.abs(Math.cos(spin)) + s * 0.08;
     g.save();
-    g.shadowColor = C.grape;
-    g.shadowBlur = 14 + I.glow * 24;
+    g.globalCompositeOperation = 'lighter';
+    drawGlow(g, c.x, c.y, s * (1.8 + I.glow * 0.8), C.grape, 0.38 + I.glow * 0.3);
+    g.globalCompositeOperation = 'source-over';
     g.fillStyle = Math.cos(spin) > 0 ? C.grape : '#7a52d6';
     g.beginPath();
     g.moveTo(c.x, c.y - s);
@@ -504,14 +505,16 @@ export class ArenaPartyDraw {
       return;
     }
     const col = L.tp.color;
+    roundRect(g, -w / 2, -h / 2, w, h, 6);
     if (glow > 0) {
-      g.shadowColor = col;
-      g.shadowBlur = 18 * glow;
+      g.strokeStyle = col;
+      g.globalAlpha = 0.25 * glow;
+      g.lineWidth = 4 + 8 * glow;
+      g.stroke();
+      g.globalAlpha = 1;
     }
     g.fillStyle = '#170f2e';
-    roundRect(g, -w / 2, -h / 2, w, h, 6);
     g.fill();
-    g.shadowBlur = 0;
     g.save();
     g.clip();
     g.globalAlpha = 0.28;
@@ -652,21 +655,29 @@ export class ArenaPartyDraw {
         g.arc(x, y, 1.6 + geo.s, 0, TAU);
         g.fill();
       } else {
-        // a skill: the tool's rarity colour, bigger and brighter
+        // a skill: the tool's rarity colour, bigger and brighter (additive halo replaces per-shot shadowBlur)
         g.globalCompositeOperation = 'lighter';
-        g.shadowColor = s.color;
-        g.shadowBlur = 12;
         g.fillStyle = s.color;
         if (s.kind === 'bolt') {
           g.strokeStyle = s.color;
-          g.lineWidth = 2.5;
+          g.lineWidth = 5;
+          g.globalAlpha = 0.3;
           g.beginPath();
           g.moveTo(x0, y0);
           for (let j = 1; j <= 5; j++) g.lineTo(x0 + ((x - x0) * j) / 5, y0 + ((y - y0) * j) / 5 + (j < 5 ? (Math.random() - 0.5) * 12 : 0));
           g.stroke();
+          g.globalAlpha = 1;
+          g.lineWidth = 2.5;
+          g.stroke();
         }
+        const pr = (s.kind === 'hammer' ? 5 : 4) * geo.s + 1.5;
+        g.globalAlpha = 0.35;
         g.beginPath();
-        g.arc(x, y, (s.kind === 'hammer' ? 5 : 4) * geo.s + 1.5, 0, TAU);
+        g.arc(x, y, pr * 2.1, 0, TAU);
+        g.fill();
+        g.globalAlpha = 1;
+        g.beginPath();
+        g.arc(x, y, pr, 0, TAU);
         g.fill();
         g.globalAlpha = 0.4;
         g.beginPath();
@@ -698,34 +709,36 @@ export class ArenaPartyDraw {
     const x1 = W - 8;
     const asking = !!(E && E.taskId === L.id);
     const M = L.mon;
-    // background: a running lane flows, a waiting lane pulses red
-    g.save();
-    g.beginPath();
-    g.rect(x0, L.y + 1, x1 - x0, L.h - 2);
-    g.clip();
+    // background: a running lane flows, a waiting lane pulses red (avoid clip() on lanes without diagonal stripes)
     g.globalAlpha = L.status === 'running' ? 0.1 : 0.045;
     g.fillStyle = L.status === 'failed' ? C.red : L.status === 'completed' ? C.mint : L.tp.color;
-    g.fillRect(x0, L.y, x1 - x0, L.h);
+    g.fillRect(x0, L.y + 1, x1 - x0, L.h - 2);
     if (L.status === 'running' && !L.wait) {
+      g.save();
+      g.beginPath();
+      g.rect(x0, L.y + 1, x1 - x0, L.h - 2);
+      g.clip();
       g.globalAlpha = 0.05;
       g.fillStyle = L.tp.color;
       const off = (now * 36) % 26;
+      const skew = L.h * 0.5;
+      g.beginPath();
       for (let x = x0 - 26 + off; x < x1; x += 26) {
-        g.beginPath();
         g.moveTo(x, L.y + L.h);
         g.lineTo(x + 11, L.y + L.h);
-        g.lineTo(x + 11 + L.h * 0.5, L.y);
-        g.lineTo(x + L.h * 0.5, L.y);
+        g.lineTo(x + 11 + skew, L.y);
+        g.lineTo(x + skew, L.y);
         g.closePath();
-        g.fill();
       }
+      g.fill();
+      g.restore();
     }
     if (L.wait || asking) {
       g.globalAlpha = 0.08 + 0.07 * Math.sin(now * 6);
       g.fillStyle = C.red;
-      g.fillRect(x0, L.y, x1 - x0, L.h);
+      g.fillRect(x0, L.y + 1, x1 - x0, L.h - 2);
     }
-    g.restore();
+    g.globalAlpha = 1;
     g.fillStyle = 'rgba(143,132,184,0.13)';
     g.fillRect(x0, L.y + L.h - 1, x1 - x0, 1);
     const roomy = L.h >= 46; // below that, the task line rides after the hero name (one row)
@@ -746,8 +759,10 @@ export class ArenaPartyDraw {
         g.save();
         g.translate(mx - BR * 0.2, mid);
         g.scale(1 + beat * 0.06, 1 + beat * 0.06);
-        g.shadowColor = E.color;
-        g.shadowBlur = 16 + beat * 16;
+        g.save();
+        g.globalCompositeOperation = 'lighter';
+        drawGlow(g, 0, 0, BR * (1.45 + beat * 0.25), E.color, 0.34 + beat * 0.2);
+        g.restore();
         if (E.tool === 'run_command') this.drawDragon(g, BR, E.color);
         else if (E.tool === 'write_file') this.drawGolem(g, BR, E.color);
         else this.drawHydra(g, BR, E.color);

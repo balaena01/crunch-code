@@ -4,7 +4,7 @@
 // the Arena.
 import { C, FONT_DISPLAY, FONT_MONO } from './theme.js';
 import { t } from './i18n.js';
-import { clamp, ease, TAU, FONT_BODY, TITAN_COLOR, FINALE, back, glyph, fmtK } from './arena-common.js';
+import { clamp, ease, TAU, FONT_BODY, TITAN_COLOR, FINALE, back, glyph, fmtK, drawGlow } from './arena-common.js';
 import { RANK_COLORS } from './radar.js';
 import { drawIcon } from './icons.js';
 
@@ -174,8 +174,10 @@ export class ArenaStage {
     g.translate(x + (roar ? (Math.random() - 0.5) * 4 * roar : 0) + stag * Math.sin(t * 40) * 3, y);
     const br = 1 + Math.sin(t * 2) * 0.02 + beat * 0.05;
     g.scale(br, br);
-    g.shadowColor = glow;
-    g.shadowBlur = 14 + beat * 18;
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+    drawGlow(g, 0, 0, R * (1.25 + beat * 0.25), glow, 0.26 + beat * 0.18);
+    g.restore();
     // legs and torso
     g.fillStyle = stone;
     g.fillRect(-R * 0.45, R * 0.45, R * 0.3, R * 0.6);
@@ -191,7 +193,6 @@ export class ArenaStage {
     g.lineTo(-R * 0.5, R * 0.55);
     g.closePath();
     g.fill();
-    g.shadowBlur = 0;
     g.strokeStyle = glow;
     g.globalAlpha = 0.7;
     g.lineWidth = 1.5;
@@ -213,11 +214,8 @@ export class ArenaStage {
     g.fillStyle = denied ? '#4c4670' : '#3d5a8f';
     g.fillRect(-R * 0.28, -R * 0.82, R * 0.56, R * 0.44);
     g.fillStyle = roar ? C.red : glow;
-    g.shadowColor = g.fillStyle;
-    g.shadowBlur = 8;
     g.fillRect(-R * 0.2, -R * 0.66, R * 0.14, R * 0.06 + roar * R * 0.04);
     g.fillRect(R * 0.06, -R * 0.66, R * 0.14, R * 0.06 + roar * R * 0.04);
-    g.shadowBlur = 0;
     // core: the branches converge into it (⛙)
     const pulse = 0.7 + 0.3 * Math.sin(t * 4) + beat * 0.3;
     g.strokeStyle = glow;
@@ -245,8 +243,6 @@ export class ArenaStage {
     // cracks (conflict / failed)
     if (T.crack) {
       g.strokeStyle = C.orange;
-      g.shadowColor = C.orange;
-      g.shadowBlur = 6;
       g.lineWidth = 1.6;
       g.beginPath();
       g.moveTo(-R * 0.5, -R * 0.3);
@@ -257,7 +253,6 @@ export class ArenaStage {
       g.lineTo(R * 0.25, R * 0.02);
       g.lineTo(R * 0.4, R * 0.3);
       g.stroke();
-      g.shadowBlur = 0;
     }
     g.restore();
     if (roar > 0.2) {
@@ -299,12 +294,12 @@ export class ArenaStage {
       g.strokeStyle = 'rgba(255,255,255,0.14)';
       g.lineWidth = 2;
       const off = (now * 22) % 10;
+      g.beginPath();
       for (let x = 12 + 10 - off; x < W; x += 10) {
-        g.beginPath();
         g.moveTo(x, H - 7);
         g.lineTo(x + 4, H - 12);
-        g.stroke();
       }
+      g.stroke();
       g.restore();
     }
     g.textAlign = 'center';

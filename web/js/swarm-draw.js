@@ -4,7 +4,7 @@
 // nothing in it; the board's own sizes come from board.L().
 import { C, FONT_DISPLAY, FONT_MONO, fmt } from './theme.js';
 import { drawIcon } from './icons.js';
-import { TAU, clamp, ease, fitText, FONT_BODY, RUSH, RUSH_WINDOW, stepColor } from './arena-common.js';
+import { TAU, clamp, ease, fitText, FONT_BODY, RUSH, RUSH_WINDOW, stepColor, drawGlow } from './arena-common.js';
 import { t } from './i18n.js';
 import { drawWaves, waveZone } from './swarm-waves.js';
 
@@ -191,16 +191,16 @@ function drawSpeedBackdrop(B, g, L, now) {
   g.globalCompositeOperation = 'lighter';
   g.strokeStyle = ch >= 32 ? GOLD : C.cyan;
   g.lineWidth = 1.2;
+  g.globalAlpha = 0.08 + intensity * 0.14;
+  g.beginPath();
   for (let i = 0; i < count; i++) {
     const x = ((i * 137.5 + 29) % L.w);
     const len = 22 + ((i * 31) % 44) * intensity;
     const y = L.h - ((now * (260 + (i % 5) * 85) + i * 91) % (L.h + len));
-    g.globalAlpha = 0.08 + intensity * 0.14;
-    g.beginPath();
     g.moveTo(x, y);
     g.lineTo(x, y + len);
-    g.stroke();
   }
+  g.stroke();
   g.restore();
 }
 
@@ -376,12 +376,14 @@ function drawCore(B, g, L, now) {
 // ── the constellation: every task as a star, its waits as lines ──
 function drawStars(B, g, L, now) {
   if (!B.tasks.size) return;
+  const posMap = new Map();
+  for (const T of B.tasks.values()) posMap.set(T.id, B.starPos(T));
   for (const T of B.tasks.values()) {
-    const p = B.starPos(T);
+    const p = posMap.get(T.id);
     for (const d of T.deps) {
       const D = B.tasks.get(d.on);
       if (!D) continue;
-      const q = B.starPos(D);
+      const q = posMap.get(D.id);
       g.strokeStyle = d.kind === 'art' ? C.lemon : D.status === 'done' ? 'rgba(79,255,176,0.55)' : 'rgba(143,132,184,0.6)';
       g.setLineDash(d.kind === 'art' ? [3, 3] : []);
       g.lineWidth = 1;
@@ -394,7 +396,7 @@ function drawStars(B, g, L, now) {
   g.setLineDash([]);
   const r0 = L.narrow ? 4.5 : 5.5;
   for (const T of B.tasks.values()) {
-    const p = B.starPos(T);
+    const p = posMap.get(T.id);
     const age = T.born < 0 ? 9 : now - T.born;
     const grow = ease(age / 0.35);
     const col = T.check ? C.orange : STATUS_COLOR[T.status] || C.dim;
@@ -523,15 +525,15 @@ function drawList(B, g, L, now) {
       g.clip();
       g.fillStyle = 'rgba(79,216,255,0.35)';
       const off = B.calm ? 0 : (now * 40) % 16;
+      g.beginPath();
       for (let x = bx - 16 + off; x < bx + bw; x += 16) {
-        g.beginPath();
         g.moveTo(x, y + 11);
         g.lineTo(x + 8, y);
         g.lineTo(x + 14, y);
         g.lineTo(x + 6, y + 11);
         g.closePath();
-        g.fill();
       }
+      g.fill();
       g.restore();
       g.globalAlpha = B.calm ? 0.8 : 0.55 + Math.sin(now * 7) * 0.3;
       g.strokeStyle = C.cyan;
@@ -1051,17 +1053,11 @@ function drawAgents(B, g, L, now) {
       }
       g.restore();
     }
-    // the aura while it works (stronger when buffed, cheered, or a relay arrived)
+    // the aura while it works (cached glow stamp instead of per-drone createRadialGradient every frame)
     const glow = Math.max(working && !held ? 0.55 + (calm ? 0 : Math.sin(now * 5 + A.i) * 0.15) : 0, A.glow, A.cheer, buffs.length ? 0.85 : 0);
     if (glow > 0.02) {
       const auraR = s * (buffs.length ? 2.5 : 2.1);
-      const gr = g.createRadialGradient(x, y, Math.max(1, s * 0.3), x, y, Math.max(2, auraR));
-      gr.addColorStop(0, leadBuff ? leadBuff.color : col);
-      gr.addColorStop(1, 'rgba(0,0,0,0)');
-      g.globalAlpha = (buffs.length ? 0.38 : 0.28) * glow;
-      g.fillStyle = gr;
-      g.fillRect(x - auraR, y - auraR, auraR * 2, auraR * 2);
-      g.globalAlpha = 1;
+      drawGlow(g, x, y, Math.max(2, auraR), leadBuff ? leadBuff.color : col, (buffs.length ? 0.38 : 0.28) * glow);
     }
     // ground buff magic ring under buffed drones
     if (buffs.length && !held) {
@@ -1187,7 +1183,7 @@ function drawAgents(B, g, L, now) {
         g.fillText(fitText(g, third, maxW), x, p.y + s + 35);
       }
     }
-    // compact active buff badges right above the drone rotors
+    // compact active buff badges right above the drone rotors (1px shadow avoids expensive per-drone strokeText)
     if (buffs.length && !held) {
       const shown = buffs.slice(0, compact ? 2 : L.narrow ? 2 : 3);
       const txt = compact
@@ -1195,12 +1191,10 @@ function drawAgents(B, g, L, now) {
         : shown.map((b) => (BUFF_LOOK[b.kind] || BUFF_LOOK.atk).short).join(' ');
       g.textAlign = 'center';
       g.font = `bold ${compact || L.narrow ? 8 : 9}px ${FONT_MONO}`;
-      g.lineWidth = 3;
-      g.lineJoin = 'round';
-      g.strokeStyle = '#0b0717';
       const by = p.y - s - 2;
       const bline = fitText(g, txt, maxW);
-      g.strokeText(bline, x, by);
+      g.fillStyle = '#0b0717';
+      g.fillText(bline, x + 1, by + 1);
       g.fillStyle = leadBuff.color;
       g.fillText(bline, x, by);
     }
@@ -1277,11 +1271,7 @@ function drawOrbs(B, g, L, now) {
     const blink = exitK > 0.8 && !B.calm ? (Math.sin(now * 22) > 0 ? 1 : 0.45) : 1;
     g.save();
     g.globalAlpha = blink;
-    const gr = g.createRadialGradient(o.x, o.y, 1, o.x, o.y, Math.max(2, o.r * 2.6));
-    gr.addColorStop(0, 'rgba(255,225,120,0.75)');
-    gr.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = gr;
-    g.fillRect(o.x - o.r * 2.6, o.y - o.r * 2.6, o.r * 5.2, o.r * 5.2);
+    drawGlow(g, o.x, o.y, Math.max(2, o.r * 2.6), '#ffe178', 0.75);
     g.fillStyle = GOLD;
     g.beginPath();
     g.arc(o.x, o.y, Math.max(1, o.r), 0, TAU);
@@ -1358,11 +1348,9 @@ function drawChain(B, g, L, now) {
   if (B.kills > 0 || B.wave > 0) {
     g.textAlign = 'left';
     g.font = `bold ${L.narrow ? 10 : 11}px ${FONT_MONO}`;
-    g.lineWidth = 3;
-    g.lineJoin = 'round';
-    g.strokeStyle = '#0b0717';
     const kTxt = `KILLS ${B.kills} · W${Math.max(1, B.wave)}`;
-    g.strokeText(kTxt, 8, y);
+    g.fillStyle = '#0b0717';
+    g.fillText(kTxt, 9, y + 1);
     g.fillStyle = B.kills >= 40 ? GOLD : C.cyan;
     g.fillText(kTxt, 8, y);
     y += 15;

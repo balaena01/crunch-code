@@ -10,6 +10,7 @@ export class CutIn {
     this.root = root;
     this.sfx = sfx;
     this.reduce = reduceMotion;
+    this.enabled = true;
     this.images = {};
     this.lastAt = -Infinity;
     this.face = root ? root.querySelector('.ci-face') : null;
@@ -42,6 +43,7 @@ export class CutIn {
 
   // kind: go · win · peak · oops; stage: a colour stage (drawn as it looks: look.js); text: a few words on the band
   show(kind, { stage = 0, text = '' } = {}) {
+    if (!this.enabled) return false;
     stage = lookStage(stage);
     const img = this.images[kind];
     if (!img || !this.root) return false;

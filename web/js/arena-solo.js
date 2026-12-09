@@ -547,11 +547,17 @@ export class ArenaSolo {
     const grad = g.createRadialGradient(-R * 0.3, -R * 0.35, R * 0.1, 0, 0, R * 1.15);
     grad.addColorStop(0, b.color);
     grad.addColorStop(1, '#1a0f35');
+    const glowCol = enr > 0.3 ? C.red : b.color;
+    g.strokeStyle = glowCol;
+    g.globalAlpha = 0.18 + enr * 0.12;
+    g.lineWidth = 14 + enr * 10;
+    g.stroke(body);
+    g.globalAlpha = 0.32 + enr * 0.15;
+    g.lineWidth = 6 + enr * 4;
+    g.stroke(body);
+    g.globalAlpha = 1;
     g.fillStyle = grad;
-    g.shadowColor = enr > 0.3 ? C.red : b.color;
-    g.shadowBlur = 18 + enr * 22;
     g.fill(body);
-    g.shadowBlur = 0;
     if (enr > 0) {
       g.fillStyle = `rgba(255,79,94,${enr * 0.35})`;
       g.fill(body);

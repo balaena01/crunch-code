@@ -268,29 +268,29 @@ export class ArenaPrefill {
       const dmg = 1 - w.hp / w.maxHp;
       g.save();
       if (w.hot) {
-        // a HOT wall: glowing bricks, darker at the back
+        // a HOT wall: glowing bricks, darker at the back (outer glow rect replaces per-wall shadowBlur)
+        const glowPad = 4 + Math.min(6, w.n * 0.6);
+        g.fillStyle = w.color;
+        g.globalAlpha = 0.22;
+        g.fillRect(w.x - glowPad, top - glowPad * 0.5, w.w + glowPad * 2, hgt + glowPad);
+        g.globalAlpha = 1;
         const grad = g.createLinearGradient(w.x, 0, w.x + w.w, 0);
         grad.addColorStop(0, '#fff3c4');
         grad.addColorStop(0.15, w.color);
         grad.addColorStop(1, '#4a0f1c');
-        g.shadowColor = w.color;
-        g.shadowBlur = 10 + Math.min(14, w.n * 1.5);
         g.fillStyle = grad;
         g.fillRect(w.x, top, w.w, hgt);
-        g.shadowBlur = 0;
         g.strokeStyle = 'rgba(40,0,10,0.45)';
         g.lineWidth = 1;
+        g.beginPath();
         for (let y = top + 14, row = 0; y < bottom; y += 14, row++) {
-          g.beginPath();
           g.moveTo(w.x, y);
           g.lineTo(w.x + w.w, y);
-          g.stroke();
           const off = row % 2 ? w.w * 0.5 : w.w * 0.25;
-          g.beginPath();
           g.moveTo(w.x + off, y - 14);
           g.lineTo(w.x + off, y);
-          g.stroke();
         }
+        g.stroke();
       } else if (w.cached) {
         g.fillStyle = 'rgba(79,216,255,0.13)';
         g.fillRect(w.x, top, w.w, hgt);
@@ -310,17 +310,15 @@ export class ArenaPrefill {
         g.fillRect(w.x, top, w.w, hgt);
         g.strokeStyle = 'rgba(11,7,23,0.45)';
         g.lineWidth = 1;
+        g.beginPath();
         for (let y = top + 14, row = 0; y < bottom; y += 14, row++) {
-          g.beginPath();
           g.moveTo(w.x, y);
           g.lineTo(w.x + w.w, y);
-          g.stroke();
           const off = row % 2 ? w.w * 0.5 : w.w * 0.25;
-          g.beginPath();
           g.moveTo(w.x + off, y - 14);
           g.lineTo(w.x + off, y);
-          g.stroke();
         }
+        g.stroke();
       }
       const n = Math.ceil(dmg * w.cracks.length);
       // a HOT wall's cracks glow; on the white-hot ones they are dark, to be seen
@@ -360,16 +358,18 @@ export class ArenaPrefill {
     const tipX = P.drillX + jx;
     g.save();
     g.translate(tipX, cy + (Math.random() - 0.5) * 2);
-    g.shadowColor = C.pink;
-    g.shadowBlur = 16;
-    g.fillStyle = C.pink;
     g.beginPath();
     g.moveTo(0, 0);
     g.lineTo(-44, -15);
     g.lineTo(-44, 15);
     g.closePath();
+    g.strokeStyle = C.pink;
+    g.globalAlpha = 0.28;
+    g.lineWidth = 8;
+    g.stroke();
+    g.globalAlpha = 1;
+    g.fillStyle = C.pink;
     g.fill();
-    g.shadowBlur = 0;
     g.strokeStyle = '#0b0717';
     g.lineWidth = 2;
     const phase = (this.t * 14) % 1;

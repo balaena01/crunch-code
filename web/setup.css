@@ -70,6 +70,38 @@
 .su-check { margin-top: 10px; }
 .su-fx .su-radio-text b { font-family: var(--display); font-weight: 400; letter-spacing: 0.06em; }
 
+/* step 3: one-click effect presets + compact two-column fine-tune checks */
+.su-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.su-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 10px;
+  text-align: left;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  cursor: pointer;
+}
+.su-preset:hover { border-color: var(--ink2); }
+.su-preset.on { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.su-preset-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 6px; }
+.su-preset-head b { font: 700 12.5px/1.35 var(--body); color: var(--ink); }
+.su-preset-badge {
+  display: none;
+  flex: none;
+  padding: 1px 5px;
+  background: var(--ink);
+  color: var(--on);
+  font: 700 10px/1.3 var(--mono);
+}
+.su-preset.on .su-preset-badge { display: inline-block; }
+.su-preset small { font-size: 11px; line-height: 1.45; color: var(--ink2); overflow-wrap: anywhere; }
+.su-checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+.su-checks .su-check { margin-top: 0; }
+.su-checks .su-check:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
 /* foot: Later on the left; Back and Next on the right (always in view) */
 .su-foot { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 2px solid var(--line); background: var(--panel2); }
 .su-gap { flex: 1; }
@@ -98,12 +130,13 @@ html.is-mobile .su-steps li:not(.on) { flex: none; font-size: 0; padding: 2px 7p
 html.is-mobile .su-steps li:not(.on)::before { content: counter(su); font-size: 11px; }
 html.is-mobile .su-body { padding: 8px 12px 12px; }
 html.is-mobile .su-hx { grid-template-columns: minmax(0, 1fr); }
+html.is-mobile .su-presets, html.is-mobile .su-checks { grid-template-columns: minmax(0, 1fr); }
 html.is-mobile .su-btn, html.is-mobile .su-lang-btn { min-height: 44px; }
 html.is-mobile .su-btn.mini { min-height: 40px; }
 html.is-mobile .su-foot { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); gap: 6px; }
 html.is-mobile .su-radio, html.is-mobile .su-check { padding: 10px; }
 @media (max-width: 560px) {
-  .su-hx { grid-template-columns: minmax(0, 1fr); }
+  .su-hx, .su-presets, .su-checks { grid-template-columns: minmax(0, 1fr); }
   .su-steps li:not(.on) { flex: none; font-size: 0; padding: 2px 7px; }
   .su-steps li:not(.on)::before { content: counter(su); font-size: 11px; }
 }

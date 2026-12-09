@@ -2,7 +2,7 @@
 // the character sprites, the drawn hero, the empty chair, the monsters and their bodies, and the loot a beaten monster
 // leaves. arena.js adds these methods to Arena with mixin(Arena, ArenaActors): `this` is the Arena.
 import { C, FONT_DISPLAY } from './theme.js';
-import { TAU, clamp, roundRect, ease, glyphText, SHARE } from './arena-common.js';
+import { TAU, clamp, roundRect, ease, glyphText, SHARE, drawGlow } from './arena-common.js';
 import { Sprite } from './sprites.js';
 
 export class ArenaActors {
@@ -105,17 +105,10 @@ export class ArenaActors {
     if (koK) g.rotate((-Math.PI / 2) * koK * 0.98);
     g.translate(0, bob);
     if (lean) g.rotate(lean);
-    // a skill glows around the hero for a moment
+    // a skill glows around the hero for a moment (cached glow stamp instead of per-hero createRadialGradient)
     if (Hh.skill && t - Hh.skill.at < 0.55 && st !== 'ko') {
       const k = (t - Hh.skill.at) / 0.55;
-      const aura = g.createRadialGradient(0, -17, 2, 0, -17, 24);
-      aura.addColorStop(0, Hh.skill.color);
-      aura.addColorStop(1, 'rgba(0,0,0,0)');
-      g.save();
-      g.globalAlpha *= 0.55 * (1 - k);
-      g.fillStyle = aura;
-      g.fillRect(-26, -43, 52, 52);
-      g.restore();
+      drawGlow(g, 0, -17, 24, Hh.skill.color, 0.55 * (1 - k));
     }
     // cape
     const flap = Math.sin(t * (running ? 14 : 3) + ph) * (running ? 3 : 1.4);
