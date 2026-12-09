@@ -332,6 +332,12 @@ export async function shPhase2Checks({ check }) {
         sawOutcomeWarning && agentsNow.includes('# Original Rules') && /changed protected file\(s\): AGENTS\.md/.test(tr.text),
         `${label}: synchronous outcome guard detects & restores AGENTS.md before MCP returns (warn=${sawOutcomeWarning}, restored=${agentsNow.includes('# Original Rules')})`,
       );
+      // the session's own guard (O4/O5) sees the crunch-sh command once: one warning, one files.changed, and the harness
+      // does not stop its turn for it (the MCP result waited for the warning: server/harness/turn-guard.js is not used)
+      const warns = tr.approvals.filter((ev) => ev.prohibited && ev.prohibited.outcome).length;
+      const changed = tr.events.filter((ev) => ev.type === 'files.changed').length;
+      const stops = tr.events.filter((ev) => ev.type === 'notice' && ev.key === 'srv.notice.guardStop').length;
+      check(warns === 1 && changed === 1 && stops === 0, `${label}: a crunch-sh command is looked at once (warnings ${warns}, files.changed ${changed}, turn stops ${stops})`);
     }
 
     // ── 5a. OPTIONS toggle OFF/ON disables/enables crunch-sh MCP without breaking CLIs ──
