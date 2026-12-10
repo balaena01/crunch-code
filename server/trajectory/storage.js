@@ -1,18 +1,16 @@
-// Masked Trajectory Logging — Crash-Safe Local Storage & Config (Sections 2, 8, 10).
+// Agent Trace Recorder — Crash-Safe Local Storage & Config.
 // - Strictly local-only; NEVER transmits data externally.
 // - OFF by default: creates zero files/folders while disabled.
-// - Per-trajectory append-only JSONL under <storageDir>/records/<trajectory_id>.jsonl:
-//     line 1: { record_type: "start", ...masked header... }
-//     line 2..N: { record_type: "message", seq, message: ...masked message... }
-//     final line: { record_type: "complete", trajectory: ...full masked trajectory... }
-// - Abnormal exits / crashes leave a valid JSONL without a "complete" line; reader
-//   reconstructs prior valid entries cleanly and marks completion_state = "incomplete".
-// - Enforces configurable storage size cap (MB) and retention period (days).
+// - Training dataset export (`trainingExportEnabled`) is an independent setting, OFF by default.
+// - Non-destructive compatibility with legacy schema_version 1.0.0 JSONL records.
+// - Re-evaluates provider policies and 3 distinct token counts (recorded / model-generated / training-eligible)
+//   against the latest policy + DATA_DIR/trace-policy-overrides.json on read/stats.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATH_MASK_MODES } from './masker.js';
 import { SCHEMA_VERSION, computeOutcome, computeTokenEstimates } from './normalizer.js';
+import { evaluateTrajectoryPolicy } from './policy.js';
 
 export const DEFAULT_TARGETS = {
   systemPrompt: true,
@@ -31,6 +29,7 @@ export const DEFAULT_TARGETS = {
 
 export const DEFAULT_CONFIG = {
   enabled: false,
+  trainingExportEnabled: false,
   excludedProjects: [],
   projectModes: {},
   targets: { ...DEFAULT_TARGETS },
@@ -85,12 +84,12 @@ function sanitizeConfig(raw = {}) {
   let storageDir = '';
   if (typeof src.storageDir === 'string' && src.storageDir.trim()) {
     const trimmed = src.storageDir.trim();
-    // Strictly local path only: refuse URLs
     if (!/^[a-z]+:\/\//i.test(trimmed)) storageDir = path.resolve(trimmed);
   }
 
   return {
     enabled: !!src.enabled,
+    trainingExportEnabled: !!src.trainingExportEnabled,
     excludedProjects: [...excludedSet],
     projectModes,
     targets,
@@ -101,7 +100,6 @@ function sanitizeConfig(raw = {}) {
   };
 }
 
-// Safe trajectory id check to prevent path traversal
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
 
 function parseJsonlFile(filePath) {
@@ -124,7 +122,6 @@ function parseJsonlFile(filePath) {
     try {
       obj = JSON.parse(trimmed);
     } catch {
-      // Truncated trailing line from a crash: skip without corrupting prior valid events
       corruptLines++;
       continue;
     }
@@ -136,7 +133,6 @@ function parseJsonlFile(filePath) {
     } else if (obj.record_type === 'message' && obj.message && typeof obj.message === 'object') {
       messages.push(obj.message);
     } else if (obj.schema_version && obj.trajectory_id && Array.isArray(obj.messages)) {
-      // Standalone trajectory JSON line
       completeRec = obj;
     }
   }
@@ -147,8 +143,7 @@ function parseJsonlFile(filePath) {
 
   if (!startRec) return null;
 
-  // Reconstruct an incomplete trajectory (crashed or abnormally terminated mid-turn)
-  const token_estimates = computeTokenEstimates(messages);
+  const token_estimates = computeTokenEstimates(messages, { trainingEligible: false });
   const thinkingTypes = [...new Set(
     messages.filter((m) => m.role === 'assistant').map((m) => m.reasoning_type || 'unavailable'),
   )];
@@ -184,12 +179,14 @@ function parseJsonlFile(filePath) {
       turn_id: startRec.turn_id || null,
       project_id: startRec.project_id || 'proj_unknown',
       provider: startRec.provider || startRec.source_agent || 'unknown',
+      ...(startRec.policy ? { policy: startRec.policy } : {}),
+      ...(Array.isArray(startRec.participants) ? { provenance: { status: 'unverified', participants: startRec.participants, has_mixed_models: false, has_restricted_upstream: false, reason: 'Incomplete trace recovered after abnormal exit.' } } : {}),
       license_eligibility: startRec.license_eligibility || {
         provider: startRec.provider || 'unknown',
         code_license: 'unknown',
-        training_allowed: 'unknown',
-        redistribution_allowed: 'unknown',
-        notes: 'Incomplete trajectory recovered after abnormal exit.',
+        training_allowed: 'unverified',
+        redistribution_allowed: 'unverified',
+        notes: 'Incomplete trace recovered after abnormal exit.',
       },
       token_estimates,
       thinking_summary: {
@@ -201,11 +198,37 @@ function parseJsonlFile(filePath) {
   };
 }
 
-function summaryOf(traj, sizeBytes = 0) {
-  const te = (traj.metadata && traj.metadata.token_estimates) || {};
+function tokenTripletOf(traj, trainingEligible) {
+  const te = (traj.metadata && traj.metadata.token_estimates) || null;
+  if (te && typeof te.recorded === 'number' && typeof te.model_generated === 'number') {
+    const recorded = Number(te.recorded) || 0;
+    const modelGenerated = Number(te.model_generated) || 0;
+    return {
+      recorded,
+      modelGenerated,
+      trainingEligible: trainingEligible ? modelGenerated : 0,
+      assistantTurns: Number(te.assistant_turns) || 0,
+      toolCalls: Number(te.tool_calls) || 0,
+    };
+  }
+  // Recompute cleanly for legacy 1.0.0 records (without mutating stored files!)
+  const est = computeTokenEstimates(Array.isArray(traj.messages) ? traj.messages : [], { trainingEligible });
+  return {
+    recorded: est.recorded,
+    modelGenerated: est.model_generated,
+    trainingEligible: est.training_eligible,
+    assistantTurns: (te && Number(te.assistant_turns)) || est.assistant_turns,
+    toolCalls: (te && Number(te.tool_calls)) || est.tool_calls,
+  };
+}
+
+function summaryOf(traj, sizeBytes = 0, policyEval = null) {
   const ts = (traj.metadata && traj.metadata.thinking_summary) || {};
   const out = traj.outcome || {};
+  const trainingAllowed = !!(policyEval && policyEval.policy.training_allowed && policyEval.provenance.status === 'verified');
+  const tok = tokenTripletOf(traj, trainingAllowed);
   return {
+    schema_version: traj.schema_version || '1.0.0',
     trajectory_id: traj.trajectory_id,
     session_id: traj.session_id || '',
     task_id: traj.task_id || '',
@@ -218,10 +241,17 @@ function summaryOf(traj, sizeBytes = 0) {
     verified: !!out.verified,
     has_thinking: !!ts.has_thinking,
     thinking_types: Array.isArray(ts.types) ? ts.types : ['unavailable'],
-    assistant_turns: Number(te.assistant_turns) || 0,
-    tool_calls: Number(te.tool_calls) || 0,
-    trainable_tokens: Number(te.trainable) || 0,
-    total_tokens: Number(te.total) || 0,
+    assistant_turns: tok.assistantTurns,
+    tool_calls: tok.toolCalls,
+    recorded_tokens: tok.recorded,
+    model_generated_tokens: tok.modelGenerated,
+    training_eligible_tokens: tok.trainingEligible,
+    trainable_tokens: tok.trainingEligible,
+    total_tokens: tok.recorded,
+    training_allowed: trainingAllowed,
+    training_status: policyEval ? policyEval.policy.training_status : 'unverified',
+    provenance_status: policyEval ? policyEval.provenance.status : 'unverified',
+    policy_basis: policyEval ? policyEval.policy.policy_basis : '',
     languages: (traj.environment && Array.isArray(traj.environment.languages)) ? traj.environment.languages : [],
     created_at: (traj.metadata && traj.metadata.created_at) || '',
     duration_ms: (traj.metadata && Number(traj.metadata.duration_ms)) || 0,
@@ -262,15 +292,19 @@ export class TrajectoryStorage {
 
   _loadMetrics() {
     try {
-      if (!fs.existsSync(this.metricsFile)) return { maskedDropped: 0, collectorErrors: 0, dropReasons: {} };
+      if (!fs.existsSync(this.metricsFile)) {
+        return { maskedDropped: 0, collectorErrors: 0, policySkipped: 0, dropReasons: {}, skipReasons: {} };
+      }
       const parsed = JSON.parse(fs.readFileSync(this.metricsFile, 'utf8'));
       return {
         maskedDropped: Number(parsed.maskedDropped) || 0,
         collectorErrors: Number(parsed.collectorErrors) || 0,
+        policySkipped: Number(parsed.policySkipped) || 0,
         dropReasons: parsed.dropReasons && typeof parsed.dropReasons === 'object' ? parsed.dropReasons : {},
+        skipReasons: parsed.skipReasons && typeof parsed.skipReasons === 'object' ? parsed.skipReasons : {},
       };
     } catch {
-      return { maskedDropped: 0, collectorErrors: 0, dropReasons: {} };
+      return { maskedDropped: 0, collectorErrors: 0, policySkipped: 0, dropReasons: {}, skipReasons: {} };
     }
   }
 
@@ -305,7 +339,6 @@ export class TrajectoryStorage {
     };
     if (Array.isArray(patch.excludedProjects)) {
       merged.excludedProjects = patch.excludedProjects;
-      // Rebuild projectModes from explicit list if projectModes wasn't also passed
       if (!patch.projectModes) {
         const nextModes = {};
         for (const p of patch.excludedProjects) {
@@ -348,7 +381,6 @@ export class TrajectoryStorage {
     return path.join(this.recordsDir, `${trajectoryId}.jsonl`);
   }
 
-  // Append one pre-masked JSONL record (crash-safe)
   async appendRecord(trajectoryId, recordObj) {
     const file = this.recordPath(trajectoryId);
     await fs.promises.mkdir(this.recordsDir, { recursive: true });
@@ -356,7 +388,6 @@ export class TrajectoryStorage {
     await fs.promises.appendFile(file, line, 'utf8');
   }
 
-  // Delete partial file when fail-closed drop triggers
   async discard(trajectoryId) {
     try {
       const file = this.recordPath(trajectoryId);
@@ -370,6 +401,15 @@ export class TrajectoryStorage {
     this._metrics.maskedDropped++;
     const key = String(reason || 'unknown').split(':')[0].slice(0, 40);
     this._metrics.dropReasons[key] = (this._metrics.dropReasons[key] || 0) + 1;
+    if (this.config.enabled || fs.existsSync(this.storageDir)) {
+      this._saveMetrics();
+    }
+  }
+
+  incrementPolicySkipped(reason = 'collection_restricted') {
+    this._metrics.policySkipped = (this._metrics.policySkipped || 0) + 1;
+    const key = String(reason || 'collection_restricted').slice(0, 40);
+    this._metrics.skipReasons[key] = (this._metrics.skipReasons[key] || 0) + 1;
     if (this.config.enabled || fs.existsSync(this.storageDir)) {
       this._saveMetrics();
     }
@@ -435,7 +475,10 @@ export class TrajectoryStorage {
     });
     const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
     const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 50)));
-    const items = filtered.slice(safeOffset, safeOffset + safeLimit).map(({ trajectory, bytes }) => summaryOf(trajectory, bytes));
+    const items = filtered.slice(safeOffset, safeOffset + safeLimit).map(({ trajectory, bytes }) => {
+      const ev = evaluateTrajectoryPolicy(trajectory, { dataDir: this.dataDir });
+      return summaryOf(trajectory, bytes, ev);
+    });
     return { items, total: filtered.length, limit: safeLimit, offset: safeOffset };
   }
 
@@ -444,8 +487,14 @@ export class TrajectoryStorage {
     let completeCount = 0;
     let incompleteCount = 0;
     let assistantTurnCount = 0;
-    let estimatedTrainableTokens = 0;
-    let totalTokens = 0;
+    let recordedTokens = 0;
+    let modelGeneratedTokens = 0;
+    let trainingEligibleTokens = 0;
+    let debugCollectableCount = 0;
+    let trainingEligibleCount = 0;
+    let trainingRestrictedCount = 0;
+    let trainingUnverifiedCount = 0;
+    let mixedRestrictedCount = 0;
     let successCount = 0;
     let verifiedCount = 0;
     let thinkingCapturedCount = 0;
@@ -459,8 +508,20 @@ export class TrajectoryStorage {
     for (const { trajectory: t, bytes } of all) {
       storageBytes += bytes;
       const out = t.outcome || {};
-      const te = (t.metadata && t.metadata.token_estimates) || {};
       const ts = (t.metadata && t.metadata.thinking_summary) || {};
+      const ev = evaluateTrajectoryPolicy(t, { dataDir: this.dataDir });
+      const trainingAllowed = !!(ev.policy.collection_allowed && ev.policy.training_allowed && ev.provenance.status === 'verified');
+
+      if (ev.policy.collection_allowed !== false) debugCollectableCount++;
+      if (trainingAllowed) trainingEligibleCount++;
+      else if (ev.provenance.status === 'mixed_restricted') {
+        mixedRestrictedCount++;
+        trainingRestrictedCount++;
+      } else if (ev.policy.training_status === 'restricted') {
+        trainingRestrictedCount++;
+      } else {
+        trainingUnverifiedCount++;
+      }
 
       if (out.completion_state === 'incomplete') incompleteCount++;
       else completeCount++;
@@ -471,21 +532,32 @@ export class TrajectoryStorage {
       if (out.verified) verifiedCount++;
       if (ts.has_thinking) thinkingCapturedCount++;
 
-      const aTurns = Number(te.assistant_turns) || 0;
-      const tTok = Number(te.trainable) || 0;
-      const allTok = Number(te.total) || 0;
-      const tc = Number(te.tool_calls) || 0;
-
-      assistantTurnCount += aTurns;
-      estimatedTrainableTokens += tTok;
-      totalTokens += allTok;
-      toolCallCount += tc;
+      const tok = tokenTripletOf(t, trainingAllowed);
+      assistantTurnCount += tok.assistantTurns;
+      recordedTokens += tok.recorded;
+      modelGeneratedTokens += tok.modelGenerated;
+      trainingEligibleTokens += tok.trainingEligible;
+      toolCallCount += tok.toolCalls;
 
       const ag = t.source_agent || 'unknown';
-      if (!byAgent[ag]) byAgent[ag] = { count: 0, assistantTurns: 0, trainableTokens: 0 };
+      if (!byAgent[ag]) {
+        byAgent[ag] = {
+          count: 0,
+          assistantTurns: 0,
+          recordedTokens: 0,
+          modelGeneratedTokens: 0,
+          trainingEligibleTokens: 0,
+          trainableTokens: 0,
+          trainingEligibleCount: 0,
+        };
+      }
       byAgent[ag].count++;
-      byAgent[ag].assistantTurns += aTurns;
-      byAgent[ag].trainableTokens += tTok;
+      byAgent[ag].assistantTurns += tok.assistantTurns;
+      byAgent[ag].recordedTokens += tok.recorded;
+      byAgent[ag].modelGeneratedTokens += tok.modelGenerated;
+      byAgent[ag].trainingEligibleTokens += tok.trainingEligible;
+      byAgent[ag].trainableTokens += tok.trainingEligible;
+      if (trainingAllowed) byAgent[ag].trainingEligibleCount++;
 
       const role = t.agent_role || 'solo';
       byRole[role] = (byRole[role] || 0) + 1;
@@ -494,12 +566,21 @@ export class TrajectoryStorage {
     const total = all.length;
     return {
       enabled: this.config.enabled,
+      trainingExportEnabled: this.config.trainingExportEnabled,
       trajectoryCount: total,
       completeCount,
       incompleteCount,
+      debugCollectableCount,
+      trainingEligibleCount,
+      trainingRestrictedCount,
+      trainingUnverifiedCount,
+      mixedRestrictedCount,
       assistantTurnCount,
-      estimatedTrainableTokens,
-      totalTokens,
+      recordedTokens,
+      modelGeneratedTokens,
+      trainingEligibleTokens,
+      totalTokens: recordedTokens,
+      estimatedTrainableTokens: trainingEligibleTokens,
       successCount,
       verifiedCount,
       successRate: total ? Math.round((successCount / total) * 1000) / 10 : 0,
@@ -511,6 +592,7 @@ export class TrajectoryStorage {
       byRole,
       byOutcome,
       maskedDroppedCount: this._metrics.maskedDropped,
+      policySkippedCount: this._metrics.policySkipped || 0,
       collectorErrorCount: this._metrics.collectorErrors,
       storageBytes,
       maxSizeMb: this.config.maxSizeMb,
@@ -537,7 +619,7 @@ export class TrajectoryStorage {
         /* ignore race */
       }
     }
-    this._metrics = { maskedDropped: 0, collectorErrors: 0, dropReasons: {} };
+    this._metrics = { maskedDropped: 0, collectorErrors: 0, policySkipped: 0, dropReasons: {}, skipReasons: {} };
     if (fs.existsSync(this.metricsFile)) {
       try {
         fs.unlinkSync(this.metricsFile);
@@ -548,7 +630,6 @@ export class TrajectoryStorage {
     return count;
   }
 
-  // Enforce retention period (days) and max size cap (MB)
   enforceLimits() {
     const files = this._listFiles();
     if (!files.length) return { deletedByAge: 0, deletedBySize: 0 };
@@ -574,7 +655,6 @@ export class TrajectoryStorage {
 
     const maxBytes = this.config.maxSizeMb * 1024 * 1024;
     let totalBytes = kept.reduce((acc, f) => acc + f.size, 0);
-    // kept is newest-first; evict oldest from the end
     while (totalBytes > maxBytes && kept.length > 0) {
       const oldest = kept.pop();
       try {

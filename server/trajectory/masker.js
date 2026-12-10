@@ -818,43 +818,82 @@ export class TrajectoryMasker {
 }
 
 // ── Pre-Export Heuristic Audit (Section 6) ──────────────────────────────
-// Scans a stored masked trajectory before export to warn the user about any
-// residual patterns that may deserve manual review.
+// Scans a stored masked trajectory before export to warn or block on any
+// residual credential or unmasked raw path patterns.
+export const CRITICAL_AUDIT_KINDS = new Set([
+  'invalid_json',
+  'private_key',
+  'anthropic_key',
+  'openai_key',
+  'github_token',
+  'xai_key',
+  'google_key',
+  'aws_key',
+  'slack_token',
+  'jwt',
+  'email',
+  'raw_user_path',
+]);
+
+// Detect obviously unmasked personal home paths (while allowing masked user_<hex> / user / wsl_<hex> / distro)
+const UNMASKED_WIN_USER_RE = /[A-Za-z]:\\{1,2}Users\\{1,2}(?!user(?:_[0-9a-f]{6,12})?(?:\\|\/|"|'|\s|$))([A-Za-z0-9._-]{2,40})\\{1,2}/g;
+const UNMASKED_POSIX_HOME_RE = /\/(?:home|Users)\/(?!user(?:_[0-9a-f]{6,12})?(?:\/|"|'|\s|$))([A-Za-z0-9._-]{2,40})\//g;
+const UNMASKED_WSL_UNC_RE = /\\{2,4}wsl(?:\.localhost|\$)\\{1,2}(?!wsl_[0-9a-f]{6,12}\b)(?!distro\b)([A-Za-z0-9._-]{2,40})\\{1,2}/gi;
+
 export function auditTrajectory(trajectory) {
   const warnings = [];
   let text = '';
   try {
     text = JSON.stringify(trajectory);
   } catch {
-    return { clean: false, warnings: [{ kind: 'invalid_json', detail: 'Trajectory cannot be serialized' }] };
+    return {
+      clean: false,
+      hasCritical: true,
+      criticalWarnings: [{ kind: 'invalid_json', severity: 'critical', detail: 'Trajectory cannot be serialized' }],
+      warnings: [{ kind: 'invalid_json', severity: 'critical', detail: 'Trajectory cannot be serialized' }],
+    };
   }
 
   for (const [name, re] of LEAK_CHECK_PATTERNS) {
     if (re.test(text)) {
-      warnings.push({ kind: name, detail: `Matched credential pattern: ${name}` });
+      warnings.push({ kind: name, severity: 'critical', detail: `Matched credential pattern: ${name}` });
     }
+  }
+
+  // Check for unmasked OS home/WSL paths (only flagged if not masked to user / user_<hex> / wsl_<hex>)
+  UNMASKED_WIN_USER_RE.lastIndex = 0;
+  UNMASKED_POSIX_HOME_RE.lastIndex = 0;
+  UNMASKED_WSL_UNC_RE.lastIndex = 0;
+  if (UNMASKED_WIN_USER_RE.test(text) || UNMASKED_POSIX_HOME_RE.test(text) || UNMASKED_WSL_UNC_RE.test(text)) {
+    warnings.push({ kind: 'raw_user_path', severity: 'critical', detail: 'Detected unmasked OS home or WSL path' });
   }
 
   // Heuristic check for non-loopback IPv4 addresses
   const ipv4s = text.match(/\b(?!127\.0\.0\.1\b)(?!0\.0\.0\.0\b)(?:\d{1,3}\.){3}\d{1,3}\b/g) || [];
-  const suspiciousIps = ipv4s.filter((ip) => ip.split('.').every((n) => Number(n) <= 255) && !/^\d+\.\d+\.\d+\.\d+$/.test('') && !/^1\.0\.0$/.test(ip));
+  const suspiciousIps = ipv4s.filter((ip) => ip.split('.').every((n) => Number(n) <= 255) && !/^(?:1|2)\.0\.0$/.test(ip));
   if (suspiciousIps.length > 0) {
-    warnings.push({ kind: 'ip_address', detail: `Found ${suspiciousIps.length} IPv4-like address(es)` });
+    warnings.push({ kind: 'ip_address', severity: 'warning', detail: `Found ${suspiciousIps.length} IPv4-like address(es)` });
   }
 
   // Check for external URLs (excluding standard package registries & docs)
   const urls = text.match(/https?:\/\/[A-Za-z0-9.-]+/g) || [];
   const customHosts = urls.filter((u) => !/(?:localhost|127\.0\.0\.1|github\.com|npmjs\.org|pypi\.org|nodejs\.org|mozilla\.org|w3\.org|example\.com)/i.test(u));
   if (customHosts.length > 0) {
-    warnings.push({ kind: 'external_url', detail: `Found ${customHosts.length} external URL reference(s)` });
+    warnings.push({ kind: 'external_url', severity: 'warning', detail: `Found ${customHosts.length} external URL reference(s)` });
   }
 
   // Check for suspicious high-entropy strings not already masked
   const tokens = text.match(/\b[A-Za-z0-9_+/=-]{32,128}\b/g) || [];
   const entHits = tokens.filter((tok) => looksLikeHighEntropySecret(tok));
   if (entHits.length > 0) {
-    warnings.push({ kind: 'high_entropy', detail: `Found ${entHits.length} high-entropy token(s)` });
+    warnings.push({ kind: 'high_entropy', severity: 'warning', detail: `Found ${entHits.length} high-entropy token(s)` });
   }
 
-  return { clean: warnings.length === 0, warnings };
+  const criticalWarnings = warnings.filter((w) => w.severity === 'critical' || CRITICAL_AUDIT_KINDS.has(w.kind));
+  return {
+    clean: warnings.length === 0,
+    hasCritical: criticalWarnings.length > 0,
+    criticalWarnings,
+    warnings,
+  };
 }
