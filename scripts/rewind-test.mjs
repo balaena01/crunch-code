@@ -27,7 +27,18 @@ const { HarnessRegistry } = await import('../server/harness/index.js');
 const { slashCommands } = await import('../server/skills/command.js');
 const { rewindRoute } = await import('../server/routes/rewind.js');
 const { placeOf, pruneBlobs, hasBlob, OUTCOME_LIMITS } = await import('../server/outcome.js');
-const { captureBefore, captureAfter, readCheckpoint } = await import('../server/checkpoints.js');
+const {
+  captureBefore,
+  captureAfter,
+  readCheckpoint,
+  planFileRewind,
+  applyFileRewind,
+  undoFileRewind,
+  readRewindBackup,
+  writeRewindBackup,
+  collectPinnedHashes,
+  pinnedHashCacheStats,
+} = await import('../server/checkpoints.js');
 const { carryConversation } = await import('../server/carry.js');
 
 let pass = 0;
@@ -411,6 +422,212 @@ try {
       carried.text.includes('kept turn text') &&
       !carried.text.includes('dropped turn text'),
     'ACP rewind clears harnessSessions and carryConversation() carries only kept turns',
+  );
+
+  // ── 9. Regression: undoSessionRewind rejects 409 if new turns were added after rewind ──
+  const regRepo1 = path.join(tmpBase, 'reg-undo-turns');
+  initGitRepo(regRepo1);
+  const sReg1 = store.create({ title: 'reg-turns', workspace: regRepo1, modelRef: 'openai/mock-loop' });
+  store.startTurn(sReg1.id, { content: 'write-t1', display: { text: 'write-t1' } });
+  await waitIdle(store, sReg1.id);
+  const { turnId: regT2 } = store.startTurn(sReg1.id, { content: 'write-t2', display: { text: 'write-t2' } });
+  await waitIdle(store, sReg1.id);
+
+  const rwReg1 = await store.executeRewind(sReg1.id, { turnId: regT2, mode: 'both' });
+  // Start a new turn after rewind -> conversation has diverged
+  store.startTurn(sReg1.id, { content: 'new-after-rewind', display: { text: 'new-after-rewind' } });
+  await waitIdle(store, sReg1.id);
+  const msgsBeforeUndoFail = sReg1.messages.length;
+  const turnsBeforeUndoFail = sReg1.turns.map((t) => t.id);
+  const appBeforeUndoFail = fs.readFileSync(path.join(regRepo1, 'app.txt'), 'utf8');
+
+  let divergedErr = null;
+  try {
+    await store.undoRewind(sReg1.id, { rewindId: rwReg1.rewind.id });
+  } catch (err) {
+    divergedErr = err;
+  }
+  check(
+    divergedErr &&
+      divergedErr.status === 409 &&
+      divergedErr.code === 'turnsChanged' &&
+      sReg1.messages.length === msgsBeforeUndoFail &&
+      JSON.stringify(sReg1.turns.map((t) => t.id)) === JSON.stringify(turnsBeforeUndoFail) &&
+      fs.readFileSync(path.join(regRepo1, 'app.txt'), 'utf8') === appBeforeUndoFail,
+    `undoRewind rejects with 409 (turnsChanged) when new turns were added after rewind, leaving files & convo intact`,
+  );
+
+  // Legacy backup without postRewindTurnIds: still rejects when a new turn was added, succeeds when unchanged
+  const legacyBackup = readRewindBackup(sessionsDir, sReg1.id, rwReg1.rewind.id);
+  delete legacyBackup.postRewindTurnIds;
+  writeRewindBackup(sessionsDir, sReg1.id, legacyBackup);
+  let legacyDivergedErr = null;
+  try {
+    await store.undoRewind(sReg1.id, { rewindId: rwReg1.rewind.id });
+  } catch (err) {
+    legacyDivergedErr = err;
+  }
+  check(
+    legacyDivergedErr && legacyDivergedErr.status === 409 && legacyDivergedErr.code === 'turnsChanged',
+    'legacy backup without postRewindTurnIds still rejects Undo with 409 when newer turns exist',
+  );
+
+  // Legacy backup without postRewindTurnIds succeeds when no turns were added
+  const sRegLegacyOk = store.create({ title: 'reg-legacy-ok', workspace: regRepo1, modelRef: 'openai/mock-loop' });
+  const { turnId: legT1 } = store.startTurn(sRegLegacyOk.id, { content: 'hello-legacy', display: { text: 'hello-legacy' } });
+  await waitIdle(store, sRegLegacyOk.id);
+  const rwLeg = await store.executeRewind(sRegLegacyOk.id, { turnId: legT1, mode: 'conversation' });
+  const legBak = readRewindBackup(sessionsDir, sRegLegacyOk.id, rwLeg.rewind.id);
+  delete legBak.postRewindTurnIds;
+  writeRewindBackup(sessionsDir, sRegLegacyOk.id, legBak);
+  const undoLeg = await store.undoRewind(sRegLegacyOk.id, { rewindId: rwLeg.rewind.id });
+  check(undoLeg.ok && sRegLegacyOk.turns.length === 1, 'legacy backup without postRewindTurnIds still allows Undo when turns are unchanged');
+
+  // ── 10. Regression: undoFileRewind protects post-rewind manual external edits ──
+  const regRepo2 = path.join(tmpBase, 'reg-undo-external');
+  initGitRepo(regRepo2);
+  const sReg2 = store.create({ title: 'reg-ext-undo', workspace: regRepo2, modelRef: 'openai/mock-loop' });
+  store.startTurn(sReg2.id, { content: 'write-t1', display: { text: 'write-t1' } });
+  await waitIdle(store, sReg2.id);
+  const { turnId: extT2 } = store.startTurn(sReg2.id, { content: 'write-t2', display: { text: 'write-t2' } });
+  await waitIdle(store, sReg2.id);
+
+  // Rewind files to before extT2: app.txt -> after-t1, keep.txt -> keep0
+  const rwExt = await store.executeRewind(sReg2.id, { turnId: extT2, mode: 'files' });
+  // User manually edits keep.txt and creates a new file user-note.txt AFTER the rewind
+  fs.writeFileSync(path.join(regRepo2, 'keep.txt'), 'manual-after-rewind\n');
+  fs.writeFileSync(path.join(regRepo2, 'user-note.txt'), 'mine\n');
+
+  const undoExt = await store.undoRewind(sReg2.id, { rewindId: rwExt.rewind.id });
+  check(
+    undoExt.ok &&
+      fs.readFileSync(path.join(regRepo2, 'app.txt'), 'utf8') === 'after-t2\n' &&
+      fs.readFileSync(path.join(regRepo2, 'keep.txt'), 'utf8') === 'manual-after-rewind\n' &&
+      fs.readFileSync(path.join(regRepo2, 'user-note.txt'), 'utf8') === 'mine\n' &&
+      undoExt.skippedExternal.includes('keep.txt') &&
+      undoExt.skippedExternal.includes('user-note.txt'),
+    `undoRewind restores untouched files (app.txt) and skips post-rewind manual edits (${JSON.stringify(undoExt.skippedExternal)})`,
+  );
+
+  // Explicit allowExternal: true on undoFileRewind forces restore when requested
+  const rwExtBak = readRewindBackup(sessionsDir, sReg2.id, rwExt.rewind.id);
+  const forcedUndo = await undoFileRewind({
+    sessionsDir,
+    sessionId: sReg2.id,
+    rewindId: `${rwExt.rewind.id}-force`,
+    workspace: regRepo2,
+    preRewindSnap: rwExtBak.preRewindSnap,
+    postRewindSnap: rwExtBak.postRewindSnap,
+    allowExternal: true,
+  });
+  check(
+    forcedUndo.ok &&
+      forcedUndo.skippedExternal.length === 0 &&
+      fs.readFileSync(path.join(regRepo2, 'keep.txt'), 'utf8') === 'keep-t2\n' &&
+      !fs.existsSync(path.join(regRepo2, 'user-note.txt')),
+    'undoFileRewind with allowExternal: true overwrites post-rewind manual edits when explicitly allowed',
+  );
+
+  // ── 11. Regression: planFileRewind conservatively classifies diffs as external when `after` is missing ──
+  const regRepo3 = path.join(tmpBase, 'reg-missing-after');
+  initGitRepo(regRepo3);
+  const cpMissingDir = path.join(tmpBase, 'reg-missing-cp');
+  await captureBefore(cpMissingDir, 'sess-miss', 'turn-crash', regRepo3);
+  // Turn crashed before captureAfter ran, and user also edited app.txt
+  fs.writeFileSync(path.join(regRepo3, 'app.txt'), 'edited-without-after\n');
+
+  const missPlan = await planFileRewind({
+    sessionsDir: cpMissingDir,
+    sessionId: 'sess-miss',
+    workspace: regRepo3,
+    targetTurnId: 'turn-crash',
+    latestTurnIds: ['turn-crash'],
+  });
+  check(
+    missPlan.ok &&
+      missPlan.missingAfter === true &&
+      missPlan.restore.length === 0 &&
+      missPlan.external.some((f) => f.rel === 'app.txt'),
+    'planFileRewind classifies all diffs conservatively as external when after snapshot is missing',
+  );
+
+  const missApplySkip = await applyFileRewind({
+    sessionsDir: cpMissingDir,
+    sessionId: 'sess-miss',
+    rewindId: 'rw-miss-skip',
+    plan: missPlan,
+    allowExternal: [],
+  });
+  check(
+    missApplySkip.skippedExternal.includes('app.txt') && fs.readFileSync(path.join(regRepo3, 'app.txt'), 'utf8') === 'edited-without-after\n',
+    'applyFileRewind does not silently overwrite files when after snapshot is missing and allowExternal is empty',
+  );
+
+  const missApplyAllow = await applyFileRewind({
+    sessionsDir: cpMissingDir,
+    sessionId: 'sess-miss',
+    rewindId: 'rw-miss-allow',
+    plan: missPlan,
+    allowExternal: ['app.txt'],
+  });
+  check(
+    missApplyAllow.ok && fs.readFileSync(path.join(regRepo3, 'app.txt'), 'utf8') === 'v0\n',
+    'applyFileRewind still restores missing-after files when explicitly listed in allowExternal',
+  );
+
+  // ── 12. Regression: collectPinnedHashes caches unchanged files and invalidates on add/update/delete ──
+  const cacheDir = path.join(tmpBase, 'reg-pinned-cache');
+  const cpFolder = path.join(cacheDir, 'sessA', 'checkpoints');
+  const rwFolder = path.join(cacheDir, 'sessA', 'rewinds');
+  fs.mkdirSync(cpFolder, { recursive: true });
+  fs.mkdirSync(rwFolder, { recursive: true });
+  const f1 = path.join(cpFolder, 't1.json');
+  const f2 = path.join(rwFolder, 'r1.json');
+  fs.writeFileSync(f1, JSON.stringify({ before: { files: { 'a.txt': { hash: 'hash_a1' } } }, after: { files: { 'a.txt': { hash: 'hash_a2' } } } }));
+  fs.writeFileSync(f2, JSON.stringify({ preRewindSnap: { files: { 'b.txt': { hash: 'hash_b1' } } } }));
+
+  const st0 = pinnedHashCacheStats();
+  const set1 = collectPinnedHashes(cacheDir);
+  const st1 = pinnedHashCacheStats();
+  const set2 = collectPinnedHashes(cacheDir);
+  const st2 = pinnedHashCacheStats();
+  check(
+    set1.has('hash_a1') &&
+      set1.has('hash_a2') &&
+      set1.has('hash_b1') &&
+      st1.misses - st0.misses === 2 &&
+      st2.misses === st1.misses &&
+      st2.hits - st1.hits === 2 &&
+      set2.size === set1.size,
+    'collectPinnedHashes caches unchanged files (0 extra reads on second scan, 2 cache hits)',
+  );
+
+  // Add a new file: only the new file misses cache
+  const f3 = path.join(cpFolder, 't2.json');
+  fs.writeFileSync(f3, JSON.stringify({ before: { files: { 'c.txt': { hash: 'hash_c1' } } } }));
+  const set3 = collectPinnedHashes(cacheDir);
+  const st3 = pinnedHashCacheStats();
+  check(
+    set3.has('hash_c1') && st3.misses - st2.misses === 1 && st3.hits - st2.hits === 2,
+    'collectPinnedHashes picks up newly added checkpoint while keeping cached hits for unchanged files',
+  );
+
+  // Update existing file (different size/content): only updated file misses cache
+  fs.writeFileSync(f1, JSON.stringify({ before: { files: { 'a.txt': { hash: 'hash_a1_updated_longer' } } } }));
+  const set4 = collectPinnedHashes(cacheDir);
+  const st4 = pinnedHashCacheStats();
+  check(
+    set4.has('hash_a1_updated_longer') && !set4.has('hash_a1') && st4.misses - st3.misses === 1 && st4.hits - st3.hits === 2,
+    'collectPinnedHashes invalidates and re-reads modified checkpoint JSON',
+  );
+
+  // Delete a file: its hashes are immediately dropped from cache and result
+  fs.rmSync(f2, { force: true });
+  const set5 = collectPinnedHashes(cacheDir);
+  const st5 = pinnedHashCacheStats();
+  check(
+    !set5.has('hash_b1') && set5.has('hash_c1') && st5.misses === st4.misses && st5.hits - st4.hits === 2,
+    'collectPinnedHashes drops deleted rewind JSON hashes immediately',
   );
 } finally {
   fs.rmSync(tmpBase, { recursive: true, force: true });
