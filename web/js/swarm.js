@@ -461,7 +461,7 @@ export class SwarmBoard {
     (ev.agents || []).forEach((a, i) => this.addAgent(a, i));
     this._L = null;
     if (fx) {
-      spawnWave(this, { quiet: false });
+      if (!this.a.isDrawing || this.a.isDrawing()) spawnWave(this, { quiet: false });
       const z = waveZone(this);
       this.a.ring(z.cx, z.cy, Math.min(z.w, z.h) * 0.55, C.mint, 0.5, 3);
       if (this.snd) this.snd.armor();
@@ -1594,8 +1594,8 @@ export class SwarmBoard {
     return this.ended || this.core.dead ? { tap: 'arena.tap.strike', hold: null } : { tap: 'arena.tap.swarm', hold: 'arena.tap.rush' };
   }
 
-  // ── every frame (dt is 0 during a hit-stop) ──
-  update(dt) {
+  // ── every frame (dt is 0 during a hit-stop; background: true skips visual-only combat/waves when ARENA is off-screen) ──
+  update(dt, { background = false } = {}) {
     const a = this.a;
     const now = a.t;
     const K = this.core;
@@ -1632,7 +1632,7 @@ export class SwarmBoard {
       this.lastOpen = open;
     }
     const fade = (v, rate) => Math.max(0, v - dt * rate);
-    const liveFight = !this.ended && !this.core.dead && !this.silent && dt > 0;
+    const liveFight = !background && !this.ended && !this.core.dead && !this.silent && dt > 0;
     const nAg = Math.max(1, this.agents.size);
     const rateScale = nAg >= 6 ? Math.sqrt(nAg / 4) : 1;
     const workers = [];
@@ -1734,7 +1734,7 @@ export class SwarmBoard {
       o.y = o.y0 + (this.calm ? 0 : Math.sin((now - o.born) * 2.2 + o.ph) * 14);
     }
     if (this.orbs.length) this.orbs = this.orbs.filter((o) => o.x > -o.r * 3 && o.x < a.w + o.r * 3);
-    const live = !this.ended && !this.silent && a.scene === 'swarm' && a.seen !== false && !a.covered && this.agents.size > 0;
+    const live = !background && !this.ended && !this.silent && a.scene === 'swarm' && a.seen !== false && !a.covered && this.agents.size > 0;
     if (!live) this.orbAt = Math.max(this.orbAt, now + 4);
     else if (now >= this.orbAt) {
       this.spawnOrb();
@@ -1749,8 +1749,12 @@ export class SwarmBoard {
       this.rollAt = now;
       if (this.snd) this.snd.verifyRoll(2.6);
     }
-    this.armory.update(dt, (x, y, kind, color) => a.spawn(x, y, 1, { colors: [color, '#ffffff'], speed: 30, g: 0, life: 0.25 }));
-    updateWaves(this, dt);
+    if (background) {
+      if (this.armory.items && this.armory.items.length) this.armory.update(dt);
+    } else {
+      this.armory.update(dt, (x, y, kind, color) => a.spawn(x, y, 1, { colors: [color, '#ffffff'], speed: 30, g: 0, life: 0.25 }));
+      updateWaves(this, dt);
+    }
     this.updateBoss(dt);
     this.updateFinale();
   }

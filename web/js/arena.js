@@ -115,6 +115,9 @@ export class Arena {
     this.hidden = typeof document !== 'undefined' ? !!document.hidden : false;
     this.maxDpr = 1.5; // PC DPR cap: keeps text crisp and Bayer cells integer (2 * 1.5 = 3 px) with 44% fewer pixels than 2x
     this.fpsCap = 0; // optional external FPS cap (0 = automatic per-scene pacing)
+    this.swarmBgAcc = 0; // accumulated dt while Swarm runs off-screen (throttled ~250ms)
+    this.partsBgAcc = 0; // accumulated dt for off-screen particle decay
+    this.scrollBusyUntil = 0; // performance.now() timestamp while LOG is touched/scrolling
     if (typeof document !== 'undefined') {
       this._onVis = () => {
         this.hidden = !!document.hidden;
@@ -235,9 +238,17 @@ export class Arena {
   setSeen(on) {
     if (on && !this.seen) {
       this.drawNow = true;
+      this.swarmBgAcc = 0;
+      this.partsBgAcc = 0;
       if (this.wf) this.wf.routeX = null; // the RAID's route marker starts where it is now, instead of gliding there
     }
     this.seen = on;
+  }
+
+  // called by transcript.js while LOG is touched or inertially scrolling so visible touch/Duo ARENA yields frames
+  noteScroll(active) {
+    const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    this.scrollBusyUntil = active ? now + 280 : 0;
   }
 
   // the DIFF panel (diffview.js) is in the arena's place: nothing is drawn, as off screen; the updates go on.
@@ -310,6 +321,7 @@ export class Arena {
 
   // ── particles & pops ────────────────────────────────────────────────
   spawn(x, y, n, { colors = [C.pink, C.lemon], speed = 180, life = 0.7, size = 2.5, g = 400, kind = 'spark', angle = -Math.PI / 2, spread = TAU, w = 0, h = 0 } = {}) {
+    if (!this.isDrawing()) return;
     n = Math.round(n * this.density);
     for (let i = 0; i < n; i++) {
       const a = angle + (Math.random() - 0.5) * spread;
@@ -333,6 +345,7 @@ export class Arena {
   }
 
   pop(x, y, str, color = C.ink, size = 18, rot = 0) {
+    if (!this.isDrawing()) return;
     this.pops.push({ x, y, str, color, size, rot, born: this.t, life: 1 });
     if (this.pops.length > 60) this.pops.shift();
   }
@@ -837,6 +850,7 @@ export class Arena {
       }
     }
 
+    const visible = this.isDrawing();
     const I = this.idle;
     I.kick *= Math.pow(0.08, dt);
     I.scroll += dt * (0.25 + I.kick * 2.5 + I.combo * 0.01);
@@ -846,16 +860,42 @@ export class Arena {
     if (this.wr) this.updateWrite(dt);
     if (this.wf) this.updateRaid(simDt);
     if (this.pm) this.pmUpdate(simDt, dt);
-    if (this.swarmBoard) this.swarmBoard.update(simDt);
+    if (this.swarmBoard) {
+      if (visible) {
+        this.swarmBgAcc = 0;
+        this.swarmBoard.update(simDt);
+      } else {
+        // off screen: throttle Swarm board updates (~250ms, ~100ms during finale) and skip visual-only combat/waves
+        this.swarmBgAcc += simDt;
+        const bgStep = this.swarmBoard.finale ? 0.1 : 0.25;
+        if (this.swarmBgAcc >= bgStep) {
+          const stepDt = this.swarmBgAcc;
+          this.swarmBgAcc = 0;
+          this.swarmBoard.update(stepDt, { background: true });
+        }
+      }
+    }
     if (this.enc) this.updateEncounter(dt);
     this.updateTools(dt);
     if (this.spells.length) this.updateSpells(simDt);
     this.updateWait();
     this.updateClear();
-    this.updateParts(simDt);
+    if (visible) {
+      this.partsBgAcc = 0;
+      this.updateParts(simDt);
+    } else if (this.parts.length) {
+      this.partsBgAcc += simDt;
+      if (this.partsBgAcc >= 0.25) {
+        const stepDt = this.partsBgAcc;
+        this.partsBgAcc = 0;
+        this.updateParts(stepDt);
+      }
+    } else {
+      this.partsBgAcc = 0;
+    }
 
     // not on screen (covered by the DIFF panel, tab hidden, or externally paused): nothing is drawn or sent to the GPU
-    if (!this.seen || this.covered || this.hidden || this.paused) {
+    if (!visible) {
       this.fadeUnseen(dt);
       this.sinceDraw = 0;
       this.syncTapHint(dt);
@@ -988,6 +1028,29 @@ export class Arena {
   targetStep() {
     const cap = this.fpsCap > 0 ? 1 / this.fpsCap - 0.004 : 0;
     if (!this.everyFrame()) return Math.max(CALM_STEP, cap);
+    const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    const scrollBusy = this.scrollBusyUntil > now;
+    const finger = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    const touchDev = this.touch || finger;
+    // while LOG is actively being touched/scrolled on a touch/Duo device, yield ARENA frames (~10 fps)
+    if (scrollBusy && touchDev && !this.hold) {
+      return Math.max(1 / 10 - 0.004, cap);
+    }
+    // visible Swarm on touch devices: cap passive rendering (~24 fps) so canvas + WebGL uploads don't starve touch
+    // scrolling (floating combat pops happen continuously, so check direct tap/impact FX instead of pops)
+    if (
+      this.scene === 'swarm' &&
+      touchDev &&
+      !this.hold &&
+      !this.shieldFx &&
+      this.wipe <= 0 &&
+      this.flashAll <= 0 &&
+      this.hitstop <= 0 &&
+      Math.abs(this.recoil.x) + Math.abs(this.recoil.y) <= 0.2 &&
+      !this.impacts.length
+    ) {
+      return Math.max(1 / 24 - 0.004, cap);
+    }
     const interactive =
       this.wipe > 0 ||
       this.flashAll > 0 ||
