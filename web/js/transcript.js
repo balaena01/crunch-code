@@ -136,17 +136,19 @@ export function flushText() {
 // placeholders { ghost: true, kind, index } in the folded list until "＋ 作業過程を表示" builds them
 const isGhost = (x) => !!(x && x.ghost);
 // A turn's work folded under one line (AssistantView.paintWork): the LOG shows the prompt, that line and the answer.
-// The blocks of these kinds are not steps of the work (the answer's text, your own lines, an error, a file list)
-const NOT_STEPS = new Set(['text', 'steer', 'desk', 'err']);
+// The blocks of these kinds are not steps of the work (the answer's text, your own lines, choice cards, an error)
+const NOT_STEPS = new Set(['text', 'steer', 'ask', 'desk', 'err']);
 // the blocks the answer's place is found past (markFinal): its pictures, an error, your own lines (TELL NOW, a
 // question to the desk). Any other block is work: the text before it is not the answer
 const PAST_ANSWER = '.err, .steer-line, .desk';
 const ANSWER_MEDIA = '.log-media, .log-img-ext';
 // blocks that stay visible when the turn's work is folded (matches style.css .msg.ai.work-folded)
-const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card[data-state="wait"], .ask-card[data-state="sending"], .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named';
+const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card, .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named';
 // a mid-turn TELL NOW / notice line that divides the turn into chronological work segments (gm-carry, gm-notice and
 // moved-to-next-turn lines do not expect a mid-turn reply)
 const isSteerEl = (n) => !!n && n.classList.contains('steer-line') && !n.classList.contains('gm-carry') && !n.classList.contains('gm-notice') && !n.classList.contains('moved');
+// a choice card (.ask-card): stays visible in every state (waiting, answered, skipped, aborted) and divides work
+const isAskEl = (n) => !!n && n.classList.contains('ask-card');
 const countBlock = (c, x) => {
   const kind = isGhost(x) ? x.kind : x._wk;
   if (kind === 'tool') c.tool++;
@@ -814,9 +816,10 @@ class AssistantView {
     this.workOpen = false;
     this.workRow = null;
     this.workQueued = false;
-    this.segMap = new Map(); // steer mode: segment anchor element → inline .turn-work button
-    this.segOpen = new Set(); // steer mode: segment anchor elements currently expanded
-    this.firstSteerBlock = null;
+    this.segMap = new Map(); // segmented mode (steer / ask-card): segment anchor element → inline .turn-work button
+    this.segOpen = new Set(); // segmented mode: segment anchor elements currently expanded
+    this.firstDividerBlock = null;
+    this.lastStepIdx = -1; // probe helper: index of newest non-text/non-think work step before a choice card
     this.finals = [];
     this.lastWork = null;
     this.writing = false;
@@ -826,6 +829,7 @@ class AssistantView {
   push(el, kind) {
     el._bi = this.nBlocks++;
     el._wk = kind;
+    if (kind !== 'text' && kind !== 'think' && kind !== 'ask') this.lastStepIdx = el._bi;
     this.blocks.appendChild(el);
     this.shown++;
     this.last = { el, kind };
@@ -840,6 +844,7 @@ class AssistantView {
   // need from it). It is older than every block built after it
   ghost(kind, extra = {}) {
     const g = { ghost: true, kind, index: this.nBlocks++, ...extra };
+    if (kind !== 'text' && kind !== 'think' && kind !== 'ask') this.lastStepIdx = g.index;
     this.folded.push(g);
     this.last = { el: g, kind };
     this.count(kind);
@@ -865,17 +870,18 @@ class AssistantView {
     if (!NOT_STEPS.has(kind)) c.steps++;
   }
 
-  // whether this turn currently has any mid-turn steer line in its DOM blocks
-  hasSteer() {
+  // whether this turn currently has any mid-turn steer line or choice card in its DOM blocks
+  hasDivider() {
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
-      if (isSteerEl(n)) return true;
+      if (isSteerEl(n) || isAskEl(n)) return true;
     }
     return false;
   }
 
   // the answer: the text blocks at the end of the turn, past nothing but its pictures, an error or your own lines
   // (.final; style.css shows them while the work is folded). In a turn with mid-turn steer lines, the AI's reply
-  // right after each steer also stays .final so steer → reply → work stays readable in chronological order.
+  // right after each steer stays .final; in a turn with choice cards (.ask-card), the AI's explanation right before
+  // each card stays .final, so everything stays readable in chronological order.
   // The block before the trailing answer is the newest step (lastWork).
   markFinal() {
     if (!this.folds()) return;
@@ -904,8 +910,9 @@ class AssistantView {
         break;
       }
     }
-    if (!this.hasSteer()) return;
-    // Pass 2: keep the AI's first text reply (and its contiguous text/media) after each steer line
+    if (!this.hasDivider()) return;
+    // Pass 2: keep the AI's first text reply (and its contiguous text/media) after each steer line,
+    // and keep the AI's explanation text/media right before each choice card (.ask-card).
     let awaiting = null;
     let collecting = false;
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
@@ -913,6 +920,18 @@ class AssistantView {
       if (isSteerEl(n)) {
         awaiting = n._readAfter != null ? n._readAfter : n._bi != null ? n._bi + 1 : 0;
         collecting = false;
+      } else if (isAskEl(n)) {
+        awaiting = null;
+        collecting = false;
+        let askMedia = [];
+        for (let p = n.previousElementSibling; p; p = p.previousElementSibling) {
+          if (p.classList.contains('turn-work') || p.classList.contains('think')) continue;
+          if (p.classList.contains('md')) {
+            for (const x of [p, ...askMedia]) addFinal(x);
+            askMedia = [];
+          } else if (p.matches(ANSWER_MEDIA)) askMedia.push(p);
+          else if (!p.matches(PAST_ANSWER)) break;
+        }
       } else if (collecting) {
         if (n.classList.contains('md') || n.matches(ANSWER_MEDIA)) addFinal(n);
         else if (!n.matches(PAST_ANSWER)) {
@@ -984,12 +1003,12 @@ class AssistantView {
   }
 
   // the line: ▸ WORK · its numbers (· now: its newest step, while it runs) · show / hide. No line for a turn without
-  // a step (an answer alone). In a turn with mid-turn steer lines, each contiguous run of folded work gets its own
-  // inline line in chronological order so steer → work → reply stays readable.
+  // a step (an answer alone). In a turn with mid-turn steer lines or choice cards, each contiguous run of folded work
+  // gets its own inline line in chronological order.
   paintWork() {
     if (!this.folds() || !this.counts.steps) return;
     const live = this.root.classList.contains('live');
-    if (this.hasSteer()) {
+    if (this.hasDivider()) {
       this.paintSegWork(live);
       return;
     }
@@ -1024,15 +1043,15 @@ class AssistantView {
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
       if (n.classList.contains('turn-work')) continue;
       if (n.matches(STAY_SHOWN)) {
-        if (isSteerEl(n)) {
+        if (isSteerEl(n) || isAskEl(n)) {
           flush();
-          for (const s of segs) s.followedBySteer = true;
+          for (const s of segs) s.followedByDivider = true;
         } else {
           flush();
         }
         continue;
       }
-      if (!cur) cur = { anchor: n, items: [], counts: { steps: 0, tool: 0, think: 0, appr: 0, fail: 0 }, followedBySteer: false };
+      if (!cur) cur = { anchor: n, items: [], counts: { steps: 0, tool: 0, think: 0, appr: 0, fail: 0 }, followedByDivider: false };
       cur.items.push(n);
       if (n === this.foldRow) {
         for (const g of this.folded) countBlock(cur.counts, g);
@@ -1060,7 +1079,7 @@ class AssistantView {
       if (b.nextElementSibling !== anchor) this.blocks.insertBefore(b, anchor);
       const open = this.segOpen.has(anchor);
       const isLast = idx === segs.length - 1;
-      const segLive = live && isLast && (!seg.followedBySteer || (!this.writing && seg.items.includes(this.lastWork)));
+      const segLive = live && isLast && (!seg.followedByDivider || (!this.writing && seg.items.includes(this.lastWork)));
       this.renderWorkBtn(b, seg.counts, { live: segLive, open, now: segLive ? this.nowText() : '' });
       if (open) for (const el of seg.items) openEls.add(el);
     });
@@ -1107,8 +1126,8 @@ class AssistantView {
       apply(probe, ev);
       for (let b = n; b < probe.nBlocks; b++) made.push(i);
     });
-    const steerAt = probe.firstSteerBlock;
-    const keepFrom = steerAt != null ? Math.min(made.length - TURN_SHOW, Math.max(made.length - TURN_STEER_SHOW, steerAt)) : made.length - TURN_SHOW;
+    const divAt = probe.firstDividerBlock;
+    const keepFrom = divAt != null ? Math.min(made.length - TURN_SHOW, Math.max(made.length - TURN_STEER_SHOW, divAt)) : made.length - TURN_SHOW;
     const first = keepFrom > 0 ? made[keepFrom] : 0;
     events.forEach((ev, i) => {
       this.ghostNow = i < first;
@@ -1165,11 +1184,11 @@ class AssistantView {
     this.folded = this.folded.flatMap((g) => (isGhost(g) && got.has(g.index) ? got.get(g.index) : [g]));
   }
 
-  // keep only the newest TURN_SHOW blocks on the page (or TURN_STEER_SHOW while a turn has mid-turn steers so earlier
-  // steer lines and their replies stay visible). Not while you read this turn further up (nothing is taken away from
-  // under you); once you follow the newest line again the extra ones fold away
+  // keep only the newest TURN_SHOW blocks on the page (or TURN_STEER_SHOW while a turn has mid-turn steers or choice
+  // cards so earlier steer lines, choice cards and their adjacent text stay visible). Not while you read this turn
+  // further up (nothing is taken away from under you); once you follow the newest line again the extra ones fold away
   trim() {
-    const limit = this.firstSteerBlock != null ? TURN_STEER_SHOW : TURN_SHOW;
+    const limit = this.firstDividerBlock != null ? TURN_STEER_SHOW : TURN_SHOW;
     if (this.keepAll || this.shown <= limit) return;
     if (!this.tr.quiet && !this.tr.follow) return;
     let n = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
@@ -1926,6 +1945,8 @@ class AssistantView {
   // an AI's choice card (web/js/question.js): answered here in the LOG. The answer is posted through the page
   // (Transcript.onQuestion, set by main.js), to the session the card's id names ("<session id>:<id>")
   question(ev) {
+    const startAt = Math.min(this.nBlocks, this.lastStepIdx + 1);
+    if (this.firstDividerBlock == null || startAt < this.firstDividerBlock) this.firstDividerBlock = startAt;
     this.questions = this.questions || new Map();
     if (this.ghostNow) {
       this.questions.set(ev.id, this.ghost('ask'));
@@ -1941,6 +1962,8 @@ class AssistantView {
     const card = this.questions && this.questions.get(ev.id);
     if (!card || isGhost(card)) return;
     questionDone(card, ev);
+    this.markFinal();
+    this.paintWorkSoon();
     this.tr.scroll();
   }
 
@@ -2063,7 +2086,7 @@ class AssistantView {
   // ── prompts told to the running turn (TELL NOW) ──
   // one line each; "read" and "moved to the next turn" are added to the line when they come
   steer(ev) {
-    if (this.firstSteerBlock == null) this.firstSteerBlock = this.nBlocks;
+    if (this.firstDividerBlock == null) this.firstDividerBlock = this.nBlocks;
     if (this.ghostNow) {
       const g = this.ghost('steer');
       if (!this.steers) this.steers = new Map();
