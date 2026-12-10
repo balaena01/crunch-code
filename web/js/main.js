@@ -3697,12 +3697,11 @@ const gmTodo = new GmTodo({
   toast: (text) => toast(text, C.red),
   wakeNow: () => gmUi.wakeNow(),
   // an item's words pressed: it goes on GameMaster's input as a tag (attachments.js toggleTodo); pressed again, the tag
-  // comes off the input. A phone goes to the LOG page when the tag is put on, where the input is, so it shows at once
+  // comes off the input. On a phone, stay on the TODO list so several items can be picked in a row
   pickTodo: (x) => {
     const r = attachments.toggleTodo(x);
     if (r === 'removed') toast(t('gmaster.todo.tag.removed'), C.cyan);
     else if (r === 'full') toast(t('gmaster.todo.tag.full'), C.red);
-    if (r === 'added' && mobile.on) mobile.go(1, false);
   },
   picked: () => new Set(attachments.todoTags().map((x) => x.id)),
 });
