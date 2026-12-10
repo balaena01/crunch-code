@@ -328,6 +328,12 @@ impl WorkspaceCache {
     }
 
     fn watch_root_for(&self, path: &Path, policy: &AccessPolicy) {
+        let fast_key = norm_key(path);
+        if let Ok(guard) = self.inner.lock() {
+            if guard.is_watched(&fast_key) {
+                return;
+            }
+        }
         let p_canon = canonical_best_effort(path);
         let p_key = norm_key(&p_canon);
         if let Some(ref ws) = policy.workspace {
