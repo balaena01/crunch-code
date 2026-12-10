@@ -198,7 +198,7 @@ export const acceptsGzip = (req) => !!req && !!req.headers && /\bgzip\b/i.test(S
 export function sseHead(res, { gzip = false } = {}) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
+    'Cache-Control': 'no-store, no-cache, no-transform',
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
     ...(gzip ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}),

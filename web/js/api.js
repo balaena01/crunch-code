@@ -9,17 +9,68 @@ import { lang } from './i18n.js';
 // pass: a cookie the server set, and this value in the X-Crunch-Pass header. The page asks for it when it opens (and
 // again when the server refuses it: a pass from before the data folder's secret changed). Other programs on this PC
 // have neither, so the server takes no answer from them.
+const PASS_TIMEOUT_MS = 8000;
+const GET_TIMEOUT_MS = 30000;
+const SSE_CONNECT_TIMEOUT_MS = 15000;
+
+// Combine an optional caller signal with a timeout so dead mobile/Tailnet sockets never hang forever.
+function makeSignal(signal, timeoutMs) {
+  const ctl = new AbortController();
+  let timedOut = false;
+  let timer = 0;
+  const onAbort = () => ctl.abort();
+  if (signal) {
+    if (signal.aborted) ctl.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  if (timeoutMs > 0 && !ctl.signal.aborted) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      ctl.abort();
+    }, timeoutMs);
+  }
+  return {
+    signal: ctl.signal,
+    isTimedOut: () => timedOut,
+    clearTimer: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
+    },
+    done: () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
+      if (signal) signal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 let pass = null;
 let passing = null;
 export function getPass(fresh = false) {
-  if (fresh) pass = null;
+  if (fresh) {
+    pass = null;
+    passing = null;
+  }
   if (pass) return Promise.resolve(pass);
   if (!passing) {
-    passing = fetch('/api/pass', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Crunch-Lang': lang }, body: '{}', credentials: 'same-origin' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((j) => (pass = (j && j.pass) || null))
-      .catch(() => null)
-      .finally(() => (passing = null));
+    const cur = (async () => {
+      const t = makeSignal(null, PASS_TIMEOUT_MS);
+      try {
+        const r = await fetch('/api/pass', { method: 'POST', cache: 'no-store', signal: t.signal, headers: { 'Content-Type': 'application/json', 'X-Crunch-Lang': lang }, body: '{}', credentials: 'same-origin' });
+        const j = r.ok ? await r.json() : null;
+        return (pass = (j && j.pass) || null);
+      } catch {
+        return null;
+      } finally {
+        t.done();
+        if (passing === cur) passing = null;
+      }
+    })();
+    passing = cur;
   }
   return passing;
 }
@@ -29,29 +80,42 @@ const changes = (method) => !/^(GET|HEAD|OPTIONS)$/i.test(method || 'GET');
 if (typeof window !== 'undefined' && typeof fetch === 'function') getPass();
 
 // signal: stops the request (a long call the page lets you stop, e.g. the prohibition suggestions)
-export async function api(method, path, body, { signal } = {}) {
-  const init = { method, headers: { 'X-Crunch-Lang': lang }, ...(signal ? { signal } : {}) };
-  if (body !== undefined) {
-    init.headers['Content-Type'] = 'application/json';
-    init.body = typeof body === 'string' ? body : JSON.stringify(body); // a string is JSON already (a file read as text)
-  }
-  if (changes(method)) Object.assign(init.headers, { 'X-Crunch-Pass': (await getPass()) || '' });
-  let res = await fetch(path, init);
-  let json = null;
-  try {
-    json = await res.json();
-  } catch {
-    json = null;
-  }
+// timeout: ms before aborting a hung request (GET/HEAD default 30 s; mutations 0 unless passed so long AI/install calls stay alive)
+export async function api(method, path, body, { signal, timeout } = {}) {
+  const ms = timeout !== undefined ? timeout : changes(method) ? 0 : GET_TIMEOUT_MS;
+  const runOnce = async (freshPass = false) => {
+    const t = makeSignal(signal, ms);
+    try {
+      const init = { method, cache: 'no-store', signal: t.signal, headers: { 'X-Crunch-Lang': lang } };
+      if (body !== undefined) {
+        init.headers['Content-Type'] = 'application/json';
+        init.body = typeof body === 'string' ? body : JSON.stringify(body); // a string is JSON already (a file read as text)
+      }
+      if (changes(method)) Object.assign(init.headers, { 'X-Crunch-Pass': (await getPass(freshPass)) || '' });
+      const res = await fetch(path, init);
+      let json = null;
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
+      return { res, json };
+    } catch (err) {
+      if (t.isTimedOut()) {
+        const te = new Error('request timed out');
+        te.code = 'TIMEOUT';
+        te.timeout = true;
+        throw te;
+      }
+      throw err;
+    } finally {
+      t.done();
+    }
+  };
+  let { res, json } = await runOnce(false);
   // the pass was refused (the server's secret changed): a new one, and the same request once more
   if (res.status === 403 && json && json.pass === 'needed' && changes(method)) {
-    init.headers['X-Crunch-Pass'] = (await getPass(true)) || '';
-    res = await fetch(path, init);
-    try {
-      json = await res.json();
-    } catch {
-      json = null;
-    }
+    ({ res, json } = await runOnce(true));
   }
   if (!res.ok) {
     signedOut(res.status, json);
@@ -79,68 +143,87 @@ const liveStreams = new Set();
 if (typeof window !== 'undefined') window.addEventListener('pagehide', () => liveStreams.forEach((c) => c.abort()));
 
 // onChunk: called for every piece that arrives, heartbeats included (to tell a live connection from a dead one)
-export async function readSSE(url, { signal, onEvent, onChunk = null, method = 'GET', body } = {}) {
+export async function readSSE(url, { signal, onEvent, onChunk = null, method = 'GET', body, connectTimeout = SSE_CONNECT_TIMEOUT_MS } = {}) {
   const own = new AbortController();
+  const onAbort = () => own.abort();
   if (signal) {
     if (signal.aborted) own.abort();
-    else signal.addEventListener('abort', () => own.abort(), { once: true });
+    else signal.addEventListener('abort', onAbort, { once: true });
   }
   liveStreams.add(own);
   try {
-    return await readStream(url, { signal: own.signal, onEvent, onChunk, method, body });
+    return await readStream(url, { signal: own.signal, onEvent, onChunk, method, body, connectTimeout });
   } finally {
+    if (signal) signal.removeEventListener('abort', onAbort);
     liveStreams.delete(own);
   }
 }
 
-async function readStream(url, { signal, onEvent, onChunk, method, body }) {
-  const init = { method, signal, headers: { 'X-Crunch-Lang': lang } };
-  if (body !== undefined) {
-    init.headers['Content-Type'] = 'application/json';
-    init.body = JSON.stringify(body);
-  }
-  if (changes(method)) init.headers['X-Crunch-Pass'] = (await getPass()) || '';
-  let res = await fetch(url, init);
-  if (res.status === 403 && changes(method)) {
-    init.headers['X-Crunch-Pass'] = (await getPass(true)) || '';
-    res = await fetch(url, init);
-  }
-  if (res.status === 401) {
-    let j = null;
-    try {
-      j = await res.json();
-    } catch {
-      j = null;
+async function readStream(url, { signal, onEvent, onChunk, method, body, connectTimeout }) {
+  const t = makeSignal(signal, connectTimeout);
+  let res;
+  try {
+    const init = { method, cache: 'no-store', signal: t.signal, headers: { 'X-Crunch-Lang': lang } };
+    if (body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
     }
-    signedOut(401, j);
-  }
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
+    if (changes(method)) init.headers['X-Crunch-Pass'] = (await getPass()) || '';
+    res = await fetch(url, init);
+    if (res.status === 403 && changes(method)) {
+      init.headers['X-Crunch-Pass'] = (await getPass(true)) || '';
+      res = await fetch(url, init);
+    }
+    // Headers received: stop the connect timer; stream stays bound to caller/own signal.
+    t.clearTimer();
+    if (res.status === 401) {
+      let j = null;
+      try {
+        j = await res.json();
+      } catch {
+        j = null;
+      }
+      signedOut(401, j);
+    }
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
     if (onChunk) onChunk();
-    buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf('\n\n')) >= 0) {
-      const raw = buf.slice(0, i);
-      buf = buf.slice(i + 2);
-      for (const line of raw.split('\n')) {
-        if (!line.startsWith('data:')) continue;
-        let ev;
-        try {
-          ev = JSON.parse(line.slice(5));
-        } catch {
-          continue;
-        }
-        try {
-          onEvent(ev);
-        } catch (err) {
-          console.error('event handler failed', ev.type, err);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (onChunk) onChunk();
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        for (const line of raw.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          let ev;
+          try {
+            ev = JSON.parse(line.slice(5));
+          } catch {
+            continue;
+          }
+          try {
+            onEvent(ev);
+          } catch (err) {
+            console.error('event handler failed', ev.type, err);
+          }
         }
       }
     }
+  } catch (err) {
+    if (t.isTimedOut()) {
+      const te = new Error('stream connect timed out');
+      te.code = 'TIMEOUT';
+      te.timeout = true;
+      throw te;
+    }
+    throw err;
+  } finally {
+    t.done();
   }
 }

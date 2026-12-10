@@ -63,6 +63,12 @@ export function activityText(s) {
   return `${last || ''} · ${ago(s.updatedAt)}`;
 }
 
+// Heartbeat watchdog constants for /api/events (server sends ': hb\n\n' every 15 s).
+// Uses wall-clock Date.now() so iOS/Android sleep suspension time is counted accurately.
+const HUB_STALE_MS = 45000;
+const HUB_RESUME_STALE_MS = 18000;
+const HUB_HIDDEN_RECONNECT_MS = 3000;
+
 // ── data: the global feed of every session's state ─────────────────────
 export class SessionHub {
   // onNote(ev): something found about a finished turn (a skill candidate: { type: 'skill.candidate', sessionId,
@@ -71,7 +77,8 @@ export class SessionHub {
   // onBattle(view): the shared battle of every session (server/battle.js), on connecting and as it changes.
   // onProgress(view): Cr, levels, the SHOP, STREAK (server/progress.js), on connecting and as it changes.
   // onGoal(goal): a GOAL step reached ({ id, step, threshold, next, reward })
-  constructor({ onChange, onRemove, onStatus, onNote, onBattle, onProgress, onGoal, onGroups }) {
+  // onSync(sessions): called on every full 'sessions' snapshot from /api/events (initial and every reconnect)
+  constructor({ onChange, onRemove, onStatus, onNote, onBattle, onProgress, onGoal, onGroups, onSync }) {
     this.map = new Map();
     this.groups = [];
     this.groupMap = new Map();
@@ -83,47 +90,104 @@ export class SessionHub {
     this.onProgress = onProgress || (() => {});
     this.onGoal = onGoal || (() => {});
     this.onGroups = onGroups || (() => {});
+    this.onSync = onSync || (() => {});
     this.online = false;
     this.attempt = 0;
+    this.leaving = false;
+    this.retryTimer = 0;
+    this.watchdogTimer = 0;
+    this.lastChunkAt = Date.now();
+    this.hiddenAt = 0;
     this.ready = new Promise((r) => (this.resolveReady = r));
   }
 
   start() {
     // leaving the page closes the feed (a browser allows only ~6 open connections to one server over
     // plain HTTP: feeds left open by reloads or a page kept in the back/forward cache would starve the
-    // rest); coming back to a kept page opens it again
+    // rest); coming back to a kept/backgrounded page opens it again.
     window.addEventListener('pagehide', () => {
       this.leaving = true;
+      clearTimeout(this.retryTimer);
+      this.retryTimer = 0;
       if (this.ctl) this.ctl.abort();
     });
     window.addEventListener('pageshow', (e) => {
-      if (!e.persisted) return;
+      // On iOS Safari / PWA, pagehide can fire when backgrounded and pageshow may return with persisted=false.
       this.leaving = false;
-      this.attempt = 0;
-      this.connect();
+      if (e.persisted || !this.online || !this.ctl) this.reconnect({ force: true });
+      else this.checkResume();
     });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        this.hiddenAt = Date.now();
+        return;
+      }
+      this.leaving = false;
+      this.checkResume();
+    });
+    window.addEventListener('online', () => {
+      this.leaving = false;
+      this.reconnect({ force: true });
+    });
+    if (!this.watchdogTimer) {
+      this.watchdogTimer = setInterval(() => {
+        if (this.leaving || document.visibilityState === 'hidden') return;
+        if (this.ctl && Date.now() - this.lastChunkAt > HUB_STALE_MS) this.reconnect({ force: true });
+      }, 5000);
+    }
+    this.connect();
+  }
+
+  checkResume() {
+    const awayMs = this.hiddenAt ? Date.now() - this.hiddenAt : 0;
+    this.hiddenAt = 0;
+    const staleMs = Date.now() - this.lastChunkAt;
+    if (!this.online || !this.ctl || awayMs >= HUB_HIDDEN_RECONNECT_MS || staleMs >= HUB_RESUME_STALE_MS) {
+      this.reconnect({ force: true });
+    }
+  }
+
+  reconnect({ force = false } = {}) {
+    if (this.leaving) return;
+    if (!force && this.online && this.ctl && Date.now() - this.lastChunkAt < HUB_RESUME_STALE_MS) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
+    this.attempt = 0;
     this.connect();
   }
 
   async connect() {
     if (this.leaving) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
     if (this.ctl) this.ctl.abort();
     const ctl = (this.ctl = new AbortController());
+    this.lastChunkAt = Date.now();
     try {
-      await readSSE('/api/events', { signal: ctl.signal, onEvent: (ev) => this.onEvent(ev) });
+      await readSSE('/api/events', {
+        signal: ctl.signal,
+        onChunk: () => (this.lastChunkAt = Date.now()),
+        onEvent: (ev) => this.onEvent(ev),
+      });
     } catch {
       /* dropped */
     }
     if (ctl !== this.ctl) return; // a newer connection took over
+    this.ctl = null;
     if (this.online) {
       this.online = false;
       this.onStatus(false);
     }
     if (this.leaving) return;
-    setTimeout(() => this.connect(), Math.min(8000, 500 * 2 ** this.attempt++));
+    const delay = Math.min(8000, 500 * 2 ** this.attempt++);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = 0;
+      this.connect();
+    }, delay);
   }
 
   onEvent(ev) {
+    this.lastChunkAt = Date.now();
     if (ev.type === 'groups' && Array.isArray(ev.groups)) {
       this.setGroups(ev.groups);
       return;
@@ -138,6 +202,7 @@ export class SessionHub {
       }
       for (const s of ev.sessions) this.onChange(s, prev.get(s.id) || null, true);
       for (const id of prev.keys()) if (!this.map.has(id)) this.onRemove(id);
+      this.onSync(ev.sessions);
       this.resolveReady();
     } else if (ev.type === 'session') {
       this.upsert(ev.session);

@@ -1331,7 +1331,7 @@ async function joinElsewhere(id) {
   joiningId = id;
   const my = focusSeq;
   try {
-    const d = await api('GET', `/api/sessions/${id}?last=1`);
+    const d = await api('GET', `/api/sessions/${id}?last=1`, undefined, { timeout: 12000 });
     if (my !== focusSeq || focusId !== id || turn || sendingTo === id || focusLoading === id || !d.run) return;
     transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove()); // a new session's welcome card
     attachRun(id, d.run);
@@ -1694,7 +1694,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   // the connection: every event carries its index (seq); after a cut we ask for the events after the last one
   // we got, so nothing is shown twice and nothing is missed
   T.lastSeq = -1;
-  T.link = { cut: false, tries: 0, timer: 0, sub: null, chunkAt: performance.now(), connect: null };
+  T.link = { cut: false, tries: 0, timer: 0, sub: null, chunkAt: performance.now(), chunkWall: Date.now(), connect: null };
   const connect = () => {
     const L = T.link;
     if (turn !== T || ctl.signal.aborted) return;
@@ -1704,6 +1704,7 @@ function attachRun(id, run, { own = false, info = null } = {}) {
     L.sub = sub;
     ctl.signal.addEventListener('abort', () => sub.abort(), { once: true });
     L.chunkAt = performance.now();
+    L.chunkWall = Date.now();
     const again = L.cut; // a reconnect: what happened meanwhile is played without sounds or banners
     if (again) setCatchingUp(true);
     let end = null;
@@ -1713,7 +1714,10 @@ function attachRun(id, run, { own = false, info = null } = {}) {
     // count (server/progress.js), so the same turn on the PC and the phone is not paid twice (T.owner)
     readSSE(`/api/sessions/${id}/stream?from=${T.lastSeq + 1}${T.live ? '' : '&lean=1'}${REPLAY ? '' : `&device=${econ.device}`}`, {
       signal: sub.signal,
-      onChunk: () => (L.chunkAt = performance.now()),
+      onChunk: () => {
+        L.chunkAt = performance.now();
+        L.chunkWall = Date.now();
+      },
       onEvent: (ev) => {
         if (turn !== T || sub !== L.sub) return;
         if (ev.seq != null) {
@@ -1813,7 +1817,12 @@ function linkUp(T) {
 }
 
 // try again at once (the page came back, the network came back, or the button)
-function linkRetry(fresh = true) {
+// Uses wall-clock Date.now() alongside performance.now() because mobile OS sleep pauses monotonic clocks.
+let pageHiddenAt = 0;
+function linkStaleMs(L) {
+  return Math.max(performance.now() - L.chunkAt, Date.now() - (L.chunkWall || Date.now()));
+}
+function linkRetry(fresh = true, { force = false } = {}) {
   const T = turn;
   if (!T || !T.link) return;
   const L = T.link;
@@ -1821,7 +1830,7 @@ function linkRetry(fresh = true) {
     if (fresh) L.tries = Math.min(L.tries, LINK_TRIES - 1);
     showLink('retry', L.tries + 1);
     L.connect();
-  } else if (performance.now() - L.chunkAt > 20000 && L.sub) L.sub.abort(); // no byte for 20 s (a heartbeat comes every 15 s): replace it
+  } else if ((force || linkStaleMs(L) > 18000) && L.sub) L.sub.abort(); // dead/suspended socket: replace it
 }
 
 // the turn ended while we were away: how it ended comes from the stored turn
@@ -1830,7 +1839,7 @@ async function endedWhileAway(T, id) {
   let outcome = 'ok';
   let battle = null; // the shared battle at its end, kept with the stored turn (its SCORE)
   try {
-    const d = await api('GET', `/api/sessions/${id}?last=1`);
+    const d = await api('GET', `/api/sessions/${id}?last=1`, undefined, { timeout: 12000 });
     const rec = (d.turns || []).find((r) => r.id === T.turnId);
     outcome = rec ? (rec.outcome === 'ok' ? 'ok' : rec.outcome === 'aborted' ? 'aborted' : 'error') : d.session && d.session.lastOutcome === 'error' ? 'error' : 'ok';
     battle = (rec && rec.battle) || null;
@@ -1840,7 +1849,7 @@ async function endedWhileAway(T, id) {
   if (turn !== T) return;
   quest('↻', t('main.link.endedAway'), C.cyan);
   finishTurn({ outcome, battle });
-  if (focusId === id) focusSession(id, { force: true }); // the LOG gets the whole stored turn
+  if (focusId === id) focusSession(id, { force: true, keepFocus: true, silent: true }); // the LOG gets the whole stored turn
 }
 
 // the box in the ARENA and the line in the LOG: null hides both
@@ -1862,15 +1871,34 @@ function showLink(state, n = 1) {
 }
 for (const id of ['arena-conn', 'log-conn']) {
   const b = $(id) && $(id).querySelector('button');
-  if (b) b.addEventListener('click', () => linkRetry(true));
+  if (b)
+    b.addEventListener('click', () => {
+      hub.reconnect({ force: true });
+      if (turn && turn.link) linkRetry(true, { force: true });
+      else if (focusId) focusSession(focusId, { force: true, keepFocus: true, silent: !focusFailed });
+    });
 }
-window.addEventListener('online', () => linkRetry(true));
-window.addEventListener('pageshow', () => linkRetry(true));
-document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && linkRetry(true));
+function onResume(kind) {
+  const awayMs = pageHiddenAt ? Date.now() - pageHiddenAt : 0;
+  pageHiddenAt = 0;
+  const force = kind === 'online' || kind === 'pageshow' || awayMs >= 3000;
+  bootRetryNow();
+  linkRetry(true, { force });
+  syncFocused({ force: focusFailed });
+}
+window.addEventListener('online', () => onResume('online'));
+window.addEventListener('pageshow', (e) => onResume(e.persisted ? 'pageshow' : 'show'));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    pageHiddenAt = Date.now();
+    return;
+  }
+  if (document.visibilityState === 'visible') onResume('visible');
+});
 // a connection that went silent (no heartbeat) is replaced
 setInterval(() => {
   const L = turn && turn.link;
-  if (L && !L.cut && L.sub && performance.now() - L.chunkAt > LINK_STALE) L.sub.abort();
+  if (L && !L.cut && L.sub && linkStaleMs(L) > LINK_STALE) L.sub.abort();
 }, 5000);
 
 // The running turn's events before the live edge (a page joining it): kept in back.events and drawn at once at the
@@ -2097,6 +2125,17 @@ function finishTurn(end = {}) {
   // (at: when it ended, the server's time of stream.end: its time in the AGENT row's bottom right corner)
   const base = { time, ttft, tokIn: promptSum, tokOut: T.tokOut, tokThink: T.tokThink, cacheRate: promptKnown ? cacheSum / promptKnown : null, tools: T.tools, raid: T.raid, failed: T.failed, aborted: T.aborted, at: Number(end.t) || Date.now() };
   const guess = localResult(T, battleAtEnd);
+  if (T.sessionId && T.sessionId === focusId) {
+    const prev = loadedState && loadedState.id === focusId ? loadedState : null;
+    const m = hub.get(focusId);
+    loadedState = {
+      id: focusId,
+      turns: Math.max(prev ? prev.turns + 1 : 1, (m && m.turns) || 0),
+      lastTurnId: T.turnId || (prev && prev.lastTurnId) || null,
+      updatedAt: Number(end.t) || Date.now(),
+      state: outcome === 'error' ? 'error' : 'idle',
+    };
+  }
   setTurn(null);
   // The result (rank, STREAK, SCORE and the Cr it pays) is the server's, once per turn whatever page asks
   // (server/progress.js): this page sends the Cr it just earned first, then shows what comes back. Without the
@@ -2483,15 +2522,69 @@ function switchFx(s) {
   fx.ring(r.left + 60, r.top + 10, { color: hueColor(s), radius: 160, width: 5, life: 0.4 });
 }
 
+// Track what is currently drawn in the LOG so reconnects / background resumes can detect stale views.
+let focusAbortCtl = null;
+let focusRetryTimer = 0;
+let focusRetryCount = 0;
+let focusFailed = false;
+let loadedState = null;
+
+function recordLoadedState(session, turns) {
+  if (!session) return;
+  const lastRec = Array.isArray(turns) && turns.length ? turns[turns.length - 1] : null;
+  loadedState = {
+    id: session.id,
+    turns: session.turns || (Array.isArray(turns) ? turns.length : 0),
+    lastTurnId: (session.lastTurn && session.lastTurn.id) || (lastRec && lastRec.id) || null,
+    updatedAt: session.updatedAt || 0,
+    state: session.state || 'idle',
+  };
+}
+
+function isFocusedStale(meta) {
+  if (!meta || meta.id !== focusId) return false;
+  if (REPLAY || turn || sendingTo === focusId || focusLoading === focusId) return false;
+  if (focusFailed || !loadedState || loadedState.id !== meta.id) return true;
+  if (isRunning(meta)) return true;
+  if ((meta.turns || 0) > loadedState.turns) return true;
+  if (meta.lastTurn && meta.lastTurn.id && meta.lastTurn.id !== loadedState.lastTurnId) return true;
+  if ((loadedState.state === 'working' || loadedState.state === 'blocked') && meta.state !== loadedState.state) return true;
+  return false;
+}
+
+function syncFocused({ force = false } = {}) {
+  if (REPLAY || !focusId || focusLoading === focusId || sendingTo === focusId || turn) return;
+  const m = hub.get(focusId);
+  if (force || (m && isFocusedStale(m))) {
+    focusSession(focusId, { force: true, keepFocus: true, silent: !focusFailed });
+  }
+}
+
 // keepFocus: the focus stays where it is (the model menu stays open while its levels are picked: newsession.js)
-async function focusSession(id, { force = false, keepFocus = false } = {}) {
-  if (!id || (id === focusId && !force)) return;
+// silent: background refresh of the same session; keeps existing LOG visible until fresh data arrives
+async function focusSession(id, { force = false, keepFocus = false, silent = false } = {}) {
+  if (!id) return;
+  const same = id === focusId;
+  if (same && !force && !focusFailed && !isFocusedStale(hub.get(id))) return;
   const my = ++focusSeq;
   const prevId = focusId;
+  clearTimeout(focusRetryTimer);
+  focusRetryTimer = 0;
+  if (focusAbortCtl) {
+    focusAbortCtl.abort();
+    focusAbortCtl = null;
+  }
+  const reqCtl = (focusAbortCtl = new AbortController());
+  const keepView = silent && same && loadedState && loadedState.id === id;
   // the input's draft stays with the session it was typed for; this session's own draft comes into the box
-  stashDraft(prevId);
-  restoreDraft(id);
-  diffView.close({ quiet: true });
+  if (!same) {
+    stashDraft(prevId);
+    restoreDraft(id);
+    diffView.close({ quiet: true });
+    focusRetryCount = 0;
+    focusFailed = false;
+    loadedState = null;
+  }
   detachTurn();
   setFocusId(id);
   try {
@@ -2505,15 +2598,17 @@ async function focusSession(id, { force = false, keepFocus = false } = {}) {
   applySessionIdentity(meta);
   refreshCtxChip(id);
   bar.render();
-  xboss.sync({ quiet: !prevId }); // this session's items leave the cards; the one you left joins them
+  xboss.sync({ quiet: !prevId || silent }); // this session's items leave the cards; the one you left joins them
   gmTodo.sync(); // the right column: GameMaster's TODO | LOG tabs, or the QUEST LOG alone
-  setLogPage(null);
-  if (moreObserver) moreObserver.disconnect();
-  transcript.clear();
-  transcript.sid = id;
-  arena.resetTurn();
-  arena.encounterDismiss();
-  if (prevId && prevId !== id) {
+  if (!keepView) {
+    setLogPage(null);
+    if (moreObserver) moreObserver.disconnect();
+    transcript.clear();
+    transcript.sid = id;
+    arena.resetTurn();
+    arena.encounterDismiss();
+  }
+  if (!silent && prevId && prevId !== id) {
     sfx.sessionSwitch(meta ? meta.hue : 0);
     switchFx(meta);
     if (meta) quest('⇄', `${meta.sigil} ${meta.title}`, hueColor(meta));
@@ -2522,13 +2617,38 @@ async function focusSession(id, { force = false, keepFocus = false } = {}) {
   focusLoading = id;
   try {
     // lean: without what the LOG shows only when a row is opened (a tool's output comes then: transcript.js)
-    d = await api('GET', `/api/sessions/${id}?last=${HISTORY_PAGE}&lean=1`);
+    d = await api('GET', `/api/sessions/${id}?last=${HISTORY_PAGE}&lean=1`, undefined, { signal: reqCtl.signal, timeout: 12000 });
   } catch (err) {
     if (focusLoading === id) focusLoading = null;
-    if (my === focusSeq) transcript.addSystem(t('main.sys.openFailed', { error: escHtml(err.message) }));
+    if (focusAbortCtl === reqCtl) focusAbortCtl = null;
+    if (my !== focusSeq) return;
+    focusFailed = true;
+    focusRetryCount++;
+    showLink(focusRetryCount > LINK_TRIES ? 'failed' : 'retry', focusRetryCount);
+    if (!keepView && !transcript.el.children.length) transcript.addSystem(t('main.sys.openFailed', { error: escHtml(err.message) }));
+    if (focusRetryCount <= LINK_TRIES) {
+      const wait = LINK_WAIT[Math.min(focusRetryCount - 1, LINK_WAIT.length - 1)];
+      focusRetryTimer = setTimeout(() => {
+        focusRetryTimer = 0;
+        if (focusId === id && focusFailed && !turn) focusSession(id, { force: true, keepFocus: true, silent: true });
+      }, wait);
+    }
     return;
   }
+  if (focusAbortCtl === reqCtl) focusAbortCtl = null;
   if (my !== focusSeq) return;
+  focusFailed = false;
+  focusRetryCount = 0;
+  showLink(null);
+  if (keepView) {
+    setLogPage(null);
+    if (moreObserver) moreObserver.disconnect();
+    transcript.clear();
+    transcript.sid = id;
+    arena.resetTurn();
+    arena.encounterDismiss();
+  }
+  recordLoadedState(d.session, d.turns);
   hub.upsert(d.session);
   if (d.session.archived) api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
   renderHistory(d);
@@ -2540,7 +2660,7 @@ async function focusSession(id, { force = false, keepFocus = false } = {}) {
   // a turn that began while this page was loading the session: its update came before the history (joined now)
   else if (isRunning(hub.get(id))) joinElsewhere(id);
   else if (d.session.unseen && !document.hidden) collect(d.session);
-  if (!encounter.active && !keepFocus) focusInput();
+  if (!encounter.active && !keepFocus && !silent) focusInput();
 }
 
 // a finished background turn pays out when you come to look at it (done → seen)
@@ -2551,6 +2671,10 @@ function collect(meta) {
     .then((m) => {
       const loot = m && m.loot;
       if (m) delete m.loot;
+      if (m && loadedState && loadedState.id === m.id) {
+        loadedState.state = m.state || loadedState.state;
+        loadedState.updatedAt = Math.max(loadedState.updatedAt || 0, m.updatedAt || 0);
+      }
       hub.upsert(m);
       if (!loot) return;
       if (loot.failed) return sfx.fail();
@@ -3200,8 +3324,11 @@ function onSessionChange(meta, prev, initial) {
     const ml = hint && hint.querySelectorAll('.setup-line')[1];
     if (ml) ml.innerHTML = `🤖 <b>${escHtml(meta.modelLabel)}</b>${meta.modelReady ? '' : ` <span class="c-red">${t('main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button>`;
   }
-  // the session on screen runs a turn this page does not follow: it began elsewhere (the phone, another tab)
-  if (meta.id === focusId && !REPLAY && !turn && isRunning(meta) && sendingTo !== meta.id && focusLoading !== meta.id) joinElsewhere(meta.id);
+  // the session on screen runs a turn this page does not follow, or finished turns while this page was away
+  if (meta.id === focusId && !REPLAY && !turn && sendingTo !== meta.id && focusLoading !== meta.id) {
+    if (isRunning(meta)) joinElsewhere(meta.id);
+    else if (isFocusedStale(meta)) focusSession(meta.id, { force: true, keepFocus: true, silent: true });
+  }
   if (initial || !prev || prev.state === meta.state) return;
   if (meta.id === focusId && !document.hidden) return; // you're looking right at it
   if (meta.state === 'blocked' && !gmCards.inChat(meta)) sessionAlert('blocked', meta); // (in GameMaster's chat: its card came with a sound)
@@ -3407,6 +3534,7 @@ async function exportSession(id) {
 
 const hub = new SessionHub({
   onChange: (meta, prev, initial) => onSessionChange(meta, prev, initial),
+  onSync: () => syncFocused(),
   onGroups: () => {
     bar.render();
     switcher.refresh();
@@ -3955,10 +4083,24 @@ applyArenaOff();
 applyLook();
 refreshShopBadge();
 
+let booted = false;
+let booting = false;
+let bootRetryTimer = 0;
+let bootTries = 0;
+function bootRetryNow() {
+  if (booted || booting) return;
+  clearTimeout(bootRetryTimer);
+  bootRetryTimer = 0;
+  boot();
+}
 async function boot() {
+  if (booted || booting) return;
+  booting = true;
+  clearTimeout(bootRetryTimer);
+  bootRetryTimer = 0;
   let setupNow = false;
   try {
-    const cfg = await api('GET', '/api/config');
+    const cfg = await api('GET', '/api/config', undefined, { timeout: 12000 });
     tailnetPanel.setLocal(!REPLAY && !!cfg.local);
     setupNow = !!cfg.setup; // the first-run setup is pending (server/settings.js setupPending)
     setModel(REPLAY ? 'replay' : cfg.model);
@@ -3969,9 +4111,19 @@ async function boot() {
       `<span class="kb-only">${t('main.ready.line1')}<br>${t('main.ready.line2')}<br>${t('main.ready.line3')}</span>` +
       `<span class="touch-only">${t('main.ready.touch1')}<br>${t('main.ready.touch2')}</span>`;
   } catch {
-    transcript.addSystem(t('main.sys.noServer'));
+    booting = false;
+    if (!bootTries) transcript.addSystem(t('main.sys.noServer'));
+    bootTries++;
+    const wait = Math.min(8000, 1500 * 2 ** Math.min(bootTries - 1, 3));
+    bootRetryTimer = setTimeout(() => {
+      bootRetryTimer = 0;
+      boot();
+    }, wait);
     return;
   }
+  booted = true;
+  booting = false;
+  bootTries = 0;
   if (REPLAY) {
     transcript.addSystem(readyHtml);
     return;
