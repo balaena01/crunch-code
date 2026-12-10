@@ -25,5 +25,12 @@
       "Other fixes: added a custom pixel-art chart icon for the OPTIONS → TRACE tab"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.1"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.1",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.4.1/CrunchCode_0.4.1_x64-setup.exe",
+      "sha256": "4d9b886e7747ff39560a0269139cbce4c4a045f7722757a66c38e031eaa05424",
+      "size": 35992195
+    }
+  }
 }
