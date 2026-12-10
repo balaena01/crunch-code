@@ -11,12 +11,13 @@ import { resolveShBinary, shBinaryStatus, sourceHash, readRelease, verifyFetched
 import { ShMetrics, sharedShMetrics, getShMetrics, resetShMetrics } from './metrics.js';
 
 export class ShHost {
-  constructor({ client = null, mcpUrl = null, metrics = null } = {}) {
+  constructor({ client = null, mcpUrl = null, metrics = null, onPush = null } = {}) {
     this.client = client || getSharedShClient();
     this.mcpUrl = mcpUrl;
     this.tokens = new Tokens();
     this.ownedSessions = new Map();
     this.metrics = metrics || sharedShMetrics;
+    this.onPush = typeof onPush === 'function' ? onPush : null;
   }
 
   getMetrics() {
@@ -61,6 +62,7 @@ export class ShHost {
       client: this.client,
       ownedSessions: this.ownedSessions,
       metrics: this.metrics,
+      onPush: this.onPush,
     });
   }
 

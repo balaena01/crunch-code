@@ -95,7 +95,7 @@ export const RUN_BATCH_TOOL_DEF = {
 
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 
-export function shMcpRoute(req, res, { tokens, client, ownedSessions, metrics }) {
+export function shMcpRoute(req, res, { tokens, client, ownedSessions, metrics, onPush }) {
   return serveMcp(req, res, {
     find: (t) => tokens.find(t),
     answer: async (msg, ctx) => {
@@ -114,7 +114,7 @@ export function shMcpRoute(req, res, { tokens, client, ownedSessions, metrics })
       if (msg.method === 'tools/call') {
         const name = msg.params && msg.params.name;
         const args = (msg.params && msg.params.arguments) || {};
-        const execCtx = { ...ctx, client, ownedSessions, metrics };
+        const execCtx = { ...ctx, client, ownedSessions, metrics, onPush: ctx.onPush || onPush || null };
         let r;
         if (name === 'run') r = await runGuarded(execCtx, args);
         else if (name === 'run_batch') r = await runBatchGuarded(execCtx, args);

@@ -588,7 +588,10 @@ bootHarnessRefresh.then(() => store.broadcastSessions());
 const orchestrator = new Orchestrator({ settings, harnesses, runner: runTurn });
 store.orchestrator = orchestrator;
 // dedicated Rust shell host (server/sh/): resident crunch-sh process and Streamable HTTP MCP at /api/sh/mcp
-const shHost = new ShHost({ mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/sh/mcp` });
+const shHost = new ShHost({
+  mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/sh/mcp`,
+  onPush: (info) => gm && gm.seeShPush(info.scope, info),
+});
 // crunch-mouse computer-use bridge (server/computer-use.js) and shared Streamable HTTP MCP host at /api/computer-use/mcp
 const computerUse = createComputerUseClient();
 store.computerUse = computerUse;
