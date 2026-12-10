@@ -65,7 +65,7 @@ const party = {
   properties: {
     mode: { type: 'string', enum: ['draft', 'auto', 'manual', 'swarm', 'off'] },
     workflow: { type: 'string', description: 'A workflow id from workflows_list for the session\'s folder (draft or auto only).' },
-    swarm: { type: 'object', description: "mode swarm only: agents (2 to 5; default GUILD → SETTINGS's number) and models (one model ref from models_list per AI, A first; A leads: give it the strongest model; a missing one is the session's model). Only models with swarm: true in models_list (Claude Code, Codex, Grok Build, an API model, the mock).", properties: { agents: { type: 'integer', minimum: 2, maximum: 5 }, models: { type: 'array', items: { type: 'string' } } } },
+    swarm: { type: 'object', description: "mode swarm only: agents (2 to 5; default GUILD → SETTINGS's number) and models (one model ref from models_list per AI, A first; A leads: give it the strongest model; a missing one is the session's model). Only models with swarm: true in models_list.", properties: { agents: { type: 'integer', minimum: 2, maximum: 5 }, models: { type: 'array', items: { type: 'string' } } } },
   },
   required: ['mode'],
 };
@@ -445,7 +445,7 @@ export function handlers(deps) {
         const m = settings.resolve(ref || sessionRef);
         const who = `AI ${'ABCDE'[i]}`;
         if (!m) return { err: `${who}: no model "${short(ref || sessionRef, 80)}". Read models_list.` };
-        if (!swarmable(m)) return { err: `${who}: ${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label} cannot be a Swarm's AI yet (Gemini CLI and the trial ACP agents are not supported in a Swarm yet). Pick Claude Code, Codex, Grok Build, an API model or the mock (models_list: swarm true).` };
+        if (!swarmable(m)) return { err: `${who}: ${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label} cannot be a Swarm's AI yet. Pick a model with swarm: true in models_list.` };
         if (!m.ready) return { err: `${who}: ${m.label} is not ready.` };
         models.push(ref);
       }

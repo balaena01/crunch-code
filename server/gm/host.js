@@ -907,6 +907,13 @@ export class GmHost {
     const answer = String(run.answer || '').trim();
     if (!answer || quietAnswer(answer)) return null;
     const claims = claimsOf(answer);
+    const knownNonCommit = (id) =>
+      Boolean(this.store && this.store.sessions && this.store.sessions.has(id)) ||
+      Boolean(this.deferred && typeof this.deferred.get === 'function' && this.deferred.get(id)) ||
+      Boolean(this.ci && this.ci.watches && this.ci.watches.has(id)) ||
+      Boolean(this.todo && typeof this.todo.get === 'function' && this.todo.get(id)) ||
+      Boolean(this.timers && typeof this.timers.get === 'function' && this.timers.get(id));
+    claims.commits = claims.commits.filter((x) => !knownNonCommit(x.sha));
     if (!claims.sessions.length && !claims.commits.length) return null;
     const at = Date.now();
     const bySeq = new Map();
