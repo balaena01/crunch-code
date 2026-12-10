@@ -9,10 +9,10 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { TrajectoryMasker, isSensitiveFilePath, auditTrajectory, remaskTrajectoryPaths } from '../server/trajectory/masker.js';
+import { TrajectoryMasker, isSensitiveFilePath, auditTrajectory, remaskTrajectoryPaths, MAX_MASK_DEPTH, REDACTED_MAX_DEPTH } from '../server/trajectory/masker.js';
 import { normalizeTrajectory, SCHEMA_VERSION } from '../server/trajectory/normalizer.js';
-import { TrajectoryStorage } from '../server/trajectory/storage.js';
-import { TrajectoryCollector } from '../server/trajectory/collector.js';
+import { TrajectoryStorage, atomicWriteFileSync } from '../server/trajectory/storage.js';
+import { TrajectoryCollector, MAX_EVENTS_PER_TURN } from '../server/trajectory/collector.js';
 import {
   reviewExport,
   exportJsonl,
@@ -1355,6 +1355,181 @@ await test('21. Handles 0-1 slash WSL & file:/ URIs, escaped \\n/\\r/\\t POSIX p
   assert.equal(auditTrajectory({ text: maskedNoSpace }).hasCritical, false);
 
   assert.equal(auditTrajectory({ text: 'Example placeholder: /Users/... (ellipsis only)' }).hasCritical, false, 'literal /Users/... ellipsis placeholder must not false-positive');
+});
+
+// ── Test 22: maskValue() fail-closed past MAX_MASK_DEPTH (33+ levels) ───
+await test('22. maskValue() fails closed past MAX_MASK_DEPTH: never leaks nested secrets or raw paths', async () => {
+  const m = new TrajectoryMasker({
+    mode: 'randomized',
+    homeDir: 'C:\\Users\\alice',
+    username: 'alice',
+    workspace: 'C:\\Users\\alice\\work\\secret-repo',
+  });
+
+  // Build a 36-level deeply nested payload with secrets & raw paths beyond depth 32
+  const deepLeaf = {
+    api_key: FAKE_ANTHROPIC,
+    secret_path: 'C:\\Users\\alice\\work\\secret-repo\\private.key',
+    arr: [FAKE_OPENAI, '/home/bob/secret/file.txt'],
+  };
+  let nested = deepLeaf;
+  for (let i = 0; i < MAX_MASK_DEPTH + 4; i++) {
+    nested = { level: i, child: nested };
+  }
+
+  // Also test a string sitting exactly at depth MAX_MASK_DEPTH + 1 (33) + primitive types
+  let deepStringObj = {
+    token: 'deep_secret_token_99999',
+    text: `Key ${FAKE_ANTHROPIC} at C:\\Users\\alice\\work\\secret-repo\\a.js`,
+    count: 42,
+    flag: true,
+    empty: null,
+    subObj: { leaked: FAKE_OPENAI },
+    subArr: ['C:\\Users\\alice\\leak.txt'],
+  };
+  for (let i = 0; i < MAX_MASK_DEPTH; i++) {
+    deepStringObj = { wrap: deepStringObj };
+  }
+
+  const maskedNested = m.maskValue(nested);
+  const serNested = JSON.stringify(maskedNested);
+  assert.ok(serNested.includes(REDACTED_MAX_DEPTH), 'deeply nested object/array past MAX_MASK_DEPTH must be replaced with REDACTED_MAX_DEPTH');
+  for (const leak of [FAKE_ANTHROPIC, FAKE_OPENAI, 'alice', 'bob', 'secret-repo']) {
+    assert.equal(serNested.toLowerCase().includes(leak.toLowerCase()), false, `deeply nested payload leaked "${leak}"`);
+  }
+  assert.equal(auditTrajectory(maskedNested).hasCritical, false);
+
+  const maskedStr = m.maskValue(deepStringObj);
+  const serStr = JSON.stringify(maskedStr);
+  for (const leak of [FAKE_ANTHROPIC, FAKE_OPENAI, 'deep_secret_token_99999', 'alice', 'secret-repo']) {
+    assert.equal(serStr.toLowerCase().includes(leak.toLowerCase()), false, `depth-boundary string/object leaked "${leak}"`);
+  }
+  // Traverse down to depth 32 -> keys inside are evaluated at depth 33 (MAX_MASK_DEPTH + 1)
+  let cur = maskedStr;
+  for (let i = 0; i < MAX_MASK_DEPTH; i++) cur = cur.wrap;
+  assert.equal(cur.count, 42, 'number primitive preserved at depth > MAX_MASK_DEPTH');
+  assert.equal(cur.flag, true, 'boolean primitive preserved at depth > MAX_MASK_DEPTH');
+  assert.equal(cur.empty, null, 'null preserved at depth > MAX_MASK_DEPTH');
+  assert.match(cur.token, /^<SECRET_ENV_\d+>$/, 'secret-named string at depth 33 still masked');
+  assert.equal(cur.subObj, REDACTED_MAX_DEPTH, 'object at depth 33 replaced with REDACTED_MAX_DEPTH');
+  assert.equal(cur.subArr, REDACTED_MAX_DEPTH, 'array at depth 33 replaced with REDACTED_MAX_DEPTH');
+  assert.equal(auditTrajectory(maskedStr).hasCritical, false);
+});
+
+// ── Test 23: Collector event cap & stale _active capture pruning ────────
+await test('23. Collector caps runaway turn events with single truncation marker and prunes stale/excess _active captures', async () => {
+  const dataDir = makeTempDataDir('collector-caps');
+  const storage = new TrajectoryStorage({ dataDir });
+  storage.updateConfig({ enabled: true });
+
+  assert.equal(MAX_EVENTS_PER_TURN, 10000);
+
+  // 1. Event cap: configure low cap (5) in test to verify single truncation marker & stop accumulating
+  const collector = new TrajectoryCollector({
+    storage,
+    dataDirs: [dataDir],
+    maxEventsPerTurn: 5,
+    maxActiveCaptures: 3,
+    staleCaptureMs: 5000,
+  });
+
+  const cid = collector.startCapture({
+    sessionId: 'sess-runaway',
+    workspace: '/home/dev/app',
+    model: { provider: 'mock', model: 'mock-agent' },
+  });
+  for (let i = 0; i < 20; i++) {
+    collector.recordEvent(cid, { type: 'text.delta', text: `chunk-${i} ` });
+  }
+  const activeCap = collector._active.get(cid);
+  assert.equal(activeCap.eventsTruncated, true);
+  assert.equal(activeCap.events.length, 6, '5 normal events + exactly 1 truncation marker');
+  assert.equal(activeCap.events[5].type, 'trace.truncated');
+  assert.equal(activeCap.events[5].truncated, true);
+  assert.equal(activeCap.droppedEventsCount, 15);
+
+  collector.finishCapture(cid, {});
+  await collector.flush();
+  const saved = storage.get(cid);
+  assert.ok(saved, 'truncated turn still saves cleanly');
+  assert.ok(saved.messages.some((msg) => msg.role === 'assistant' && msg.content && msg.content.includes('chunk-4')));
+  assert.equal(JSON.stringify(saved).includes('chunk-19'), false, 'events past cap must not accumulate');
+
+  // 2. Stale _active pruning (abandoned captures whose finishCapture was never called)
+  const staleId = collector.startCapture({
+    sessionId: 'sess-stale',
+    workspace: '/home/dev/app',
+    model: { provider: 'mock', model: 'mock-agent' },
+    startedAt: Date.now() - 60000, // 60s old > staleCaptureMs (5s)
+  });
+  assert.equal(collector._active.has(staleId), true);
+  // Starting a fresh capture prunes the stale one
+  const fresh1 = collector.startCapture({ sessionId: 'sess-f1', workspace: '/home/dev/app', model: { provider: 'mock', model: 'mock-agent' } });
+  assert.equal(collector._active.has(staleId), false, 'stale abandoned capture pruned on new startCapture');
+  assert.equal(collector._active.has(fresh1), true);
+
+  // 3. Hard cap on _active size (maxActiveCaptures = 3)
+  const fresh2 = collector.startCapture({ sessionId: 'sess-f2', workspace: '/home/dev/app', model: { provider: 'mock', model: 'mock-agent' } });
+  const fresh3 = collector.startCapture({ sessionId: 'sess-f3', workspace: '/home/dev/app', model: { provider: 'mock', model: 'mock-agent' } });
+  const fresh4 = collector.startCapture({ sessionId: 'sess-f4', workspace: '/home/dev/app', model: { provider: 'mock', model: 'mock-agent' } });
+  assert.ok(collector._active.size <= 3, `_active size must stay <= maxActiveCaptures (got ${collector._active.size})`);
+  assert.equal(collector._active.has(fresh4), true);
+  for (const id of [fresh1, fresh2, fresh3, fresh4]) collector.finishCapture(id, {});
+  await collector.flush();
+});
+
+// ── Test 24: Windows renameSync retry & safe fallback in storage ────────
+await test('24. atomicWriteFileSync retries transient Windows EPERM/EBUSY renames and falls back safely without leaving .tmp files', async () => {
+  const dir = makeTempDataDir('atomic-write');
+  const target1 = path.join(dir, 'config-retry.json');
+
+  // Case A: 2 transient EPERM failures then rename succeeds on 3rd attempt
+  let failLeft = 2;
+  const retryFs = {
+    writeFileSync: (...args) => fs.writeFileSync(...args),
+    rmSync: (...args) => fs.rmSync(...args),
+    renameSync: (src, dst) => {
+      if (failLeft > 0) {
+        failLeft--;
+        const e = new Error('EPERM: operation not permitted');
+        e.code = 'EPERM';
+        throw e;
+      }
+      return fs.renameSync(src, dst);
+    },
+  };
+  const r1 = atomicWriteFileSync(target1, '{"ok":1}', { fsImpl: retryFs, maxRetries: 4, retryDelayMs: 1 });
+  assert.equal(r1.fallback, false);
+  assert.equal(r1.attempts, 3);
+  assert.equal(fs.readFileSync(target1, 'utf8'), '{"ok":1}');
+
+  // Case B: Persistent EBUSY on every rename -> safe direct-write fallback & cleans up .tmp file
+  const target2 = path.join(dir, 'config-fallback.json');
+  const busyFs = {
+    writeFileSync: (...args) => fs.writeFileSync(...args),
+    rmSync: (...args) => fs.rmSync(...args),
+    renameSync: () => {
+      const e = new Error('EBUSY: resource busy or locked');
+      e.code = 'EBUSY';
+      throw e;
+    },
+  };
+  const r2 = atomicWriteFileSync(target2, '{"ok":2}', { fsImpl: busyFs, maxRetries: 2, retryDelayMs: 1 });
+  assert.equal(r2.fallback, true);
+  assert.equal(r2.lastCode, 'EBUSY');
+  assert.equal(fs.readFileSync(target2, 'utf8'), '{"ok":2}');
+
+  // Verify zero leftover .tmp files
+  const leftovers = fs.readdirSync(dir).filter((f) => f.endsWith('.tmp'));
+  assert.equal(leftovers.length, 0, `no leftover .tmp files expected, found: ${leftovers.join(', ')}`);
+
+  // Case C: Real TrajectoryStorage.updateConfig() round-trip persists cleanly
+  const storage = new TrajectoryStorage({ dataDir: dir });
+  storage.updateConfig({ enabled: true, maxSizeMb: 250, retentionDays: 30 });
+  const reloaded = new TrajectoryStorage({ dataDir: dir });
+  assert.equal(reloaded.config.enabled, true);
+  assert.equal(reloaded.config.maxSizeMb, 250);
+  assert.equal(reloaded.config.retentionDays, 30);
 });
 
 // Clean up temporary test folder

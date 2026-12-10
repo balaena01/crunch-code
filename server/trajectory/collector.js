@@ -19,15 +19,58 @@ import {
 } from './normalizer.js';
 import { evaluateProviderPolicy } from './policy.js';
 
+export const MAX_EVENTS_PER_TURN = 10000;
+export const MAX_ACTIVE_CAPTURES = 128;
+export const STALE_CAPTURE_MS = 6 * 60 * 60 * 1000;
+
 export class TrajectoryCollector {
-  constructor({ storage, dataDirs = [], getSecrets = null, getPersonNames = null, onBeforeMask = null } = {}) {
+  constructor({
+    storage,
+    dataDirs = [],
+    getSecrets = null,
+    getPersonNames = null,
+    onBeforeMask = null,
+    maxEventsPerTurn = MAX_EVENTS_PER_TURN,
+    maxActiveCaptures = MAX_ACTIVE_CAPTURES,
+    staleCaptureMs = STALE_CAPTURE_MS,
+  } = {}) {
     this.storage = storage;
     this.dataDirs = Array.isArray(dataDirs) ? dataDirs : [];
     this.getSecrets = typeof getSecrets === 'function' ? getSecrets : () => [];
     this.getPersonNames = typeof getPersonNames === 'function' ? getPersonNames : () => [];
     this._onBeforeMask = typeof onBeforeMask === 'function' ? onBeforeMask : null; // test hook only
+    this.maxEventsPerTurn = Math.max(1, Math.floor(Number(maxEventsPerTurn) || MAX_EVENTS_PER_TURN));
+    this.maxActiveCaptures = Math.max(1, Math.floor(Number(maxActiveCaptures) || MAX_ACTIVE_CAPTURES));
+    this.staleCaptureMs = Math.max(1000, Math.floor(Number(staleCaptureMs) || STALE_CAPTURE_MS));
     this._active = new Map(); // captureId -> ActiveCapture
     this._pendingOps = new Set(); // track background async writes for clean flush() in tests
+  }
+
+  _pruneStaleCaptures(now = Date.now()) {
+    if (!this._active.size) return;
+    for (const [id, cap] of this._active) {
+      const lastAt = typeof cap.lastEventAt === 'number' ? cap.lastEventAt : cap.startedAt;
+      if (now - lastAt > this.staleCaptureMs) {
+        cap.finished = true;
+        this._active.delete(id);
+      }
+    }
+    // Enforce hard cap on active captures (evict oldest idle entries first) to prevent unbounded memory growth
+    while (this._active.size >= this.maxActiveCaptures) {
+      let oldestId = null;
+      let oldestAt = Infinity;
+      for (const [id, cap] of this._active) {
+        const lastAt = typeof cap.lastEventAt === 'number' ? cap.lastEventAt : cap.startedAt;
+        if (lastAt < oldestAt) {
+          oldestAt = lastAt;
+          oldestId = id;
+        }
+      }
+      if (!oldestId) break;
+      const evicted = this._active.get(oldestId);
+      if (evicted) evicted.finished = true;
+      this._active.delete(oldestId);
+    }
   }
 
   _track(promise) {
@@ -130,6 +173,7 @@ export class TrajectoryCollector {
       const capture = {
         trajectoryId,
         startedAt,
+        lastEventAt: startedAt,
         meta: {
           sessionId: meta.sessionId || meta.session_id || '',
           taskId: meta.taskId || meta.task_id || meta.turnId || trajectoryId,
@@ -154,6 +198,8 @@ export class TrajectoryCollector {
           overrides: meta.overrides || null,
         },
         events: [],
+        eventsTruncated: false,
+        droppedEventsCount: 0,
         masker,
         dropped: false,
         finished: false,
@@ -161,6 +207,7 @@ export class TrajectoryCollector {
         chain: Promise.resolve(),
       };
 
+      this._pruneStaleCaptures(startedAt);
       this._active.set(trajectoryId, capture);
 
       // Write crash-safe masked "start" record asynchronously
@@ -239,7 +286,17 @@ export class TrajectoryCollector {
       if (!capture.meta.targets.thinking && (ev.type === 'thinking.start' || ev.type === 'thinking.delta' || ev.type === 'thinking.end')) {
         return;
       }
-      capture.events.push({ t: typeof ev.t === 'number' ? ev.t : Date.now(), ...ev });
+      const now = Date.now();
+      capture.lastEventAt = now;
+      if (capture.events.length >= this.maxEventsPerTurn) {
+        if (!capture.eventsTruncated) {
+          capture.eventsTruncated = true;
+          capture.events.push({ t: now, type: 'trace.truncated', truncated: true, max_events: this.maxEventsPerTurn });
+        }
+        capture.droppedEventsCount++;
+        return;
+      }
+      capture.events.push({ t: typeof ev.t === 'number' ? ev.t : now, ...ev });
     } catch {
       try {
         this.storage && this.storage.incrementCollectorErrors();

@@ -21,6 +21,8 @@ import { keyShapeIn, holdsKeysIn, KEY_NAMES } from '../keyfiles.js';
 
 export const PATH_MASK_MODES = ['randomized', 'normalized', 'relative'];
 export const EXCLUDED_FILE_PLACEHOLDER = '[EXCLUDED_SENSITIVE_FILE_CONTENT]';
+export const MAX_MASK_DEPTH = 32;
+export const REDACTED_MAX_DEPTH = '[REDACTED_MAX_DEPTH]';
 
 // ── Sensitive file detection ────────────────────────────────────────────
 const SENSITIVE_BASENAMES = new Set([
@@ -967,9 +969,20 @@ export class TrajectoryMasker {
     return out;
   }
 
-  // Recursively mask any JSON-serializable value (objects, arrays, strings)
+  // Recursively mask any JSON-serializable value (objects, arrays, strings).
+  // Fail-closed at MAX_MASK_DEPTH: never returns raw objects/arrays or unmasked strings past the limit.
   maskValue(value, keyHint = '', depth = 0) {
-    if (depth > 32 || value == null) return value;
+    if (value == null) return value;
+    if (depth > MAX_MASK_DEPTH) {
+      if (typeof value === 'number' || typeof value === 'boolean') return value;
+      if (typeof value === 'string') {
+        if (!this.pathsOnly && keyHint && SECRET_FIELD_KEY_RE.test(keyHint) && value.trim().length >= 4 && !PLACEHOLDER_RE.test(value.trim())) {
+          return this._placeholder('ENV', value.trim());
+        }
+        return this.maskText(value);
+      }
+      return REDACTED_MAX_DEPTH;
+    }
     if (typeof value === 'string') {
       if (!this.pathsOnly) {
         const isSchemaId = depth <= 2 && SCHEMA_ID_KEYS.has(keyHint);
