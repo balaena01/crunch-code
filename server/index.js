@@ -767,14 +767,14 @@ async function readJson(req, limit) {
   }
 }
 
-// An answer of GZIP_MIN characters or more goes gzip-compressed when the request accepts it (Accept-Encoding): a long
+// An answer of GZIP_MIN bytes or more goes gzip-compressed when the request accepts it (Accept-Encoding): a long
 // session's turns are megabytes of JSON, compressed about a quarter, and a phone over Tailscale waits for every byte.
 // The compression runs off the main thread (zlib.gzip); smaller answers are sent as they are.
 const GZIP_MIN = 32 * 1024;
 function sendJson(res, status, body) {
   const text = JSON.stringify(body);
   const head = { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' };
-  if (text.length < GZIP_MIN || !acceptsGzip(res.req)) {
+  if (Buffer.byteLength(text, 'utf8') < GZIP_MIN || !acceptsGzip(res.req)) {
     res.writeHead(status, head);
     res.end(text);
     return;
@@ -923,6 +923,18 @@ function sendFile(req, res, abs, st, headers) {
   });
 }
 
+// true only when `file` resolves strictly inside `root` (case-insensitive on Windows, without relaxing traversal checks)
+function isInsideDir(root, file) {
+  const r = path.resolve(root);
+  const f = path.resolve(file);
+  if (process.platform === 'win32') {
+    const rl = r.toLowerCase();
+    const fl = f.toLowerCase();
+    return fl.startsWith(rl.endsWith(path.sep) ? rl : rl + path.sep);
+  }
+  return f.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+}
+
 function serveStatic(req, res, pathname) {
   let rel;
   try {
@@ -935,7 +947,7 @@ function serveStatic(req, res, pathname) {
   if (rel === '/favicon.ico') rel = '/icons/favicon.ico'; // asked for by browsers before (or without) the page's own <link>
   const ca = rel.match(/^\/assets\/characters\/([a-z0-9-]{1,40})\/([\w.-]{1,80})$/);
   const own = ca && studio.assetFile(ca[1], ca[2]);
-  if (own && !own.startsWith(WEB_ROOT + path.sep)) {
+  if (own && !isInsideDir(WEB_ROOT, own)) {
     fs.stat(own, (err, st) => {
       if (err || !st.isFile()) return sendJson(res, 404, { error: 'not found' });
       sendFile(req, res, own, st, { 'Content-Type': MIME[path.extname(own).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
@@ -943,7 +955,7 @@ function serveStatic(req, res, pathname) {
     return;
   }
   const abs = path.resolve(WEB_ROOT, `.${rel}`);
-  if (!abs.startsWith(WEB_ROOT + path.sep)) {
+  if (!isInsideDir(WEB_ROOT, abs)) {
     sendJson(res, 403, { error: 'forbidden' });
     return;
   }

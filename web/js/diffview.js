@@ -22,7 +22,7 @@ import { renderMarkdown, copyText } from './markdown.js';
 const PAGE = 400;
 const COPY_SHOWN = 1600; // ms COPY says "copied" (or that it could not)
 const MD_FILE = /\.(md|markdown|mdx)$/i;
-const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+export const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // "+ x" added, "- x" removed, "── path" the next file, "@@ …" a hunk, "… 12 lines" unchanged lines left out
 const kindOf = (l) => (l.startsWith('+ ') ? 'add' : l.startsWith('- ') ? 'del' : l.startsWith('──') ? 'file' : l.startsWith('@@') ? 'hunk' : l.startsWith('…') ? 'gap' : 'ctx');
 // a size as the panel says it: 12 KB, 3.4 MB
