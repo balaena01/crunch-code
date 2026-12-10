@@ -68,9 +68,12 @@ export async function casinoServerChecks({ check, request, progressNow }) {
     casino({ game: 'double', action: 'double', bet: 1e300 }),
   ]);
   check(bads.map((r) => r.status).join() === '400,409,400,400,400,400,400', `an unknown game, a BUY-IN or a bet under 100, over the largest bet the arithmetic takes (about 8e295) or not a whole number is 400; COLLECT with no pot is 409 (${bads.map((r) => r.status).join(', ')})`);
-  const peakNow = Number((await progressNow()).records.peakCr) || 0;
-  const tooMuch = await casino({ game: 'double', action: 'double', bet: Math.floor(peakNow) + 100 });
-  check(peakNow > 0 && tooMuch.status === 409 && tooMuch.json.error === 'peak', `a bet above the most Cr ever held (${peakNow}) is 409 peak (${tooMuch.status} ${tooMuch.json && tooMuch.json.error})`);
+  const dopaNow = Number((await progressNow()).dopa) || 0;
+  const limitNow = Math.floor(Math.max(0, dopaNow) * 2);
+  const tooMuch = await casino({ game: 'double', action: 'double', bet: limitNow + 100 });
+  const sharesNow = g0.json && g0.json.casino && g0.json.casino.shares;
+  check(Array.isArray(sharesNow) && sharesNow.join() === '0.25,0.5,1,2' && limitNow > 0 && tooMuch.status === 409 && tooMuch.json.error === 'peak',
+    `shares are 25/50/100/200% (${sharesNow && sharesNow.join()}); a bet above 2× current balance (${limitNow}) is 409 peak (${tooMuch.status} ${tooMuch.json && tooMuch.json.error})`);
 }
 
 export async function casinoUnitChecks({ check }) {
@@ -156,7 +159,7 @@ export async function casinoUnitChecks({ check }) {
   }
   check(lostOnce > 0 && !extra, `DOUBLE UP: a second press on a game the first press lost is refused, not a new bet (${lostOnce} lost, ${extra} wrong)`);
   // a HOLD'EM table saved before the BUY-IN could be chosen (no blinds): it shows and plays on with 10/20
-  const PO = { R: { dopa: 0 }, stake(a) { this.R.dopa -= a; return true; }, payout(a) { this.R.dopa += a; return a; }, casinoRecord() { return []; }, write() {}, publish() {} };
+  const PO = { R: { dopa: 1000 }, stake(a) { this.R.dopa -= a; return true; }, payout(a) { this.R.dopa += a; return a; }, casinoRecord() { return []; }, write() {}, publish() {} };
   new CasinoT(PO, { rand }).act({ game: 'holdem', action: 'start', buyIn: 1000 });
   delete PO.R.casino.holdem.blinds;
   let oldShown = 'none';
@@ -173,7 +176,7 @@ export async function casinoUnitChecks({ check }) {
   const { Progress: ProgressT } = await import('../../server/progress.js');
   const PR = new ProgressT({});
   PR.R.dopa = 500;
-  PR.R.records = { peakCr: 200000 }; // the most Cr ever held: bets go up to it
+  PR.R.records = { peakCr: 200000 }; // peakCr no longer raises the bet cap: 2× current balance (1,000 Cr) applies
   const cr = new CasinoT(PR, { rand });
   const refused = (body) => {
     try {
@@ -183,8 +186,8 @@ export async function casinoUnitChecks({ check }) {
       return `${e.status} ${e.message}`;
     }
   };
-  const overPeak = refused({ game: 'double', action: 'double', bet: 200001 });
-  const debtTable = cr.act({ game: 'holdem', action: 'start', buyIn: 100000 }).holdem;
+  const overPeak = refused({ game: 'double', action: 'double', bet: 1001 });
+  const debtTable = cr.act({ game: 'holdem', action: 'start', buyIn: 1000 }).holdem;
   const debt = PR.R.dopa;
   const inDebt = refused({ game: 'double', action: 'double', bet: 100 });
   const life = PR.R.lifetime;
@@ -193,9 +196,9 @@ export async function casinoUnitChecks({ check }) {
   PR.casinoRecord('doubleUp', 3);
   PR.casinoRecord('tableClears', 1, { count: true });
   PR.casinoRecord('tableClears', 1, { count: true });
-  check(debtTable && debt === -99500 && reached.length === 1 && reached[0].id === 'doubleUp' && reached[0].step === 1 && reward > 0 && PR.R.goals.doubleUp === 1 && PR.R.records.doubleUp === 5 && PR.R.records.tableClears === 2 && PR.R.lifetime === life + reward,
-    `debt: BUY-IN 100,000 with 500 Cr leaves ${debt} Cr; 5 wins in a row reach the GOAL "DOUBLE UP" step 1 (+${reward} Cr); RECORDS keep the best (${PR.R.records.doubleUp}) and count TABLE CLEAR (${PR.R.records.tableClears})`);
-  check(overPeak === '409 peak' && inDebt === '409 debt', `a bet above the most Cr ever held is refused (${overPeak}); while in debt no game starts (${inDebt})`);
+  check(debtTable && debt === -500 && reached.length === 1 && reached[0].id === 'doubleUp' && reached[0].step === 1 && reward > 0 && PR.R.goals.doubleUp === 1 && PR.R.records.doubleUp === 5 && PR.R.records.tableClears === 2 && PR.R.lifetime === life + reward,
+    `debt: BUY-IN 1,000 (200%) with 500 Cr leaves ${debt} Cr; 5 wins in a row reach the GOAL "DOUBLE UP" step 1 (+${reward} Cr); RECORDS keep the best (${PR.R.records.doubleUp}) and count TABLE CLEAR (${PR.R.records.tableClears})`);
+  check(overPeak === '409 peak' && inDebt === '409 debt', `a bet above 2× current balance is refused (${overPeak}); while in debt no game starts (${inDebt})`);
   // a turn that ends done clears the debt: the balance becomes what that turn earned (its reward stays); a turn that
   // did not end done does not
   PR.R.dopa = -5000;

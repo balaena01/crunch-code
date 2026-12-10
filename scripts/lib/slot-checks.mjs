@@ -236,7 +236,7 @@ export async function slotUnitChecks({ check }) {
   const oldOk = oldEmpty && oldStart.phase === 'kickoff' && oldStart.mascot === null && oldStart.fav === null;
   check(tookBet && busy === '409 busy' && stale === '409 changed' && reload && paidOk && recOk && oldOk,
     `SHIP IT in server/casino.js: START takes the bet (2,000 Cr) and keeps the dealer (elena → favourite ${v.fav}); a second START is ${busy}; a stale step is ${stale}; a reload shows the same run; the end pays bet × ${RETURNS[v.released]} (${v.why}, paid ${v.paid}); RECORDS slotBest / slotSpin; a record from before SHIP IT starts one (a dealer that is not an id: no favourite)`);
-  // the real record: no new run in debt, none above the most Cr ever held; a run in progress plays on in debt
+  // the real record: no new run in debt, none above 2× current balance; a run in progress plays on in debt
   const { Progress: ProgressT } = await import('../../server/progress.js');
   const PR = new ProgressT({});
   PR.R.dopa = 500;
@@ -249,16 +249,16 @@ export async function slotUnitChecks({ check }) {
       return `${e.status} ${e.message}`;
     }
   };
-  const overPeak = tryAct({ game: 'slot', action: 'start', bet: 50001 });
-  let run = tryAct({ game: 'slot', action: 'start', bet: 20000 }).slot;
+  const overPeak = tryAct({ game: 'slot', action: 'start', bet: 1001 });
+  let run = tryAct({ game: 'slot', action: 'start', bet: 1000 }).slot;
   const debt = PR.R.dopa;
   run = tryAct({ game: 'slot', action: 'pick', id: run.offers[0].id, step: run.step }).slot;
   const plays = tryAct({ game: 'slot', action: 'spin', step: run.step });
   const life = PR.R.lifetime;
   const endedRun = tryAct({ game: 'slot', action: 'leave', step: plays.slot.step });
   const inDebt = tryAct({ game: 'slot', action: 'start', bet: 100 });
-  check(overPeak === '409 peak' && debt === -19500 && typeof plays === 'object' && endedRun.slot.done && endedRun.slot.paid === 0 && inDebt === '409 debt' && PR.R.lifetime === life,
-    `SHIP IT with the real record: a bet above the most Cr ever held is ${overPeak}; a bet of 20,000 with 500 Cr leaves ${debt} Cr (a debt) and the run plays on; LEAVE with no release pays 0; in debt a new run is ${inDebt}; the lifetime does not move`);
+  check(overPeak === '409 peak' && debt === -500 && typeof plays === 'object' && endedRun.slot.done && endedRun.slot.paid === 0 && inDebt === '409 debt' && PR.R.lifetime === life,
+    `SHIP IT with the real record: a bet above 2× current balance is ${overPeak}; a bet of 1,000 (200%) with 500 Cr leaves ${debt} Cr (a debt) and the run plays on; LEAVE with no release pays 0; in debt a new run is ${inDebt}; the lifetime does not move`);
 
   // ── the dealer's favourite symbol ──
   const { favoriteOf, FAVORITES, FAVORITE_BONUS, SYMBOLS } = S;

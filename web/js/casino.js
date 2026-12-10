@@ -717,28 +717,26 @@ export class Casino {
     }
   }
 
-  // the amount a new game starts with — HOLD'EM's BUY-IN, DOUBLE UP's bet: three shares of the Cr held now (10 / 25 /
-  // 50 %, cut down to two digits: theme.js stakeOf), MAX (the most Cr ever held), or any amount typed in: 100 Cr up to
-  // the most Cr ever held (records.peakCr; server/casino.js mayStake checks the same). A share whose amount is below
-  // 100 Cr or above the most held can't be pressed. While the balance is below 0 no game starts (a turn that ends done
-  // clears the debt). A share picked stays picked: when the balance moves (a sync) its amount is worked out again from
-  // the Cr held then. The last amount, and the share it came from, are kept on this device. The buttons sit above the
-  // field and start button, with any amount warning below them.
+  // the amount a new game starts with — HOLD'EM's BUY-IN, DOUBLE UP's bet: four shares of the Cr held now (25 / 50 /
+  // 100 / 200 %, cut down to two digits: theme.js stakeOf), or any amount typed in: 100 Cr up to 2× the Cr held now
+  // (server/casino.js mayStake checks the same). A share whose amount is below 100 Cr or above 2× the Cr held now
+  // can't be pressed. While the balance is below 0 no game starts (a turn that ends done clears the debt). A share
+  // picked stays picked: when the balance moves (a sync) its amount is worked out again from the Cr held then. The
+  // last amount, and the share it came from, are kept on this device. The buttons sit above the field and start
+  // button, with any amount warning below them.
   amountPicker(game, caption, onStart, onPaint) {
     const S = this.S || {};
-    const shares = Array.isArray(S.shares) && S.shares.length ? S.shares : [0.1, 0.25, 0.5];
+    const shares = Array.isArray(S.shares) && S.shares.length ? S.shares : [0.25, 0.5, 1, 2];
+    const mult = Number(S.maxStakeMult) > 0 ? Number(S.maxStakeMult) : 2;
     const min = S.minBuyIn || 100;
     const max = S.maxBuyIn || Number.MAX_SAFE_INTEGER;
-    // the most Cr ever held (a server from before it was kept: no such limit)
-    const peak = () => {
-      const p = this.econ.records && this.econ.records.peakCr;
-      return p == null ? max : Math.min(max, Math.floor(Number(p) || 0));
-    };
+    // up to 2× the Cr held now
+    const limit = () => Math.min(max, Math.floor(Math.max(0, Number(this.econ.dopa) || 0) * mult));
     const inRange = (n) => Number.isInteger(n) && n >= min && n <= max;
-    const valid = (n) => inRange(n) && n <= peak() && !(this.econ.dopa < 0);
+    const valid = (n) => inRange(n) && n <= limit() && !(this.econ.dopa < 0);
     const label = game === 'holdem' ? 'BUY-IN' : 'BET';
     const amountOf = (sh) => stakeOf(this.econ.dopa, sh);
-    // the share picked (0: an amount typed in, or MAX). Nothing kept yet: the first share that is 100 Cr or more
+    // the share picked (0: an amount typed in). Nothing kept yet: the first share that is 100 Cr or more
     let share = Number(loadAmount(`${game}Share`)) || 0;
     if (!shares.includes(share)) share = 0;
     let v = share ? amountOf(share) : loadAmount(game);
@@ -753,9 +751,6 @@ export class Casino {
       choices.appendChild(b);
       return [sh, b];
     });
-    // MAX: the most Cr ever held
-    const maxChip = this.button('MAX', () => set(peak()), 'chip');
-    choices.appendChild(maxChip);
     const box = el('label', 'cz-amount');
     const input = el('input');
     input.type = 'number';
@@ -773,7 +768,7 @@ export class Casino {
     const picker = el('div', 'cz-stake');
     picker.append(choices, row, note);
     const paint = () => {
-      const top = peak();
+      const top = limit();
       const dopa = this.econ.dopa;
       // a share picked: its amount from the Cr held now
       if (share) {
@@ -790,9 +785,6 @@ export class Casino {
         b.classList.toggle('on', sh === share);
         b.disabled = !(a >= min) || a > top || dopa < 0;
       }
-      maxChip.classList.toggle('on', !share && v === top);
-      maxChip.disabled = top < min;
-      maxChip.title = t('casino.peak', { n: fmtBig(top) });
       const left = Math.floor(dopa - v);
       let why = '';
       if (dopa < 0) why = t('casino.inDebt', { n: fmtBig(-dopa) });
@@ -806,16 +798,6 @@ export class Casino {
       onPaint(v, ok);
     };
     this.pickPaint = paint; // the balance changed (a sync): the open picker says it again
-    // an amount of its own (MAX): no share picked any more
-    const set = (n) => {
-      share = 0;
-      saveAmount(`${game}Share`, 0);
-      v = n;
-      input.value = String(n);
-      saveAmount(game, n);
-      this.sfx.tick();
-      paint();
-    };
     const pick = (sh) => {
       share = sh;
       saveAmount(`${game}Share`, sh);

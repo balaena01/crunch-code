@@ -4,7 +4,7 @@
 // the Cr are taken and paid through server/progress.js (stake, payout). What is won or lost moves the balance only:
 // the level (lifetime) counts Cr earned, not Cr won. A bet may be larger than the balance: the Cr go below 0 (a debt;
 // the SHOP still needs the Cr there). While they are below 0 no new game starts (409 debt); a turn of any session that
-// ends done clears the debt (progress.js clearDebt). A bet is never more than the most Cr ever held (409 peak).
+// ends done clears the debt (progress.js clearDebt). A bet is never more than 2× the Cr held now (409 peak).
 //
 // One table per game for the whole record (the PC and the phone see the same one), kept in progress.json (casino).
 // Every game has an id and a step that counts its moves. A move names the step it was made on, so a move sent twice,
@@ -35,12 +35,13 @@ export const MAX_ROUNDS = 40;
 // buyIn / chips Cr each.
 // the most wins in a row a pot can take: 40, fewer only when bet × 2^wins would pass the largest finite double
 export const maxRoundsOf = (bet) => Math.max(1, Math.min(MAX_ROUNDS, Math.floor(Math.log2(Number.MAX_VALUE / bet)) - 1));
-// the page's three amount buttons: these shares of the Cr held now (web/js/casino.js stakeOf: cut to two digits).
-// The server checks the amount itself, not the share (MIN_BUY_IN, MAX_BUY_IN, the most Cr ever held)
-export const STAKE_SHARES = [0.1, 0.25, 0.5];
+// the page's four amount buttons: these shares of the Cr held now (web/js/casino.js stakeOf: cut to two digits).
+// The server checks the amount itself, not the share (MIN_BUY_IN, MAX_BUY_IN, up to MAX_STAKE_MULT × the Cr held now)
+export const STAKE_SHARES = [0.25, 0.5, 1, 2];
+export const MAX_STAKE_MULT = 2;
 export const MIN_BUY_IN = 100;
 // the largest bet the arithmetic takes: DOUBLE UP's pot after MAX_ROUNDS wins stays finite (about 8e295 Cr). In play
-// the most Cr ever held (mayStake) limits it long before
+// MAX_STAKE_MULT × the Cr held now (mayStake) limits it long before
 export const MAX_BUY_IN = Number.MAX_VALUE / 2 ** (MAX_ROUNDS + 1);
 // HOLD'EM's chips: a BUY-IN up to this is played in Cr themselves; a larger one in this many chips (sums of chips stay
 // far below 2^53, so the table's arithmetic is exact)
@@ -358,7 +359,7 @@ export class Casino {
 
   view() {
     const T = this.tables;
-    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), slot: viewSlot(T.slot), slotRules: SLOT_RULES, bet: DOUBLE_BET, shares: STAKE_SHARES, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
+    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), slot: viewSlot(T.slot), slotRules: SLOT_RULES, bet: DOUBLE_BET, shares: STAKE_SHARES, maxStakeMult: MAX_STAKE_MULT, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
   }
 
   // a move: { game: 'double' | 'holdem' | 'slot', action, step, buyIn, bet, id, drop }. → the tables as they are now.
@@ -403,11 +404,12 @@ export class Casino {
   }
 
   // a new game's bet: refused while the balance is below 0 (409 debt: a turn that ends done clears it, progress.js
-  // clearDebt) and above the most Cr ever held (409 peak, progress.js records.peakCr). → the amount
+  // clearDebt) and above MAX_STAKE_MULT × the Cr held now (409 peak). → the amount
   mayStake(n) {
-    if (this.progress.R.dopa < 0) throw new CasinoError(409, 'debt');
-    const peak = typeof this.progress.peak === 'function' ? this.progress.peak() : Infinity;
-    if (n > peak) throw new CasinoError(409, 'peak');
+    const dopa = Number(this.progress.R.dopa) || 0;
+    if (dopa < 0) throw new CasinoError(409, 'debt');
+    const limit = Math.floor(dopa * MAX_STAKE_MULT);
+    if (n > limit) throw new CasinoError(409, 'peak');
     return n;
   }
 
