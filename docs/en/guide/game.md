@@ -192,7 +192,7 @@ When no AI is working (the IDLE scene, and RESULT after a turn ends), and when t
 
 **DOUBLE UP**: there are only two buttons, `COLLECT` and `DOUBLE UP`.
 
-1. Choose the BET (the amount to bet). The choices are `10%` `25%` `50%` of the Cr you hold now, and `MAX` (the most Cr you ever held). A share's amount is cut down to its first two digits (10% of 12,345 Cr is 1,200). Each button shows the share and the amount (`10% · 1,200`). A choice below 100 Cr cannot be pressed. While a share is chosen, its amount changes when your Cr go up or down. In the box beside them you can enter any whole number from 100 Cr up to the most Cr you ever held. The last amount you chose (or the share, if you chose one) is kept on that device.
+1. Choose the BET (the amount to bet). The choices are `25%` `50%` `100%` `200%` of the Cr you hold now. A share's amount is cut down to its first two digits (25% of 12,345 Cr is 3,000). Each button shows the share and the amount (`25% · 3,000`). A choice below 100 Cr cannot be pressed. While a share is chosen, its amount changes when your Cr go up or down. In the box beside them you can enter any whole number from 100 Cr up to 2× the Cr you hold now. The last amount you chose (or the share, if you chose one) is kept on that device.
 2. Press `DOUBLE UP · 1,000 Cr` to place the BET. The dealer's card and your card are turned over, one each.
 3. If your card is higher (A is the highest), the POT doubles. If they are equal, it stays. If yours is lower, you lose it.
 4. While you are winning, take the POT with `COLLECT`, or go for double again with `DOUBLE UP`. You can win up to 40 times in a row (doubling is exact for numbers of any size).
@@ -212,7 +212,7 @@ The more wins in a row, the bigger the effects.
 
 **HOLD'EM**: heads-up Texas Hold'em (no limit) against the dealer.
 
-- Choose the BUY-IN (the chips you start with) and sit down with `SIT DOWN`. The choices are the same as DOUBLE UP's BET (`10%` `25%` `50%` of the Cr you hold now, and `MAX`). In the box beside them you can enter any whole number from 100 Cr up to the most Cr you ever held. The last amount you chose (or the share, if you chose one) is kept on that device.
+- Choose the BUY-IN (the chips you start with) and sit down with `SIT DOWN`. The choices are the same as DOUBLE UP's BET (`25%` `50%` `100%` `200%` of the Cr you hold now). In the box beside them you can enter any whole number from 100 Cr up to 2× the Cr you hold now. The last amount you chose (or the share, if you chose one) is kept on that device.
 - A very large BUY-IN (above about 1.1T = 2^40) is played with 2^40 chips. One chip is worth BUY-IN ÷ 2^40 Cr. The screen shows amounts in Cr. This keeps the table's arithmetic (adding and taking chips) in exact whole numbers for any amount.
 - About big numbers: Cr in Crunch Code (a JavaScript number) can count up to about 1.8 × 10^308. Whole numbers are exact only up to about 9,007T (2^53); above that there are 15–16 significant digits (at a balance of 122Qa the step is 16 Cr, at 1Qi it is 128 Cr; the Cr from a few taps is rounded away). The screen shows only the top 3 digits, so it looks the same.
 - The BUY-IN becomes your chips. The dealer sits down with the same number of chips.
@@ -224,7 +224,7 @@ The more wins in a row, the bigger the effects.
 
 **SHIP IT**: a slot machine of 3 rows × 5 columns. In sprints up to a release, you earn the PT (points) of each quota. A run takes about 3–5 minutes.
 
-1. Choose the BET (the same choices as DOUBLE UP's BET: `10%` `25%` `50%` `MAX`, or any amount from 100 Cr up to the most Cr you ever held). Press `SHIP IT · 1,000 Cr` to pay the BET and start.
+1. Choose the BET (the same choices as DOUBLE UP's BET: `25%` `50%` `100%` `200%`, or any amount from 100 Cr up to 2× the Cr you hold now). Press `SHIP IT · 1,000 Cr` to pay the BET and start.
 2. Kickoff: pick one of three COMMON patches for free.
 3. Press `SPIN` to turn the board. The same symbols in a pattern pay PT. A round is 5 spins, a sprint is 3 rounds.
 4. After every round the shop opens. Patches cost TICKETs.
