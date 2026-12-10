@@ -657,3 +657,227 @@ fn session_write_eof_and_signal_validation_work() {
     let _ = srv.call("session", json!({ "action": "kill", "id": sid }));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn outline_cross_directory_filters_exclusions_and_summary() {
+    let dir = scratch_dir("outline_dir");
+    let ws = dir.join("ws");
+    fs::create_dir_all(ws.join(".git")).unwrap();
+    fs::write(ws.join(".git/hooks.sh"), "from_git_dir() {}\n").unwrap();
+    fs::create_dir_all(ws.join("src/deep/sub")).unwrap();
+    fs::create_dir_all(ws.join("node_modules/pkg")).unwrap();
+    fs::create_dir_all(ws.join("target/debug")).unwrap();
+    fs::create_dir_all(ws.join("dist")).unwrap();
+    fs::create_dir_all(ws.join("ignored_dir")).unwrap();
+
+    fs::write(ws.join(".gitignore"), "ignored_dir/\n").unwrap();
+    fs::write(
+        ws.join("src/app.ts"),
+        "export interface Config { port: number }\nexport const start = () => 1;\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("src/deep/helper.py"),
+        "class Worker:\n    pass\nasync def run_job():\n    return 1\n",
+    )
+    .unwrap();
+    fs::write(
+        ws.join("src/deep/sub/tool.sh"),
+        "#!/usr/bin/env bash\nbuild_all() {\n  echo ok\n}\n",
+    )
+    .unwrap();
+    fs::write(ws.join("config.toml"), "[server]\nport = 3943\n").unwrap();
+    fs::write(
+        ws.join("docs.md"),
+        "# Guide\n```sh\n# fenced comment\n```\n## Usage\n",
+    )
+    .unwrap();
+    fs::write(ws.join("node_modules/pkg/ignore.js"), "export function fromNodeModules() {}\n").unwrap();
+    fs::write(ws.join("target/debug/ignore.rs"), "pub fn from_target() {}\n").unwrap();
+    fs::write(ws.join("dist/bundle.js"), "export function fromDist() {}\n").unwrap();
+    fs::write(ws.join("ignored_dir/skip.rs"), "pub fn from_gitignore() {}\n").unwrap();
+    fs::write(ws.join("binary.dat"), b"fn fake()\0\x01\x02\x03").unwrap();
+
+    let mut srv = ServeClient::spawn();
+    let policy = json!({ "workspace": ws, "allow_keys": false });
+
+    // --help advertises directory flags
+    let r_help = srv.call("run", json!({ "cmd": "outline --help", "cwd": ws, "policy": policy }));
+    assert_eq!(r_help["result"]["exit_code"], 0);
+    let help_txt = r_help["result"]["stdout"].as_str().unwrap();
+    assert!(help_txt.contains("--depth") && help_txt.contains("--max-files") && help_txt.contains("--ext") && help_txt.contains("--glob"));
+
+    // Cross-directory outline respects exclusions & extracts multi-language symbols
+    let r_all = srv.call("run", json!({ "cmd": "outline .", "cwd": ws, "policy": policy }));
+    assert_eq!(r_all["result"]["exit_code"], 0, "outline .: {r_all}");
+    let out_all = r_all["result"]["stdout"].as_str().unwrap();
+    assert!(out_all.contains("export interface Config"), "{out_all}");
+    assert!(out_all.contains("async def run_job"), "{out_all}");
+    assert!(out_all.contains("build_all()"), "{out_all}");
+    assert!(out_all.contains("[server]"), "{out_all}");
+    assert!(out_all.contains("## Usage"), "{out_all}");
+    assert!(!out_all.contains("fenced comment"), "{out_all}");
+    assert!(!out_all.contains("fromNodeModules"), "{out_all}");
+    assert!(!out_all.contains("from_target"), "{out_all}");
+    assert!(!out_all.contains("fromDist"), "{out_all}");
+    assert!(!out_all.contains("from_gitignore"), "{out_all}");
+    assert!(!out_all.contains("from_git_dir"), "{out_all}");
+    assert!(!out_all.contains("binary.dat"), "{out_all}");
+
+    // --depth 2 excludes depth-3 tool.sh
+    let r_depth = srv.call("run", json!({ "cmd": "outline --depth 2 .", "cwd": ws, "policy": policy }));
+    assert_eq!(r_depth["result"]["exit_code"], 0);
+    let out_depth = r_depth["result"]["stdout"].as_str().unwrap();
+    assert!(out_depth.contains("export interface Config"), "{out_depth}");
+    assert!(!out_depth.contains("build_all()"), "{out_depth}");
+
+    // --ext filter
+    let r_ext = srv.call("run", json!({ "cmd": "outline --ext py,sh .", "cwd": ws, "policy": policy }));
+    assert_eq!(r_ext["result"]["exit_code"], 0);
+    let out_ext = r_ext["result"]["stdout"].as_str().unwrap();
+    assert!(out_ext.contains("run_job") && out_ext.contains("build_all"), "{out_ext}");
+    assert!(!out_ext.contains("Config") && !out_ext.contains("[server]"), "{out_ext}");
+
+    // --glob filter
+    let r_glob = srv.call("run", json!({ "cmd": "outline --glob \"*.ts\" .", "cwd": ws, "policy": policy }));
+    assert_eq!(r_glob["result"]["exit_code"], 0);
+    let out_glob = r_glob["result"]["stdout"].as_str().unwrap();
+    assert!(out_glob.contains("export interface Config"), "{out_glob}");
+    assert!(!out_glob.contains("run_job"), "{out_glob}");
+
+    // --max-files cap emits concise summary
+    let r_cap = srv.call("run", json!({ "cmd": "outline --max-files 1 .", "cwd": ws, "policy": policy }));
+    assert_eq!(r_cap["result"]["exit_code"], 0);
+    let out_cap = r_cap["result"]["stdout"].as_str().unwrap();
+    assert!(out_cap.contains("[outline: max-files reached;"), "{out_cap}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn probe_loopback_http_tcp_wait_and_strict_security_rejections() {
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    let dir = scratch_dir("probe_int");
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let srv_thread = thread::spawn(move || {
+        for _ in 0..4 {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("HEAD ") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+                } else if req.contains(" /redir ") {
+                    "HTTP/1.1 302 Found\r\nLocation: http://example.com/blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"ready\":true}"
+                };
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+        }
+    });
+
+    let mut srv = ServeClient::spawn();
+    let policy = json!({ "workspace": ws, "allow_keys": false });
+
+    // --help
+    let r_help = srv.call("run", json!({ "cmd": "probe --help", "cwd": ws, "policy": policy }));
+    assert_eq!(r_help["result"]["exit_code"], 0);
+    assert!(r_help["result"]["stdout"].as_str().unwrap().contains("loopback"));
+
+    // HTTP GET
+    let r_get = srv.call(
+        "run",
+        json!({ "cmd": format!("probe http://127.0.0.1:{port}/health"), "cwd": ws, "policy": policy }),
+    );
+    assert_eq!(r_get["result"]["exit_code"], 0, "probe GET: {r_get}");
+    let get_txt = r_get["result"]["stdout"].as_str().unwrap();
+    assert!(get_txt.contains("HTTP 200 OK") && get_txt.contains("application/json") && get_txt.contains("{\"ready\":true}"), "{get_txt}");
+    assert!(r_get["result"]["raw_bytes"].as_u64().unwrap_or(0) > 0);
+
+    // HTTP HEAD
+    let r_head = srv.call(
+        "run",
+        json!({ "cmd": format!("probe -X HEAD http://127.0.0.1:{port}/health"), "cwd": ws, "policy": policy }),
+    );
+    assert_eq!(r_head["result"]["exit_code"], 0, "probe HEAD: {r_head}");
+    assert!(r_head["result"]["stdout"].as_str().unwrap().contains("HTTP 200 OK"));
+
+    // HTTP 302 (never follows redirect)
+    let r_redir = srv.call(
+        "run",
+        json!({ "cmd": format!("probe http://127.0.0.1:{port}/redir"), "cwd": ws, "policy": policy }),
+    );
+    assert_eq!(r_redir["result"]["exit_code"], 0, "probe redir: {r_redir}");
+    let redir_txt = r_redir["result"]["stdout"].as_str().unwrap();
+    assert!(redir_txt.contains("HTTP 302 Found") && redir_txt.contains("http://example.com/blocked (not followed)"), "{redir_txt}");
+
+    // TCP check
+    let r_tcp = srv.call(
+        "run",
+        json!({ "cmd": format!("probe --tcp 127.0.0.1:{port}"), "cwd": ws, "policy": policy }),
+    );
+    assert_eq!(r_tcp["result"]["exit_code"], 0, "probe TCP: {r_tcp}");
+    assert!(r_tcp["result"]["stdout"].as_str().unwrap().contains("TCP OK"));
+
+    let _ = srv_thread.join();
+
+    // --wait polling waits until a delayed server starts listening
+    let tmp_l = TcpListener::bind("127.0.0.1:0").expect("pick free port");
+    let delayed_port = tmp_l.local_addr().unwrap().port();
+    drop(tmp_l);
+    let delayed_thread = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        if let Ok(l) = TcpListener::bind(("127.0.0.1", delayed_port)) {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK");
+                let _ = s.flush();
+            }
+        }
+    });
+    let r_wait = srv.call(
+        "run",
+        json!({
+            "cmd": format!("probe --wait 3000 --interval 50 http://127.0.0.1:{delayed_port}/ready"),
+            "cwd": ws,
+            "policy": policy
+        }),
+    );
+    let _ = delayed_thread.join();
+    assert_eq!(r_wait["result"]["exit_code"], 0, "probe --wait: {r_wait}");
+    assert!(r_wait["result"]["stdout"].as_str().unwrap().contains("HTTP 200 OK"));
+
+    // Security rejections: external, LAN, link-local, 0.0.0.0, spoofed auth/subdomain
+    let forbidden = [
+        "http://example.com/",
+        "http://192.168.1.1:80/",
+        "http://10.0.0.1:80/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://0.0.0.0:3943/",
+        "http://localhost@evil.com/", // secret-scan: allow
+        "http://127.0.0.1.evil.com/",
+    ];
+    for url in forbidden {
+        let r = srv.call(
+            "run",
+            json!({ "cmd": format!("probe \"{url}\""), "cwd": ws, "policy": policy }),
+        );
+        assert_eq!(r["result"]["exit_code"], 2, "expected refusal for {url}: {r}");
+        let err_txt = r["result"]["stderr"].as_str().unwrap_or("");
+        assert!(err_txt.contains("refused"), "expected refused message for {url}: {err_txt}");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

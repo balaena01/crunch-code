@@ -495,6 +495,8 @@ a.opt-credits-licence, .opt-credits-link { color: var(--cyan); text-decoration: 
 .opt-inline > .chip { flex: none; white-space: nowrap; }
 .ext-actions { flex-shrink: 0; }
 .ext-status { white-space: nowrap; }
+.ext-metrics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.ext-metric { font: 11px var(--mono); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; background: rgba(0, 0, 0, 0.18); }
 /* OPTIONS → SOUND: the sound's state on this device (web/js/settings.js soundCheck) */
 .opt-sound-st { flex: none; font: 12px var(--mono); padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); white-space: nowrap; }
 .opt-sound-st.running { color: var(--mint); border-color: var(--mint); }

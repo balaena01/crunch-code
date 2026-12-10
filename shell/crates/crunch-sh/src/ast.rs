@@ -67,7 +67,9 @@ pub fn builtin_kind(name: &str) -> BuiltinKind {
     match name.to_ascii_lowercase().as_str() {
         "rg" | "grep" | "fd" | "find" | "ls" | "cat" | "head" | "tail" | "wc" | "stat" | "du"
         | "slice" | "sort" | "uniq" | "cut" | "tr" | "nl" | "diff" | "basename" | "dirname"
-        | "realpath" | "which" | "sed" | "jq" | "awk" | "outline" | "smart_digest" => BuiltinKind::Read,
+        | "realpath" | "which" | "sed" | "jq" | "awk" | "outline" | "smart_digest" | "probe" => {
+            BuiltinKind::Read
+        }
         "cd" | "pwd" | "echo" | "export" | "unset" | "true" | "false" | "test" | "[" | "exit"
         | "sleep" | ":" | "printf" | "env" | "xargs" => BuiltinKind::Meta,
         "mkdir" | "rm" | "cp" | "mv" | "touch" | "tee" => BuiltinKind::Write,
@@ -776,7 +778,18 @@ fn collect_builtin_path_candidates(
                     | ("find", "-name" | "-iname" | "-type" | "-maxdepth" | "-mindepth")
                     | ("head" | "tail", "-n" | "--lines" | "-c" | "--bytes")
                     | ("du", "-d" | "--max-depth")
-                    | ("outline", "-n" | "--max-lines")
+                    | (
+                        "outline",
+                        "-n" | "--max-lines"
+                            | "-d"
+                            | "--depth"
+                            | "--max-depth"
+                            | "--max-files"
+                            | "-e"
+                            | "--ext"
+                            | "-g"
+                            | "--glob"
+                    )
                     | ("smart_digest", "-f" | "--format")
                     | ("sort", "-t" | "-k")
                     | ("cut", "-d" | "-f" | "-c" | "-b")

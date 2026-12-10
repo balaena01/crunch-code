@@ -51,6 +51,13 @@ function detailLine(ext) {
   return parts.join(' · ');
 }
 
+function formatBytes(n) {
+  const v = Math.max(0, Number(n) || 0);
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${(v / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function makeSwitch(on, disabled, onClick) {
   const b = el('button', 'switch');
   b.type = 'button';
@@ -183,6 +190,56 @@ export function extensionsSection(parent, { tick = () => {}, flash = () => {} } 
       if (!isSh) sw.dataset.cuMcpSwitch = '1';
       tRow.append(tLab, sw);
       card.appendChild(tRow);
+    }
+
+    // Crunch Sh runtime metrics (since server start)
+    if (ext.id === 'crunch-sh' && ext.metrics) {
+      const m = ext.metrics;
+      const calls = m.calls || { total: 0, run: 0, run_batch: 0, session: 0 };
+      const mRow = el('div', 'opt-row');
+      mRow.dataset.extMetrics = 'crunch-sh';
+      const mLab = el('div', 'opt-label');
+      mLab.appendChild(el('b', '', t('ext.sh.metricsTitle')));
+      if (!calls.total) {
+        mLab.appendChild(el('small', 'opt-dim', t('ext.sh.metricsEmpty')));
+      } else {
+        const chips = el('div', 'ext-metrics');
+        chips.appendChild(
+          el(
+            'span',
+            'ext-metric',
+            t('ext.sh.metricsCalls', {
+              total: calls.total,
+              run: calls.run || 0,
+              batch: calls.run_batch || 0,
+              session: calls.session || 0,
+            }),
+          ),
+        );
+        chips.appendChild(
+          el(
+            'span',
+            'ext-metric',
+            m.rawBytes > 0
+              ? t('ext.sh.metricsSaved', {
+                  saved: formatBytes(m.savedBytes || 0),
+                  pct: m.savedPct || 0,
+                  raw: formatBytes(m.rawBytes || 0),
+                })
+              : t('ext.sh.metricsSavedZero'),
+          ),
+        );
+        chips.appendChild(el('span', 'ext-metric', t('ext.sh.metricsSessions', { n: m.activeSessions || 0 })));
+        chips.appendChild(el('span', m.errors > 0 ? 'ext-metric c-orange' : 'ext-metric', t('ext.sh.metricsErrors', { n: m.errors || 0 })));
+        mLab.appendChild(chips);
+      }
+      const mActs = el('div', 'opt-inline ext-actions');
+      const refBtn = el('button', 'chip mini', t('ext.refresh'));
+      refBtn.type = 'button';
+      refBtn.addEventListener('click', () => load({ live: false }));
+      mActs.appendChild(refBtn);
+      mRow.append(mLab, mActs);
+      card.appendChild(mRow);
     }
 
     // Crunch Mouse live controls: Refresh, Emergency Stop, Locked Windows list

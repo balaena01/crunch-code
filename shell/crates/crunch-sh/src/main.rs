@@ -2,6 +2,7 @@ mod ast;
 mod builtins;
 mod builtins_ext;
 mod builtins_fs;
+mod builtins_probe;
 mod builtins_read;
 mod builtins_text;
 mod cache;

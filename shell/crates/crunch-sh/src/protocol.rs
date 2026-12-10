@@ -18,7 +18,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILTIN_NAMES: &[&str] = &[
     "cd", "pwd", "echo", "export", "unset", "true", "false", "test", "[", "exit", "sleep", ":",
     "rg", "grep", "fd", "find", "cat", "ls", "wc", "head", "tail", "stat", "du", "slice",
-    "outline", "smart_digest", "sort", "uniq", "cut", "tr", "nl", "diff", "xargs", "tee",
+    "outline", "smart_digest", "probe", "sort", "uniq", "cut", "tr", "nl", "diff", "xargs", "tee",
     "printf", "which", "env", "basename", "dirname", "realpath", "sed", "jq", "awk", "mkdir",
     "rm", "cp", "mv", "touch",
 ];

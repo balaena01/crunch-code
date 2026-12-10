@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   ShHost,
+  ShMetrics,
   CrunchShClient,
   SH_MCP_TOOLS,
   resolveShBinary,
@@ -21,6 +22,7 @@ import {
   LOCAL_BIN,
   buildPolicy,
 } from '../../server/sh/index.js';
+import { ExtensionsManager } from '../../server/extensions.js';
 import { requestApproval, answerApproval, setWorkspaceOf, forgetScope } from '../../server/approvals.js';
 import { crunchShRules } from '../../server/prompt.js';
 import { releaseFetchChecks } from './release-fetch-checks.mjs';
@@ -119,6 +121,7 @@ export async function shPhase3Checks({ check }) {
     runDesc.includes('outline') &&
       runDesc.includes('slice') &&
       runDesc.includes('smart_digest') &&
+      runDesc.includes('probe') &&
       !!runProps.detach_on_timeout &&
       batchDesc.includes('$OUT_<id>') &&
       batchDesc.includes('$FILE_<id>') &&
@@ -130,15 +133,17 @@ export async function shPhase3Checks({ check }) {
       !!sessProps.grep &&
       promptText.includes('outline') &&
       promptText.includes('smart_digest') &&
+      promptText.includes('probe') &&
       promptText.includes('$OUT_<id>') &&
       promptText.includes('detach_on_timeout') &&
       promptText.includes('120s'),
-    'MCP descriptions, flat schemas (detach_on_timeout/list/signal/eof/tail_lines/grep), and prompt rules advertise Phase A+B features',
+    'MCP descriptions, flat schemas (detach_on_timeout/list/signal/eof/tail_lines/grep), and prompt rules advertise Phase A+B+C features',
   );
 
-  // ── 2. MCP DAG execution + DAG prohibition blocking + new built-ins ──
+  // ── 2. MCP DAG execution + DAG prohibition blocking + new built-ins + Phase C metrics ──
   const client = new CrunchShClient();
-  const host = new ShHost({ client });
+  const hostMetrics = new ShMetrics();
+  const host = new ShHost({ client, metrics: hostMetrics });
   const mcpServer = http.createServer((req, res) => host.route(req, res));
   await new Promise((r) => mcpServer.listen(0, '127.0.0.1', r));
   const mcpUrl = `http://127.0.0.1:${mcpServer.address().port}/api/sh/mcp`;
@@ -245,6 +250,159 @@ export async function shPhase3Checks({ check }) {
         /export function alpha/.test(extTxt) &&
         /\[digest:json/.test(extTxt),
       'MCP run executes sed, awk, outline, and smart_digest built-ins',
+    );
+
+    // Phase C: outline cross-directory map (language expansion, exclusions, --depth/--ext/--max-files)
+    fs.mkdirSync(path.join(wsDir, 'pkg', 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(wsDir, 'node_modules', 'dep'), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'pkg', 'svc.py'), 'class Svc:\n    pass\nasync def handle():\n    return 1\n');
+    fs.writeFileSync(path.join(wsDir, 'pkg', 'sub', 'build.sh'), 'deploy_app() {\n  echo ok\n}\n');
+    fs.writeFileSync(path.join(wsDir, 'pkg', 'app.toml'), '[service]\nport = 8080\n');
+    fs.writeFileSync(path.join(wsDir, 'node_modules', 'dep', 'bad.js'), 'export function ignoredDep() {}\n');
+    const outDirRes = await postJson(
+      mcpUrl,
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'run', arguments: { cmd: 'outline pkg && outline --max-files 1 pkg' } },
+      },
+      lease.token,
+    );
+    const outDirTxt = outDirRes.json?.result?.content?.[0]?.text || '';
+    const outRootRes = await postJson(
+      mcpUrl,
+      {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'run', arguments: { cmd: 'outline --ext js .' } },
+      },
+      lease.token,
+    );
+    const outRootTxt = outRootRes.json?.result?.content?.[0]?.text || '';
+    check(
+      !outDirRes.json?.result?.isError &&
+        outDirTxt.includes('async def handle') &&
+        outDirTxt.includes('deploy_app()') &&
+        outDirTxt.includes('[service]') &&
+        outDirTxt.includes('[outline: max-files reached;') &&
+        !outRootTxt.includes('ignoredDep') &&
+        outRootTxt.includes('export function alpha'),
+      'MCP outline maps directories across languages, skips node_modules, and emits cap summary',
+    );
+
+    // Phase C: localhost-only probe built-in (HTTP 200, 302 no-follow, strict refusal of external/LAN/spoofed)
+    const probeSrv = http.createServer((req, res) => {
+      if (req.url === '/redir') {
+        res.writeHead(302, { Location: 'http://example.com/nope' });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"probe":"ok"}');
+    });
+    await new Promise((r) => probeSrv.listen(0, '127.0.0.1', r));
+    const probePort = probeSrv.address().port;
+    try {
+      const pOk = await postJson(
+        mcpUrl,
+        {
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: { name: 'run', arguments: { cmd: `probe http://127.0.0.1:${probePort}/ok` } },
+        },
+        lease.token,
+      );
+      const pRedir = await postJson(
+        mcpUrl,
+        {
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'tools/call',
+          params: { name: 'run', arguments: { cmd: `probe http://127.0.0.1:${probePort}/redir` } },
+        },
+        lease.token,
+      );
+      const pBadExt = await postJson(
+        mcpUrl,
+        {
+          jsonrpc: '2.0',
+          id: 8,
+          method: 'tools/call',
+          params: { name: 'run', arguments: { cmd: 'probe http://169.254.169.254/latest/meta-data/' } },
+        },
+        lease.token,
+      );
+      const pBadSpoof = await postJson(
+        mcpUrl,
+        {
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/call',
+          params: { name: 'run', arguments: { cmd: 'probe http://localhost@evil.com/' } }, // secret-scan: allow
+        },
+        lease.token,
+      );
+      const pOkTxt = pOk.json?.result?.content?.[0]?.text || '';
+      const pRedirTxt = pRedir.json?.result?.content?.[0]?.text || '';
+      const pBadExtTxt = pBadExt.json?.result?.content?.[0]?.text || '';
+      const pBadSpoofTxt = pBadSpoof.json?.result?.content?.[0]?.text || '';
+      check(
+        !pOk.json?.result?.isError &&
+          pOkTxt.includes('HTTP 200 OK') &&
+          pOkTxt.includes('{"probe":"ok"}') &&
+          !pRedir.json?.result?.isError &&
+          pRedirTxt.includes('HTTP 302') &&
+          pRedirTxt.includes('(not followed)') &&
+          pBadExt.json?.result?.isError === true &&
+          /refused/i.test(pBadExtTxt) &&
+          pBadSpoof.json?.result?.isError === true &&
+          /refused/i.test(pBadSpoofTxt),
+        'MCP probe reaches loopback HTTP, does not follow 302 redirects, and refuses link-local/spoofed URLs',
+      );
+    } finally {
+      probeSrv.close();
+    }
+
+    // Phase C: metrics aggregation (calls, output compression bytes saved, errors) + ExtensionsManager status payload
+    const bigFile = path.join(wsDir, 'big.txt');
+    fs.writeFileSync(bigFile, `${'x'.repeat(200)}\n`.repeat(150));
+    await postJson(
+      mcpUrl,
+      {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'run', arguments: { cmd: 'cat big.txt', max_output_bytes: 1024 } },
+      },
+      lease.token,
+    );
+    const snap = host.getMetrics();
+    const extMgr = new ExtensionsManager({ shHost: host, dataDir: mockDataDir });
+    const extList = await extMgr.list();
+    const shEntry = extList.extensions.find((e) => e.id === 'crunch-sh');
+    check(
+      snap.calls.total >= 6 &&
+        snap.calls.run >= 5 &&
+        snap.calls.run_batch >= 1 &&
+        snap.errors >= 2 &&
+        snap.rawBytes > snap.returnedBytes &&
+        snap.savedBytes > 0 &&
+        snap.savedPct > 0 &&
+        !!shEntry &&
+        !!shEntry.metrics &&
+        shEntry.metrics.calls.total === snap.calls.total &&
+        shEntry.metrics.savedBytes === snap.savedBytes &&
+        !('path' in shEntry),
+      `Crunch Sh metrics aggregate calls/compression/errors and expose via ExtensionsManager without paths (total=${snap.calls.total}, saved=${snap.savedBytes}B/${snap.savedPct}%, errors=${snap.errors})`,
+    );
+
+    const zeroMetrics = new ShMetrics().snapshot();
+    check(
+      zeroMetrics.calls.total === 0 && zeroMetrics.savedBytes === 0 && zeroMetrics.savedPct === 0 && zeroMetrics.activeSessions === 0,
+      'Fresh ShMetrics starts cleanly at zero without NaN or errors',
     );
 
     // Session list ownership isolation + read filters (tail_lines, grep, invalid regex)

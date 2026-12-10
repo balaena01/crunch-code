@@ -8,13 +8,19 @@ import { inspectToParsed, canUseInspectDirectly, buildCommandDetails } from './a
 import { buildPolicy, buildCommandEnv } from './policy.js';
 import { shKit, SH_MCP_SERVER, SH_MCP_CODEX_SERVER, SH_MCP_TOKEN_ENV, isShMcpServer, isShMcpTool } from './kit.js';
 import { resolveShBinary, shBinaryStatus, sourceHash, readRelease, verifyFetched, fetchShBinary, sha256, PLATFORM, LOCAL_BIN } from './release.js';
+import { ShMetrics, sharedShMetrics, getShMetrics, resetShMetrics } from './metrics.js';
 
 export class ShHost {
-  constructor({ client = null, mcpUrl = null } = {}) {
+  constructor({ client = null, mcpUrl = null, metrics = null } = {}) {
     this.client = client || getSharedShClient();
     this.mcpUrl = mcpUrl;
     this.tokens = new Tokens();
     this.ownedSessions = new Map();
+    this.metrics = metrics || sharedShMetrics;
+  }
+
+  getMetrics() {
+    return this.metrics.snapshot({ activeSessions: this.ownedSessions.size });
   }
 
   isAvailable() {
@@ -54,6 +60,7 @@ export class ShHost {
       tokens: this.tokens,
       client: this.client,
       ownedSessions: this.ownedSessions,
+      metrics: this.metrics,
     });
   }
 
@@ -96,4 +103,8 @@ export {
   sha256,
   PLATFORM,
   LOCAL_BIN,
+  ShMetrics,
+  sharedShMetrics,
+  getShMetrics,
+  resetShMetrics,
 };
