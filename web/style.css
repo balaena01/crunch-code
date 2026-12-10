@@ -493,6 +493,8 @@ a.opt-credits-licence, .opt-credits-link { color: var(--cyan); text-decoration: 
    into a column (720 px wide with English: "☠ test" ended 38 px wide) */
 .opt-inline { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; align-items: center; }
 .opt-inline > .chip { flex: none; white-space: nowrap; }
+.ext-actions { flex-shrink: 0; }
+.ext-status { white-space: nowrap; }
 /* OPTIONS → SOUND: the sound's state on this device (web/js/settings.js soundCheck) */
 .opt-sound-st { flex: none; font: 12px var(--mono); padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; color: var(--dim); white-space: nowrap; }
 .opt-sound-st.running { color: var(--mint); border-color: var(--mint); }

@@ -49,7 +49,7 @@
 .su-hx-card.ok { border-style: solid; border-color: var(--ink2); }
 .su-hx-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .su-hx-head b { min-width: 0; font: 700 13px var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.su-hx-state { flex: none; font: 11px var(--mono); color: var(--dim); }
+.su-hx-state { flex: none; font: 11px var(--mono); color: var(--dim); white-space: nowrap; }
 .su-hx-state.ok { color: var(--mint); }
 .su-hx-state.no { color: var(--orange); }
 .su-hx-line { margin-top: 4px; font-size: 11px; line-height: 1.5; color: var(--ink2); overflow-wrap: anywhere; }
