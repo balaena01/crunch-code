@@ -97,6 +97,7 @@ function workerTag(div, worker) {
 // A long turn shows its newest TURN_SHOW blocks (tool rows, text, thinking…); the older ones are kept off the
 // page behind "＋ 作業過程を表示", TURN_PAGE at a time (a click, or scrolling up to it)
 export const TURN_SHOW = 40;
+const TURN_STEER_SHOW = 200;
 const TURN_PAGE = 40;
 // a streamed answer's text is drawn at most every TEXT_STEP ms (AssistantView.text): 10 times a second
 const TEXT_STEP = 100;
@@ -141,6 +142,19 @@ const NOT_STEPS = new Set(['text', 'steer', 'desk', 'err']);
 // question to the desk). Any other block is work: the text before it is not the answer
 const PAST_ANSWER = '.err, .steer-line, .desk';
 const ANSWER_MEDIA = '.log-media, .log-img-ext';
+// blocks that stay visible when the turn's work is folded (matches style.css .msg.ai.work-folded)
+const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card[data-state="wait"], .ask-card[data-state="sending"], .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named';
+// a mid-turn TELL NOW / notice line that divides the turn into chronological work segments (gm-carry, gm-notice and
+// moved-to-next-turn lines do not expect a mid-turn reply)
+const isSteerEl = (n) => !!n && n.classList.contains('steer-line') && !n.classList.contains('gm-carry') && !n.classList.contains('gm-notice') && !n.classList.contains('moved');
+const countBlock = (c, x) => {
+  const kind = isGhost(x) ? x.kind : x._wk;
+  if (kind === 'tool') c.tool++;
+  else if (kind === 'think') c.think++;
+  if (x._wAppr) c.appr++;
+  if (x._wFail) c.fail++;
+  if (kind && !NOT_STEPS.has(kind)) c.steps++;
+};
 // tools that change a file: their rows get "± 差分" (the DIFF panel; server/diffs.js makes the lines). Claude Code's
 // file tools, our agent loop's (and an ACP CLI's edit: edit_file), Codex's patches
 const DIFF_TOOLS = /^(Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|apply_patch)$/;
@@ -675,6 +689,9 @@ class AssistantView {
     this.workOpen = false;
     this.workRow = null;
     this.workQueued = false;
+    this.segMap = new Map(); // steer mode: segment anchor element → inline .turn-work button
+    this.segOpen = new Set(); // steer mode: segment anchor elements currently expanded
+    this.firstSteerBlock = null;
     this.finals = [];
     this.lastWork = null;
     this.writing = false;
@@ -683,6 +700,7 @@ class AssistantView {
 
   push(el, kind) {
     el._bi = this.nBlocks++;
+    el._wk = kind;
     this.blocks.appendChild(el);
     this.shown++;
     this.last = { el, kind };
@@ -722,27 +740,66 @@ class AssistantView {
     if (!NOT_STEPS.has(kind)) c.steps++;
   }
 
+  // whether this turn currently has any mid-turn steer line in its DOM blocks
+  hasSteer() {
+    for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
+      if (isSteerEl(n)) return true;
+    }
+    return false;
+  }
+
   // the answer: the text blocks at the end of the turn, past nothing but its pictures, an error or your own lines
-  // (.final; style.css shows them while the work is folded). The block before it is the newest step (lastWork)
+  // (.final; style.css shows them while the work is folded). In a turn with mid-turn steer lines, the AI's reply
+  // right after each steer also stays .final so steer → reply → work stays readable in chronological order.
+  // The block before the trailing answer is the newest step (lastWork).
   markFinal() {
     if (!this.folds()) return;
     for (const n of this.finals) n.classList.remove('final');
     this.finals = [];
+    const finalSet = new Set();
+    const addFinal = (x) => {
+      if (finalSet.has(x)) return;
+      finalSet.add(x);
+      x.classList.add('final');
+      this.finals.push(x);
+    };
     this.lastWork = null;
-    const end = this.blocks.lastElementChild;
+    let end = this.blocks.lastElementChild;
+    while (end && end.classList.contains('turn-work')) end = end.previousElementSibling;
     this.writing = !!end && end.classList.contains('md');
     let media = [];
     for (let n = end; n; n = n.previousElementSibling) {
+      if (n.classList.contains('turn-work')) continue;
       if (n.classList.contains('md')) {
-        for (const x of [n, ...media]) {
-          x.classList.add('final');
-          this.finals.push(x);
-        }
+        for (const x of [n, ...media]) addFinal(x);
         media = [];
       } else if (n.matches(ANSWER_MEDIA)) media.push(n);
       else if (!n.matches(PAST_ANSWER)) {
         this.lastWork = n;
         break;
+      }
+    }
+    if (!this.hasSteer()) return;
+    // Pass 2: keep the AI's first text reply (and its contiguous text/media) after each steer line
+    let awaiting = null;
+    let collecting = false;
+    for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
+      if (n.classList.contains('turn-work')) continue;
+      if (isSteerEl(n)) {
+        awaiting = n._readAfter != null ? n._readAfter : n._bi != null ? n._bi + 1 : 0;
+        collecting = false;
+      } else if (collecting) {
+        if (n.classList.contains('md') || n.matches(ANSWER_MEDIA)) addFinal(n);
+        else if (!n.matches(PAST_ANSWER)) {
+          collecting = false;
+          awaiting = null;
+        }
+      } else if (awaiting != null) {
+        if (n.classList.contains('md') && (n._bi == null || n._bi >= awaiting) && (n === end || /\S/.test(n.src || ''))) {
+          addFinal(n);
+          collecting = true;
+          awaiting = null;
+        }
       }
     }
   }
@@ -780,10 +837,38 @@ class AssistantView {
     return String(s).replace(/\s+/g, ' ').trim().slice(0, 160);
   }
 
+  renderWorkBtn(b, c, { live, open, now }) {
+    const parts = [c.tool && t('tr.work.tools', { n: c.tool }), c.think && t('tr.work.thinks', { n: c.think }), c.appr && t('tr.work.bosses', { n: c.appr }), c.fail && t('tr.work.failed', { n: c.fail })].filter(Boolean);
+    if (!parts.length) parts.push(t('tr.work.steps', { n: c.steps }));
+    const sig = `${live ? 1 : 0}|${open ? 1 : 0}|${parts.join(' · ')}|${now}`;
+    if (b._sig === sig) return;
+    b._sig = sig;
+    b.classList.toggle('open', open);
+    b.classList.toggle('run', live);
+    b.setAttribute('aria-expanded', String(open));
+    b.title = t(open ? 'tr.work.closeTitle' : 'tr.work.openTitle');
+    b.innerHTML = `<i class="tw-arrow">${open ? '▾' : '▸'}</i><b class="tw-name">${esc(t(live ? 'tr.work.live' : 'tr.work.label'))}</b><span class="tw-parts">${esc(parts.join(' · '))}</span><span class="tw-now">${now ? esc(t('tr.work.now', { step: now })) : ''}</span><em class="tw-act">${esc(t(open ? 'tr.work.close' : 'tr.work.open'))}</em>`;
+  }
+
+  clearSegWork() {
+    if (!this.segMap.size) return;
+    for (const b of this.segMap.values()) b.remove();
+    this.segMap.clear();
+    this.segOpen.clear();
+    for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) n.classList.remove('seg-open');
+  }
+
   // the line: ▸ WORK · its numbers (· now: its newest step, while it runs) · show / hide. No line for a turn without
-  // a step (an answer alone)
+  // a step (an answer alone). In a turn with mid-turn steer lines, each contiguous run of folded work gets its own
+  // inline line in chronological order so steer → work → reply stays readable.
   paintWork() {
     if (!this.folds() || !this.counts.steps) return;
+    const live = this.root.classList.contains('live');
+    if (this.hasSteer()) {
+      this.paintSegWork(live);
+      return;
+    }
+    this.clearSegWork();
     if (!this.workRow) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -792,18 +877,84 @@ class AssistantView {
       this.root.insertBefore(b, this.blocks);
       this.workRow = b;
     }
-    const c = this.counts;
-    const live = this.root.classList.contains('live');
-    const open = this.workOpen;
-    const parts = [c.tool && t('tr.work.tools', { n: c.tool }), c.think && t('tr.work.thinks', { n: c.think }), c.appr && t('tr.work.bosses', { n: c.appr }), c.fail && t('tr.work.failed', { n: c.fail })].filter(Boolean);
-    if (!parts.length) parts.push(t('tr.work.steps', { n: c.steps }));
-    const now = live ? this.nowText() : '';
-    const b = this.workRow;
-    b.classList.toggle('open', open);
-    b.classList.toggle('run', live);
-    b.setAttribute('aria-expanded', String(open));
-    b.title = t(open ? 'tr.work.closeTitle' : 'tr.work.openTitle');
-    b.innerHTML = `<i class="tw-arrow">${open ? '▾' : '▸'}</i><b class="tw-name">${esc(t(live ? 'tr.work.live' : 'tr.work.label'))}</b><span class="tw-parts">${esc(parts.join(' · '))}</span><span class="tw-now">${now ? esc(t('tr.work.now', { step: now })) : ''}</span><em class="tw-act">${esc(t(open ? 'tr.work.close' : 'tr.work.open'))}</em>`;
+    this.renderWorkBtn(this.workRow, this.counts, { live, open: this.workOpen, now: live ? this.nowText() : '' });
+  }
+
+  paintSegWork(live) {
+    // Switching from single top bar to per-segment bars: keep already-expanded work open if the user opened it earlier
+    const carryOpen = this.workOpen;
+    if (this.workRow) {
+      this.workRow.remove();
+      this.workRow = null;
+    }
+    this.workOpen = false;
+    this.root.classList.add('work-folded');
+
+    const segs = [];
+    let cur = null;
+    const flush = () => {
+      if (cur && cur.items.length) segs.push(cur);
+      cur = null;
+    };
+    for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
+      if (n.classList.contains('turn-work')) continue;
+      if (n.matches(STAY_SHOWN)) {
+        if (isSteerEl(n)) {
+          flush();
+          for (const s of segs) s.followedBySteer = true;
+        } else {
+          flush();
+        }
+        continue;
+      }
+      if (!cur) cur = { anchor: n, items: [], counts: { steps: 0, tool: 0, think: 0, appr: 0, fail: 0 }, followedBySteer: false };
+      cur.items.push(n);
+      if (n === this.foldRow) {
+        for (const g of this.folded) countBlock(cur.counts, g);
+      } else {
+        countBlock(cur.counts, n);
+      }
+    }
+    flush();
+
+    const used = new Set();
+    const openEls = new Set();
+    segs.forEach((seg, idx) => {
+      if (!seg.counts.steps) seg.counts.steps = seg.items.length;
+      const anchor = seg.anchor;
+      used.add(anchor);
+      if (carryOpen) this.segOpen.add(anchor);
+      let b = this.segMap.get(anchor);
+      if (!b) {
+        b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'turn-work seg-work';
+        b.addEventListener('click', () => this.toggleSeg(anchor, b));
+        this.segMap.set(anchor, b);
+      }
+      if (b.nextElementSibling !== anchor) this.blocks.insertBefore(b, anchor);
+      const open = this.segOpen.has(anchor);
+      const isLast = idx === segs.length - 1;
+      const segLive = live && isLast && (!seg.followedBySteer || (!this.writing && seg.items.includes(this.lastWork)));
+      this.renderWorkBtn(b, seg.counts, { live: segLive, open, now: segLive ? this.nowText() : '' });
+      if (open) for (const el of seg.items) openEls.add(el);
+    });
+    for (const [anchor, b] of this.segMap) {
+      if (!used.has(anchor)) {
+        b.remove();
+        this.segMap.delete(anchor);
+        this.segOpen.delete(anchor);
+      }
+    }
+    for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
+      if (!n.classList.contains('turn-work')) n.classList.toggle('seg-open', openEls.has(n));
+    }
+  }
+
+  toggleSeg(anchor, btn) {
+    if (this.segOpen.has(anchor)) this.segOpen.delete(anchor);
+    else this.segOpen.add(anchor);
+    this.tr.keepPlace(btn, () => this.paintWork());
   }
 
   // a press on the line: the work shown or folded again, the line kept where it is on the screen
@@ -831,12 +982,16 @@ class AssistantView {
       apply(probe, ev);
       for (let b = n; b < probe.nBlocks; b++) made.push(i);
     });
-    const first = made.length > TURN_SHOW ? made[made.length - TURN_SHOW] : 0;
+    const steerAt = probe.firstSteerBlock;
+    const keepFrom = steerAt != null ? Math.min(made.length - TURN_SHOW, Math.max(made.length - TURN_STEER_SHOW, steerAt)) : made.length - TURN_SHOW;
+    const first = keepFrom > 0 ? made[keepFrom] : 0;
     events.forEach((ev, i) => {
       this.ghostNow = i < first;
       apply(this, ev);
     });
     this.ghostNow = false;
+    this.markFinal();
+    this.keepNamedMedia();
     this.paintWork(); // (a turn joined while it runs has no finish() yet: its line now)
     if (!first) return;
     // blocks from … to-1, built by a view off the page that plays the events again and builds only the blocks the
@@ -874,6 +1029,7 @@ class AssistantView {
     };
     this.source = { build };
     this.renderFold();
+    this.paintWork();
   }
 
   // the placeholders among the next page to show are built now: only those
@@ -884,14 +1040,20 @@ class AssistantView {
     this.folded = this.folded.flatMap((g) => (isGhost(g) && got.has(g.index) ? got.get(g.index) : [g]));
   }
 
-  // keep only the newest TURN_SHOW blocks on the page. Not while you read this turn further up (nothing is
-  // taken away from under you); once you follow the newest line again the extra ones fold away
+  // keep only the newest TURN_SHOW blocks on the page (or TURN_STEER_SHOW while a turn has mid-turn steers so earlier
+  // steer lines and their replies stay visible). Not while you read this turn further up (nothing is taken away from
+  // under you); once you follow the newest line again the extra ones fold away
   trim() {
-    if (this.keepAll || this.shown <= TURN_SHOW) return;
+    const limit = this.firstSteerBlock != null ? TURN_STEER_SHOW : TURN_SHOW;
+    if (this.keepAll || this.shown <= limit) return;
     if (!this.tr.quiet && !this.tr.follow) return;
     let n = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
-    while (this.shown > TURN_SHOW && n && n !== this.last.el) {
+    while (this.shown > limit && n && n !== this.last.el) {
       const next = n.nextElementSibling;
+      if (n.classList.contains('turn-work')) {
+        n = next;
+        continue;
+      }
       n.remove();
       this.folded.push(n);
       this.shown--;
@@ -914,6 +1076,8 @@ class AssistantView {
       this.shown += page.length;
       this.renderMd();
       this.renderFold();
+      this.markFinal();
+      this.paintWork();
     });
   }
 
@@ -940,7 +1104,9 @@ class AssistantView {
         this.foldSeen.observe(b);
       }
     }
-    if (this.blocks.firstElementChild !== this.foldRow) this.blocks.insertBefore(this.foldRow, this.blocks.firstElementChild);
+    const first = this.blocks.firstElementChild;
+    const afterSeg = first && first.classList.contains('seg-work') ? first.nextElementSibling : first;
+    if (afterSeg !== this.foldRow) this.blocks.insertBefore(this.foldRow, afterSeg);
     this.foldRow.textContent = t('tr.fold.more', { n: this.folded.length, k: Math.min(TURN_PAGE, this.folded.length) });
   }
 
@@ -1176,6 +1342,7 @@ class AssistantView {
     if (!d) return;
     if (ev.ok === false) {
       this.counts.fail++; // (the turn's line: the tools that failed)
+      d._wFail = true;
       this.paintWorkSoon();
     }
     // an image file this tool wrote, read or generated: shown under the card (re-fetched, it may be new). Pictures
@@ -1352,11 +1519,12 @@ class AssistantView {
     this.counts.appr++; // (the turn's line: the BOSSes that asked you; the ones decided by the mode are not counted)
     if (this.ghostNow) {
       this.approvals = this.approvals || new Map();
-      this.approvals.set(ev.id, this.ghost('appr'));
+      this.approvals.set(ev.id, this.ghost('appr', { _wAppr: true }));
       return;
     }
     const div = document.createElement('div');
     div.className = 'appr pending';
+    div._wAppr = true;
     div.innerHTML = `<b>☠ ${esc(bossName)}</b><code></code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
     apprTool(div.querySelector('code'), ev.tool);
     div.querySelector('.appr-target').textContent = ev.target || '';
@@ -1770,6 +1938,7 @@ class AssistantView {
   // ── prompts told to the running turn (TELL NOW) ──
   // one line each; "read" and "moved to the next turn" are added to the line when they come
   steer(ev) {
+    if (this.firstSteerBlock == null) this.firstSteerBlock = this.nBlocks;
     if (this.ghostNow) {
       const g = this.ghost('steer');
       if (!this.steers) this.steers = new Map();
@@ -1799,6 +1968,7 @@ class AssistantView {
         continue;
       }
       div.classList.add(cls);
+      if (cls === 'read' && div._readAfter == null) div._readAfter = this.nBlocks;
       div.querySelector('.st-state').textContent = text;
       marked++;
     }
@@ -1814,6 +1984,10 @@ class AssistantView {
       div.querySelector('.st-state').textContent = text;
       this.push(div, 'steer');
       return;
+    }
+    if (cls === 'read' || cls === 'moved') {
+      this.markFinal();
+      this.paintWorkSoon();
     }
     this.tr.scroll();
   }

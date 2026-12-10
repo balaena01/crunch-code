@@ -2341,8 +2341,9 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
    answered, PARTY SELECT / the rules' gate still open, the SAVE POINT's gate still open, a request still waiting for a
    partner, a GameMaster tool held for you, a RAID's report, a Swarm to resume, what a SAVE POINT wrote back, the
    pictures the answer names. A press on the line shows every block again */
-.msg.ai.work-folded > .blocks > :not(.final, .err, .steer-line, .desk, .appr.pending, .ask-card[data-state="wait"], .ask-card[data-state="sending"], .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named) { display: none; }
+.msg.ai.work-folded > .blocks > :not(.final, .turn-work, .seg-open, .err, .steer-line, .desk, .appr.pending, .ask-card[data-state="wait"], .ask-card[data-state="sending"], .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named) { display: none; }
 .turn-work { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; margin: 0 0 8px; padding: 6px 10px; font: 11px var(--mono); color: var(--dim); background: none; border: 1px solid var(--line); text-align: left; cursor: pointer; }
+.blocks > .turn-work { margin: 0; }
 .turn-work:hover, .turn-work:focus-visible { color: var(--ink); border-color: var(--ink2); outline: none; }
 .turn-work .tw-arrow { font-style: normal; color: var(--cyan); }
 .turn-work .tw-name { font-weight: 400; color: var(--ink2); letter-spacing: 0.06em; white-space: nowrap; }
