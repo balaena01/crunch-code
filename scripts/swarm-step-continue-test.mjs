@@ -7,9 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { runAgentTurn } from '../server/agent.js';
-import { Swarm, STEP_LIMIT_STREAK_MAX } from '../server/swarm/run.js';
+import { Swarm, SWARM_DEFAULTS, STEP_LIMIT_STREAK_MAX, swarmConfig } from '../server/swarm/run.js';
 import { SwarmAgent } from '../server/swarm/agent.js';
 import { systemText, commandDef, wakePrompt } from '../server/swarm/prompts.js';
+import { DEFAULT_CONFIG as STORE_CONFIG_DEFAULTS, OrchStore } from '../server/orchestrator/store.js';
+import { trackParty, partyRead } from '../server/gm/party.js';
 
 await checkDataDir();
 
@@ -252,14 +254,16 @@ async function testRemindPreservedAfterAutoContinue() {
   }
 }
 
-// ── 4. Runaway guard: consecutive step-limit cap stops cleanly ──
+// ── 4. Runaway guard: consecutive step-limit cap & wrap-up warnings ──
 async function testConsecutiveStepLimitGuard() {
-  console.log('\n[4] Runaway guard: consecutive step-limit streak cap');
+  console.log('\n[4] Runaway guard: consecutive step-limit streak cap & wrap-up warnings');
   const tasks = [{ id: 1, owner: 'A', status: 'running', epoch: 0, deps: [] }];
+  const prompts = [];
   const { sw, agentA, events, cleanup } = makeTestSwarm({
     tasks,
     turnLimit: 50,
-    runner: async ({ emit }) => {
+    runner: async ({ messages, emit }) => {
+      prompts.push(messages[messages.length - 1].content);
       emit({ type: 'tool.call', id: `tc_${agentA.turnN}`, name: 'read_file', args: '{}' });
       emit({ type: 'tool.result', id: `tc_${agentA.turnN}`, ok: true, summary: 'ok', output: 'ok', ms: 1 });
       emit({ type: 'turn.end', messages: [{ role: 'assistant', content: 'Still hitting limit' }], stepLimitReached: true });
@@ -271,10 +275,21 @@ async function testConsecutiveStepLimitGuard() {
     const status = await sw.ended;
     const wakes = events.filter((e) => e.type === 'swarm.agent' && e.state === 'working').map((e) => e.why);
     const expectedTurns = STEP_LIMIT_STREAK_MAX + 1;
+    check(STEP_LIMIT_STREAK_MAX === 12, `STEP_LIMIT_STREAK_MAX is 12 (got ${STEP_LIMIT_STREAK_MAX})`);
     check(status === 'left', `Swarm stops with status "left" (got ${status})`);
     check(agentA.turnN === expectedTurns, `Stopped after ${expectedTurns} turns (1 start + ${STEP_LIMIT_STREAK_MAX} continues, got ${agentA.turnN})`);
     check(!wakes.includes('wake:remind'), 'Does not add extra wake:remind after runaway guard trips');
     check(agentA.state === 'stalled', `Agent marked stalled when streak guard stops it (got ${agentA.state})`);
+
+    // prompts[0] = turn 1 (start), prompts[k] = turn k+1 (streak k, remaining = 12 - k)
+    const earlyContinue = prompts[1] || '';
+    const rem2Prompt = prompts[STEP_LIMIT_STREAK_MAX - 2] || ''; // streak 10 -> remaining 2
+    const rem1Prompt = prompts[STEP_LIMIT_STREAK_MAX - 1] || ''; // streak 11 -> remaining 1
+    const finalPrompt = prompts[STEP_LIMIT_STREAK_MAX] || ''; // streak 12 -> remaining 0
+    check(!/Only \d+ auto-continue|FINAL auto-continue/.test(earlyContinue), 'Early continue note has no wrap-up warning');
+    check(rem2Prompt.includes('Only 2 auto-continue turns remain') && rem2Prompt.includes('swarm_finish'), 'remaining=2 continue note warns and nudges toward swarm_finish');
+    check(rem1Prompt.includes('Only 1 auto-continue turn remains') && rem1Prompt.includes('swarm_finish'), 'remaining=1 continue note warns and nudges toward swarm_finish');
+    check(finalPrompt.includes('FINAL auto-continue turn') && finalPrompt.includes('stalled') && finalPrompt.includes('swarm_finish'), 'remaining=0 continue note gives final warning before stalled');
   } finally {
     cleanup();
   }
@@ -373,6 +388,58 @@ function testShellDialectPrompts() {
   check(/step limit/i.test(wakeEn) && wakeEn.includes('swarm_done'), 'en wakePrompt(continued) mentions step limit and swarm_done');
 }
 
+// ── 9. Raised stepsPerTurn defaults & limits (80 default, 300 max) ──
+function testStepsPerTurnLimits() {
+  console.log('\n[9] Raised stepsPerTurn defaults & clamp limits');
+  check(SWARM_DEFAULTS.stepsPerTurn === 80, `SWARM_DEFAULTS.stepsPerTurn is 80 (got ${SWARM_DEFAULTS.stepsPerTurn})`);
+  check(STORE_CONFIG_DEFAULTS.swarm.stepsPerTurn === 80, `store CONFIG_DEFAULTS.swarm.stepsPerTurn is 80 (got ${STORE_CONFIG_DEFAULTS.swarm.stepsPerTurn})`);
+  check(swarmConfig({}).stepsPerTurn === 80, 'swarmConfig defaults stepsPerTurn to 80');
+  check(swarmConfig({ swarm: { stepsPerTurn: 300 } }).stepsPerTurn === 300, 'swarmConfig accepts stepsPerTurn=300');
+  check(swarmConfig({ swarm: { stepsPerTurn: 301 } }).stepsPerTurn === 80, 'swarmConfig rejects stepsPerTurn=301 back to default 80');
+  check(swarmConfig({ swarm: { stepsPerTurn: 4 } }).stepsPerTurn === 4, 'swarmConfig keeps min stepsPerTurn=4');
+
+  const store = new OrchStore();
+  const base = { ...STORE_CONFIG_DEFAULTS.swarm };
+  check(store.cleanSwarm({ ...base, stepsPerTurn: 300 }).stepsPerTurn === 300, 'OrchStore.cleanSwarm accepts stepsPerTurn=300');
+  let rejected301 = false;
+  try {
+    store.cleanSwarm({ ...base, stepsPerTurn: 301 });
+  } catch {
+    rejected301 = true;
+  }
+  check(rejected301, 'OrchStore.cleanSwarm rejects stepsPerTurn=301');
+}
+
+// ── 10. GM party.js stalled notice formats { ref, label } model without [object Object] ──
+function testGmPartyModelFormatting() {
+  console.log('\n[10] server/gm/party.js formats object model safely');
+  const run = { kind: 'swarm' };
+  trackParty(run, {
+    type: 'swarm.start',
+    id: 's123456',
+    goal: 'audit',
+    timeLimitMin: 60,
+    agents: [
+      { id: 'A', model: { ref: 'zai/glm-5.3', label: 'GLM 5.3 Red' } },
+      { id: 'B', model: { ref: 'openai/gpt-5' } },
+      { id: 'C', model: 'MOCK' },
+    ],
+  });
+  const nA = trackParty(run, { type: 'swarm.agent', agent: 'A', state: 'stalled' });
+  const nB = trackParty(run, { type: 'swarm.agent', agent: 'B', state: 'stalled' });
+  const nC = trackParty(run, { type: 'swarm.agent', agent: 'C', state: 'stalled' });
+  // Also verify resilience if an object was stored directly on p.agents
+  run.party.agents.set('D', { id: 'D', model: { ref: 'zai/glm-5.3', label: 'GLM Direct' }, state: 'working', pct: null, near: false });
+  const nD = trackParty(run, { type: 'swarm.agent', agent: 'D', state: 'stalled' });
+  const view = partyRead({}, { id: 'sess1' }, { ...run, events: [] });
+
+  check(nA.length === 1 && nA[0].detail === 'A (GLM 5.3 Red)' && !nA[0].detail.includes('[object Object]'), `stalled notice uses model.label (${nA[0] && nA[0].detail})`);
+  check(nB.length === 1 && nB[0].detail === 'B (openai/gpt-5)', `stalled notice falls back to model.ref (${nB[0] && nB[0].detail})`);
+  check(nC.length === 1 && nC[0].detail === 'C (MOCK)', `stalled notice keeps string model (${nC[0] && nC[0].detail})`);
+  check(nD.length === 1 && nD[0].detail === 'D (GLM Direct)', `stalled notice handles raw object model safely (${nD[0] && nD[0].detail})`);
+  check(view && view.agents.find((a) => a.id === 'A').model === 'GLM 5.3 Red' && view.agents.find((a) => a.id === 'D').model === 'GLM Direct', 'partyRead exposes model names as clean strings');
+}
+
 await testAgentStepLimitFlag();
 await testAutoContinueFinishes();
 await testRemindPreservedAfterAutoContinue();
@@ -381,6 +448,8 @@ await testZeroProgressStepLimitGuard();
 await testGlobalTurnLimitStopsContinue();
 await testVoluntaryIdleStallUnchanged();
 testShellDialectPrompts();
+testStepsPerTurnLimits();
+testGmPartyModelFormatting();
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

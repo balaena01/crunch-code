@@ -67,7 +67,7 @@ export const CONFIG_DEFAULTS = {
   kernelMode: 'shadow',
   kernelLeaseMs: 600000,
   backstage: { model: 'auto', jobs: { prohibitions: 'same', bossLine: 'same', skills: 'same' } },
-  swarm: { agents: 3, timeLimitMin: 60, taskLimit: 30, turnLimit: 0, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
+  swarm: { agents: 3, timeLimitMin: 60, taskLimit: 30, turnLimit: 0, stepsPerTurn: 80, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
 };
 // the backstage model's jobs (server/backstage.js JOBS), one row each in SETTINGS
 export const BACKSTAGE_JOBS = ['prohibitions', 'bossLine', 'skills'];
