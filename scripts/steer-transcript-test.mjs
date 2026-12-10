@@ -1,16 +1,20 @@
-// Headless browser verification for mid-turn steer transcript folding:
+// Headless browser verification for mid-turn steer & choice-card (.ask-card) transcript folding:
 //   node scripts/steer-transcript-test.mjs [--port 3953] [--out <scratch-dir>]
 // Verifies in a real Chrome/Edge page against an isolated mock test server (never port 3939):
-//   1. Normal turn (no steer): intermediate text & tools stay folded under one top .turn-work bar;
+//   1. Normal turn (no steer / no ask-card): intermediate text & tools stay folded under one top .turn-work bar;
 //      only the final answer is visible; toggling opens and re-folds all work.
 //   2. Live streaming turn with 4 steers + intermediate replies + tools + narration + final answer:
 //      each steer's reply stays visible in chronological order (both while streaming and after finish()),
 //      intermediate pre-tool narration stays folded inside inline segment .turn-work bars, and toggling
 //      one segment bar expands only that segment.
 //   3. Pre-steer text arriving after steer but before steer.read stays folded; only the post-read reply shows.
-//   4. Reload / drawStored (including > TURN_SHOW blocks) produces the exact same chronological timeline.
-//   5. foldWork = false (Worker log) renders every block unfolded with zero .turn-work bars.
-//   6. Real server E2E with mock/mock-agent ("steer-wait" + POST /api/sessions/:id/steer) persists across reload.
+//   4. Choice card (.ask-card): AI explanation before the card and the answered card stay visible (both while
+//      waiting and after work resumes), work before/after folds into separate inline segments, and multiple
+//      choice cards (answered + skipped) mixed with steer preserve exact chronological order live and on reload
+//      (including > TURN_SHOW blocks).
+//   5. Reload / drawStored (including > TURN_SHOW blocks) produces the exact same chronological timeline.
+//   6. foldWork = false (Worker log) renders every block unfolded with zero .turn-work bars.
+//   7. Real server E2E with mock/mock-agent ("steer-wait" + POST /api/sessions/:id/steer) persists across reload.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,6 +108,8 @@ try {
         case 'steer': v.steer(ev); break;
         case 'steer.read': v.steerRead(ev.ids); break;
         case 'steer.queued': v.steerQueued(ev.ids); break;
+        case 'question.request': v.question(ev); break;
+        case 'question.resolved': v.questionDone(ev); break;
       }
     };
 
@@ -308,6 +314,171 @@ try {
       storeBox.remove();
     }
 
+    // ── 5. Choice card (.ask-card): work -> explanation -> card (wait -> answered) -> work -> final ──
+    {
+      const askBox = document.createElement('div');
+      askBox.id = 'ask-test-host';
+      askBox.className = 'transcript';
+      askBox.style.cssText = 'position:fixed;inset:48px 16px 16px 16px;z-index:9998;background:var(--bg);border:1px solid var(--line);overflow:auto;padding:16px;';
+      askBox.hidden = true;
+      document.body.appendChild(askBox);
+      const tr = new Transcript(askBox);
+      tr.addUser('原因を調べて方針を提案してください', { power: 0, mult: 1, lines: 1 });
+      const v = tr.startAssistant('Mock');
+      const askEvsBefore = [
+        { type: 'tool.call', id: 'at1', name: 'read_file', args: { path: 'bug.js' } },
+        { type: 'tool.result', id: 'at1', ok: true, output: 'ok' },
+        { type: 'text.delta', text: '調査中の途中つぶやき（畳まれるべき）' },
+        { type: 'tool.call', id: 'at2', name: 'read_file', args: { path: 'cause.js' } },
+        { type: 'tool.result', id: 'at2', ok: true, output: 'ok' },
+        { type: 'thinking.start', t: 10 },
+        { type: 'thinking.delta', text: 'summarize options' },
+        { type: 'thinking.end', t: 11 },
+        { type: 'text.delta', text: '原因は cause.js の 42 行目です。案A（安全）と案B（高速）のどちらで直しますか？' },
+        {
+          type: 'question.request',
+          id: 'ses:q1',
+          source: 'agent',
+          model: 'Mock',
+          questions: [
+            {
+              id: 'plan',
+              header: '修正方針',
+              kind: 'choice',
+              question: 'どちらの方針で進めますか？',
+              options: [{ label: '案A（安全）' }, { label: '案B（高速）' }],
+            },
+          ],
+        },
+      ];
+      const askEvsAfter = [
+        { type: 'question.resolved', id: 'ses:q1', how: 'answered', answers: { plan: { picked: ['案A（安全）'] } } },
+        { type: 'text.delta', text: '了解しました、まず cause.js を編集します（カード後ツール前つぶやき・畳まれるべき）' },
+        { type: 'tool.call', id: 'at3', name: 'edit_file', args: { path: 'cause.js' } },
+        { type: 'tool.result', id: 'at3', ok: true, output: 'ok' },
+        { type: 'tool.call', id: 'at4', name: 'run_command', args: { command: 'npm test' } },
+        { type: 'tool.result', id: 'at4', ok: true, output: 'ok' },
+        { type: 'text.delta', text: '最終回答: 案A で修正してテストも通りました！' },
+      ];
+      for (const ev of askEvsBefore) applyEv(v, ev);
+      await waitMd();
+      await raf();
+      askBox.hidden = false;
+      const visWhileWaiting = visibleChildren(v.root);
+      for (const ev of askEvsAfter) applyEv(v, ev);
+      v.finish(stats);
+      await waitMd();
+      await raf();
+      const visAfterAnswer = visibleChildren(v.root);
+      const askTopBar = !!v.root.querySelector(':scope > .turn-work');
+      const askSegBars = v.root.querySelectorAll('.blocks > .turn-work').length;
+      askBox.hidden = true;
+
+      // Mixed turn: 2 choice cards (answered + skipped) + steer + reload (drawStored) + long turn (> 40 blocks)
+      const mixedEvs = [
+        { type: 'tool.call', id: 'mt1', name: 'read_file', args: { path: 'a.js' } },
+        { type: 'tool.result', id: 'mt1', ok: true, output: 'ok' },
+        { type: 'text.delta', text: '説明1: まず対象ファイルを選びます。' },
+        {
+          type: 'question.request',
+          id: 'ses:mq1',
+          source: 'agent',
+          model: 'Mock',
+          questions: [{ id: 'target', header: '対象', kind: 'choice', question: '対象は？', options: [{ label: 'web/' }] }],
+        },
+        { type: 'question.resolved', id: 'ses:mq1', how: 'answered', answers: { target: { picked: ['web/'] } } },
+        { type: 'tool.call', id: 'mt2', name: 'read_file', args: { path: 'web/b.js' } },
+        { type: 'tool.result', id: 'mt2', ok: true, output: 'ok' },
+        { type: 'text.delta', text: '中間のツール間つぶやき（畳まれるべき）' },
+        { type: 'tool.call', id: 'mt3', name: 'read_file', args: { path: 'web/c.js' } },
+        { type: 'tool.result', id: 'mt3', ok: true, output: 'ok' },
+        { type: 'text.delta', text: '説明2: 追加オプションを確認します。' },
+        {
+          type: 'question.request',
+          id: 'ses:mq2',
+          source: 'agent',
+          model: 'Mock',
+          questions: [{ id: 'opt', header: 'オプション', kind: 'choice', question: 'ログも出す？', options: [{ label: 'はい' }] }],
+        },
+        { type: 'question.resolved', id: 'ses:mq2', how: 'skipped' },
+        { type: 'tool.call', id: 'mt4', name: 'edit_file', args: { path: 'web/b.js' } },
+        { type: 'tool.result', id: 'mt4', ok: true, output: 'ok' },
+        { type: 'steer', id: 'ms1', text: '途中経過どう？' },
+        { type: 'steer.read', ids: ['ms1'] },
+        { type: 'text.delta', text: 'steer返事: いま最後の確認中です！' },
+        { type: 'tool.call', id: 'mt5', name: 'run_command', args: { command: 'node scripts/check.js' } },
+        { type: 'tool.result', id: 'mt5', ok: true, output: 'ok' },
+        { type: 'text.delta', text: '混在ターンの最終回答です。' },
+      ];
+
+      const mixBox = document.createElement('div');
+      mixBox.id = 'mixed-test-host';
+      mixBox.className = 'transcript';
+      mixBox.style.cssText = 'position:fixed;inset:48px 16px 16px 16px;z-index:9997;background:var(--bg);border:1px solid var(--line);overflow:auto;padding:16px;';
+      mixBox.hidden = true;
+      document.body.appendChild(mixBox);
+      const trMix = new Transcript(mixBox);
+      trMix.addUser('選択肢2回＋途中指示の混在テスト', { power: 0, mult: 1, lines: 1 });
+      const vMixLive = trMix.startAssistant('Mock');
+      for (const ev of mixedEvs) applyEv(vMixLive, ev);
+      vMixLive.finish(stats);
+      await waitMd();
+      await raf();
+      mixBox.hidden = false;
+      const visMixedLive = visibleChildren(vMixLive.root);
+      mixBox.hidden = true;
+
+      // Reload (drawStored) of mixedEvs + long turn (> 40 blocks after early choice card)
+      const tmpBox = document.createElement('div');
+      tmpBox.className = 'transcript';
+      tmpBox.style.cssText = 'position:fixed;left:-9999px;width:800px;height:600px;';
+      document.body.appendChild(tmpBox);
+      const trTmp = new Transcript(tmpBox);
+      const vMixStored = trTmp.startAssistant('Mock');
+      vMixStored.drawStored(mixedEvs, applyEv);
+      vMixStored.finish(stats);
+      await waitMd();
+      await raf();
+      const visMixedStored = visibleChildren(vMixStored.root);
+
+      const longAskEvs = [];
+      for (let k = 0; k < 5; k++) {
+        longAskEvs.push({ type: 'tool.call', id: 'la-pre' + k, name: 'read_file', args: { path: 'a' + k } });
+        longAskEvs.push({ type: 'tool.result', id: 'la-pre' + k, ok: true, output: 'ok' });
+      }
+      longAskEvs.push({ type: 'text.delta', text: '序盤の選択肢前説明' });
+      longAskEvs.push({
+        type: 'question.request',
+        id: 'ses:lq1',
+        source: 'agent',
+        model: 'Mock',
+        questions: [{ id: 'p', header: '方針', kind: 'choice', question: '進める？', options: [{ label: '進める' }] }],
+      });
+      longAskEvs.push({ type: 'question.resolved', id: 'ses:lq1', how: 'answered', answers: { p: { picked: ['進める'] } } });
+      for (let k = 0; k < 45; k++) {
+        longAskEvs.push({ type: 'tool.call', id: 'la-post' + k, name: 'read_file', args: { path: 'b' + k } });
+        longAskEvs.push({ type: 'tool.result', id: 'la-post' + k, ok: true, output: 'ok' });
+      }
+      longAskEvs.push({ type: 'text.delta', text: '長大選択肢ターンの最終回答' });
+      const vLongAsk = trTmp.startAssistant('Mock');
+      vLongAsk.drawStored(longAskEvs, applyEv);
+      vLongAsk.finish(stats);
+      await waitMd();
+      await raf();
+      const visLongAsk = visibleChildren(vLongAsk.root);
+      tmpBox.remove();
+
+      results.ask = {
+        visWhileWaiting,
+        visAfterAnswer,
+        askTopBar,
+        askSegBars,
+        visMixedLive,
+        visMixedStored,
+        visLongAsk,
+      };
+    }
+
     return results;
   })()`);
 
@@ -410,6 +581,63 @@ try {
     suiteRes.stored.offBars === 0 && suiteRes.stored.offVisCount >= 20,
     `foldWork = false renders all blocks with 0 .turn-work bars (bars=${suiteRes.stored.offBars}, vis=${suiteRes.stored.offVisCount})`,
   );
+
+  // Assertions for Test 5: Choice card (.ask-card) folding & mixed steer + ask-card + reload
+  const ak = suiteRes.ask;
+  const waitTexts = ak.visWhileWaiting.map((x) => x.text);
+  check(
+    waitTexts.some((t) => t.includes('原因は cause.js の 42 行目です')) &&
+      waitTexts.some((t) => t.includes('どちらの方針で進めますか？')) &&
+      !waitTexts.some((t) => t.includes('調査中の途中つぶやき')),
+    `While choice card waits, pre-card explanation & card show while earlier narration stays folded (${JSON.stringify(waitTexts)})`,
+  );
+
+  const ansTexts = ak.visAfterAnswer.map((x) => x.text);
+  const askOrder = ['原因は cause.js の 42 行目です', '修正方針→案A（安全）', '最終回答: 案A で修正してテストも通りました！'];
+  const askIdx = askOrder.map((needle) => ansTexts.findIndex((t) => t.includes(needle)));
+  check(
+    !ak.askTopBar &&
+      ak.askSegBars === 2 &&
+      askIdx[0] >= 0 &&
+      askIdx[1] > askIdx[0] &&
+      askIdx[2] > askIdx[1] &&
+      !ansTexts.some((t) => t.includes('調査中の途中つぶやき')) &&
+      !ansTexts.some((t) => t.includes('カード後ツール前つぶやき')),
+    `Answered choice card keeps explanation + answered card + final answer in order with 2 inline work segments (${JSON.stringify(ansTexts)})`,
+  );
+
+  const mixLiveTexts = ak.visMixedLive.map((x) => x.text);
+  const mixExpected = ['説明1:', '対象→web/', '説明2:', '答えずに閉じた', '途中経過どう？', 'steer返事:', '混在ターンの最終回答です。'];
+  const mixIdx = mixExpected.map((needle) => mixLiveTexts.findIndex((t) => t.includes(needle)));
+  const mixOrdered = mixIdx.every((idx, i) => idx >= 0 && (i === 0 || idx > mixIdx[i - 1]));
+  check(
+    mixOrdered && !mixLiveTexts.some((t) => t.includes('中間のツール間つぶやき')),
+    `2 choice cards (answered + skipped) + steer stay visible in chronological order (indices=${JSON.stringify(mixIdx)})`,
+  );
+  check(
+    JSON.stringify(ak.visMixedStored.map((x) => x.text)) === JSON.stringify(mixLiveTexts),
+    'drawStored (reload/history restore) of mixed choice-card + steer turn matches live timeline',
+  );
+  const longAskTexts = ak.visLongAsk.map((x) => x.text);
+  check(
+    longAskTexts.some((t) => t.includes('序盤の選択肢前説明')) &&
+      longAskTexts.some((t) => t.includes('方針')) &&
+      longAskTexts.some((t) => t.includes('長大選択肢ターンの最終回答')),
+    `Long choice-card turn (> 40 blocks) preserves early explanation + card + final answer on reload (${JSON.stringify(longAskTexts)})`,
+  );
+
+  // Screenshots for choice-card cases
+  if (outDir) {
+    await page.eval(`document.getElementById('ask-test-host').hidden = false; true`);
+    await sleep(100);
+    await page.shot(path.join(outDir, 'ask-card-folded.png'));
+    await page.eval(`document.getElementById('ask-test-host').remove(); document.getElementById('mixed-test-host').hidden = false; true`);
+    await sleep(100);
+    await page.shot(path.join(outDir, 'ask-steer-mixed.png'));
+    await page.eval(`document.getElementById('mixed-test-host').remove(); true`);
+  } else {
+    await page.eval(`document.getElementById('ask-test-host')?.remove(); document.getElementById('mixed-test-host')?.remove(); true`);
+  }
 
   // ── 6. Real server E2E with mock/mock-agent ("steer-wait" + POST /steer + reload) ──
   await request(port, 'POST', `/api/sessions/${ses.id}/turn`, {
