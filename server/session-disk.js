@@ -469,6 +469,29 @@ export class SessionDisk {
     });
   }
 
+  // a session rewound or undone: rewrite index.jsonl, messages.json, head, and any restored turn files
+  rewound(s, { restoreTurns = [] } = {}) {
+    if (this.frozen()) return;
+    clearTimeout(this.timers.get(s.id));
+    this.timers.delete(s.id);
+    try {
+      for (const rec of restoreTurns) {
+        if (rec && F.validId(rec.id)) {
+          F.writeTurnFile(this.dir, s.id, rec);
+          this.cache.set(`${s.id}/${rec.id}`, rec, JSON.stringify(rec).length);
+        }
+      }
+      const p = F.pathsOf(this.dir, s.id);
+      F.writeIndex(p.index, s.turns.map(F.rowOf));
+      this.idx.set(s.id, { lines: s.turns.length, patches: 0 });
+      this.editLists.delete(s.id);
+      this.marks.delete(s.id);
+      this.head(s);
+    } catch (err) {
+      this.log.warn(`  ! could not save rewound session ${s.id}: ${err.message}`);
+    }
+  }
+
   // ── a session removed, a stop, a file put back ─────────────────────────
   // (s is out of SessionStore's list already: its ends being written stop)
   removed(s) {

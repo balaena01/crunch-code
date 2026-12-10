@@ -40,6 +40,7 @@ import { CutIn } from './cutin.js';
 import { refusalText } from './relics.js';
 import { SwarmBoard, swarmRecoveryCard } from './swarm.js';
 import { onLogClick as onSavePointClick } from './savepoint.js';
+import { openRewindModal, onRewindClick, rewindBanner } from './rewind.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
@@ -1216,8 +1217,17 @@ function swarmEvent(T, ev) {
 }
 
 // a SAVE POINT in the LOG (a Swarm's or a RAID's): the SAVE POINT check's buttons, "Undo the write-back" (savepoint.js)
+// and /rewind turn buttons / 1-click Undo banners (rewind.js)
+const canRewindSession = (meta) => !!meta && meta.kind !== 'gm' && meta.kind !== 'skill' && meta.kind !== 'character';
+const afterRewind = (id) => {
+  if (focusId === id) focusSession(id, { force: true, keepFocus: true, silent: true });
+};
 transcript.el.addEventListener('click', (e) => {
-  if (focusId && onSavePointClick(e, { sessionId: focusId })) sfx.init();
+  if (focusId && onSavePointClick(e, { sessionId: focusId })) {
+    sfx.init();
+    return;
+  }
+  if (focusId && onRewindClick(e, { sessionId: focusId, onDone: () => afterRewind(focusId) })) sfx.init();
 });
 
 // an agent's name in a Swarm's LOG lines and card: its AGENT LOG (live while the Swarm runs, stored after)
@@ -1280,6 +1290,12 @@ function setBusy(on) {
 }
 
 async function runTurn(text, info) {
+  if (!REPLAY && /^\s*\/rewind\s*$/i.test(String(text || '')) && !attachments.items.length) {
+    if (focusId && canRewindSession(hub.get(focusId))) {
+      openRewindModal({ sessionId: focusId, onDone: () => afterRewind(focusId) });
+    }
+    return;
+  }
   sfx.send();
   const ir = $('input').getBoundingClientRect();
   fx.burst(ir.left + ir.width / 2, ir.top, { count: 70, colors: [C.pink, C.lemon, C.cyan], speed: 600, life: 0.9, angle: -Math.PI / 2, spread: 1.4, size: 3 });
@@ -2279,7 +2295,10 @@ function renderHistory(d) {
     return;
   }
   transcript.quiet = true; // old turns: their pictures don't make くじら call out, and nothing is measured
-  drawTurns(d.turns);
+  drawTurns(d.turns, canRewindSession(s));
+  for (const rw of Array.isArray(s.rewinds) ? s.rewinds : []) {
+    transcript.addRewindBanner(rewindBanner(rw));
+  }
   flushText(); // the turns' text drawn now: the LOG is laid out once, with it, for the scroll below
   transcript.quiet = false;
   setLogPage({ id: s.id, from: d.turnsFrom || 0 });
@@ -2289,10 +2308,10 @@ function renderHistory(d) {
   requestAnimationFrame(() => transcript.scroll(true));
 }
 
-function drawTurns(turns) {
+function drawTurns(turns, canRewind = false) {
   for (const rec of turns) {
     const disp = rec.display || {};
-    transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : (disp.files || []).length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null, partner: disp.partner || '', files: disp.files || [], at: rec.startedAt });
+    transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : (disp.files || []).length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null, partner: disp.partner || '', files: disp.files || [], at: rec.startedAt, turnId: rec.id, canRewind });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
     v.turnId = rec.id; // a tool output left out (lean) is asked for with it
     v.stored = true; // a turn that ended: a partner's waiting time is not counted on (transcript.js partner)
@@ -2346,7 +2365,7 @@ async function loadOlder() {
   try {
     const d = await api('GET', `/api/sessions/${id}/turns?before=${from}&limit=${HISTORY_PAGE}&lean=1`);
     if (!logPage || logPage.id !== id || focusId !== id) return;
-    transcript.prepend(() => drawTurns(d.turns));
+    transcript.prepend(() => drawTurns(d.turns, canRewindSession(hub.get(id))));
     logPage.from = d.from;
     // a short page may leave the line still in view (no new intersection to wake the observer): go on
     const r = $('transcript').querySelector(':scope > .history-more');
@@ -2537,6 +2556,7 @@ function recordLoadedState(session, turns) {
     turns: session.turns || (Array.isArray(turns) ? turns.length : 0),
     lastTurnId: (session.lastTurn && session.lastTurn.id) || (lastRec && lastRec.id) || null,
     updatedAt: session.updatedAt || 0,
+    rewindSeq: session.rewindSeq || 0,
     state: session.state || 'idle',
   };
 }
@@ -2546,7 +2566,8 @@ function isFocusedStale(meta) {
   if (REPLAY || turn || sendingTo === focusId || focusLoading === focusId) return false;
   if (focusFailed || !loadedState || loadedState.id !== meta.id) return true;
   if (isRunning(meta)) return true;
-  if ((meta.turns || 0) > loadedState.turns) return true;
+  if ((meta.turns || 0) !== loadedState.turns) return true;
+  if ((meta.rewindSeq || 0) !== loadedState.rewindSeq) return true;
   if (meta.lastTurn && meta.lastTurn.id && meta.lastTurn.id !== loadedState.lastTurnId) return true;
   if ((loadedState.state === 'working' || loadedState.state === 'blocked') && meta.state !== loadedState.state) return true;
   return false;
@@ -3756,7 +3777,28 @@ initDemo({ arena, composer, params });
 
 // ── attachments, the input's drafts, voice input, the composer at rest on a phone: composer-extras.js ──
 // (made here, where their code was: the session tabs, GameMaster's TODO and the casino are made by now)
-initComposerExtras({ drafts, sfx, fx, mobile, bar, paintInputHint, pushPrompt, hub, gmTodo, root, composer, arena, casino });
+initComposerExtras({
+  drafts,
+  sfx,
+  fx,
+  mobile,
+  bar,
+  paintInputHint,
+  pushPrompt,
+  hub,
+  gmTodo,
+  root,
+  composer,
+  arena,
+  casino,
+  onSlashAction: (cmd) => {
+    if (cmd === 'rewind' && focusId && canRewindSession(hub.get(focusId))) {
+      openRewindModal({ sessionId: focusId, onDone: () => afterRewind(focusId) });
+      return true;
+    }
+    return false;
+  },
+});
 
 // ── approval: BOSS ENCOUNTER: boss-ui.js ──────────────────────────────
 // (made here, where its code was: the arena, the DIFF panel and the phone layout are made by now)

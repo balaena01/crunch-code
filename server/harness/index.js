@@ -218,6 +218,13 @@ export class HarnessRegistry {
     return m.seenSkills({ cwd });
   }
 
+  // non-destructive conversation rewind (Codex thread/fork); null when unsupported
+  async forkThread(id, opts) {
+    const m = this.mod(id);
+    if (!m || typeof m.forkThread !== 'function') return null;
+    return m.forkThread(opts);
+  }
+
   runTurn(id, opts) {
     const m = this.mod(id);
     if (!m) throw new Error(`unknown harness: ${id}`);

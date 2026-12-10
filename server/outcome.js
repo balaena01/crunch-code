@@ -62,9 +62,24 @@ function storeDirs(top) {
   return { id, dir, blobs: path.join(dir, 'blobs') };
 }
 
-// blobs not used for OUTCOME_LIMITS.days are removed, once per place in a process
-function pruneBlobs(dir, now = Date.now()) {
+// blobs not used for OUTCOME_LIMITS.days are removed, once per place in a process.
+// Callers (server/checkpoints.js) can register a keeper that returns blob hashes still needed.
+const blobKeepers = new Set();
+export function registerBlobKeeper(fn) {
+  if (typeof fn === 'function') blobKeepers.add(fn);
+  return () => blobKeepers.delete(fn);
+}
+export function pruneBlobs(dir, now = Date.now()) {
   const limit = now - OUTCOME_LIMITS.days * 86400000;
+  const keep = new Set();
+  for (const fn of blobKeepers) {
+    try {
+      const got = fn(dir);
+      if (got) for (const h of got) keep.add(String(h));
+    } catch {
+      /* keeper errors must not stop pruning */
+    }
+  }
   let n = 0;
   let subs = [];
   try {
@@ -81,6 +96,7 @@ function pruneBlobs(dir, now = Date.now()) {
       continue;
     }
     for (const f of names) {
+      if (keep.has(f)) continue;
       const p = path.join(sub, f);
       try {
         if (fs.statSync(p).mtimeMs < limit) {
@@ -203,6 +219,14 @@ async function fileState(pl, rel, { store = false } = {}) {
 
 function blobPath(pl, hash) {
   return path.join(pl.blobs, hash.slice(0, 2), hash);
+}
+export function hasBlob(pl, hash) {
+  if (!pl || !pl.blobs || !hash) return false;
+  try {
+    return fs.existsSync(blobPath(pl, hash));
+  } catch {
+    return false;
+  }
 }
 function putBlob(pl, hash, buf) {
   const p = blobPath(pl, hash);

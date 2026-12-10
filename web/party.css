@@ -148,6 +148,32 @@
 .sp-box-acts .sp-go { border-color: var(--cyan); color: var(--cyan); }
 .sp-err { color: var(--red); }
 .sp-note { color: var(--dim); }
+/* /rewind modal, LOG turn button, and LOG rewind banner (web/js/rewind.js) */
+.rw-back { margin-bottom: 6px; }
+.rw-turn-list { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.rw-turn-row { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; font: inherit; }
+.rw-turn-row:hover { border-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 10%, transparent); }
+.rw-turn-top { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.rw-turn-top b { font: 700 11px var(--mono); color: var(--cyan); flex-shrink: 0; }
+.rw-turn-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rw-turn-meta { font-size: 11px; color: var(--dim); }
+.rw-modes { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
+.rw-mode { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.rw-mode.off { opacity: 0.45; cursor: not-allowed; }
+.rw-ext-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; max-height: 160px; overflow-y: auto; font: 11px/1.5 var(--mono); }
+.rw-ext-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.msg-rewind { margin-left: auto; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--dim); font: 11px var(--body); cursor: pointer; opacity: 0; pointer-events: none; transition: opacity 0.12s ease; }
+.msg.user:hover .msg-rewind, .msg.user:focus-within .msg-rewind { opacity: 0.85; pointer-events: auto; }
+.msg-rewind:hover, .msg-rewind:focus-visible { border-color: var(--cyan); color: var(--cyan); opacity: 1; }
+html.is-mobile .msg-rewind { display: none; }
+@media (hover: none), (pointer: coarse), (max-width: 720px) {
+  .msg-rewind { display: none; }
+}
+.rw-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; padding: 7px 10px; border: 1px dashed var(--cyan); border-radius: 6px; font-size: 12px; color: var(--ink2); background: color-mix(in srgb, var(--cyan) 8%, transparent); }
+.rw-banner.undone { border-color: var(--line); opacity: 0.75; background: transparent; }
+.rw-banner-ico { color: var(--cyan); font-weight: 700; }
+.rw-banner-at { margin-left: auto; font-size: 11px; color: var(--dim); }
+.rw-banner-err { flex-basis: 100%; color: var(--red); font-size: 11px; }
 /* OPTIONS → DATA: one row per SAVE POINT */
 .sp-list { display: flex; flex-direction: column; gap: 6px; margin: 0 0 12px; min-width: 0; }
 .sp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }

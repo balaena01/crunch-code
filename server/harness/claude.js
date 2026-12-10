@@ -481,7 +481,7 @@ export function runTurn(opts) {
 // question is refused with words, so the model decides by itself
 // addDirs: more folders the session works in (GameMaster: the user's folders): --add-dir, so Claude Code reads there
 // without asking; a write there is still asked (default mode) and answered by the permission mode, as in the workspace
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', carryHistory = null, env = null, ask = null, addDirs = null }, stoppedPrev) {
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, resumeSessionAt = null, forkSession = false, onSession, onCheckpoint = null, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', carryHistory = null, env = null, ask = null, addDirs = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
@@ -498,7 +498,11 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   if (links) args.push('--add-dir', links.root);
   if (model && model !== 'default') args.push('--model', model);
   if (effort && effort !== 'off') args.push('--effort', effort);
-  if (resume) args.push('--resume', resume);
+  if (resume) {
+    args.push('--resume', resume);
+    if (resumeSessionAt) args.push('--resume-session-at', resumeSessionAt);
+    if (forkSession) args.push('--fork-session');
+  }
   // the words added to its system prompt: on the command line when short; longer ones (GameMaster's rules with every
   // folder's prohibitions, tens of thousands of characters) in a file only this turn uses, in DATA_DIR/run as the MCP
   // config (mode 600; removed when the process ends), given with --append-system-prompt-file. Windows starts no
@@ -569,6 +573,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     let resultSeen = false;
     let failed = null;
     let stderr = '';
+    let lastMsgUuid = null;
     const texts = []; // each model turn's result text (a turn Claude Code started by itself adds one)
     let structured = null; // --json-schema: the last structured_output, as JSON text
     const toolCalls = new Set();
@@ -933,6 +938,8 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
             break;
           }
           case 'assistant': {
+            if (typeof msg.uuid === 'string' && msg.uuid) lastMsgUuid = msg.uuid;
+            else if (msg.message && typeof msg.message.uuid === 'string' && msg.message.uuid) lastMsgUuid = msg.message.uuid;
             const content = (msg.message && msg.message.content) || [];
             resumed();
             modelSpoke = true;
@@ -957,6 +964,8 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
             break;
           }
           case 'user': {
+            if (typeof msg.uuid === 'string' && msg.uuid) lastMsgUuid = msg.uuid;
+            else if (msg.message && typeof msg.message.uuid === 'string' && msg.message.uuid) lastMsgUuid = msg.message.uuid;
             const content = (msg.message && msg.message.content) || [];
             let resultTokens = 0;
             let any = false;
@@ -1119,6 +1128,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
             break;
           }
           case 'result': {
+            if (typeof msg.uuid === 'string' && msg.uuid) lastMsgUuid = msg.uuid;
             resultSeen = true;
             clearTimeout(ceilingTimer);
             ceilingTimer = null;
@@ -1139,6 +1149,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               // with --json-schema the validated answer is structured_output; keep it as JSON text
               if (msg.structured_output != null) structured = JSON.stringify(msg.structured_output);
               else if (msg.result) texts.push(String(msg.result));
+              if (!failed && onCheckpoint && lastMsgUuid) onCheckpoint({ harness: ID, sessionId: liveId || resume || null, messageUuid: lastMsgUuid });
             }
             lastModelLess = modelLess;
             afterResult = true;

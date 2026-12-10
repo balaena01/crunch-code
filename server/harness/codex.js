@@ -409,7 +409,25 @@ export function sandboxWords(platform = process.platform) {
 // ask: the session's choice cards (sessions.js ask); see CAPS
 // skillCall: { name, path } — the person called a skill by name (/<name>, server/skills/command.js): it goes first as
 // Codex's own skill input ({ type: 'skill', name, path }: path is its SKILL.md), so Codex loads it as it does for $name
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
+// Non-destructive conversation rewind via Codex app-server `thread/fork` (v2/ThreadForkParams.ts):
+// creates a new thread containing only turns strictly before `beforeTurnId`, leaving the original thread untouched.
+export async function forkThread({ workspace, threadId, beforeTurnId } = {}) {
+  if (!bin() || !threadId || !beforeTurnId) return { threadId: null, error: 'missing params' };
+  try {
+    return await withServer(
+      async (s) => {
+        const r = await s.request('thread/fork', { threadId, beforeTurnId, cwd: workspace || process.cwd(), ...POLICY, sandbox: 'read-only', excludeTurns: true }, 30000);
+        const id = r && r.thread && r.thread.id ? String(r.thread.id) : null;
+        return id ? { threadId: id } : { threadId: null, error: 'fork returned no thread id' };
+      },
+      { cwd: workspace || process.cwd() },
+    );
+  } catch (err) {
+    return { threadId: null, error: String((err && err.message) || err).slice(0, 200) };
+  }
+}
+
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, onCheckpoint = null, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -433,6 +451,12 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let needStep = false;
   let threadId = null;
   let turnId = null;
+  let checkpointReported = false;
+  const reportCheckpoint = () => {
+    if (checkpointReported || !onCheckpoint || !threadId || !turnId) return;
+    checkpointReported = true;
+    onCheckpoint({ harness: ID, threadId, turnId });
+  };
   let finalText = '';
   let usage = null;
   // its compaction: the context's size from the last token usage, and the CRUNCH line at work (its item id)
@@ -530,7 +554,10 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     const p = msg.params || {};
     switch (msg.method) {
       case 'turn/started':
-        if (p.turn && p.turn.id) turnId = p.turn.id;
+        if (p.turn && p.turn.id) {
+          turnId = p.turn.id;
+          reportCheckpoint();
+        }
         break;
       case 'item/started': {
         const item = p.item || {};
@@ -857,6 +884,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const target = await resolveReviewTarget(reviewAsk.target, { cwd: workspace });
       const started = await s.request('review/start', { threadId, target, delivery: 'inline' }, 60000);
       turnId = started.turn && started.turn.id;
+      reportCheckpoint();
     } else {
       const input = toInput(last && last.content, tempFiles);
       if (skillCall && skillCall.name && skillCall.path) input.unshift({ type: 'skill', name: String(skillCall.name), path: String(skillCall.path) });
@@ -873,6 +901,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         ...(jsonSchema ? { outputSchema: jsonSchema } : {}),
       });
       turnId = started.turn && started.turn.id;
+      reportCheckpoint();
       writeSteer(); // instructions that came before the turn had its id
     }
     const status = await Promise.race([turnOver, s.exited.then((code) => (failed = failed || `Codex stopped (exit ${code}) ${s.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()), 'failed')]);

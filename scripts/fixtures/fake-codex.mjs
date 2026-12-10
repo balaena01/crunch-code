@@ -652,6 +652,13 @@ rl.on('line', (line) => {
     threads.set(params.threadId, t);
     return out({ id, result: { thread: { id: params.threadId } } });
   }
+  if (method === 'thread/fork') {
+    if (!params.threadId) return out({ id, error: { code: -32600, message: 'threadId required' } });
+    const tag = String(params.beforeTurnId || params.lastTurnId || 'tip').replace(/[^a-zA-Z0-9_-]/g, '');
+    const forkedId = `fork_${params.threadId}_${tag}`;
+    threads.set(forkedId, { instructions: 'ADHD readers (forked)', resumed: false, forkedFrom: params.threadId, beforeTurnId: params.beforeTurnId || null });
+    return out({ id, result: { thread: { id: forkedId }, model: params.model || 'fake-codex', cwd: params.cwd || process.cwd() } });
+  }
   if (method === 'turn/start') {
     const thread = threads.get(params.threadId) || { instructions: '', resumed: false };
     const turnId = `turn_${Date.now()}`;
