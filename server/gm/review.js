@@ -143,6 +143,8 @@ const NOT_RE = /(ません|見つから|存在しな|なかった|ではない|�
 const REF_RE = /(issue|pr|pull|課題)\s*$/i;
 // a line about what was said ("I wrote #2 passed, but …", a quoted check): no claim of its own
 const SAID_RE = /(と書い|と伝え|と言っ|と報告し|\bwrote\b|\bsaid\b|\btold\b|\breported\b)/i;
+// non-commit IDs that may appear on a line mentioning a commit (deferred d…, CI watch c…, session 12-hex, TODO, Swarm, timer)
+const NON_COMMIT_RE = /(?:deferred|遅延承認|承認待ち|todo|swarm|timer|タイマー|session|セッション|ci[\s_-]*watch|boss|card|カード|item)\s*(?:item\s*|id\s*)?(?:[:：(（\[`]\s*)*$/i;
 
 // text: GameMaster's message. → { sessions: [{ n, tests, line }], commits: [{ sha, line }] }
 export function claimsOf(text) {
@@ -160,7 +162,8 @@ export function claimsOf(text) {
       }
     }
     if (COMMIT_RE.test(line) && !FAIL_RE.test(line) && !NOT_RE.test(line)) {
-      for (const m of line.matchAll(/(?<![0-9a-z])([0-9a-f]{7,40})(?![0-9a-z])/gi)) {
+      for (const m of line.matchAll(/(?<![0-9a-z_-])([0-9a-f]{7,40})(?![0-9a-z_-])/gi)) {
+        if (NON_COMMIT_RE.test(line.slice(Math.max(0, m.index - 28), m.index))) continue;
         const sha = m[1].toLowerCase();
         // (a hash has digits and letters: not a number, not a word like "facade")
         if (!/[0-9]/.test(sha) || !/[a-f]/.test(sha) || commits.some((x) => x.sha === sha)) continue;

@@ -683,6 +683,32 @@ export async function gmUnitChecks({ check }) {
     const IB = await import('../../server/gm/inbox.js');
     const noClaim = (x) => R.claimsOf(x).commits.length === 0 && R.claimsOf(x).sessions.length === 0;
     c(['コミット 1a2b3c4 は見つかりませんでした', 'commit 1a2b3c4 was not found', 'the commit 1a2b3c4 failed to push', '- A check of your report: … You wrote: "#2 のテストが通りました。コミット 1a2b3c4 を入れた". But commit 1a2b3c4 is in none of the git folders', '#2 のテストが通ったと書きましたが、最後のターンはエラーでした', '#2 は通りました。ただしコミット 1a2b3c4 は見つかりませんでした', 'I said #2 was done; it was not'].every(noClaim) && R.claimsOf('コミット 1a2b3c4 を入れました').commits.length === 1 && R.claimsOf('#2 のテストが通りました').sessions.length === 1, 'a line that says a failure or "not", or one about what was said (a quoted check, "と書きましたが"), makes no claim: a correction is not checked again; a plain report still does');
+    // non-commit IDs (TODO, Swarm, deferred, CI watch, session, hyphenated IDs/UUIDs) on commit lines do not false-positive
+    const nonCommitLines = [
+      'TODO `t1a2b3c` をコミット待ちに追加',
+      'Swarm `s1a2b3c` のコミット準備',
+      'Deferred (`d1a2b3c`) コミット後に再起動',
+      '承認待ち `d9e8f7a`（コミット後）',
+      'CI watch `c1a2b3c` のコミット',
+      'セッション `a1b2c3d4e5f6` でコミット準備',
+      'commit note: r-1a2b3c4d and e3ecc772-091e-49e4-9a2f-3cd903120560',
+    ];
+    const mixedLine = R.claimsOf('セッション `a1b2c3d4e5f6` のコミット `1a2b3c4` (Deferred `d9e8f7a`)');
+    const hostCheck = await H.GmHost.prototype.checkReport.call(
+      {
+        store: { sessions: new Map([['a1b2c3d4e5f6', { id: 'a1b2c3d4e5f6', seq: 2, workspace: '' }]]) },
+        deferred: { get: (id) => (id === 'd9e8f7a' ? { id } : null) },
+        ci: { watches: new Map([['c1a2b3c', { id: 'c1a2b3c' }]]) },
+        todo: { get: () => null },
+        timers: { get: () => null },
+        settings: { lastWorkspace: '', workspaces: [] },
+        outbox: { addCheck() {} },
+        addNotice() {},
+      },
+      { id: 'gm1' },
+      { turnId: 't1', answer: 'コミット待ち: `d9e8f7a` / `c1a2b3c` / `a1b2c3d4e5f6`' },
+    );
+    c(nonCommitLines.every((x) => R.claimsOf(x).commits.length === 0) && J(mixedLine.commits.map((x) => x.sha)) === J(['1a2b3c4']) && hostCheck === null, `non-commit IDs (TODO, Swarm, deferred, CI watch, session, hyphenated/UUID) on commit lines are ignored, while real commit hashes are still checked (${J(mixedLine.commits)})`);
     // a drive's free space under the user's line (server/storage.js tellGm's shape): taken by the inbox once a day per
     // drive, wakes it at every level, worded for GameMaster (no deleting by itself; the phone only if the user is away)
     // and for the LOG
@@ -1167,6 +1193,10 @@ export async function gmUnitChecks({ check }) {
     c(r.includes('[Crunch Code: TODO picked by the user]') && /with no words from the user, that is the whole request/.test(r) && /the user's words answer that question/.test(r) && /When an item's work is done, tick it/.test(r), 'the rules: TODO items on a prompt: a later item is the request (words say how), an ask item is answered by the words; tick it when done');
     c(/Only the built-in ones and the items the user marked "stop GameMaster too" \(\[checked\]\) stop you/.test(r) && /its instructions for you: follow them/.test(r) && /They stop every other session/.test(r) && !/skipGameMaster/.test(r), "the rules: a folder's items stop it only when marked, the others are instructions it follows, and they stop the sessions it gives tasks to");
     c(/put what you found on its card with boss_note/.test(r) && /the user answers it there/.test(r) && /files_changed/.test(r), "the rules: its reading of a waiting item goes on the item's card in the user's chat (boss_note), where the user answers; files_changed before splitting commits");
+    const swarmTool = T.MCP_TOOLS.find((x) => x.name === 'session_send').inputSchema.properties.party.properties.swarm.description;
+    c(/Keep your turns short/.test(r) && /editing 3 or more files, running tests, builds, or verification servers/.test(r) && /delegate them to a session/.test(r), 'the rules: GameMaster keeps turns short and delegates 3+ file edits and test/build/server runs to sessions');
+    c(/models with swarm: true in models_list/.test(r) && !/Gemini CLI and the trial ACP agents/.test(r) && !/Claude Code, Codex, Grok Build/.test(swarmTool) && /Never backtick non-commit 7\+ character hex IDs/.test(r), 'the rules: Swarm relies on models_list swarm: true without hardcoded backend names, and warns against backticking non-commit hex IDs');
+    c(/Cleanly separated files \(zero file overlap between jobs\)/.test(r) && /git add -- <files>/.test(r) && /never `git add -A`/.test(r) && /Never commit without the user's pick/.test(r) && /always ask the user before every push/.test(r), 'the rules: file-separated commits may use explicit git add -- <files> + git commit under the same choice-card approval flow, while keeping git add -A, unapproved commit, and unasked push forbidden');
     const v = P.noticeView([
       { kind: 'end', id: 'abc123', seq: 3, title: 'fix login', outcome: 'ok', minutes: 1.5, files: 2 },
       { kind: 'boss', seq: 4, title: 'x'.repeat(200), wk: 'card', detail: 'Which way?' },
