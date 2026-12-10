@@ -21,5 +21,12 @@
       "Other (ARENA): fixed the Arena failing to return to the Swarm scene (leaving an empty screen with audio only) after a BOSS encounter or AUTO-PARRY"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.2"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.2",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.4.2/CrunchCode_0.4.2_x64-setup.exe",
+      "sha256": "6843f42f7e26c74c67c67776b40563e92c0b580ebe584e0452a3f52e1671abf4",
+      "size": 35994729
+    }
+  }
 }
