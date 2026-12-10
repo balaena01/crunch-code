@@ -31,6 +31,8 @@ import { noteWrite } from '../written.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, codexAnswers } from '../questions.js';
 import { crunchEvent } from '../crunch.js';
+import { compactCommand, reviewCommand } from '../skills/command.js';
+import { git } from '../orchestrator/worktree.js';
 
 export const ID = 'codex';
 export const LABEL = 'Codex';
@@ -337,6 +339,26 @@ const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
 export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: false, structured: 'schema', toolsOff: true, skills: 'roots', steer: true, ask: 'request' };
 export const ASK_FEATURE = 'features.default_mode_request_user_input=true';
 
+async function branchExists(cwd, name) {
+  if (!cwd || !name) return false;
+  const local = await git(['show-ref', '--verify', '--quiet', `refs/heads/${name}`], { cwd });
+  if (local.code === 0) return true;
+  const remote = await git(['show-ref', '--verify', '--quiet', `refs/remotes/${name}`], { cwd });
+  return remote.code === 0;
+}
+
+// /review [target] → Codex app-server ReviewTarget (v2/ReviewTarget.ts):
+//   empty → uncommittedChanges; an existing git branch name → baseBranch; anything else → custom
+export async function resolveReviewTarget(raw, { cwd = null, hasBranch = null } = {}) {
+  const text = String(raw || '').trim();
+  if (!text) return { type: 'uncommittedChanges' };
+  if (!/\s/.test(text) && !/^[./~]|\.\./.test(text)) {
+    const isBranch = hasBranch ? await hasBranch(text) : await branchExists(cwd, text);
+    if (isBranch) return { type: 'baseBranch', branch: text };
+  }
+  return { type: 'custom', instructions: text };
+}
+
 // the backstage model's thread: no shell, no web search, no apps, and every MCP server and plugin of the user's own
 // Codex config turned off (config overrides on thread/start; Codex 0.172 takes them and names any it does not
 // know in a configWarning). apply_patch stays, but it asks (read-only sandbox) and every question is refused.
@@ -414,6 +436,10 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let finalText = '';
   let usage = null;
   // its compaction: the context's size from the last token usage, and the CRUNCH line at work (its item id)
+  const compactAsk = !noTools && !jsonSchema ? compactCommand(last && last.content) : null;
+  const reviewAsk = !noTools && !jsonSchema && !compactAsk ? reviewCommand(last && last.content) : null;
+  const compactTrigger = compactAsk ? 'manual' : 'auto';
+  let compactDone = false;
   let ctxUsed = 0;
   let ctxWindow = 0;
   let crunchItem = null;
@@ -438,7 +464,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   });
 
   // instructions during the turn → turn/steer, one at a time, once the turn has its id
-  const steerInbox = inbox && !jsonSchema && !noTools ? inbox : null;
+  // Codex rejects turn/steer on review and compact turns (NonSteerableTurnKind = "review" | "compact")
+  const steerInbox = inbox && !jsonSchema && !noTools && !compactAsk && !reviewAsk ? inbox : null;
   let steerOff = false; // the turn is over, or Codex refused one: what comes now waits for the next turn
   let steering = Promise.resolve();
   const writeSteer = () => {
@@ -502,13 +529,16 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   s.onNotify = (msg) => {
     const p = msg.params || {};
     switch (msg.method) {
+      case 'turn/started':
+        if (p.turn && p.turn.id) turnId = p.turn.id;
+        break;
       case 'item/started': {
         const item = p.item || {};
         items.set(item.id, item);
         if (item.type === 'contextCompaction') {
           crunchItem = String(item.id || 'cx');
           crunchSaid = false;
-          emit(crunchEvent({ id: `cx-${crunchItem}`, phase: 'start', by: 'Codex', before: ctxUsed, limit: ctxWindow }));
+          emit(crunchEvent({ id: `cx-${crunchItem}`, phase: 'start', by: 'Codex', trigger: compactTrigger, before: ctxUsed, limit: ctxWindow }));
           break;
         }
         // a reasoning item: the model is thinking, even when no summary text follows
@@ -547,9 +577,18 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         const merged = { ...was, ...item };
         items.set(item.id, merged);
         if (item.type === 'contextCompaction') {
-          emit(crunchEvent({ id: `cx-${crunchItem || item.id || 'cx'}`, phase: 'done', by: 'Codex', trigger: 'auto', before: ctxUsed, limit: ctxWindow }));
+          emit(crunchEvent({ id: `cx-${crunchItem || item.id || 'cx'}`, phase: 'done', by: 'Codex', trigger: compactTrigger, before: ctxUsed, limit: ctxWindow }));
           crunchItem = null;
           crunchSaid = true;
+          compactDone = true;
+        } else if (item.type === 'exitedReviewMode') {
+          const rev = String(merged.review || '').trim();
+          if (rev && !finalText) {
+            endPrefill();
+            closeThinking();
+            finalText = rev;
+            emit({ type: 'text.delta', text: rev });
+          }
         } else if (item.type === 'agentMessage') {
           finalText = String(merged.text || finalText);
           closeThinking();
@@ -616,8 +655,9 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
       // the older notice of a compaction: a line of its own only when no contextCompaction item said it
       case 'thread/compacted':
-        if (!crunchItem && !crunchSaid) emit(crunchEvent({ id: `cx-t${Date.now().toString(36)}`, phase: 'done', by: 'Codex', trigger: 'auto', before: ctxUsed, limit: ctxWindow }));
+        if (!crunchItem && !crunchSaid) emit(crunchEvent({ id: `cx-t${Date.now().toString(36)}`, phase: 'done', by: 'Codex', trigger: compactTrigger, before: ctxUsed, limit: ctxWindow }));
         crunchSaid = false;
+        compactDone = true;
         break;
       case 'account/rateLimits/updated':
         for (const lim of limitEventsOf(p)) {
@@ -774,6 +814,38 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
     }
     const resumed = !!opened;
+    if (compactAsk) {
+      if (!opened) {
+        emit(crunchEvent({ id: `cx-none-${Date.now().toString(36)}`, phase: 'none', by: 'Codex', trigger: 'manual' }));
+        emit({ type: 'notice', level: 'info', key: 'srv.notice.codexCompactNoThread', message: 'There is no Codex conversation to compact yet. Send a message first.' });
+        endPrefill();
+        closeThinking();
+        emit({ type: 'step.end', step });
+        emit({ type: 'turn.end', messages: [] });
+        return;
+      }
+      threadId = opened.thread && opened.thread.id;
+      if (threadId && onSession) onSession(threadId, { fresh: false });
+      if (compactAsk.focus) {
+        emit({ type: 'notice', level: 'info', key: 'srv.notice.codexCompactNoFocus', message: 'Codex /compact does not accept custom focus instructions. Compacting the conversation as usual.' });
+      }
+      await s.request('thread/compact/start', { threadId }, 60000);
+      const status = await Promise.race([turnOver, s.exited.then((code) => (failed = failed || `Codex stopped (exit ${code}) ${s.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()), 'failed')]);
+      if (guard && !(signal && signal.aborted)) await guard.settle();
+      endPrefill();
+      closeThinking();
+      if (usage) emit({ type: 'usage', prompt: usage.inputTokens || 0, completion: usage.outputTokens || 0, cacheHit: usage.cachedInputTokens || 0, reasoning: usage.reasoningOutputTokens || null });
+      emit({ type: 'step.end', step });
+      if (signal && signal.aborted) throw new Error('aborted');
+      if (failed || status === 'failed') {
+        emit(crunchEvent({ id: crunchItem ? `cx-${crunchItem}` : `cx-fail-${Date.now().toString(36)}`, phase: 'failed', by: 'Codex', trigger: 'manual', reason: failed || 'Codex compact failed' }));
+        emit({ type: 'error', message: failed || 'Codex compact failed' });
+      } else {
+        if (!compactDone) emit(crunchEvent({ id: crunchItem ? `cx-${crunchItem}` : `cx-m-${Date.now().toString(36)}`, phase: 'done', by: 'Codex', trigger: 'manual', before: ctxUsed, limit: ctxWindow }));
+        emit({ type: 'turn.end', messages: [] });
+      }
+      return;
+    }
     // (a thread with tools also gets the words on its sandbox: sandboxWords)
     const developerInstructions = [appendSystemPrompt, noTools ? '' : sandboxWords()].filter(Boolean).join('\n\n');
     if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(developerInstructions ? { developerInstructions } : {}), ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
@@ -781,22 +853,28 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     // fresh: the thread asked for could not be resumed, this one is new (the prompt below is read after this call:
     // GameMaster's turn may still put its earlier conversation in front of it, sessions.js)
     if (threadId && onSession) onSession(threadId, { fresh: !!resume && !resumed });
-    const input = toInput(last && last.content, tempFiles);
-    if (skillCall && skillCall.name && skillCall.path) input.unshift({ type: 'skill', name: String(skillCall.name), path: String(skillCall.path) });
-    const earlier = carryHistory?.(resumed);
-    if (earlier) input.unshift({ type: 'text', text: earlier });
-    if (notice) input.unshift({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
-    const started = await s.request('turn/start', {
-      threadId,
-      input,
-      ...POLICY,
-      sandboxPolicy: { type: 'readOnly' },
-      ...(model && model !== 'default' ? { model } : {}),
-      ...(effort && effort !== 'off' ? { effort } : {}),
-      ...(jsonSchema ? { outputSchema: jsonSchema } : {}),
-    });
-    turnId = started.turn && started.turn.id;
-    writeSteer(); // instructions that came before the turn had its id
+    if (reviewAsk) {
+      const target = await resolveReviewTarget(reviewAsk.target, { cwd: workspace });
+      const started = await s.request('review/start', { threadId, target, delivery: 'inline' }, 60000);
+      turnId = started.turn && started.turn.id;
+    } else {
+      const input = toInput(last && last.content, tempFiles);
+      if (skillCall && skillCall.name && skillCall.path) input.unshift({ type: 'skill', name: String(skillCall.name), path: String(skillCall.path) });
+      const earlier = carryHistory?.(resumed);
+      if (earlier) input.unshift({ type: 'text', text: earlier });
+      if (notice) input.unshift({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
+      const started = await s.request('turn/start', {
+        threadId,
+        input,
+        ...POLICY,
+        sandboxPolicy: { type: 'readOnly' },
+        ...(model && model !== 'default' ? { model } : {}),
+        ...(effort && effort !== 'off' ? { effort } : {}),
+        ...(jsonSchema ? { outputSchema: jsonSchema } : {}),
+      });
+      turnId = started.turn && started.turn.id;
+      writeSteer(); // instructions that came before the turn had its id
+    }
     const status = await Promise.race([turnOver, s.exited.then((code) => (failed = failed || `Codex stopped (exit ${code}) ${s.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()), 'failed')]);
     // the outcome guard's looks (and a warning still waiting) end before the turn does (stopped: once its processes
     // are gone, below)

@@ -46,7 +46,7 @@ import { noteTurn, onRestore } from './written.js';
 import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
-import { skillPrompt, compactCommand } from './skills/command.js';
+import { skillPrompt, compactCommand, reviewCommand } from './skills/command.js';
 import { crunchSession, crunchDeps } from './crunch.js';
 import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
@@ -1120,7 +1120,9 @@ export class SessionStore {
     const typed = content;
     const hCaps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     const manual = compactAsk && model.provider !== 'harness' ? compactAsk : null;
-    const asked = s.kind === 'skill' || isGm || manual ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
+    const reviewAsk = !swarmResume && s.kind !== 'skill' && !isGm ? reviewCommand(content) : null;
+    const harnessSlash = model.provider === 'harness' && ((compactAsk && ['claude-code', 'codex', 'antigravity'].includes(model.harness)) || (reviewAsk && (model.harness === 'claude-code' || model.harness === 'codex')));
+    const asked = s.kind === 'skill' || isGm || manual || harnessSlash ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
     content = asked.content;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
@@ -1183,8 +1185,8 @@ export class SessionStore {
     // a Swarm (🐝): mode 'swarm', or the session's PARTY setting on SWARM (server/swarm/host.js)
     // (GameMaster's turns are never a RAID or a Swarm: it starts those in other sessions)
     // (nor a CrunchServer partner's own session's: they are always normal turns, whatever form was asked)
-    const swarmTurn = !manual && !!this.swarm && s.kind !== 'skill' && !isGm && !s.partner && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
-    const orchestrate = !manual && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && !s.partner && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    const swarmTurn = !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && !s.partner && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
+    const orchestrate = !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && !s.partner && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (manual) run.activity = '🔨 CRUNCH…';
     if (orchestrate) {
       run.kind = 'orch';
@@ -1200,7 +1202,7 @@ export class SessionStore {
     // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
-    run.skills.prompt(typed); // a /<name> counts as that skill's use, whatever the AI
+    if (!harnessSlash) run.skills.prompt(typed); // a /<name> counts as that skill's use, whatever the AI
     run.skillCall = asked.call;
     if (s.kind === 'skill' && this.smith) this.smith.beforeTurn(s); // its "install?" closes until this turn is over
     if (!auto && s.queueHold) s.queueHold = null;

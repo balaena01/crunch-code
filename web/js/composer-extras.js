@@ -214,8 +214,17 @@ export function initComposerExtras(deps) {
   );
   $('input').addEventListener('input', () => $('input').value && wakeComposer());
   $('input').addEventListener('input', () => $('input').value && casino.toTap()); // typing: the usual arena again
-  // "/" at the start of the input: the skills this session can call by name (slash.js; server/skills/command.js)
-  new SlashMenu({ input: $('input'), host: $('input').closest('.input-wrap'), session: () => focusId, touch: () => mobile.touch });
+  // "/" at the start of the input: built-in commands and the skills this session can call (slash.js; server/skills/command.js)
+  new SlashMenu({
+    input: $('input'),
+    host: $('input').closest('.input-wrap'),
+    session: () => focusId,
+    model: () => {
+      const sv = hub.get(focusId);
+      return (sv && sv.modelRef) || '';
+    },
+    touch: () => mobile.touch,
+  });
   $('input').addEventListener('blur', () => {
     setTimeout(() => {
       if (performance.now() - composerTouchAt < 600) return; // a composer button was tapped: stay as it is

@@ -42,6 +42,7 @@ import { keepToolImages, imageFields } from '../tool-images.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, claudeInput } from '../questions.js';
 import { crunchEvent } from '../crunch.js';
+import { compactCommand, reviewCommand } from '../skills/command.js';
 
 // the model's own "ask the user with choices" tool (checked in claude.exe 2.1.318: its permission check always
 // answers "ask", so it comes as can_use_tool; the answer is the allow's updatedInput with answers keyed by the
@@ -615,8 +616,10 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     let settleTimer = null;
     let ceilingTimer = null;
     let bgSaid = ''; // the background work last told to the page (bg.work)
-    // instructions during a turn (see above); not for a structured answer or the backstage model
-    const steerInbox = inbox && !jsonSchema && !noTools ? inbox : null;
+    // instructions during a turn (see above); not for a structured answer, the backstage model, or /compact
+    const compactAsk = !jsonSchema && !noTools ? compactCommand(last && last.content) : null;
+    const reviewAsk = !jsonSchema && !noTools && !compactAsk ? reviewCommand(last && last.content) : null;
+    const steerInbox = inbox && !jsonSchema && !noTools && !compactAsk ? inbox : null;
     let promptSent = false;
     let steerQueued = false; // one was written while a model turn ran: Claude Code may answer it after the result
     let steerTurnWait = false; // one was written after a result: the turn that answers it is still to come
@@ -1156,14 +1159,23 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     // the PreToolUse hook (prohibitions): a long wait for the user's answer; a failed answer blocks the tool
     send({ type: 'control_request', request_id: 'init', request: { subtype: 'initialize', hooks: hookCheck ? (outcome ? HOOKS_WITH_POST : HOOKS) : null } });
     // notice: words before the prompt (sessions.js harnessNotice: the last RAID's result, which this conversation
-    // never saw), as a <system-reminder> block, as Codex and the ACP agents get it
+    // never saw), as a <system-reminder> block, as Codex and the ACP agents get it.
+    // Built-in slash commands (/compact, /review → /code-review) must stay at the very start of the prompt,
+    // so notice and carryHistory are not prepended to them.
     const first = toClaudeContent(last && last.content);
-    const earlier = carryHistory?.(!!resume);
-    const before = [
-      ...(notice ? [{ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` }] : []),
-      ...(earlier ? [{ type: 'text', text: earlier }] : []),
-    ];
-    const content = before.length ? [...before, ...(Array.isArray(first) ? first : [{ type: 'text', text: String(first || '') }])] : first;
+    let content;
+    if (compactAsk) {
+      content = first;
+    } else if (reviewAsk) {
+      content = reviewAsk.target ? `/code-review ${reviewAsk.target}` : '/code-review';
+    } else {
+      const earlier = carryHistory?.(!!resume);
+      const before = [
+        ...(notice ? [{ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` }] : []),
+        ...(earlier ? [{ type: 'text', text: earlier }] : []),
+      ];
+      content = before.length ? [...before, ...(Array.isArray(first) ? first : [{ type: 'text', text: String(first || '') }])] : first;
+    }
     send({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: resume || '' });
     // instructions that came before the process started go in now (Claude Code queues them behind the prompt)
     promptSent = true;

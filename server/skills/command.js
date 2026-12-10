@@ -39,6 +39,46 @@ export function compactCommand(content) {
   return m ? { focus: m[1].trim() } : null;
 }
 
+// "/review" or "/review <target>" (text only: no picture beside it) → { target }, else null
+export function reviewCommand(content) {
+  if (typeof content !== 'string' && !(Array.isArray(content) && content.every((p) => p && p.type === 'text'))) return null;
+  const m = /^\s*\/review(?:[ \t]+|\r?\n|$)([\s\S]*)$/.exec(textOf(content));
+  return m ? { target: m[1].trim() } : null;
+}
+
+// built-in and harness-specific slash commands shown in SlashMenu (web/js/slash.js), ordered:
+// Crunch Code common commands first, then commands for the session's current harness.
+// GameMaster, skill-smith and character-studio sessions do not offer /compact or /review.
+const COMPACT_HARNESSES = new Set(['claude-code', 'codex', 'antigravity']);
+const REVIEW_HARNESSES = { 'claude-code': 'Claude Code', codex: 'Codex' };
+export function slashCommands({ kind = null, provider = 'openai', harness = null } = {}) {
+  if (kind === 'gm' || kind === 'skill' || kind === 'character') return [];
+  const out = [];
+  const isHarness = provider === 'harness';
+  if (!isHarness || COMPACT_HARNESSES.has(harness)) {
+    const codex = isHarness && harness === 'codex';
+    out.push({
+      name: 'compact',
+      scope: 'common',
+      icon: '🔨',
+      descKey: codex ? 'skills.slash.cmd.compactCodex' : 'skills.slash.cmd.compact',
+      ...(codex ? {} : { hintKey: 'skills.slash.hint.compact' }),
+    });
+  }
+  if (isHarness && REVIEW_HARNESSES[harness]) {
+    out.push({
+      name: 'review',
+      scope: 'harness',
+      harness,
+      harnessLabel: REVIEW_HARNESSES[harness],
+      icon: '🔍',
+      descKey: 'skills.slash.cmd.review',
+      hintKey: 'skills.slash.hint.review',
+    });
+  }
+  return out;
+}
+
 // the skills a person can call by name: one per name, in the list's order (repo, home, claude, agents, then the CLIs'
 // own folders), not those that say user-invocable: false, nor one that can't be read
 export function callableSkills(list) {

@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { listSkills, givenSkills, publicSkill, parseFrontmatter, readSkill, HOME_SKILLS, SKILLS_DIR, REPO_DIR, NAME, LIMITS } from './index.js';
+import { slashCommands } from './command.js';
 import { usage } from './usage.js';
 import { HttpError } from '../sessions.js';
 import { msg, reqLang } from '../i18n.js';
@@ -33,7 +34,7 @@ const inside = (dir, p) => {
 };
 
 // the deck for a work folder
-export function deckOf(workspace, { harnesses = null } = {}) {
+export function deckOf(workspace, { harnesses = null, commands = null } = {}) {
   const list = listSkills(workspace);
   // given: the one skill of its name that is handed over (repo, home, claude, agents: the first)
   const given = new Set(givenSkills(list).map((s) => s.key));
@@ -42,7 +43,7 @@ export function deckOf(workspace, { harnesses = null } = {}) {
   // a CLI's own skill used by name that is not in its folder (a plugin's skill): counted, shown read only
   const standIns = usage.standIns(known).map((x) => ({ ...x, rel: '', description: '', look: { icon: '🃏', color: '#ffe14f' }, files: [], problems: [], editable: false, standIn: true, card: usage.cardOf(x.key) }));
   const hx = harnesses && harnesses.snapshot ? harnesses.snapshot().map((h) => ({ id: h.id, label: h.label, ready: !!(h.installed && h.loggedIn), skills: harnesses.caps(h.id).skills })) : [];
-  return { root: list.root, workspace, skills: [...skills, ...standIns], same: list.same, harnesses: hx, homeDir: slashes(HOME_SKILLS) };
+  return { root: list.root, workspace, skills: [...skills, ...standIns], same: list.same, harnesses: hx, homeDir: slashes(HOME_SKILLS), ...(Array.isArray(commands) ? { commands } : {}) };
 }
 
 // the skill with this key in the work folder's list (throws 404)
@@ -172,7 +173,12 @@ export async function skillsRoute(req, res, url, p, m, { store, harnesses, scout
       throw asHttp(err);
     }
   };
-  if (p === '/api/skills' && m === 'GET') return sendJson(res, 200, deckOf(sessionOf(q.get('session')).workspace, { harnesses }));
+  if (p === '/api/skills' && m === 'GET') {
+    const s = sessionOf(q.get('session'));
+    const model = store.settings && typeof store.settings.resolve === 'function' ? store.settings.resolve(s.modelRef) || store.settings.resolve(store.settings.defaultModel) : null;
+    const commands = slashCommands({ kind: s.kind, provider: model ? model.provider : 'openai', harness: model && model.provider === 'harness' ? model.harness : null });
+    return sendJson(res, 200, deckOf(s.workspace, { harnesses, commands }));
+  }
   if (p === '/api/skills/item' && m === 'GET') return sendJson(res, 200, call(() => readItem(sessionOf(q.get('session')).workspace, q.get('key'))));
   if (p === '/api/skills/file' && m === 'GET') return sendJson(res, 200, call(() => readFile(sessionOf(q.get('session')).workspace, q.get('key'), q.get('path'))));
   if (p === '/api/skills/item' && m === 'PUT') {

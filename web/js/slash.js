@@ -1,11 +1,11 @@
-// The input's slash menu (docs/skills.md "スラッシュで呼ぶ"): "/" at the start of the input lists the skills this
-// session can call by name, as Claude Code and Codex list theirs. It reads GUILD → SKILLS' list (GET /api/skills): one
-// skill per name in its order (this repository, only me, Claude Code's place, Codex's place, then the CLIs' own folders),
-// not one that says user-invocable: false or can't be read. What follows the "/" narrows it (the name first, then
-// the description).
+// The input's slash menu (docs/skills.md "スラッシュで呼ぶ"): "/" at the start of the input lists built-in commands
+// (Crunch Code common commands first, then commands for the session's current harness) and the skills this session
+// can call by name. It reads GET /api/skills?session=<id>: commands + one skill per name in its order (this
+// repository, only me, Claude Code's place, Codex's place, then the CLIs' own folders), skipping skills with
+// user-invocable: false or read errors. What follows the "/" narrows it (name first, then description).
 //   ↑ ↓ choose · Tab or Enter puts "/<name> " in the input · Esc closes · a click or tap on a row does the same
-// Sending "/<name> words" starts that skill whatever the AI: the server writes what each one needs
-// (server/skills/command.js). The emoji of a skill's icon is drawn as our pixel icon (icons.js startIconizer).
+// Sending "/<name> words" runs the command or starts the skill according to the AI harness
+// (server/skills/command.js, server/harness/*.js). The emoji icon is drawn as our pixel icon (icons.js startIconizer).
 import { t } from './i18n.js';
 import { api } from './api.js';
 import { skillGlyph } from './icons.js';
@@ -15,13 +15,15 @@ const TOKEN = /^\/([a-z0-9-]{0,40})$/; // the text before the caret: "/" and the
 
 export class SlashMenu {
   // input: the textarea. host: the box it sits in (the menu goes above it). session(): the session on screen (its
-  // work folder decides the skills), or null. touch(): a phone (the hint says "tap")
-  constructor({ input, host, session, touch = () => false }) {
+  // work folder and model decide commands and skills), or null. model(): the session's current model ref (invalidates
+  // the cache when switched). touch(): a phone (the hint says "tap")
+  constructor({ input, host, session, model = () => '', touch = () => false }) {
     this.input = input;
     this.host = host;
     this.session = session;
+    this.model = model;
     this.touch = touch;
-    this.cache = new Map(); // session id → { at, skills }
+    this.cache = new Map(); // "<session id>|<model ref>" → { at, items }
     this.items = [];
     this.sel = 0;
     this.open = false;
@@ -53,46 +55,74 @@ export class SlashMenu {
     return m[1];
   }
 
-  async skills() {
+  async entries() {
     const id = this.session();
     if (!id) return [];
-    const c = this.cache.get(id);
-    if (c && Date.now() - c.at < KEEP_MS) return c.skills;
+    const key = `${id}|${this.model() || ''}`;
+    const c = this.cache.get(key);
+    if (c && Date.now() - c.at < KEEP_MS) return c.items;
     let deck = null;
     try {
       deck = await api('GET', `/api/skills?session=${encodeURIComponent(id)}`);
     } catch {
-      return c ? c.skills : [];
+      return c ? c.items : [];
     }
     const seen = new Set();
-    const skills = [];
+    const items = [];
+    for (const cmd of (deck && deck.commands) || []) {
+      if (!cmd || !cmd.name || seen.has(cmd.name)) continue;
+      seen.add(cmd.name);
+      const kind = cmd.scope === 'harness' ? 'harness' : 'common';
+      items.push({
+        kind,
+        group: kind === 'common' ? 0 : 1,
+        name: cmd.name,
+        icon: cmd.icon || '⚡',
+        descKey: cmd.descKey || '',
+        hintKey: cmd.hintKey || '',
+        harnessLabel: cmd.harnessLabel || '',
+      });
+    }
     for (const s of (deck && deck.skills) || []) {
       if (s.standIn || s.userInvocable === false || seen.has(s.name)) continue;
       if ((s.problems || []).some((p) => p === 'unreadable' || p === 'noFrontmatter')) continue;
       seen.add(s.name);
-      skills.push(s);
+      items.push({
+        kind: 'skill',
+        group: 2,
+        name: s.name,
+        icon: s.look && s.look.icon,
+        description: s.description || '',
+        place: s.place,
+        where: s.where,
+      });
     }
-    this.cache.set(id, { at: Date.now(), skills });
-    return skills;
+    this.cache.set(key, { at: Date.now(), items });
+    return items;
+  }
+
+  descOf(item) {
+    if (item.descKey) return t(item.descKey);
+    return String(item.description || '').split('\n')[0];
   }
 
   async update() {
     const q = this.query();
     if (q == null) return this.close();
-    const all = await this.skills();
+    const all = await this.entries();
     if (this.query() !== q) return; // typed on while the list came
     const lc = q.toLowerCase();
-    const rank = (s) => (s.name.startsWith(lc) ? 0 : s.name.includes(lc) ? 1 : String(s.description || '').toLowerCase().includes(lc) ? 2 : 3);
+    const rank = (item) => (item.name.startsWith(lc) ? 0 : item.name.includes(lc) ? 1 : this.descOf(item).toLowerCase().includes(lc) ? 2 : 3);
     this.items = all
-      .map((s, i) => ({ s, r: rank(s), i }))
+      .map((item, i) => ({ item, r: rank(item), i }))
       .filter((x) => x.r < 3)
-      .sort((a, b) => a.r - b.r || a.i - b.i)
-      .map((x) => x.s);
+      .sort((a, b) => a.r - b.r || a.item.group - b.item.group || a.i - b.i)
+      .map((x) => x.item);
     this.sel = Math.min(this.sel, Math.max(0, this.items.length - 1));
-    this.render(all.length);
+    this.render(all.length, !q);
   }
 
-  render(total) {
+  render(total, grouped = false) {
     const el = this.el;
     el.textContent = '';
     const head = document.createElement('div');
@@ -105,21 +135,32 @@ export class SlashMenu {
       none.textContent = total ? t('skills.slash.noMatch') : t('skills.slash.none');
       el.appendChild(none);
     }
-    this.items.forEach((s, i) => {
+    const multiGroup = grouped && new Set(this.items.map((x) => x.kind)).size > 1;
+    let prevKind = null;
+    this.items.forEach((item, i) => {
+      if (multiGroup && item.kind !== prevKind) {
+        prevKind = item.kind;
+        const sec = document.createElement('div');
+        sec.className = 'sl-sec';
+        sec.textContent = item.kind === 'common' ? t('skills.slash.sec.common') : item.kind === 'harness' ? t('skills.slash.sec.harness', { harness: item.harnessLabel || '' }) : t('skills.slash.sec.skills');
+        el.appendChild(sec);
+      }
       const row = document.createElement('div');
       row.className = `sl-row${i === this.sel ? ' on' : ''}`;
       row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', i === this.sel ? 'true' : 'false');
       const icon = document.createElement('i');
       icon.className = 'sl-icon';
-      icon.textContent = skillGlyph(s.look && s.look.icon);
+      icon.textContent = skillGlyph(item.icon);
       const name = document.createElement('b');
-      name.textContent = `/${s.name}`;
+      name.textContent = `/${item.name}`;
       const desc = document.createElement('span');
       desc.className = 'sl-desc';
-      desc.textContent = String(s.description || '').split('\n')[0];
+      const baseDesc = this.descOf(item);
+      const hintArg = item.hintKey ? t(item.hintKey) : '';
+      desc.textContent = hintArg ? `${baseDesc} · ${hintArg}` : baseDesc;
       const place = document.createElement('small');
-      place.textContent = s.place === 'cli' ? t('skills.place.cli', { where: t(`skills.where.${s.where}`) }) : t(`skills.place.${s.place}`);
+      place.textContent = item.kind === 'common' ? t('skills.slash.tag.common') : item.kind === 'harness' ? item.harnessLabel : item.place === 'cli' ? t('skills.place.cli', { where: t(`skills.where.${item.where}`) }) : t(`skills.place.${item.place}`);
       row.append(icon, name, desc, place);
       // the input keeps the focus: the pick happens on the press, before the input would lose it
       row.addEventListener('mousedown', (e) => {
@@ -151,17 +192,18 @@ export class SlashMenu {
       e.preventDefault();
       e.stopPropagation();
     };
+    const grouped = this.query() === '';
     if (e.key === 'Escape') {
       stop();
       this.close();
     } else if (e.key === 'ArrowDown' && n) {
       stop();
       this.sel = (this.sel + 1) % n;
-      this.render(n);
+      this.render(n, grouped);
     } else if (e.key === 'ArrowUp' && n) {
       stop();
       this.sel = (this.sel - 1 + n) % n;
-      this.render(n);
+      this.render(n, grouped);
     } else if ((e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey)) && n) {
       stop();
       this.pick(this.sel);
