@@ -379,8 +379,10 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // One step past the limit is reached only when the last allowed step still called tools. That
   // step sends no tools and asks for the answer, so the turn never ends on a bare tool result
   // (an orchestrator worker's report is its last text; without it the task had no summary).
+  let stepLimitReached = false;
   for (let step = 1; step <= config.maxSteps + 1; step++) {
     const last = step > config.maxSteps;
+    if (last) stepLimitReached = true;
     // the instructions sent while the turn runs: the model reads them from this step on
     if (step > 1 && inbox) {
       const got = inbox.take();
@@ -755,5 +757,5 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     if (signal.aborted) break;
   }
 
-  emit({ type: 'turn.end', messages: committed });
+  emit({ type: 'turn.end', messages: committed, ...(stepLimitReached ? { stepLimitReached: true } : {}) });
 }
