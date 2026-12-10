@@ -1,36 +1,29 @@
 {
-  "version": "0.4.0",
-  "date": "2026-12-10",
+  "version": "0.4.1",
+  "date": "2026-12-11",
   "notes": {
     "ja": [
-      "Windows の画面やアプリを物理マウスを奪わず仮想カーソルで操作できる拡張機能「Crunch Mouse」を追加（OPTIONS → EXTENSIONS からワンクリック導入可能）",
-      "OPTIONS → EXTENSIONS と初回 SETUP に拡張機能管理を追加し、Crunch Sh・Crunch Mouse を画面から導入・切替できる",
-      "Windows デスクトップ版（.exe）で、画面の「更新する」ボタンから検証済みインストーラーでそのまま更新できるようになった",
-      "PC 版ヘッダーに TAILNET ボタンを追加し、起動後からでも再起動なしでスマホ接続の ON/OFF と QR コード表示ができる",
-      "LOG 内のテキスト・Markdown・作業計画をアプリ内ビューアーでそのまま開けるようになり、時刻表示も付いた",
-      "実行中の途中指示に対する AI の途中返事が折りたたみに隠れず、作業過程と一緒に時系列で読めるようになった",
-      "折りたたみスマホの 2 画面表示と携帯版の両端スワイプに対応し、スリープ復帰後に表示が止まる問題も修正した",
-      "機密やパスを自動で伏せてやり取りをローカル記録できる OPTIONS → TRACE（作業記録・初期値 OFF）を追加",
-      "ARENA 表示 OFF や SETUP 演出プリセット 3 種を追加し、ミニゲームの賭け方を 25%〜200%（上限 2 倍）に見直した"
+      "巻き戻し（/rewind）: ターンの境目ごとに会話やファイルの変更を巻き戻したり、元の履歴を残したまま別ルートへ分岐したりできる（1 クリックでやり直し取消も可能）",
+      "スラッシュコマンドの拡張: 入力欄に / を打つと組み込みコマンドも一覧から選べるようになり、Claude Code と Codex では /compact（会話の要約圧縮）と /review（コードレビュー）もそのまま実行できるようになった",
+      "スマホ版の快適化: SWARM や RAID の実行中も画面外の裏処理を間引いて LOG のスクロールが引っかからなくなり、TODO の項目をタップしたときに一覧を閉じず続けて選べるようになった",
+      "GameMaster の強化: 別セッションのスクラッチ画像を GameMaster の LOG 内でそのまま見られるようになり、crunch-sh 経由の git push でも CI 結果の自動通知が動くようになった",
+      "Crunch Sh 稼働状況の表示: OPTIONS の EXTENSIONS タブで Crunch Sh の稼働状況を確認できるようになった",
+      "LAN アクセス設定の改善: CRUNCH_ALLOWED_HOSTS に URL 形式で書いても安全にホスト名へ整えるようになり、スタートガイドの LAN 接続手順も拡充した",
+      "そのほか（修正）: Antigravity の READ モードで Crunch Sh の読み取りコマンドが毎回確認待ちになる不具合を修正",
+      "そのほか（修正）: Agent Trace Recorder（OPTIONS → TRACE）で Windows・macOS・Linux・WSL・Git Bash の全形式のパスが漏れなくマスクされ、過去ログも安全にエクスポートできるよう修正",
+      "そのほか（修正）: OPTIONS の TRACE タブに専用のドット絵アイコンを追加"
     ],
     "en": [
-      "Added Crunch Mouse (Windows optional extension) to automate desktop apps with isolated virtual cursors without stealing your physical mouse",
-      "Added OPTIONS → EXTENSIONS and a SETUP extension step to install and toggle Crunch Sh and Crunch Mouse in one click",
-      "Windows desktop (.exe) app now updates directly from the in-app Update button with SHA-256 verification",
-      "Added a PC header TAILNET button to toggle phone access and show the QR code anytime without restarting",
-      "Open text, Markdown and plan files directly in the LOG viewer, now with message timestamps",
-      "Mid-turn steer replies stay visible in chronological order alongside per-segment folded work blocks",
-      "Added dual-pane layouts for foldables, dual-edge menu swipe on mobile, and fixed stale-cache loading stalls on reconnect",
-      "Added opt-in OPTIONS → TRACE to record sessions locally as JSONL with automatic secret/path masking and provider policy controls",
-      "Added an ARENA OFF toggle, 3 SETUP effect presets, and updated mini-game bets to 25%–200% (up to 2x current balance)"
+      "Rewind (/rewind): roll back conversation and file changes to any turn checkpoint, or fork into a separate session without losing history (with 1-click undo)",
+      "Expanded slash commands: typing / now lists built-in commands too, and Claude Code and Codex support running /compact and /review directly",
+      "Smoother mobile experience: off-screen Swarm and RAID simulation throttling keeps LOG scrolling smooth, and tapping a TODO item stays on the list for multi-pick",
+      "GameMaster upgrades: view scratch images from any session directly in GameMaster's LOG, and auto-watch CI after git push through crunch-sh",
+      "Crunch Sh status metrics: view live Crunch Sh status and metrics in OPTIONS → EXTENSIONS",
+      "Easier LAN access: CRUNCH_ALLOWED_HOSTS now safely normalizes full URLs to hostnames, with expanded LAN setup guides",
+      "Other fixes: fixed Antigravity READ mode prompting on read-only Crunch Sh commands",
+      "Other fixes: fixed Agent Trace Recorder (OPTIONS → TRACE) path masking across Windows, macOS, Linux, WSL, and Git Bash with safe re-masking on export",
+      "Other fixes: added a custom pixel-art chart icon for the OPTIONS → TRACE tab"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.0",
-  "desktop": {
-    "win32_x64": {
-      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.4.0/CrunchCode_0.4.0_x64-setup.exe",
-      "sha256": "4489794d77622d995045593c5dcf6a82e38fef4cc4069d35c401ca750bf79abf",
-      "size": 35906526
-    }
-  }
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.1"
 }
