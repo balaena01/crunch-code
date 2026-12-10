@@ -1,27 +1,29 @@
 {
-  "version": "0.3.0",
-  "date": "2026-12-09",
+  "version": "0.4.0",
+  "date": "2026-12-10",
   "notes": {
     "ja": [
-      "セッションをグループにまとめて縦メニューから開けるようになり、LOG の作業過程も 1 行に折りたためるようになった",
-      "Rust 製の専用シェル「crunch-sh」を追加（禁則事項と承認が効いたまま、検索や並列チェックを軽く動かせる）",
-      "Swarm が試用版から正式版になり、通常のサーバー再起動でも途中から再開できるようになった",
-      "結果を見る守りが Codex や Antigravity（試用）のセッションにも対応した",
-      "GameMaster が PARTY のワークフローを読んだり作ったり（確認つきで削除も）できるようになった",
-      "セッションを 1 つずつ別フォルダに保存して必要なときだけ読み込むようになり、起動が軽くなった",
-      "LOG で動画（mp4・webm・mov）を再生できるようになり、許可モード名と画面文言も全体に統一した",
-      "Swarm・RAID の ARENA を敵ウェーブ戦・大ボス決戦・専用ボス効果音に刷新した"
+      "Windows の画面やアプリを物理マウスを奪わず仮想カーソルで操作できる拡張機能「Crunch Mouse」を追加（OPTIONS → EXTENSIONS からワンクリック導入可能）",
+      "OPTIONS → EXTENSIONS と初回 SETUP に拡張機能管理を追加し、Crunch Sh・Crunch Mouse を画面から導入・切替できる",
+      "Windows デスクトップ版（.exe）で、画面の「更新する」ボタンから検証済みインストーラーでそのまま更新できるようになった",
+      "PC 版ヘッダーに TAILNET ボタンを追加し、起動後からでも再起動なしでスマホ接続の ON/OFF と QR コード表示ができる",
+      "LOG 内のテキスト・Markdown・作業計画をアプリ内ビューアーでそのまま開けるようになり、時刻表示も付いた",
+      "実行中の途中指示に対する AI の途中返事が折りたたみに隠れず、作業過程と一緒に時系列で読めるようになった",
+      "折りたたみスマホの 2 画面表示と携帯版の両端スワイプに対応し、スリープ復帰後に表示が止まる問題も修正した",
+      "機密やパスを自動で伏せてやり取りをローカル記録できる OPTIONS → TRACE（作業記録・初期値 OFF）を追加",
+      "ARENA 表示 OFF や SETUP 演出プリセット 3 種を追加し、ミニゲームの賭け方を 25%〜200%（上限 2 倍）に見直した"
     ],
     "en": [
-      "Group sessions under a drop-down menu and fold each turn's work in the LOG under one line",
-      "Added crunch-sh, Crunch Code's Rust shell with fast search, parallel checks and built-in prohibitions",
-      "Swarm graduated from trial and now resumes from the LOG card after normal server restarts",
-      "Outcome protection now covers Codex and trial ACP sessions too",
-      "GameMaster can now read, save and (with approval) delete PARTY workflows",
-      "Faster startup with per-session folders and on-demand loading of older turns",
-      "Play videos (mp4, webm, mov) in the LOG, plus unified permission mode names and UI wording",
-      "Overhauled Swarm and RAID ARENA battles with enemy waves, a final boss showdown and boss SFX"
+      "Added Crunch Mouse (Windows optional extension) to automate desktop apps with isolated virtual cursors without stealing your physical mouse",
+      "Added OPTIONS → EXTENSIONS and a SETUP extension step to install and toggle Crunch Sh and Crunch Mouse in one click",
+      "Windows desktop (.exe) app now updates directly from the in-app Update button with SHA-256 verification",
+      "Added a PC header TAILNET button to toggle phone access and show the QR code anytime without restarting",
+      "Open text, Markdown and plan files directly in the LOG viewer, now with message timestamps",
+      "Mid-turn steer replies stay visible in chronological order alongside per-segment folded work blocks",
+      "Added dual-pane layouts for foldables, dual-edge menu swipe on mobile, and fixed stale-cache loading stalls on reconnect",
+      "Added opt-in OPTIONS → TRACE to record sessions locally as JSONL with automatic secret/path masking and provider policy controls",
+      "Added an ARENA OFF toggle, 3 SETUP effect presets, and updated mini-game bets to 25%–200% (up to 2x current balance)"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.3.0"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.0"
 }
