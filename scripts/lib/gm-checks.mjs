@@ -427,6 +427,137 @@ export async function gmUnitChecks({ check }) {
       startedCi.length === 1 && startedCi[0].folder === path.resolve(fakeSess.workspace, 'pkg', 'sub') && startedCi[0].sessionId === 's9',
       `seePush starts ci.start on ok crunch-sh push result with resolved cwd+dir and skips failed tool.result (${J(startedCi)})`,
     );
+
+    // Direct gate.js (run / run_batch) -> onPush -> gm.seeShPush -> ci.start + guard conditions
+    {
+      const { runGuarded, runBatchGuarded } = await import('../../server/sh/gate.js');
+      const gateCiStarts = [];
+      const gateHost = {
+        data: { ci: { on: true }, shown: true },
+        session: { id: 'gm1', seq: 1, title: 'GM', workspace: path.resolve('C:/work/root') },
+        store: { sessions: new Map([['s9', fakeSess], ['s-other', { id: 's-other', seq: 10, title: 'other', workspace: path.resolve('C:/work/root') }]]) },
+        watching: (id) => id === 's9',
+        ci: { start: async (o) => { gateCiStarts.push(o); return { watch: null }; } },
+      };
+      const onPush = (info) => GmHost.prototype.seeShPush.call(gateHost, info.scope, info);
+      let nextRunExit = 0;
+      let nextBatchExits = [0, 0];
+      const stubClient = {
+        isAvailable: () => false,
+        inspect: async () => null,
+        run: async () => ({ exit_code: nextRunExit, stdout: 'ok\n', stderr: '', text: 'ok\n', raw_bytes: 3, elapsed_ms: 1, timed_out: false }),
+        runBatch: async (p) => ({
+          results: p.jobs.map((_, idx) => ({ exit_code: nextBatchExits[idx] ?? 0, stdout: 'ok\n', stderr: '', text: 'ok\n', raw_bytes: 3, elapsed_ms: 1, timed_out: false })),
+          text: 'ok\n',
+          raw_bytes: 3,
+          total_elapsed_ms: 2,
+          failed_count: (nextBatchExits || []).filter((x) => x !== 0).length,
+        }),
+      };
+      const mkCtx = (scope) => ({
+        client: stubClient,
+        scope,
+        workspace: path.resolve('C:/work/root'),
+        approve: async () => 'allow',
+        emit: () => {},
+        onPush,
+      });
+
+      // 1) runGuarded exit 0 with git -C sub push -> starts 1 watch with resolved cwd + dir
+      nextRunExit = 0;
+      await runGuarded(mkCtx('s9'), { cmd: 'git -C sub push origin dev', cwd: 'pkg' });
+      // 2) runBatchGuarded: 1 ok git push + 1 ok status + 1 failed git push -> only the ok git push fires
+      nextBatchExits = [0, 0, 1];
+      await runBatchGuarded(mkCtx('s9'), {
+        cwd: 'batch-dir',
+        jobs: [{ cmd: 'git status' }, { cmd: 'git -C repo push origin main' }, { cmd: 'git push origin broken' }],
+      });
+      // 3) non-zero exit, --dry-run, -n, --delete, -d must NOT fire
+      nextRunExit = 1;
+      await runGuarded(mkCtx('s9'), { cmd: 'git push origin main' });
+      nextRunExit = 0;
+      await runGuarded(mkCtx('s9'), { cmd: 'git push --dry-run origin main' });
+      await runGuarded(mkCtx('s9'), { cmd: 'git push -n origin main' });
+      await runGuarded(mkCtx('s9'), { cmd: 'git push origin --delete old' });
+      await runGuarded(mkCtx('s9'), { cmd: 'git push origin -d old' });
+      // 4) unwatched session must NOT fire
+      await runGuarded(mkCtx('s-other'), { cmd: 'git push origin main' });
+      // 5) GM own session fires with sessionId=null
+      await runGuarded(mkCtx('gm1'), { cmd: 'git push origin main' });
+      // 6) CI watching OFF or GM hidden must NOT fire
+      gateHost.data.ci.on = false;
+      await runGuarded(mkCtx('s9'), { cmd: 'git push origin main' });
+      gateHost.data.ci.on = true;
+      gateHost.data.shown = false;
+      await runGuarded(mkCtx('s9'), { cmd: 'git push origin main' });
+
+      c(
+        gateCiStarts.length === 3 &&
+          gateCiStarts[0].folder === path.resolve('C:/work/root', 'pkg', 'sub') &&
+          gateCiStarts[0].sessionId === 's9' &&
+          gateCiStarts[1].folder === path.resolve('C:/work/root', 'batch-dir', 'repo') &&
+          gateCiStarts[1].sessionId === 's9' &&
+          gateCiStarts[2].folder === path.resolve('C:/work/root') &&
+          gateCiStarts[2].sessionId === null,
+        `gate.js run/run_batch -> onPush -> gm.seeShPush starts CI for ok push on watched/GM sessions and skips failed, dry-run/delete, unwatched, CI-off, and hidden GM (${J(gateCiStarts)})`,
+      );
+    }
+
+    // Deduplication: when both seeShPush and seePush fire for the same commit, CiWatcher creates strictly 1 watch
+    {
+      const tmpBase = process.env.CRUNCH_SCRATCH && fs.existsSync(process.env.CRUNCH_SCRATCH) ? process.env.CRUNCH_SCRATCH : os.tmpdir();
+      const tmpRepo = fs.mkdtempSync(path.join(tmpBase, 'crunch-gm-ci-dedup-'));
+      try {
+        const runGit = (args) => execFileSync('git', args, { cwd: tmpRepo, stdio: 'ignore', windowsHide: true });
+        runGit(['init', '-q']);
+        runGit(['config', 'user.email', 'test@example.com']);
+        runGit(['config', 'user.name', 'Test']);
+        runGit(['remote', 'add', 'origin', 'https://github.com/acme/dedup-demo.git']);
+        fs.writeFileSync(path.join(tmpRepo, 'README.md'), 'hi\n');
+        runGit(['add', 'README.md']);
+        runGit(['commit', '-q', '-m', 'init']);
+
+        const watcher = new CI.CiWatcher();
+        watcher.next = () => {}; // unit check: do not poll gh
+        const dedupSess = { id: 's9', seq: 9, title: 'worker', workspace: tmpRepo };
+        const dedupHost = {
+          data: { ci: { on: true }, shown: true },
+          session: { id: 'gm1', seq: 1, title: 'GM', workspace: tmpRepo },
+          store: { sessions: new Map([['s9', dedupSess]]) },
+          watching: (id) => id === 's9',
+          ci: watcher,
+        };
+        const dedupRun = {};
+        const pendingStarts = [];
+        const origStart = watcher.start.bind(watcher);
+        watcher.start = (o) => {
+          const p = origStart(o);
+          pendingStarts.push(p);
+          return p;
+        };
+
+        // Fire both paths concurrently (crunch-sh direct callback + harness tool.call/tool.result)
+        GmHost.prototype.seePush.call(dedupHost, dedupSess, dedupRun, { type: 'tool.call', id: 'dup1', name: 'crunch-sh/run', args: J({ cmd: 'git push origin main' }) });
+        GmHost.prototype.seeShPush.call(dedupHost, 's9', { cwd: tmpRepo, dir: null });
+        GmHost.prototype.seePush.call(dedupHost, dedupSess, dedupRun, { type: 'tool.result', id: 'dup1', ok: true });
+        const results = await Promise.all(pendingStarts);
+        const watchCount = watcher.watches.size;
+        watcher.stopAll();
+        c(
+          results.length === 2 &&
+            watchCount === 1 &&
+            results.some((r) => r && r.watch && !r.again) &&
+            results.some((r) => r && r.watch && r.again === true),
+          `seeShPush + seePush firing together deduplicate cleanly into strictly 1 CiWatcher entry (starts=${results.length}, watches=${watchCount})`,
+        );
+      } finally {
+        try {
+          fs.rmSync(tmpRepo, { recursive: true, force: true });
+        } catch {
+          /* best effort */
+        }
+      }
+    }
     const gh = [CI.githubOf('https://github.com/acme/app.git'), CI.githubOf('git@github.com:acme/app.git'), CI.githubOf('ssh://git@github.com/acme/app'), CI.githubOf('https://gitlab.com/acme/app.git'), CI.githubOf('')];
     c(gh[0].slug === 'acme/app' && gh[0].name === 'app' && gh[1].slug === 'acme/app' && gh[2].name === 'app' && gh[3] === null && gh[4] === null, `GitHub remotes only (https, ssh); GitLab is not watched (${J(gh)})`);
     const dirty = 'not ok 3 - login\ntoken=ghp_ABCDEFGHIJKLMNOPQRSTUVWX1234 by me@example.com\nAuthorization: Bearer abc.def.ghi\nhttps://user:pass@github.com/acme/app\nkey sk-ant-api03-ABCDEFGHIJKLMNOP\nmy own secret-value-123'; // secret-scan: allow (a made-up log the check must clean)

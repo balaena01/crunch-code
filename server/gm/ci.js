@@ -42,7 +42,7 @@ function parseArgsObj(raw) {
   return typeof raw === 'object' ? raw : {};
 }
 
-function matchPush(cmd, cwd) {
+export function matchPush(cmd, cwd = null) {
   const text = Array.isArray(cmd) ? cmd.join(' ') : String(cmd || '');
   const m = PUSH.exec(text);
   if (!m) return null;

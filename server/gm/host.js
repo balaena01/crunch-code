@@ -1698,6 +1698,21 @@ export class GmHost {
     this.ci.start({ folder: p.dir ? path.resolve(base, p.dir) : base, sessionId: own ? null : s.id, seq: own ? null : s.seq, title: own ? '' : s.title }).catch(() => {});
   }
 
+  // Direct push notification from crunch-sh (server/sh/gate.js) on exit 0 so MCP harnesses
+  // with varying tool.call shapes never miss CI auto-watching.
+  seeShPush(sessionId, { cwd = null, dir = null } = {}) {
+    if (!this.data.ci || !this.data.ci.on) return;
+    const gm = this.session;
+    if (!gm || this.data.shown === false || !sessionId) return;
+    const own = sessionId === gm.id;
+    if (!own && !this.watching(sessionId)) return;
+    const s = own ? gm : this.store && this.store.sessions ? this.store.sessions.get(sessionId) : null;
+    const ws = (s && s.workspace) || '.';
+    const base = cwd ? path.resolve(ws, cwd) : ws;
+    const folder = dir ? path.resolve(base, dir) : base;
+    this.ci.start({ folder, sessionId: own ? null : sessionId, seq: own ? null : (s && s.seq) || null, title: own ? '' : (s && s.title) || '' }).catch(() => {});
+  }
+
   // its tool ci_watch: one commit of a folder (sha: HEAD when not given). → ci.start's answer; { error: 'off' } while
   // CI watching is off
   async ciWatch({ folder, sha = null } = {}) {

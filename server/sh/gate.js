@@ -6,10 +6,22 @@ import { keyHit, getFenceOf, prepareGuardRequest } from '../approvals.js';
 import { inspectToParsed, evaluateGuardViaSh, buildCommandDetails } from './adapter.js';
 import { buildPolicy, buildCommandEnv } from './policy.js';
 import { sharedShMetrics } from './metrics.js';
+import { matchPush } from '../gm/ci.js';
 
 function recordMetric(ctx, entry) {
   const m = ctx && ctx.metrics && typeof ctx.metrics.record === 'function' ? ctx.metrics : sharedShMetrics;
   m.record(entry);
+}
+
+function notifyPush(ctx, cmd, cwd) {
+  if (!ctx || typeof ctx.onPush !== 'function') return;
+  const hit = matchPush(cmd, cwd);
+  if (!hit) return;
+  try {
+    ctx.onPush({ scope: ctx.scope || '', cwd: hit.cwd || cwd, dir: hit.dir || null });
+  } catch {
+    /* best effort */
+  }
 }
 
 const MAX_BATCH_JOBS = 32;
@@ -232,6 +244,9 @@ export async function runGuarded(ctx, args = {}) {
       : Buffer.byteLength(`${res.stdout || ''}${res.stderr || ''}`, 'utf8');
   const returnedBytes = Buffer.byteLength(typeof res.text === 'string' ? res.text : '', 'utf8');
   recordMetric(ctx, { kind: 'run', ok: formatted.ok, rawBytes, returnedBytes });
+  if (formatted.ok && formatted.exit_code === 0) {
+    notifyPush(ctx, cmd, cwd);
+  }
   return {
     ...formatted,
     stdout: res.stdout || '',
@@ -431,6 +446,12 @@ export async function runBatchGuarded(ctx, args = {}) {
         );
   const returnedBytes = Buffer.byteLength(typeof res.text === 'string' ? res.text : output, 'utf8');
   recordMetric(ctx, { kind: 'run_batch', ok: allOk, rawBytes, returnedBytes });
+  for (let i = 0; i < prepared.length; i++) {
+    const r = results[i];
+    if (r && r.exit_code === 0 && !r.timed_out) {
+      notifyPush(ctx, prepared[i].cmd, prepared[i].cwd);
+    }
+  }
   const passed = results.length - failedCount;
   return {
     ok: allOk,
