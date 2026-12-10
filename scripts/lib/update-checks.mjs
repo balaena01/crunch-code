@@ -243,6 +243,7 @@ export async function updateChecks({ check, root }) {
         CRUNCH_USAGE_AUTO: 'off',
         CRUNCH_KERNEL_FETCH: 'off',
         CRUNCH_SERVER_TAILSCALE: 'off',
+        CRUNCH_TAILNET_USERS: 'remote@example.com',
         CRUNCH_CLAUDE_BIN: path.join(fixtures, 'fake-claude.mjs'),
         CRUNCH_CODEX_BIN: path.join(fixtures, 'fake-codex.mjs'),
       },
@@ -280,14 +281,24 @@ export async function updateChecks({ check, root }) {
       desktop: { [platKey]: { url: `http://127.0.0.1:${fakePort}/CrunchCode_9999.3.0_bad_setup.exe`, sha256: fakeInstallerSha } },
     });
     await req('POST', '/api/update/check');
-    // X-Forwarded-For: 127.0.0.1 passes guard/signin and reaches appRoute, proving isLocalRequest(req) enforces local-only directly
+    // X-Forwarded-For: 127.0.0.1 and Tailscale-User-Login: remote@example.com (allowed via CRUNCH_TAILNET_USERS)
+    // both pass guard/tailnet/signin and reach appRoute, proving isLocalRequest(req) enforces local-only directly
     const remGet = await req('GET', '/api/update', undefined, { 'X-Forwarded-For': '127.0.0.1' });
+    const remGetTs = await req('GET', '/api/update', undefined, { 'Tailscale-User-Login': 'remote@example.com' });
     const remPost1 = await req('POST', '/api/update/install', { when: 'idle' }, { 'X-Forwarded-For': '127.0.0.1' });
     const remPost2 = await req('POST', '/api/update/install', { when: 'idle' }, { 'Tailscale-User-Login': 'remote@example.com' });
     const remDel = await req('DELETE', '/api/update/install', undefined, { 'X-Forwarded-For': '127.0.0.1' });
     c(
-      remGet.status === 200 && remGet.json && remGet.json.local === false && remPost1.status === 403 && remPost2.status === 403 && remDel.status === 403,
-      `remote/forwarded requests get local=false and HTTP 403 on install/cancel (get=${remGet.status}/${remGet.json && remGet.json.local}, posts=${remPost1.status}/${remPost2.status}, del=${remDel.status})`,
+      remGet.status === 200 &&
+        remGet.json &&
+        remGet.json.local === false &&
+        remGetTs.status === 200 &&
+        remGetTs.json &&
+        remGetTs.json.local === false &&
+        remPost1.status === 403 &&
+        remPost2.status === 403 &&
+        remDel.status === 403,
+      `remote/forwarded requests get local=false and HTTP 403 on install/cancel (get=${remGet.status}/${remGet.json && remGet.json.local}, tsGet=${remGetTs.status}/${remGetTs.json && remGetTs.json.local}, posts=${remPost1.status}/${remPost2.status}, del=${remDel.status})`,
     );
 
     // (c) SHA-256 mismatch -> fails safely, no .exe written, no install_update event emitted
