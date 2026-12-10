@@ -46,6 +46,7 @@ fn default_key_files() -> Vec<String> {
 }
 
 /// Strips Windows `\\?\` / `\\?\UNC\` extended-length prefixes (case-insensitive, `/` or `\`).
+#[cfg(any(windows, test))]
 pub fn strip_verbatim_prefix_str(s: &str) -> String {
     if s.len() >= 8 {
         let head = &s[..8];
@@ -74,6 +75,7 @@ pub fn strip_verbatim_prefix(p: &Path) -> PathBuf {
 
 /// Normalizes a Windows path string: preserves UNC prefixes (`\\wsl.localhost\...`, `\\wsl$\...`,
 /// `//wsl.localhost/...`, `\\?\UNC\...`), converts MSYS `/c/foo` drive paths, and converts `/`.
+#[cfg(any(windows, test))]
 pub fn normalize_windows_path_str(raw: &str) -> String {
     let stripped = strip_verbatim_prefix_str(raw.trim());
     let bytes = stripped.as_bytes();
@@ -215,6 +217,7 @@ fn pattern_seg_eq(pat: &str, seg: &str) -> bool {
     }
 }
 
+#[cfg(windows)]
 fn is_unc_prefix(s: &str) -> bool {
     s.starts_with(r"\\") || s.starts_with("//")
 }
