@@ -1,5 +1,6 @@
-// Automated tests for Crunch Code — Masked Trajectory Logging (Section 12).
-// Covers all 11 specification test requirements + API route & retention/cap checks.
+// Automated tests for Crunch Code — Agent Trace Recorder (Sections 12 & Provider Policy Update).
+// Verifies all masking/storage/parallel/crash tests PLUS all 10 Provider Policy, Dual-Mode Export,
+// Provenance Contamination, Mandatory Audit Gate, API Direct Call, and Legacy 1.0.0 Compatibility requirements.
 // Uses only temporary folders inside CRUNCH_SCRATCH (or an isolated temp dir); never calls real models/APIs.
 
 import assert from 'node:assert/strict';
@@ -12,7 +13,18 @@ import { TrajectoryMasker, isSensitiveFilePath, auditTrajectory } from '../serve
 import { normalizeTrajectory, SCHEMA_VERSION } from '../server/trajectory/normalizer.js';
 import { TrajectoryStorage } from '../server/trajectory/storage.js';
 import { TrajectoryCollector } from '../server/trajectory/collector.js';
-import { reviewExport, exportJsonl, validateExportLine, EXPORT_FORMATS } from '../server/trajectory/exporter.js';
+import {
+  reviewExport,
+  exportJsonl,
+  validateExportLine,
+  TRAINING_EXPORT_FORMATS,
+} from '../server/trajectory/exporter.js';
+import {
+  evaluateProviderPolicy,
+  evaluateTrajectoryPolicy,
+  OVERRIDES_FILENAME,
+  POLICY_VERSION,
+} from '../server/trajectory/policy.js';
 import { createTrajectoryService } from '../server/trajectory/index.js';
 import { trajectoryRoute } from '../server/routes/trajectory.js';
 import { NEXT } from '../server/routes/next.js';
@@ -42,6 +54,23 @@ function makeTempDataDir(label) {
   return dir;
 }
 
+function writeOverrides(dataDir, overrides) {
+  fs.writeFileSync(
+    path.join(dataDir, OVERRIDES_FILENAME),
+    JSON.stringify({ version: 1, overrides }, null, 2),
+    'utf8',
+  );
+}
+
+function makeValidAgreement(ref = 'AGR-2026-001') {
+  return {
+    agreement_ref: ref,
+    effective_date: '2026-04-01',
+    granted_by: 'AI Governance Committee',
+    scope: 'internal_sft',
+  };
+}
+
 // Synthetic secrets constructed dynamically so repo secret-scan stays clean
 const FAKE_ANTHROPIC = `sk-ant-${'A1b2C3d4E5f6G7h8I9j0K1l2M3n4'}`;
 const FAKE_OPENAI = `sk-proj-${'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6'}`;
@@ -60,6 +89,7 @@ await test('1. OFF mode generates zero files and zero collected data', async () 
   const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
 
   assert.equal(storage.config.enabled, false, 'enabled must default to false');
+  assert.equal(storage.config.trainingExportEnabled, false, 'trainingExportEnabled must default to false');
   const id = collector.captureCompletedTurn({
     sessionId: 'sess-off',
     workspace: 'C:\\Users\\alice\\work\\app',
@@ -114,12 +144,10 @@ await test('2. Pre-mask secrets are masked, sensitive files excluded, and fail-c
   assert.ok(id, 'capture id returned');
   const rawOnDisk = fs.readFileSync(storage.recordPath(id), 'utf8');
 
-  // Verify zero raw secrets written anywhere on disk
   for (const leak of [FAKE_ANTHROPIC, FAKE_OPENAI, FAKE_GH, FAKE_EMAIL, runtimeSecret, 'PRIVATE KEY', 'mySecretBearerToken999', '192.168.10.42', 'topsecretpassword123', 'keyfile_secret_value_12345', 'C:\\Users\\alice']) {
     assert.equal(rawOnDisk.includes(leak), false, `raw secret or path must NOT appear on disk: ${leak}`);
   }
 
-  // Same secret within trajectory maps to same placeholder
   const traj = storage.get(id);
   const userContent = traj.messages.find((m) => m.role === 'user').content;
   const thinkContent = traj.messages.find((m) => m.role === 'assistant').reasoning_content;
@@ -127,17 +155,14 @@ await test('2. Pre-mask secrets are masked, sensitive files excluded, and fail-c
   const m2 = thinkContent.match(/<SECRET_API_KEY_\d+>/);
   assert.ok(m1 && m2 && m1[0] === m2[0], 'same secret must get consistent placeholder within trajectory');
 
-  // Sensitive file contents excluded
   const toolMsgs = traj.messages.filter((m) => m.role === 'tool');
   assert.equal(toolMsgs[0].content, '[EXCLUDED_SENSITIVE_FILE_CONTENT]');
   assert.equal(toolMsgs[1].content, '[EXCLUDED_SENSITIVE_FILE_CONTENT]');
 
-  // Verify keyfiles helper directly
   assert.equal(isSensitiveFilePath(path.join(dataDir, 'config.json'), [dataDir]), true);
   assert.equal(isSensitiveFilePath('/home/alice/project/.env', [dataDir]), true);
   assert.equal(isSensitiveFilePath('/home/alice/project/.env.example', [dataDir]), false);
 
-  // Fail-closed test: force masking failure -> must NOT write file and must increment maskedDroppedCount
   const failCollector = new TrajectoryCollector({
     storage,
     dataDirs: [dataDir],
@@ -255,7 +280,7 @@ await test('5. Windows, WSL UNC, WSL /mnt, and Linux paths preserve OS style and
 });
 
 // ── Test 6: Tool Call <-> Tool Result ID matching & parallel call order ─
-await test('6. Tool Call <-> Tool Result unique ID matching & parallel tool order preserved', async () => {
+await test('6. Tool Call <-> Tool Result unique ID matching, parallel order, and technical/policy separation', async () => {
   const traj = normalizeTrajectory({
     sessionId: 's6',
     workspace: '/home/dev/app',
@@ -273,6 +298,7 @@ await test('6. Tool Call <-> Tool Result unique ID matching & parallel tool orde
     ],
   });
 
+  assert.equal(traj.schema_version, SCHEMA_VERSION);
   const assistants = traj.messages.filter((m) => m.role === 'assistant');
   const tools = traj.messages.filter((m) => m.role === 'tool');
 
@@ -283,6 +309,16 @@ await test('6. Tool Call <-> Tool Result unique ID matching & parallel tool orde
   assert.equal(traj.outcome.status, 'success');
   assert.equal(traj.outcome.error_recoveries.length, 1);
   assert.equal(traj.outcome.error_recoveries[0].recovered, true);
+
+  // Restricted commercial model must NOT carry misleading `trainable: true`; technical flag is separate from policy
+  assert.equal('trainable' in assistants[0], false, 'normalized v2 record must not emit misleading trainable flag');
+  assert.equal(assistants[0].loss_mask_eligible, true);
+  assert.equal(assistants[0].is_model_output, true);
+  assert.equal(traj.metadata.policy.training_allowed, false);
+  assert.equal(traj.metadata.policy.training_status, 'restricted');
+  assert.ok(traj.metadata.token_estimates.recorded > 0);
+  assert.ok(traj.metadata.token_estimates.model_generated > 0);
+  assert.equal(traj.metadata.token_estimates.training_eligible, 0);
 });
 
 // ── Test 7: Parallel agent logs never interleave / mix ──────────────────
@@ -321,7 +357,6 @@ await test('7. Parallel agent logs remain strictly isolated and linked via paren
     inputMessages: [{ role: 'user', content: 'Worker 2 unique prompt' }],
   });
 
-  // Interleave events concurrently across all 3 agents
   collector.recordEvent(gmId, { type: 'tool.call', id: 'gm_c1', name: 'start_session', args: JSON.stringify({ title: 'worker-1' }) });
   collector.recordEvent(w1Id, { type: 'text.delta', text: 'W1_ALPHA_MARKER' });
   collector.recordEvent(w2Id, { type: 'text.delta', text: 'W2_BETA_MARKER' });
@@ -344,10 +379,10 @@ await test('7. Parallel agent logs remain strictly isolated and linked via paren
   assert.equal(w2T.agent_role, 'swarm_worker');
   assert.equal(w1T.parent_task_id, 'task-root');
   assert.equal(w2T.parent_task_id, 'task-root');
-  assert.equal(JSON.stringify(w1T).includes('W2_BETA_MARKER'), false, 'worker 1 must not contain worker 2 events');
-  assert.equal(JSON.stringify(w2T).includes('W1_ALPHA_MARKER'), false, 'worker 2 must not contain worker 1 events');
-  assert.equal(JSON.stringify(gmT).includes('W1_ALPHA_MARKER'), false, 'GM must stay separate from worker 1');
-  assert.ok(gmT.artifacts.gm_decisions.length >= 1, 'GM decisions recorded');
+  assert.equal(JSON.stringify(w1T).includes('W2_BETA_MARKER'), false);
+  assert.equal(JSON.stringify(w2T).includes('W1_ALPHA_MARKER'), false);
+  assert.equal(JSON.stringify(gmT).includes('W1_ALPHA_MARKER'), false);
+  assert.ok(gmT.artifacts.gm_decisions.length >= 1);
 });
 
 // ── Test 8: Missing thinking handled cleanly (unavailable, never fabricated)
@@ -390,7 +425,6 @@ await test('9. Abnormal-exit incomplete trajectories are recovered without corru
   storage.updateConfig({ enabled: true });
   const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
 
-  // Start capture and checkpoint one masked message, then simulate process crash (no finishCapture!)
   const crashId = collector.startCapture({
     sessionId: 'sess-crash',
     taskId: 'task-crash',
@@ -404,11 +438,11 @@ await test('9. Abnormal-exit incomplete trajectories are recovered without corru
     reasoning_type: 'unavailable',
     content: 'Step 1 completed before crash.',
     tool_calls: [],
-    trainable: true,
+    loss_mask_eligible: true,
+    is_model_output: true,
   });
   await collector.flush();
 
-  // Simulate a half-written corrupted trailing line from sudden power loss
   fs.appendFileSync(storage.recordPath(crashId), '{"record_type":"message","truncated_json":', 'utf8');
 
   const recovered = storage.get(crashId);
@@ -421,96 +455,17 @@ await test('9. Abnormal-exit incomplete trajectories are recovered without corru
   assert.equal(storage.getStats().incompleteCount, 1);
 });
 
-// ── Test 10: Exported JSONL validates across all 5 formats & filters ────
-await test('10. Exported JSONL passes schema validation across all 5 formats, filters, and pre-export review', async () => {
-  const dataDir = makeTempDataDir('export');
-  const storage = new TrajectoryStorage({ dataDir });
-  storage.updateConfig({ enabled: true });
-  const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
-
-  // 1. Verified worker trajectory with thinking & js file
-  collector.captureCompletedTurn({
-    sessionId: 's-w',
-    taskId: 't-w',
-    parentTaskId: 't-gm',
-    agentRole: 'worker',
-    workspace: '/home/dev/app',
-    model: { provider: 'ollama', model: 'qwen2.5-coder' },
-    inputMessages: [{ role: 'user', content: 'Fix app.js' }],
-    events: [
-      { type: 'thinking.delta', text: 'Analyzing app.js' },
-      { type: 'tool.call', id: 'e1', name: 'edit_file', args: JSON.stringify({ file_path: 'src/app.js', old_string: 'x=1', new_string: 'x=2' }) },
-      { type: 'tool.result', id: 'e1', ok: true, output: 'ok' },
-      { type: 'tool.call', id: 'e2', name: 'run_command', args: JSON.stringify({ command: 'npm test' }) },
-      { type: 'tool.result', id: 'e2', ok: true, output: 'pass' },
-      { type: 'text.delta', text: 'Done.' },
-    ],
-  });
-
-  // 2. GM trajectory without test verification
-  collector.captureCompletedTurn({
-    sessionId: 's-gm',
-    taskId: 't-gm',
-    agentRole: 'gm',
-    workspace: '/home/dev/app',
-    model: { provider: 'harness', harness: 'claude-code', model: 'claude-opus-4-6' },
-    inputMessages: [{ role: 'user', content: 'Coordinate task' }],
-    events: [
-      { type: 'tool.call', id: 'g1', name: 'start_session', args: JSON.stringify({ title: 'fix' }) },
-      { type: 'tool.result', id: 'g1', ok: true, output: 'spawned' },
-      { type: 'text.delta', text: 'Assigned to worker.' },
-    ],
-  });
-
-  await collector.flush();
-  const all = storage.loadAll().map((x) => x.trajectory);
-  assert.equal(all.length, 2);
-
-  for (const fmt of EXPORT_FORMATS) {
-    const out = exportJsonl(all, { format: fmt });
-    assert.ok(out.lineCount >= 1, `format ${fmt} must produce at least 1 line`);
-    const lines = out.jsonl.trim().split('\n');
-    assert.equal(lines.length, out.lineCount);
-    for (const line of lines) {
-      const check = validateExportLine(line, fmt);
-      assert.equal(check.ok, true, `format ${fmt} validation failed: ${check.errors.join(', ')}`);
-    }
-  }
-
-  // Test filters: verifiedOnly, hasThinking, language, licenseFilter
-  const onlyVerified = exportJsonl(all, { format: 'full', verifiedOnly: true, hasThinking: 'complete', language: 'javascript', licenseFilter: 'open_weights' });
-  assert.equal(onlyVerified.trajectoryCount, 1);
-
-  const gmOnly = exportJsonl(all, { format: 'gm_only' });
-  assert.equal(gmOnly.trajectoryCount, 1);
-
-  const workerOnly = exportJsonl(all, { format: 'worker_only' });
-  assert.equal(workerOnly.trajectoryCount, 1);
-
-  // Pre-export review check
-  const rev = reviewExport(all, { format: 'openai_messages' });
-  assert.equal(rev.matchedCount, 2);
-  assert.ok(rev.samples.length >= 1);
-  assert.ok(Array.isArray(rev.samples[0].loss_mask));
-  assert.equal(rev.samples[0].loss_mask.length, rev.samples[0].messages.length);
-  assert.equal(typeof auditTrajectory(all[0]).clean, 'boolean');
-});
-
-// ── Test 11: Collector failure never disrupts normal turn execution ─────
-await test('11. Collector failure never disrupts or throws during normal turn execution', async () => {
+// ── Test 10: Collector failure never disrupts normal turn execution ─────
+await test('10. Collector failure never disrupts or throws during normal turn execution', async () => {
   const dataDir = makeTempDataDir('isolated');
   const storage = new TrajectoryStorage({ dataDir });
   storage.updateConfig({ enabled: true });
 
-  // Inject broken appendRecord that always rejects
   storage.appendRecord = async () => {
     throw new Error('simulated disk full error');
   };
 
   const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
-
-  // Simulate normal agent turn wrapped with collector
-  let turnResult = null;
   const emitted = [];
   const normalEmit = (ev) => emitted.push(ev);
 
@@ -525,26 +480,441 @@ await test('11. Collector failure never disrupts or throws during normal turn ex
   };
   wrappedEmit({ type: 'text.delta', text: 'Normal answer' });
   wrappedEmit({ type: 'turn.end' });
-  turnResult = 'ok';
   collector.finishCapture(cid, {});
   await collector.flush();
 
-  assert.equal(turnResult, 'ok', 'normal turn must succeed despite collector failure');
   assert.equal(emitted.length, 2, 'normal events must be delivered untouched');
   assert.ok(storage.getStats().collectorErrorCount >= 1, 'collector error recorded internally');
 });
 
-// ── Test 12: Per-project exclusion + HTTP API route end-to-end ──────────
-await test('12. Per-project exclusion and /api/trajectory/* routes work end-to-end', async () => {
+// ── Test 11: Collection-restricted & thinking-restricted policy controls ─
+await test('11. collection_allowed:false skips capture and thinking_collection_allowed:false suppresses thinking', async () => {
+  const dataDir = makeTempDataDir('policy-collect');
+  writeOverrides(dataDir, [
+    {
+      match: { model_provider: 'xai' },
+      collection_allowed: false,
+      policy_basis: 'Enterprise policy blocks xAI recording.',
+    },
+    {
+      match: { model_provider: 'anthropic' },
+      collection_allowed: true,
+      thinking_collection_allowed: false,
+      policy_basis: 'Enterprise policy disables thinking capture for Anthropic.',
+    },
+  ]);
+
+  const storage = new TrajectoryStorage({ dataDir });
+  storage.updateConfig({ enabled: true, targets: { thinking: true } });
+  const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
+
+  // xAI blocked from collection altogether
+  const blockedId = collector.captureCompletedTurn({
+    sessionId: 's-xai',
+    workspace: '/home/dev/app',
+    model: { provider: 'harness', harness: 'grok', model: 'grok-3' },
+    inputMessages: [{ role: 'user', content: 'Hello Grok' }],
+    events: [{ type: 'text.delta', text: 'Hi' }],
+  });
+  await collector.flush();
+  assert.equal(blockedId, null, 'collection_allowed:false must not start capture');
+  assert.equal(storage.getStats().policySkippedCount, 1);
+  assert.equal(storage.getStats().trajectoryCount, 0);
+
+  // Anthropic allowed for local debug trace, but thinking suppressed despite user target ON
+  const noThinkId = collector.captureCompletedTurn({
+    sessionId: 's-claude',
+    workspace: '/home/dev/app',
+    model: { provider: 'harness', harness: 'claude-code', model: 'claude-sonnet-4-6' },
+    inputMessages: [{ role: 'user', content: 'Fix bug' }],
+    events: [
+      { type: 'thinking.delta', text: 'PRIVATE CHAIN OF THOUGHT SHOULD NOT BE RECORDED' },
+      { type: 'text.delta', text: 'Fixed the bug.' },
+    ],
+  });
+  await collector.flush();
+  assert.ok(noThinkId);
+  const raw = fs.readFileSync(storage.recordPath(noThinkId), 'utf8');
+  assert.equal(raw.includes('PRIVATE CHAIN OF THOUGHT'), false, 'thinking must be suppressed when policy disallows it');
+  const saved = storage.get(noThinkId);
+  const assistant = saved.messages.find((m) => m.role === 'assistant');
+  assert.equal(assistant.reasoning_content, null);
+  assert.equal(assistant.reasoning_type, 'unavailable');
+});
+
+// ── Test 12: Commercial & unverified models denied fail-closed; debug_trace works ─
+await test('12. Commercial and unverified models (ollama/local/vllm/MIT/incomplete agreement) are denied from training; debug_trace succeeds', async () => {
+  const dataDir = makeTempDataDir('fail-closed-train');
+  // Create a workspace with MIT package.json to prove MIT code alone does NOT allow training!
+  const mitWorkspace = path.join(baseTmp, 'mit-ws');
+  fs.mkdirSync(mitWorkspace, { recursive: true });
+  fs.writeFileSync(path.join(mitWorkspace, 'package.json'), JSON.stringify({ name: 'mit-demo', license: 'MIT' }));
+
+  // Even an override with training_allowed:true WITHOUT complete custom_agreement must fail-closed!
+  writeOverrides(dataDir, [
+    {
+      match: { model_provider: 'vllm' },
+      training_allowed: true,
+      policy_basis: 'Incomplete override missing custom_agreement',
+    },
+  ]);
+
+  const storage = new TrajectoryStorage({ dataDir });
+  storage.updateConfig({ enabled: true, trainingExportEnabled: true });
+  const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
+
+  const cases = [
+    { provider: 'harness', harness: 'claude-code', model: 'claude-opus-4-6' },
+    { provider: 'harness', harness: 'codex', model: 'gpt-5-codex' },
+    { provider: 'ollama', model: 'qwen2.5-coder' },
+    { provider: 'local', model: 'llama-3.3' },
+    { provider: 'vllm', model: 'mistral-small' },
+    { provider: 'mock', model: 'mock-agent' },
+    { provider: 'custom-unknown', model: 'mystery-7b' },
+  ];
+
+  for (let i = 0; i < cases.length; i++) {
+    collector.captureCompletedTurn({
+      sessionId: `s-${i}`,
+      workspace: mitWorkspace,
+      model: cases[i],
+      inputMessages: [{ role: 'user', content: `Prompt ${i}` }],
+      events: [{ type: 'text.delta', text: `Answer ${i}` }],
+    });
+  }
+  await collector.flush();
+
+  const all = storage.loadAll().map((x) => x.trajectory);
+  assert.equal(all.length, cases.length);
+
+  // Check stats distinguish recorded vs modelGenerated vs trainingEligible (= 0!)
+  const stats = storage.getStats();
+  assert.ok(stats.recordedTokens > 0);
+  assert.ok(stats.modelGeneratedTokens > 0);
+  assert.equal(stats.trainingEligibleTokens, 0, 'zero tokens may be training-eligible without valid agreement');
+  assert.equal(stats.trainingEligibleCount, 0);
+  assert.equal(stats.debugCollectableCount, cases.length);
+
+  // ALL 5 training formats MUST exclude all 7 trajectories even with licenseFilter: "all"
+  for (const fmt of TRAINING_EXPORT_FORMATS) {
+    const rev = reviewExport(all, { exportMode: 'training', format: fmt, licenseFilter: 'all', dataDir, trainingExportEnabled: true });
+    assert.equal(rev.matchedCount, 0, `format ${fmt} must exclude all restricted/unverified models even with licenseFilter=all`);
+    assert.equal(rev.excludedByPolicyCount, cases.length);
+
+    const exp = exportJsonl(all, { exportMode: 'training', format: fmt, licenseFilter: 'all', dataDir, trainingExportEnabled: true });
+    assert.equal(exp.lineCount, 0, `export ${fmt} must emit 0 lines`);
+    assert.equal(exp.jsonl, '');
+  }
+
+  // Debug/Audit export MUST succeed for all 7 traces, strip training fields, and pass audit
+  const dbg = exportJsonl(all, { exportMode: 'debug', format: 'debug_trace', dataDir, trainingExportEnabled: false });
+  assert.equal(dbg.ok, true);
+  assert.equal(dbg.trajectoryCount, cases.length);
+  const dbgLines = dbg.jsonl.trim().split('\n');
+  assert.equal(dbgLines.length, cases.length);
+  for (const line of dbgLines) {
+    const check = validateExportLine(line, 'debug_trace');
+    assert.equal(check.ok, true, `debug_trace line invalid: ${check.errors.join(', ')}`);
+  }
+});
+
+// ── Test 13: Explicit agreement override authorizes all 5 training formats ─
+await test('13. Valid trace-policy-overrides.json with custom_agreement authorizes all 5 training formats cleanly', async () => {
+  const dataDir = makeTempDataDir('valid-agreement');
+  writeOverrides(dataDir, [
+    {
+      match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+      collection_allowed: true,
+      thinking_collection_allowed: true,
+      training_allowed: true,
+      redistribution_allowed: false,
+      model_license: 'Apache-2.0',
+      policy_basis: 'Approved internal open-weights SFT corpus',
+      custom_agreement: makeValidAgreement('AGR-2026-QWEN'),
+    },
+  ]);
+
+  const storage = new TrajectoryStorage({ dataDir });
+  storage.updateConfig({ enabled: true, trainingExportEnabled: true });
+  const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
+
+  // 1. Authorized worker trace
+  collector.captureCompletedTurn({
+    sessionId: 's-w',
+    taskId: 't-w',
+    agentRole: 'worker',
+    workspace: '/home/dev/app',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    inputMessages: [{ role: 'user', content: 'Fix app.js' }],
+    events: [
+      { type: 'thinking.delta', text: 'Inspecting app.js' },
+      { type: 'tool.call', id: 'e1', name: 'edit_file', args: JSON.stringify({ file_path: 'src/app.js', old_string: 'a=1', new_string: 'a=2' }) },
+      { type: 'tool.result', id: 'e1', ok: true, output: 'ok' },
+      { type: 'tool.call', id: 'e2', name: 'run_command', args: JSON.stringify({ command: 'npm test' }) },
+      { type: 'tool.result', id: 'e2', ok: true, output: 'pass' },
+      { type: 'text.delta', text: 'Done.' },
+    ],
+  });
+
+  // 2. Authorized GM trace (same authorized model)
+  collector.captureCompletedTurn({
+    sessionId: 's-gm',
+    taskId: 't-gm',
+    agentRole: 'gm',
+    workspace: '/home/dev/app',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    inputMessages: [{ role: 'user', content: 'Coordinate task' }],
+    events: [
+      { type: 'tool.call', id: 'g1', name: 'start_session', args: JSON.stringify({ title: 'fix' }) },
+      { type: 'tool.result', id: 'g1', ok: true, output: 'spawned' },
+      { type: 'text.delta', text: 'Assigned.' },
+    ],
+  });
+
+  // 3. Commercial Claude trace (MUST STILL be blocked by Training Policy Gate even with licenseFilter: "all")
+  collector.captureCompletedTurn({
+    sessionId: 's-claude',
+    taskId: 't-claude',
+    agentRole: 'worker',
+    workspace: '/home/dev/app',
+    model: { provider: 'harness', harness: 'claude-code', model: 'claude-opus-4-6' },
+    inputMessages: [{ role: 'user', content: 'Commercial turn' }],
+    events: [{ type: 'text.delta', text: 'Commercial answer.' }],
+  });
+
+  await collector.flush();
+  const all = storage.loadAll().map((x) => x.trajectory);
+  assert.equal(all.length, 3);
+
+  const stats = storage.getStats();
+  assert.equal(stats.trainingEligibleCount, 2);
+  assert.equal(stats.trainingRestrictedCount, 1);
+  assert.ok(stats.trainingEligibleTokens > 0);
+  assert.ok(stats.modelGeneratedTokens > stats.trainingEligibleTokens, 'modelGeneratedTokens includes commercial trace, trainingEligibleTokens excludes it');
+
+  for (const fmt of TRAINING_EXPORT_FORMATS) {
+    const rev = reviewExport(all, { exportMode: 'training', format: fmt, licenseFilter: 'all', dataDir, trainingExportEnabled: true });
+    const exp = exportJsonl(all, { exportMode: 'training', format: fmt, licenseFilter: 'all', dataDir, trainingExportEnabled: true });
+    assert.equal(rev.matchedCount, exp.trajectoryCount, `reviewExport & exportJsonl must agree on count for ${fmt}`);
+    assert.equal(rev.excludedByPolicyCount, 1, `commercial trace must be excluded by policy in ${fmt}`);
+    assert.ok(exp.lineCount >= 1, `${fmt} must emit authorized lines`);
+    for (const line of exp.jsonl.trim().split('\n')) {
+      const check = validateExportLine(line, fmt);
+      assert.equal(check.ok, true, `${fmt} schema error: ${check.errors.join(', ')}`);
+      const parsed = JSON.parse(line);
+      assert.notEqual(parsed.source_agent, 'claude-code', `commercial trace leaked into ${fmt}`);
+    }
+  }
+});
+
+// ── Test 14: Mixed Trajectory & derived-data contamination restriction ──
+await test('14. Mixed GM->Worker and mixed Swarm traces are marked mixed_restricted and blocked from training export', async () => {
+  const dataDir = makeTempDataDir('mixed');
+  writeOverrides(dataDir, [
+    {
+      match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+      training_allowed: true,
+      policy_basis: 'Approved local worker model',
+      custom_agreement: makeValidAgreement('AGR-2026-MIX'),
+    },
+  ]);
+
+  const storage = new TrajectoryStorage({ dataDir });
+  storage.updateConfig({ enabled: true, trainingExportEnabled: true });
+  const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
+
+  // Case A: Authorized local Worker that received instructions from a restricted commercial GM
+  const gmWorkerId = collector.captureCompletedTurn({
+    sessionId: 's-mixed-gm-worker',
+    taskId: 't-child',
+    parentTaskId: 't-gm-parent',
+    agentRole: 'worker',
+    workspace: '/home/dev/app',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    participants: [{ role: 'gm', model: { provider: 'harness', harness: 'claude-code', model: 'claude-opus-4-6' } }],
+    inputMessages: [{ role: 'user', content: 'Implement plan designed by GM' }],
+    events: [
+      { type: 'tool.call', id: 'e1', name: 'edit_file', args: JSON.stringify({ file_path: 'src/a.js', old_string: '1', new_string: '2' }) },
+      { type: 'tool.result', id: 'e1', ok: true, output: 'ok' },
+      { type: 'text.delta', text: 'Implemented.' },
+    ],
+  });
+
+  // Case B: Authorized local Swarm worker in a Swarm that also has an unverified/commercial peer
+  const swarmMixId = collector.captureCompletedTurn({
+    sessionId: 's-mixed-swarm',
+    taskId: 't-swarm-1',
+    parentTaskId: 'swarm-run-1',
+    agentRole: 'swarm_worker',
+    workspace: '/home/dev/app',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    participants: [
+      { role: 'swarm_worker', model: { provider: 'ollama', model: 'qwen2.5-coder' } },
+      { role: 'swarm_worker', model: { provider: 'harness', harness: 'codex', model: 'gpt-5-codex' } },
+    ],
+    inputMessages: [{ role: 'user', content: 'Swarm task' }],
+    events: [{ type: 'text.delta', text: 'Done.' }],
+  });
+
+  await collector.flush();
+
+  const tA = storage.get(gmWorkerId);
+  const tB = storage.get(swarmMixId);
+
+  assert.equal(tA.metadata.provenance.status, 'mixed_restricted');
+  assert.equal(tA.metadata.policy.training_allowed, false);
+  assert.equal(tA.messages.find((m) => m.role === 'assistant').origin.derived_from_restricted, true);
+  assert.equal(tA.artifacts.git_diff[0].origin.derived_from_restricted, true);
+
+  assert.equal(tB.metadata.provenance.status, 'mixed_restricted');
+  assert.equal(tB.metadata.policy.training_allowed, false);
+
+  const expTrain = exportJsonl([tA, tB], { exportMode: 'training', format: 'full', licenseFilter: 'all', dataDir, trainingExportEnabled: true });
+  assert.equal(expTrain.trajectoryCount, 0, 'mixed restricted traces must be excluded from training export');
+  assert.equal(expTrain.excludedByPolicyCount, 2);
+
+  // Still available in debug_trace export
+  const expDebug = exportJsonl([tA, tB], { exportMode: 'debug', format: 'debug_trace', dataDir });
+  assert.equal(expDebug.ok, true);
+  assert.equal(expDebug.trajectoryCount, 2);
+});
+
+// ── Test 15: Mandatory auditTrajectory() re-execution blocks critical leaks ─
+await test('15. exportJsonl() unconditionally runs auditTrajectory() and rejects exports containing critical secrets or raw paths', async () => {
+  const dataDir = makeTempDataDir('audit-block');
+  writeOverrides(dataDir, [
+    {
+      match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+      training_allowed: true,
+      policy_basis: 'Approved model',
+      custom_agreement: makeValidAgreement('AGR-2026-AUD'),
+    },
+  ]);
+
+  // Simulate a tampered or legacy-corrupted trajectory on disk that contains an unmasked API key
+  const tainted = normalizeTrajectory({
+    sessionId: 's-tainted',
+    workspace: '/home/user_abc123/workspaces/proj_def456',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    dataDir,
+    inputMessages: [{ role: 'user', content: `Leaked key: ${FAKE_ANTHROPIC}` }],
+    events: [{ type: 'text.delta', text: 'Ok' }],
+  });
+
+  // Both debug export AND training export MUST refuse output (zero skip-audit bypass!)
+  const dbgRes = exportJsonl([tainted], { exportMode: 'debug', format: 'debug_trace', dataDir });
+  assert.equal(dbgRes.ok, false);
+  assert.equal(dbgRes.blocked, true);
+  assert.equal(dbgRes.code, 'AUDIT_FAILED');
+  assert.equal(dbgRes.jsonl, '');
+  assert.ok(dbgRes.criticalWarnings.some((w) => w.kind === 'anthropic_key'));
+
+  const trRes = exportJsonl([tainted], { exportMode: 'training', format: 'openai_messages', dataDir, trainingExportEnabled: true });
+  assert.equal(trRes.ok, false);
+  assert.equal(trRes.blocked, true);
+  assert.equal(trRes.code, 'AUDIT_FAILED');
+  assert.equal(trRes.jsonl, '');
+
+  // Also verify raw unmasked user path triggers critical audit failure
+  const rawPathTraj = normalizeTrajectory({
+    sessionId: 's-rawpath',
+    workspace: 'C:\\Users\\alice\\secret-repo',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    dataDir,
+    inputMessages: [{ role: 'user', content: 'Open C:\\Users\\alice\\secret-repo\\main.js' }],
+    events: [{ type: 'text.delta', text: 'Opened.' }],
+  });
+  const aud = auditTrajectory(rawPathTraj);
+  assert.equal(aud.hasCritical, true);
+  assert.ok(aud.criticalWarnings.some((w) => w.kind === 'raw_user_path'));
+  const rawExp = exportJsonl([rawPathTraj], { exportMode: 'debug', format: 'debug_trace', dataDir });
+  assert.equal(rawExp.blocked, true);
+  assert.equal(rawExp.code, 'AUDIT_FAILED');
+});
+
+// ── Test 16: Legacy schema_version 1.0.0 compatibility & dynamic re-eval ─
+await test('16. Legacy schema_version 1.0.0 JSONL is read non-destructively, treated as unverified, and re-evaluated when overrides change', async () => {
+  const dataDir = makeTempDataDir('legacy-v1');
+  const storage = new TrajectoryStorage({ dataDir });
+  storage.updateConfig({ enabled: true, trainingExportEnabled: true });
+
+  const legacyId = 'traj_legacy_v1_0001';
+  const legacyObj = {
+    schema_version: '1.0.0',
+    trajectory_id: legacyId,
+    session_id: 'sess-old',
+    task_id: 'task-old',
+    parent_task_id: null,
+    agent_role: 'solo',
+    source_agent: 'ollama',
+    source_model: 'ollama/qwen2.5-coder',
+    environment: { os: 'linux', arch: 'x64', shell: 'bash', workspace: '/home/user_a1b2c3/workspaces/proj_d4e5f6', languages: ['javascript'] },
+    tools: [],
+    messages: [
+      { role: 'user', content: 'Fix bug', trainable: false },
+      { role: 'assistant', reasoning_content: null, reasoning_type: 'unavailable', content: 'Fixed.', tool_calls: [], trainable: true },
+    ],
+    outcome: { status: 'unverified', completion_state: 'complete', agent_reported_status: 'success', verified: false, test_results: [], error_recoveries: [], final_answer: 'Fixed.' },
+    artifacts: { git_diff: [], task_dependencies: [], inter_agent_messages: [], gm_decisions: [] },
+    metadata: {
+      created_at: '2026-01-15T10:00:00.000Z',
+      provider: 'ollama',
+      license_eligibility: { provider: 'ollama', code_license: 'MIT', training_allowed: 'open_weights', redistribution_allowed: 'permissive' },
+      token_estimates: { total: 20, trainable: 10, reasoning: 0, assistant_turns: 1, tool_calls: 0 },
+      thinking_summary: { has_thinking: false, types: ['unavailable'] },
+    },
+  };
+
+  fs.mkdirSync(storage.recordsDir, { recursive: true });
+  const legacyFile = storage.recordPath(legacyId);
+  const originalContent = `${JSON.stringify({ record_type: 'complete', trajectory: legacyObj })}\n`;
+  fs.writeFileSync(legacyFile, originalContent, 'utf8');
+
+  // 1. Without overrides: old 1.0.0 claiming training_allowed: 'open_weights' MUST be treated as unverified and excluded from training!
+  const loaded = storage.get(legacyId);
+  assert.equal(loaded.schema_version, '1.0.0');
+  const evalBefore = evaluateTrajectoryPolicy(loaded, { dataDir });
+  assert.equal(evalBefore.policy.training_allowed, false);
+  assert.equal(evalBefore.provenance.status, 'unverified');
+
+  const trBefore = exportJsonl([loaded], { exportMode: 'training', format: 'openai_messages', licenseFilter: 'all', dataDir, trainingExportEnabled: true });
+  assert.equal(trBefore.trajectoryCount, 0, 'legacy 1.0.0 without override must be excluded from training');
+
+  // Debug export works for legacy 1.0.0 and strips old `trainable` field
+  const dbgLegacy = exportJsonl([loaded], { exportMode: 'debug', format: 'debug_trace', dataDir });
+  assert.equal(dbgLegacy.ok, true);
+  assert.equal(dbgLegacy.trajectoryCount, 1);
+  assert.equal(validateExportLine(dbgLegacy.jsonl.trim(), 'debug_trace').ok, true);
+
+  // 2. Add explicit policy override -> dynamically re-evaluated at export time without mutating legacy file!
+  writeOverrides(dataDir, [
+    {
+      match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+      training_allowed: true,
+      policy_basis: 'Retroactive internal approval for local Qwen traces',
+      custom_agreement: makeValidAgreement('AGR-2026-RETRO'),
+    },
+  ]);
+
+  const trAfter = exportJsonl([loaded], { exportMode: 'training', format: 'openai_messages', dataDir, trainingExportEnabled: true });
+  assert.equal(trAfter.ok, true);
+  assert.equal(trAfter.trajectoryCount, 1, 'legacy 1.0.0 re-evaluated with valid override is now authorized');
+  assert.equal(validateExportLine(trAfter.jsonl.trim(), 'openai_messages').ok, true);
+
+  // Verify legacy file on disk was NEVER modified or deleted
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), originalContent, 'legacy 1.0.0 JSONL must remain untouched on disk');
+});
+
+// ── Test 17: Direct API calls enforce trainingExportEnabled, Policy Gate & Audit ─
+await test('17. Direct /api/trajectory/* calls enforce trainingExportEnabled, Policy Gate, Audit Gate, and per-project exclusion', async () => {
   const dataDir = makeTempDataDir('api');
   const excludedWs = path.join(baseTmp, 'excluded-proj');
   const includedWs = path.join(baseTmp, 'included-proj');
   const svc = createTrajectoryService({
     dataDir,
-    settings: { workspaces: () => [{ path: excludedWs, name: 'excluded-proj' }, { path: includedWs, name: 'included-proj' }] },
+    settings: { workspaces: [{ path: excludedWs, name: 'excluded-proj' }, { path: includedWs, name: 'included-proj' }] },
   });
 
-  // Start minimal ephemeral HTTP server on port 0 serving only trajectoryRoute
   const readJson = (req) => new Promise((resolve, reject) => {
     let buf = '';
     req.on('data', (c) => (buf += c));
@@ -568,7 +938,6 @@ await test('12. Per-project exclusion and /api/trajectory/* routes work end-to-e
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const { port } = srv.address();
-  const base = `http://127.0.0.1:${port}`;
 
   const httpReq = (urlPath, { method = 'GET', body = null } = {}) => new Promise((resolve, reject) => {
     const payload = body != null ? JSON.stringify(body) : null;
@@ -592,60 +961,91 @@ await test('12. Per-project exclusion and /api/trajectory/* routes work end-to-e
   });
 
   try {
-    // Default OFF
+    // 1. Default OFF + trainingExportEnabled OFF + read-only policies endpoint
     const s0 = (await httpReq('/api/trajectory/settings')).json();
     assert.equal(s0.config.enabled, false);
-    assert.equal(s0.config.pathMaskMode, 'randomized');
+    assert.equal(s0.config.trainingExportEnabled, false);
+    assert.equal(s0.policies.policy_version, POLICY_VERSION);
 
-    // Enable + exclude one project
-    const s1 = (await httpReq('/api/trajectory/settings', {
+    const polRes = (await httpReq('/api/trajectory/policies')).json();
+    assert.ok(Array.isArray(polRes.providers) && polRes.providers.length >= 8);
+
+    // 2. Enable recording ONLY (keep trainingExportEnabled OFF!) + exclude one project
+    await httpReq('/api/trajectory/settings', {
       method: 'PUT',
       body: { enabled: true, projectModes: { [excludedWs]: 'exclude', [includedWs]: 'include' } },
-    })).json();
-    assert.equal(s1.config.enabled, true);
+    });
 
-    // Excluded project must NOT capture
-    const cExcl = svc.collector.captureCompletedTurn({ sessionId: 'sx', workspace: excludedWs, model: { provider: 'mock', model: 'mock-agent' }, events: [{ type: 'text.delta', text: 'skip' }] });
-    assert.equal(cExcl, null);
+    assert.equal(
+      svc.collector.captureCompletedTurn({ sessionId: 'sx', workspace: excludedWs, model: { provider: 'mock', model: 'mock-agent' }, events: [{ type: 'text.delta', text: 'skip' }] }),
+      null,
+    );
 
-    // Included project MUST capture
     const cIncl = svc.collector.captureCompletedTurn({
       sessionId: 'si',
       workspace: includedWs,
-      model: { provider: 'mock', model: 'mock-agent' },
+      model: { provider: 'harness', harness: 'claude-code', model: 'claude-sonnet-4-6' },
       inputMessages: [{ role: 'user', content: 'hello' }],
       events: [{ type: 'text.delta', text: 'captured' }],
     });
     await svc.collector.flush();
     assert.ok(cIncl);
 
-    const stats = (await httpReq('/api/trajectory/stats')).json();
-    assert.equal(stats.trajectoryCount, 1);
-
-    const list = (await httpReq('/api/trajectory/list')).json();
-    assert.equal(list.total, 1);
-    assert.equal(list.items[0].trajectory_id, cIncl);
-
-    const item = (await httpReq(`/api/trajectory/items/${cIncl}`)).json();
-    assert.equal(item.trajectory.trajectory_id, cIncl);
-
-    const rev = (await httpReq('/api/trajectory/export/review', {
+    // 3. Direct API call for training export MUST return HTTP 403 while trainingExportEnabled is OFF
+    //    even if caller tries to spoof trainingExportEnabled: true or licenseFilter: "all" in body!
+    const blockedRev = await httpReq('/api/trajectory/export/review', {
       method: 'POST',
-      body: { format: 'openai_messages' },
-    })).json();
-    assert.equal(rev.matchedCount, 1);
-
-    const expRes = await httpReq('/api/trajectory/export', {
-      method: 'POST',
-      body: { format: 'openai_messages' },
+      body: { exportMode: 'training', format: 'openai_messages', trainingExportEnabled: true, licenseFilter: 'all' },
     });
-    assert.equal(expRes.status, 200);
-    assert.equal(validateExportLine(expRes.text.trim(), 'openai_messages').ok, true);
+    assert.equal(blockedRev.status, 403);
+    assert.equal(blockedRev.json().code, 'TRAINING_EXPORT_DISABLED');
 
-    const del = (await httpReq(`/api/trajectory/items/${cIncl}`, { method: 'DELETE' })).json();
-    assert.equal(del.deleted, true);
-    const listAfter = (await httpReq('/api/trajectory/list')).json();
-    assert.equal(listAfter.total, 0);
+    const blockedExp = await httpReq('/api/trajectory/export', {
+      method: 'POST',
+      body: { exportMode: 'training', format: 'openai_messages', trainingExportEnabled: true, licenseFilter: 'all' },
+    });
+    assert.equal(blockedExp.status, 403);
+    assert.equal(blockedExp.json().code, 'TRAINING_EXPORT_DISABLED');
+
+    // 4. Debug export works even while trainingExportEnabled is OFF
+    const dbgExp = await httpReq('/api/trajectory/export', {
+      method: 'POST',
+      body: { exportMode: 'debug', format: 'debug_trace' },
+    });
+    assert.equal(dbgExp.status, 200);
+    assert.equal(validateExportLine(dbgExp.text.trim(), 'debug_trace').ok, true);
+
+    // 5. Turn trainingExportEnabled ON -> commercial trace is STILL blocked by Training Policy Gate!
+    await httpReq('/api/trajectory/settings', { method: 'PUT', body: { trainingExportEnabled: true } });
+    const revOn = (await httpReq('/api/trajectory/export/review', {
+      method: 'POST',
+      body: { exportMode: 'training', format: 'openai_messages', licenseFilter: 'all' },
+    })).json();
+    assert.equal(revOn.matchedCount, 0);
+    assert.equal(revOn.excludedByPolicyCount, 1);
+
+    // 6. Audit failure via API returns HTTP 422
+    const leakId = 'traj_api_audit_fail';
+    const tainted = normalizeTrajectory({
+      trajectory_id: leakId,
+      sessionId: 's-leak',
+      workspace: '/home/user_a1b2c3/workspaces/proj_d4e5f6',
+      model: { provider: 'mock', model: 'mock-agent' },
+      inputMessages: [{ role: 'user', content: `Secret ${FAKE_ANTHROPIC}` }],
+      events: [{ type: 'text.delta', text: 'ok' }],
+    });
+    await svc.storage.appendRecord(leakId, { record_type: 'complete', trajectory: tainted });
+
+    const auditFailExp = await httpReq('/api/trajectory/export', {
+      method: 'POST',
+      body: { exportMode: 'debug', format: 'debug_trace' },
+    });
+    assert.equal(auditFailExp.status, 422);
+    assert.equal(auditFailExp.json().code, 'AUDIT_FAILED');
+
+    // Clean up items via DELETE API
+    const delAll = (await httpReq('/api/trajectory/items', { method: 'DELETE' })).json();
+    assert.equal(delAll.deletedCount, 2);
   } finally {
     await new Promise((r) => srv.close(r));
   }

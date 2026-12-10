@@ -318,6 +318,12 @@ export async function runDispatch(raid, d, { messages, system, worker }) {
       worker: worker ? { ...worker, parentTaskId: raid.id || raid.sessionId || null, dependsOn: Array.isArray(d.task && d.task.dependsOn) ? d.task.dependsOn : [] } : worker,
       sessionId: raid.sessionId || null,
       parentTaskId: raid.id || raid.sessionId || null,
+      participants: [
+        ...(raid.model ? [{ role: 'orchestrator', model: raid.model }] : []),
+        ...(raid.dispatches && typeof raid.dispatches.values === 'function'
+          ? [...raid.dispatches.values()].filter((x) => x && x.model).map((x) => ({ role: 'worker', model: x.model }))
+          : []),
+      ],
       // the profile's own equipment, or the session's; shared servers serve every worker, folder ones run per
       // worktree (pool.js)
       equipKit: raid.equipFor(d.cwd, d.profile && d.profile.equipments),

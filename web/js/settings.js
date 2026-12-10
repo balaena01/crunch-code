@@ -69,7 +69,7 @@ export class OptionsMenu {
       { id: 'input', icon: '🎙', label: 'INPUT', build: () => this.buildInput() },
       { id: 'keys', icon: '⌨', label: 'KEYS', build: () => this.buildKeys() },
       { id: 'data', icon: '💾', label: 'DATA', build: () => this.buildData() },
-      { id: 'trajectory', icon: '📊', label: 'TRAJECTORY', build: () => this.buildTrajectory() },
+      { id: 'trajectory', icon: '📊', label: 'TRACE', build: () => this.buildTrajectory() },
       { id: 'credits', icon: '⭐', label: 'CREDITS', build: () => this.buildCredits() },
     ];
     for (const s of this.sections) {

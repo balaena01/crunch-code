@@ -1,4 +1,5 @@
-// /api/trajectory…: Masked Trajectory Logging settings, stats, viewer, delete, pre-export review, and JSONL export.
+// /api/trajectory…: Agent Trace Recorder settings, provider policies, stats, viewer, delete,
+// pre-export review, and dual-mode (debug/audit vs training) JSONL export.
 // server/index.js calls trajectoryRoute with deps ({ trajectory, readJson, sendJson }); never imports server/index.js.
 import { NEXT } from './next.js';
 
@@ -18,6 +19,11 @@ export async function trajectoryRoute(req, res, url, p, m, { trajectory, readJso
       return sendJson(res, 400, { error: 'invalid settings payload' });
     }
     return sendJson(res, 200, trajectory.updateSettings(body));
+  }
+
+  // GET /api/trajectory/policies (read-only provider policy & override manifest status)
+  if (p === '/api/trajectory/policies' && m === 'GET') {
+    return sendJson(res, 200, trajectory.getPolicies());
   }
 
   // GET /api/trajectory/stats
@@ -60,22 +66,36 @@ export async function trajectoryRoute(req, res, url, p, m, { trajectory, readJso
     }
   }
 
-  // POST /api/trajectory/export/review (Pre-export audit & sample preview)
+  // POST /api/trajectory/export/review (Pre-export policy & audit check)
   if (p === '/api/trajectory/export/review' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
-    return sendJson(res, 200, trajectory.reviewExport(body || {}));
+    const rev = trajectory.reviewExport(body || {});
+    if (rev.blocked && rev.code === 'TRAINING_EXPORT_DISABLED') {
+      return sendJson(res, 403, { error: rev.error, code: rev.code, review: rev });
+    }
+    return sendJson(res, 200, rev);
   }
 
-  // POST /api/trajectory/export (JSONL download)
+  // POST /api/trajectory/export (JSONL download; enforces trainingExportEnabled, Training Policy Gate & mandatory audit)
   if (p === '/api/trajectory/export' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
     const out = trajectory.exportJsonl(body || {});
+    if (out.blocked) {
+      const status = out.code === 'TRAINING_EXPORT_DISABLED' ? 403 : 422;
+      return sendJson(res, status, {
+        error: out.error,
+        code: out.code,
+        criticalWarnings: out.criticalWarnings || [],
+      });
+    }
     res.writeHead(200, {
       'Content-Type': 'application/x-ndjson; charset=utf-8',
       'Content-Disposition': `attachment; filename="${out.filename}"`,
       'Cache-Control': 'no-store',
       'X-Trajectory-Count': String(out.trajectoryCount),
       'X-Trajectory-Lines': String(out.lineCount),
+      'X-Export-Mode': out.exportMode,
+      'X-Policy-Version': out.policyVersion,
     });
     res.end(out.jsonl);
     return;

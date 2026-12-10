@@ -1,4 +1,4 @@
-/* OPTIONS → TRAJECTORY (web/js/trajectory.js, class prefix "tj-") */
+/* OPTIONS → TRACE (Agent Trace Recorder, web/js/trajectory.js, class prefix "tj-") */
 
 .tj-wrap { display: grid; gap: 14px; font: 12px/1.5 var(--body); color: var(--ink); min-width: 0; }
 .tj-banner { padding: 10px 12px; border: 1px solid var(--line); background: var(--bg2); display: grid; gap: 4px; }
@@ -8,7 +8,7 @@
 .tj-card { border: 1px solid var(--line); background: var(--bg2); padding: 10px 12px; display: grid; gap: 10px; min-width: 0; }
 .tj-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .tj-card-head h4 { margin: 0; font-size: 12px; letter-spacing: 0.04em; color: var(--ink); }
-.tj-help { margin: 0; color: var(--dim); font-size: 11px; }
+.tj-help { margin: 0; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
 
 .tj-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .tj-row-label { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
@@ -35,11 +35,19 @@
 .tj-stat { padding: 8px 10px; border: 1px solid var(--line); background: var(--panel); display: grid; gap: 2px; min-width: 0; }
 .tj-stat-k { font-size: 10px; color: var(--dim); letter-spacing: 0.03em; }
 .tj-stat-v { font: 700 15px/1.2 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
-.tj-stat-sub { font-size: 10px; color: var(--ink2); }
+.tj-stat-sub { font-size: 10px; color: var(--ink2); overflow-wrap: anywhere; }
 
 .tj-agents { display: grid; gap: 4px; }
 .tj-agent-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; padding: 4px 8px; border: 1px solid var(--line); background: var(--panel); font-size: 11px; }
 .tj-agent-name { font-family: var(--mono); font-weight: 700; }
+
+/* Read-only provider policy list */
+.tj-policy-meta { display: grid; gap: 2px; padding: 6px 8px; border: 1px solid var(--line); background: var(--panel); font: 11px/1.4 var(--mono); color: var(--ink2); overflow-wrap: anywhere; }
+.tj-policy-list { display: grid; gap: 6px; }
+.tj-policy-row { padding: 7px 9px; border: 1px solid var(--line); background: var(--panel); display: grid; gap: 5px; min-width: 0; }
+.tj-policy-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.tj-policy-name { font-weight: 700; font-size: 11px; color: var(--ink); }
+.tj-policy-basis { font-size: 10px; color: var(--dim); line-height: 1.45; overflow-wrap: anywhere; }
 
 .tj-list { display: grid; gap: 6px; }
 .tj-item { padding: 8px 10px; border: 1px solid var(--line); background: var(--panel); display: grid; gap: 6px; min-width: 0; }
@@ -62,6 +70,9 @@
 .tj-status.bad { color: var(--red); }
 .tj-review { padding: 10px; border: 1px solid var(--line); background: var(--panel); display: grid; gap: 8px; min-width: 0; }
 .tj-warn-list { margin: 0; padding-left: 18px; color: var(--gold); font-size: 11px; }
+.tj-warn-list.bad { color: var(--red); }
+.tj-off-box { padding: 8px 10px; border: 1px dashed var(--line); background: var(--panel); color: var(--dim); font-size: 11px; }
+.tj-train-controls { display: grid; gap: 10px; }
 
 html.is-mobile .tj-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html.is-mobile .tj-targets { grid-template-columns: repeat(2, minmax(0, 1fr)); }

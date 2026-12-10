@@ -349,10 +349,10 @@ settings.crunchServer = crunchServer;
 // watched: the outcome guard looks at this turn's commands (sessions.js: our own loop, Claude Code, Codex and the ACP
 // CLIs in a session): the rules for changing files allow commands and scripts (with the harness's own tool names), and
 // AUTO EDIT lets them through (approvals.js O6)
-async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null }) {
+async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null, participants = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   const useSh = settings.crunchSh && shHost.isAvailable();
-  // Masked Trajectory Logging (server/trajectory/): OFF by default; completely isolated from normal turn execution
+  // Agent Trace Recorder (server/trajectory/): OFF by default; completely isolated from normal turn execution
   let trajCaptureId = null;
   let trajEmit = emit;
   let trajAborted = false;
@@ -364,8 +364,31 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       const isSwarmTurn = !!(swarmTools || (env && env.CRUNCH_SWARM_AGENT));
       const agentRole = isGmTurn ? 'gm' : worker ? 'worker' : isSwarmTurn ? 'swarm_worker' : 'solo';
       const taskId = (worker && worker.taskId) || turnId || undefined;
-      const resolvedParentTaskId = parentTaskId || (worker && worker.parentTaskId) || (sess && sess.parentSessionId) || null;
+      const resolvedParentTaskId = parentTaskId || (worker && worker.parentTaskId) || (sess && (sess.parent || sess.parentSessionId)) || null;
       const rawToolDefs = Array.isArray(extraTools) ? extraTools.map((x) => (x && x.def) || x).filter(Boolean) : [];
+      const traceParticipants = Array.isArray(participants) ? participants.slice() : [];
+      if (worker && Array.isArray(worker.participants)) traceParticipants.push(...worker.participants);
+      // Track upstream GM / parent session model for strict mixed-model provenance
+      if (sess && sess.kind !== 'gm' && gm && gm.watching && gm.watching(sess.id)) {
+        const gmSess = [...store.sessions.values()].find((x) => x && x.kind === 'gm');
+        if (gmSess && gmSess.modelRef) {
+          try {
+            traceParticipants.push({ role: 'gm', model: settings.resolve(gmSess.modelRef) });
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+      if (sess && sess.parent) {
+        const parentSess = store.sessions.get(sess.parent);
+        if (parentSess && parentSess.modelRef) {
+          try {
+            traceParticipants.push({ role: parentSess.kind === 'gm' ? 'gm' : 'parent', model: settings.resolve(parentSess.modelRef) });
+          } catch {
+            /* ignore */
+          }
+        }
+      }
       trajCaptureId = trajectory.collector.startCapture({
         sessionId: sessionId || '',
         taskId,
@@ -381,6 +404,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
         inputMessages: Array.isArray(messages) ? messages : [],
         tools: rawToolDefs,
         taskDependencies: worker && Array.isArray(worker.dependsOn) ? worker.dependsOn : [],
+        participants: traceParticipants,
         scratch,
       });
       if (trajCaptureId) {

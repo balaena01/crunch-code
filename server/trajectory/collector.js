@@ -1,11 +1,13 @@
-// Masked Trajectory Logging — Async Non-Blocking Collector (Sections 2, 3, 4, 13).
+// Agent Trace Recorder — Async Non-Blocking Collector with Provider Policy Enforcement.
 // - OFF by default; immediately stops new collection when toggled OFF.
-// - Per-project exclusion respected before any capture starts.
-// - Completely isolated: all errors are swallowed and counted in internal metrics so
-//   collector/masker issues NEVER slow, alter, or disrupt normal agent execution, GM,
-//   Worker, or Lean 4 task kernel.
-// - Each parallel turn/worker gets an independent ActiveCapture + ephemeral TrajectoryMasker,
-//   guaranteeing parallel agent trajectories never interleave or share mutable state.
+// - Evaluates server/trajectory/policy.js in startCapture():
+//     * Only captures standard interface outputs.
+//     * Refuses to start capture when collection_allowed === false (counts policySkipped).
+//     * Automatically suppresses thinking (or restricted fields) when thinking_collection_allowed === false,
+//       even if the user enabled thinking capture in UI settings.
+//     * Preserves upstream/participant model metadata for mixed-model contamination tracking.
+// - Completely isolated: all errors are swallowed and counted internally so collector/masker/policy
+//   failures NEVER affect or slow normal agent execution, GM, Worker, or Lean 4 task kernel.
 
 import { TrajectoryMasker } from './masker.js';
 import {
@@ -13,9 +15,9 @@ import {
   makeTrajectoryId,
   normalizeTrajectory,
   resolveAgentIdentity,
-  resolveLicenseEligibility,
   projectKeyOf,
 } from './normalizer.js';
+import { evaluateProviderPolicy } from './policy.js';
 
 export class TrajectoryCollector {
   constructor({ storage, dataDirs = [], getSecrets = null, getPersonNames = null, onBeforeMask = null } = {}) {
@@ -41,7 +43,6 @@ export class TrajectoryCollector {
     return p;
   }
 
-  // Wait for all queued background writes to settle (used in tests and graceful shutdown)
   async flush() {
     while (this._pendingOps.size > 0) {
       await Promise.all([...this._pendingOps]);
@@ -66,23 +67,49 @@ export class TrajectoryCollector {
     }
   }
 
-  // Start capturing a single isolated turn/worker trajectory.
-  // Returns captureId string or null when disabled / excluded / error.
+  // Start capturing a single isolated turn/worker trace.
+  // Returns captureId string or null when disabled / excluded / policy-disallowed / error.
   startCapture(meta = {}) {
     try {
       if (!this.storage || !this.storage.isActiveFor(meta.workspace)) return null;
 
       const cfg = this.storage.config;
-      const trajectoryId = meta.trajectory_id || makeTrajectoryId();
-      const startedAt = typeof meta.startedAt === 'number' ? meta.startedAt : Date.now();
       const identity = resolveAgentIdentity({
         model: meta.model,
         sourceAgent: meta.source_agent || meta.sourceAgent,
         sourceModel: meta.source_model || meta.sourceModel,
       });
 
-      // Fresh ephemeral masker per trajectory: distinct random paths across trajectories,
-      // deterministic within this trajectory, never written to disk.
+      // Apply Provider Policy (including DATA_DIR/trace-policy-overrides.json)
+      const policy = evaluateProviderPolicy({
+        model: meta.model,
+        source_agent: identity.source_agent,
+        source_model: identity.source_model,
+        provider: identity.api_provider,
+        execution_harness: identity.execution_harness,
+        api_provider: identity.api_provider,
+        workspace: meta.workspace || '',
+        dataDir: this.storage.dataDir,
+        overrides: meta.overrides || null,
+      });
+
+      // Hard collection gate: never collect if policy disallows collection
+      if (!policy.collection_allowed) {
+        this.storage.incrementPolicySkipped('collection_restricted');
+        return null;
+      }
+
+      // Enforce policy-permitted capture targets (overrides user settings downward only)
+      const effectiveTargets = { ...cfg.targets };
+      if (!policy.thinking_collection_allowed) {
+        effectiveTargets.thinking = false;
+      }
+
+      const trajectoryId = meta.trajectory_id || makeTrajectoryId();
+      const startedAt = typeof meta.startedAt === 'number' ? meta.startedAt : Date.now();
+
+      // Fresh ephemeral masker per trajectory: distinct random paths across traces,
+      // deterministic within this trace, never persisted to disk.
       const masker = new TrajectoryMasker({
         mode: cfg.pathMaskMode,
         workspace: meta.workspace || '',
@@ -98,6 +125,8 @@ export class TrajectoryCollector {
         personNames: [...this._safePersonNames(), ...(Array.isArray(meta.personNames) ? meta.personNames : [])],
       });
 
+      const participants = Array.isArray(meta.participants) ? meta.participants.slice() : [];
+
       const capture = {
         trajectoryId,
         startedAt,
@@ -110,7 +139,7 @@ export class TrajectoryCollector {
           model: meta.model || null,
           sourceAgent: identity.source_agent,
           sourceModel: identity.source_model,
-          provider: identity.provider,
+          provider: identity.api_provider,
           workspace: meta.workspace || '',
           worktree: meta.worktree || null,
           gitBranch: meta.gitBranch || null,
@@ -119,15 +148,16 @@ export class TrajectoryCollector {
           inputMessages: Array.isArray(meta.inputMessages) ? meta.inputMessages.slice() : [],
           tools: Array.isArray(meta.tools) ? meta.tools.slice() : [],
           taskDependencies: Array.isArray(meta.taskDependencies) ? meta.taskDependencies.slice() : [],
-          targets: { ...cfg.targets },
-          licenseEligibility: resolveLicenseEligibility({ provider: identity.provider, workspace: meta.workspace || '' }),
+          participants,
+          targets: effectiveTargets,
+          policy,
+          overrides: meta.overrides || null,
         },
         events: [],
         masker,
         dropped: false,
         finished: false,
         checkpointSeq: 0,
-        // Serialized async write chain per capture (non-blocking to caller)
         chain: Promise.resolve(),
       };
 
@@ -157,7 +187,8 @@ export class TrajectoryCollector {
           permission_mode: capture.meta.permission,
         },
         task_dependencies: capture.meta.taskDependencies,
-        license_eligibility: capture.meta.licenseEligibility,
+        policy: capture.meta.policy,
+        participants: capture.meta.participants,
       };
 
       this._enqueue(capture, async () => {
@@ -204,7 +235,10 @@ export class TrajectoryCollector {
       if (!this.storage || !this.storage.config.enabled) return;
       const capture = this._active.get(captureId);
       if (!capture || capture.finished || capture.dropped) return;
-      // Shallow clone to avoid mutating caller's event object
+      // Suppress thinking events immediately when policy disallows thinking collection
+      if (!capture.meta.targets.thinking && (ev.type === 'thinking.start' || ev.type === 'thinking.delta' || ev.type === 'thinking.end')) {
+        return;
+      }
       capture.events.push({ t: typeof ev.t === 'number' ? ev.t : Date.now(), ...ev });
     } catch {
       try {
@@ -223,7 +257,12 @@ export class TrajectoryCollector {
       const capture = this._active.get(captureId);
       if (!capture || capture.finished || capture.dropped) return;
       const seq = capture.checkpointSeq++;
-      const payload = { record_type: 'message', seq, message };
+      const sanitizedMsg = { ...message };
+      if (!capture.meta.targets.thinking && sanitizedMsg.role === 'assistant') {
+        sanitizedMsg.reasoning_content = null;
+        sanitizedMsg.reasoning_type = 'unavailable';
+      }
+      const payload = { record_type: 'message', seq, message: sanitizedMsg };
       this._enqueue(capture, async () => {
         if (!this.storage.config.enabled || capture.dropped) return;
         const res = capture.masker.maskTrajectory(payload);
@@ -253,7 +292,6 @@ export class TrajectoryCollector {
       capture.finished = true;
       this._active.delete(captureId);
 
-      // If turned OFF mid-turn, immediately stop writing new data and discard partial
       if (!this.storage || !this.storage.config.enabled || capture.dropped) {
         if (this.storage && capture.dropped) {
           this._enqueue(capture, () => this.storage.discard(capture.trajectoryId));
@@ -285,9 +323,13 @@ export class TrajectoryCollector {
           inputMessages: capture.meta.inputMessages,
           tools: capture.meta.tools,
           taskDependencies: capture.meta.taskDependencies,
+          participants: capture.meta.participants,
           interAgentMessages: endMeta.interAgentMessages || [],
           events: capture.events,
           dataDirs: this.dataDirs,
+          dataDir: this.storage.dataDir,
+          overrides: capture.meta.overrides,
+          policy: capture.meta.policy,
           targets: capture.meta.targets,
           startedAt: capture.startedAt,
           endedAt,
@@ -297,7 +339,6 @@ export class TrajectoryCollector {
           cancelled: !!endMeta.cancelled,
           error: endMeta.error || null,
           agentReported: endMeta.agentReported || null,
-          licenseEligibility: capture.meta.licenseEligibility,
         });
 
         const res = capture.masker.maskTrajectory(normalized);
@@ -323,7 +364,6 @@ export class TrajectoryCollector {
     }
   }
 
-  // Convenience helper for one-shot completed turns (tests or batch capture)
   captureCompletedTurn(rawTurn = {}) {
     const id = this.startCapture(rawTurn);
     if (!id) return null;

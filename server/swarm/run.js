@@ -1536,6 +1536,9 @@ export class Swarm {
       extraTools,
       scratch,
       inbox: agent.inbox,
+      sessionId: this.sessionId || null,
+      parentTaskId: this.id || null,
+      participants: [...this.agents.values()].filter((a) => a && a.model).map((a) => ({ role: 'swarm_worker', model: a.model })),
       // run_command with background, in the agent's folder with its ports; after it, the files it changed outside
       // the agent's tasks (server/agent.js commandDef, runCommand, afterTool)
       swarmTools: {
@@ -1618,6 +1621,9 @@ export class Swarm {
       scratch: this.scratchFor(agent.id),
       inbox: agent.inbox,
       env: agent.env,
+      sessionId: this.sessionId || null,
+      parentTaskId: this.id || null,
+      participants: [...this.agents.values()].filter((a) => a && a.model).map((a) => ({ role: 'swarm_worker', model: a.model })),
     });
     const done = Promise.resolve(running).then(
       () => live.signal('exit'),

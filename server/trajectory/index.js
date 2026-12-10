@@ -1,19 +1,29 @@
-// Masked Trajectory Logging — Service Entrypoint.
-// Wires TrajectoryStorage, TrajectoryCollector, and Exporter together cleanly
+// Agent Trace Recorder — Service Entrypoint.
+// Wires TrajectoryStorage, TrajectoryCollector, Provider Policy, and Dual-Mode Exporter
 // for server/index.js and server/routes/trajectory.js.
 
 import os from 'node:os';
 import path from 'node:path';
 import { TrajectoryStorage } from './storage.js';
 import { TrajectoryCollector } from './collector.js';
-import { reviewExport, exportJsonl, EXPORT_FORMATS, LICENSE_FILTERS } from './exporter.js';
+import {
+  reviewExport,
+  exportJsonl,
+  EXPORT_FORMATS,
+  DEBUG_EXPORT_FORMATS,
+  TRAINING_EXPORT_FORMATS,
+  LICENSE_FILTERS,
+  resolveExportMode,
+} from './exporter.js';
 import { auditTrajectory, PATH_MASK_MODES } from './masker.js';
+import { evaluateTrajectoryPolicy, getPolicyOverview } from './policy.js';
 
 export function createTrajectoryService({ dataDir, settings = null, getSecrets = null } = {}) {
+  const resolvedDataDir = path.resolve(dataDir);
   const homeDataDir = path.join(os.homedir(), '.crunch-code');
-  const dataDirs = [...new Set([path.resolve(dataDir), homeDataDir])];
+  const dataDirs = [...new Set([resolvedDataDir, homeDataDir])];
 
-  const storage = new TrajectoryStorage({ dataDir });
+  const storage = new TrajectoryStorage({ dataDir: resolvedDataDir });
   const collector = new TrajectoryCollector({
     storage,
     dataDirs,
@@ -25,6 +35,9 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
     collector,
     isActiveFor(workspace) {
       return storage.isActiveFor(workspace);
+    },
+    getPolicies() {
+      return getPolicyOverview({ dataDir: resolvedDataDir });
     },
     getSettingsView() {
       const rawWorkspaces = settings
@@ -49,8 +62,11 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
       return {
         config: storage.getConfig(),
         workspaces,
+        policies: this.getPolicies(),
         modes: PATH_MASK_MODES,
         exportFormats: EXPORT_FORMATS,
+        debugExportFormats: DEBUG_EXPORT_FORMATS,
+        trainingExportFormats: TRAINING_EXPORT_FORMATS,
         licenseFilters: LICENSE_FILTERS,
       };
     },
@@ -67,7 +83,11 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
     getItem(id) {
       const trajectory = storage.get(id);
       if (!trajectory) return null;
-      return { trajectory, audit: auditTrajectory(trajectory) };
+      return {
+        trajectory,
+        audit: auditTrajectory(trajectory),
+        policyEvaluation: evaluateTrajectoryPolicy(trajectory, { dataDir: resolvedDataDir }),
+      };
     },
     deleteItem(id) {
       return storage.deleteOne(id);
@@ -77,11 +97,23 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
     },
     reviewExport(options = {}) {
       const trajectories = storage.loadAll().map((x) => x.trajectory);
-      return reviewExport(trajectories, options);
+      const { exportMode } = resolveExportMode(options);
+      // Enforce server-side trainingExportEnabled — caller cannot spoof it via body!
+      return reviewExport(trajectories, {
+        ...options,
+        dataDir: resolvedDataDir,
+        trainingExportEnabled: exportMode === 'training' ? !!storage.config.trainingExportEnabled : true,
+      });
     },
     exportJsonl(options = {}) {
       const trajectories = storage.loadAll().map((x) => x.trajectory);
-      return exportJsonl(trajectories, options);
+      const { exportMode } = resolveExportMode(options);
+      // Enforce server-side trainingExportEnabled — caller cannot spoof it via body!
+      return exportJsonl(trajectories, {
+        ...options,
+        dataDir: resolvedDataDir,
+        trainingExportEnabled: exportMode === 'training' ? !!storage.config.trainingExportEnabled : true,
+      });
     },
   };
 }

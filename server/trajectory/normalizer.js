@@ -1,24 +1,26 @@
-// Masked Trajectory Logging — Common Schema Normalizer (Sections 3, 4, 7, 11).
-// Unifies all Crunch Code agents/harnesses (Claude Code, Codex, Gemini/Antigravity, Grok,
-// ACP, CrunchServer, OpenAI-compatible, DeepSeek, Mock, GM, RAID/Swarm workers) into
-// one model- and agent-independent trajectory schema.
+// Agent Trace Recorder — Common Schema Normalizer (schema_version 2.0.0; legacy 1.0.0 compatible).
+// - Separates technical model-output / loss-mask eligibility (`loss_mask_eligible`, `is_model_output`)
+//   from legal training eligibility (`metadata.policy.training_allowed`).
+// - Tracks per-message, tool-result, GM-decision, inter-agent, and git-diff provenance (`origin`),
+//   including upstream / mixed-model contamination flags (`derived_from_restricted`).
+// - Never attaches misleading `trainable: true` to normalized records; legacy 1.0.0 readers remain supported.
 
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { toolDiff } from '../diffs.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { isSensitiveFilePath, EXCLUDED_FILE_PLACEHOLDER } from './masker.js';
+import { evaluateProviderPolicy, resolveRuntimeDescriptors } from './policy.js';
 
-export const SCHEMA_VERSION = '1.0.0';
+export const SCHEMA_VERSION = '2.0.0';
+export const LEGACY_SCHEMA_VERSIONS = ['1.0.0'];
 
 export const REASONING_TYPES = ['complete', 'summarized', 'unavailable'];
 export const OUTCOME_STATUSES = ['success', 'partial_success', 'failed', 'interrupted', 'unverified'];
 export const AGENT_ROLES = ['solo', 'gm', 'worker', 'orchestrator', 'swarm_worker'];
 
 // ── Test command detection ──────────────────────────────────────────────
-const TEST_CMD_RE = /\b(?:npm\s+test|npm\s+run\s+test|pnpm\s+test|yarn\s+test|bun\s+test|pytest|python(?:3)?\s+-m\s+(?:pytest|unittest)|cargo\s+test|go\s+test|vitest|jest|mocha|rspec|phpunit|mvn\s+test|gradle\s+test|dotnet\s+test|node\s+(?:--test|scripts\/(?:check|i18n-check|secrets-check|server-test|trajectory-test|[\w-]+-test)\.(?:m?js)))\b/i;
+const TEST_CMD_RE = /\b(?:npm\s+test|npm\s+run\s+test|pnpm\s+test|yarn\s+test|bun\s+test|pytest|python(?:3)?\s+-m\s+(?:pytest|unittest)|cargo\s+test|go\s+test|vitest|jest|mocha|rspec|phpunit|mvn\s+test|gradle\s+test|dotnet\s+test|node\s+(?:--test|scripts\/(?:check|i18n-check|secrets-check|server-test|trajectory-test|links-check|[\w-]+-test)\.(?:m?js)))\b/i;
 
 const EXT_TO_LANG = {
   '.js': 'javascript',
@@ -90,73 +92,49 @@ export function projectKeyOf(workspace) {
 
 // Infer canonical source_agent & provider metadata from Crunch Code model/harness info
 export function resolveAgentIdentity({ model = null, sourceAgent = '', sourceModel = '' } = {}) {
-  let agent = String(sourceAgent || '').trim().toLowerCase();
+  const desc = resolveRuntimeDescriptors({ model, source_agent: sourceAgent, source_model: sourceModel });
   let modelStr = String(sourceModel || '').trim();
-  let provider = '';
-
-  if (model && typeof model === 'object') {
-    if (!modelStr) {
-      const p = model.provider === 'harness' ? model.harness : model.provider;
-      modelStr = [p, model.model || model.id].filter(Boolean).join('/');
-    }
-    if (!agent) {
-      if (model.provider === 'harness') agent = String(model.harness || 'harness').toLowerCase();
-      else if (model.relay) agent = 'crunch-server';
-      else agent = String(model.provider || 'unknown').toLowerCase();
-    }
-    provider = model.provider === 'harness' ? String(model.harness || '') : String(model.provider || '');
+  if (!modelStr && model && typeof model === 'object') {
+    const p = model.provider === 'harness' ? model.harness : model.provider;
+    modelStr = [p, model.model || model.id].filter(Boolean).join('/');
   }
-
-  if (!agent) {
-    const prefix = modelStr.split('/')[0].toLowerCase();
-    agent = prefix || 'unknown';
+  if (!modelStr) {
+    modelStr = desc.api_provider && desc.model_name && desc.model_name !== 'unknown'
+      ? `${desc.api_provider}/${desc.model_name}`
+      : desc.model_name || 'unknown';
   }
-  if (!provider) provider = agent;
-
   return {
-    source_agent: agent,
-    source_model: modelStr || 'unknown',
-    provider: provider.toLowerCase(),
+    source_agent: desc.source_agent,
+    source_model: modelStr,
+    provider: desc.api_provider,
+    model_provider: desc.model_provider,
+    execution_harness: desc.execution_harness,
+    api_provider: desc.api_provider,
+    model_name: desc.model_name,
   };
 }
 
-// Section 11: Provider / license eligibility metadata
-export function resolveLicenseEligibility({ provider = '', workspace = '' } = {}) {
-  const p = String(provider || '').toLowerCase();
-  let training_allowed = 'unknown';
-  let redistribution_allowed = 'unknown';
-  let notes = 'Verify provider terms of service and repository license before training or redistribution.';
-
-  if (p === 'mock') {
-    training_allowed = 'mock';
-    redistribution_allowed = 'permissive';
-    notes = 'Synthetic mock agent data (test/demo only).';
-  } else if (p === 'ollama' || p === 'local' || p === 'vllm') {
-    training_allowed = 'open_weights';
-    redistribution_allowed = 'permissive';
-    notes = 'Local/open-weights runtime; verify specific model weights license.';
-  } else if (['claude-code', 'anthropic', 'codex', 'openai', 'gemini', 'antigravity', 'grok', 'xai', 'deepseek'].includes(p)) {
-    training_allowed = 'commercial_restricted';
-    redistribution_allowed = 'restricted';
-    notes = 'Commercial API/harness provider; check provider ToS before using outputs for model training or redistribution.';
-  }
-
-  let code_license = 'unknown';
-  if (workspace && typeof workspace === 'string') {
-    try {
-      const pkgPath = path.join(workspace, 'package.json');
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-        if (typeof pkg.license === 'string' && pkg.license.trim()) {
-          code_license = pkg.license.trim().slice(0, 64);
-        }
-      }
-    } catch {
-      /* ignore missing/unreadable package.json */
-    }
-  }
-
-  return { provider: p || 'unknown', code_license, training_allowed, redistribution_allowed, notes };
+// Backward-compatible wrapper backed by server/trajectory/policy.js (fail-closed!)
+export function resolveLicenseEligibility({ provider = '', workspace = '', model = null, source_agent = '', source_model = '', dataDir = '', overrides = null } = {}) {
+  const pol = evaluateProviderPolicy({ model, source_agent, source_model, provider, workspace, dataDir, overrides });
+  return {
+    provider: pol.model_provider,
+    model_provider: pol.model_provider,
+    execution_harness: pol.execution_harness,
+    api_provider: pol.api_provider,
+    model_name: pol.model_name,
+    model_license: pol.model_license,
+    code_license: pol.code_license,
+    collection_allowed: pol.collection_allowed,
+    thinking_collection_allowed: pol.thinking_collection_allowed,
+    training_allowed: pol.training_allowed ? 'allowed' : pol.training_status,
+    training_allowed_bool: pol.training_allowed,
+    redistribution_allowed: pol.redistribution_allowed ? 'allowed' : pol.redistribution_status,
+    policy_version: pol.policy_version,
+    policy_basis: pol.policy_basis,
+    custom_agreement: pol.custom_agreement,
+    notes: pol.policy_basis,
+  };
 }
 
 function safeParseArgs(args) {
@@ -220,44 +198,158 @@ function detectLanguages(filePaths) {
   return [...langs].sort();
 }
 
+function buildProvenance({ agentRole, primaryPolicy, participants = [], parentTaskId = null, dataDir = '', overrides = null }) {
+  const list = [];
+  const seen = new Set();
+  let hasMixedModels = false;
+  let hasRestrictedUpstream = false;
+  let hasUnverifiedUpstream = false;
+
+  const pushParticipant = (entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const role = String(entry.role || 'participant');
+    const pol = entry._policy || evaluateProviderPolicy({
+      model: entry.model && typeof entry.model === 'object' ? entry.model : null,
+      source_agent: entry.source_agent || entry.harness || entry.provider || '',
+      source_model: typeof entry.model === 'string' ? entry.model : (entry.source_model || entry.model_name || ''),
+      provider: entry.provider || entry.api_provider || '',
+      execution_harness: entry.execution_harness || entry.harness || '',
+      api_provider: entry.api_provider || entry.provider || '',
+      dataDir,
+      overrides,
+    });
+    const key = `${role}|${pol.model_provider}|${pol.execution_harness}|${pol.model_name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    const isDifferent = pol.model_provider !== primaryPolicy.model_provider || pol.model_name !== primaryPolicy.model_name;
+    if (isDifferent) hasMixedModels = true;
+    if (role !== agentRole || isDifferent) {
+      if (!pol.training_allowed) {
+        if (pol.training_status === 'restricted') hasRestrictedUpstream = true;
+        else hasUnverifiedUpstream = true;
+      }
+    }
+    if (entry.derived_from_restricted) hasRestrictedUpstream = true;
+
+    list.push({
+      role,
+      provider: pol.api_provider,
+      model_provider: pol.model_provider,
+      harness: pol.execution_harness,
+      model: pol.model_name,
+      training_allowed: pol.training_allowed,
+      training_status: pol.training_status,
+      collection_allowed: pol.collection_allowed,
+    });
+  };
+
+  pushParticipant({ role: agentRole, _policy: primaryPolicy });
+  for (const p of Array.isArray(participants) ? participants : []) {
+    pushParticipant(p);
+  }
+
+  let status = 'verified';
+  let reason = 'Single verified model provenance.';
+  if (hasRestrictedUpstream || (hasMixedModels && (hasUnverifiedUpstream || !primaryPolicy.training_allowed))) {
+    status = 'mixed_restricted';
+    reason = 'Mixed or upstream restricted/unverified model participation detected; excluded from training exports.';
+  } else if (!primaryPolicy.training_allowed) {
+    status = primaryPolicy.training_status === 'restricted' ? 'restricted' : 'unverified';
+    reason = primaryPolicy.policy_basis;
+  }
+
+  return {
+    status,
+    has_mixed_models: hasMixedModels,
+    has_restricted_upstream: hasRestrictedUpstream || !primaryPolicy.training_allowed,
+    participants: list,
+    parent_task_id: parentTaskId ?? null,
+    reason,
+  };
+}
+
 // Reconstruct normalized messages from Crunch Code turn input + event stream.
 // Strictly preserves:
 //  - reasoning_type ('complete' | 'summarized' | 'unavailable') — NEVER fabricates thinking!
 //  - unique tool_call_id matching & parallel tool call ordering
 //  - sensitive file content exclusion (server/keyfiles.js + secret filename rules)
-//  - per-message `trainable` flag for downstream loss masking
+//  - technical `loss_mask_eligible` / `is_model_output` separated from legal training permission
+//  - per-message & artifact `origin` provenance
 export function buildMessagesFromEvents({
   systemPrompt = '',
   inputMessages = [],
   events = [],
   dataDirs = [],
   targets = {},
+  agentRole = 'solo',
+  primaryPolicy = null,
+  hasRestrictedUpstream = false,
 } = {}) {
   const include = {
     systemPrompt: targets.systemPrompt !== false,
     userPrompt: targets.userPrompt !== false,
-    thinking: targets.thinking !== false,
+    thinking: targets.thinking !== false && (!primaryPolicy || primaryPolicy.thinking_collection_allowed !== false),
     assistantMessage: targets.assistantMessage !== false,
     toolCalls: targets.toolCalls !== false,
     toolResults: targets.toolResults !== false,
   };
 
+  const derivedRestricted = !!hasRestrictedUpstream || !!(primaryPolicy && !primaryPolicy.training_allowed);
+
+  const makeAssistantOrigin = () => ({
+    role: agentRole,
+    provider: primaryPolicy ? primaryPolicy.model_provider : 'unknown',
+    harness: primaryPolicy ? primaryPolicy.execution_harness : 'unknown',
+    model: primaryPolicy ? primaryPolicy.model_name : 'unknown',
+    derived_from_restricted: derivedRestricted,
+  });
+
+  const makeInputOrigin = (role, rawOrigin = null) => {
+    if (rawOrigin && typeof rawOrigin === 'object') {
+      return {
+        role: String(rawOrigin.role || role),
+        provider: String(rawOrigin.provider || role),
+        harness: String(rawOrigin.harness || 'none'),
+        model: String(rawOrigin.model || ''),
+        derived_from_restricted: !!(rawOrigin.derived_from_restricted || hasRestrictedUpstream),
+      };
+    }
+    return {
+      role,
+      provider: role === 'user' ? 'user' : 'environment',
+      harness: 'none',
+      model: '',
+      derived_from_restricted: !!hasRestrictedUpstream,
+    };
+  };
+
+  const makeToolOrigin = () => ({
+    role: 'tool',
+    provider: 'environment',
+    harness: primaryPolicy ? primaryPolicy.execution_harness : 'none',
+    model: '',
+    derived_from_restricted: derivedRestricted,
+  });
+
   const messages = [];
-  const callById = new Map(); // id -> { id, name, argsObj, filePath, command, sensitive, isTest }
+  const callById = new Map();
   const sensitiveCallIds = new Set();
   const touchedFiles = [];
   const testResults = [];
   const errorRecoveries = [];
   const gmDecisions = [];
   const interAgentMessages = [];
-  const pendingErrors = []; // { tool_call_id, name, summary }
+  const pendingErrors = [];
 
   // 1. System prompt
   if (include.systemPrompt && typeof systemPrompt === 'string' && systemPrompt.trim()) {
     messages.push({
       role: 'system',
       content: systemPrompt,
-      trainable: false,
+      loss_mask_eligible: false,
+      is_model_output: false,
+      origin: makeInputOrigin('system'),
     });
   }
 
@@ -269,14 +361,25 @@ export function buildMessagesFromEvents({
       const text = contentText(m.content);
       if (role === 'system') {
         if (include.systemPrompt && text.trim()) {
-          messages.push({ role: 'system', content: text, trainable: false });
+          messages.push({
+            role: 'system',
+            content: text,
+            loss_mask_eligible: false,
+            is_model_output: false,
+            origin: makeInputOrigin('system', m.origin),
+          });
         }
       } else if (role === 'user') {
         if (include.userPrompt && text.trim()) {
-          messages.push({ role: 'user', content: text, trainable: false });
+          messages.push({
+            role: 'user',
+            content: text,
+            loss_mask_eligible: false,
+            is_model_output: false,
+            origin: makeInputOrigin(m._kind === 'orch' ? 'orchestrator' : 'user', m.origin),
+          });
         }
       } else if (role === 'assistant' && !events.length) {
-        // Fallback when raw normalized messages are provided directly without event stream
         const rc = typeof m.reasoning_content === 'string' && m.reasoning_content.length ? m.reasoning_content : null;
         const rtype = REASONING_TYPES.includes(m.reasoning_type)
           ? m.reasoning_type
@@ -289,7 +392,9 @@ export function buildMessagesFromEvents({
           reasoning_type: include.thinking ? rtype : 'unavailable',
           content: include.assistantMessage ? (text || null) : null,
           tool_calls: include.toolCalls && Array.isArray(m.tool_calls) ? m.tool_calls : [],
-          trainable: true,
+          loss_mask_eligible: true,
+          is_model_output: true,
+          origin: m.origin && typeof m.origin === 'object' ? m.origin : makeAssistantOrigin(),
         });
       } else if (role === 'tool' && !events.length) {
         if (include.toolResults) {
@@ -300,7 +405,9 @@ export function buildMessagesFromEvents({
             content: text,
             ok: m.ok !== false,
             duration_ms: typeof m.duration_ms === 'number' ? m.duration_ms : null,
-            trainable: false,
+            loss_mask_eligible: false,
+            is_model_output: false,
+            origin: m.origin && typeof m.origin === 'object' ? m.origin : makeToolOrigin(),
           });
         }
       }
@@ -323,7 +430,6 @@ export function buildMessagesFromEvents({
         _thinkingSummarized: false,
         _textBuf: '',
         tool_calls: [],
-        trainable: true,
         timestamp: ts ? new Date(ts).toISOString() : new Date().toISOString(),
       };
     }
@@ -348,7 +454,6 @@ export function buildMessagesFromEvents({
         reasoning_content = curAssistant._thinkingBuf;
         reasoning_type = curAssistant._thinkingSummarized ? 'summarized' : 'complete';
       } else {
-        // Redacted, empty, or not emitted -> strictly unavailable, NEVER fabricated
         reasoning_content = null;
         reasoning_type = 'unavailable';
       }
@@ -360,7 +465,9 @@ export function buildMessagesFromEvents({
       reasoning_type,
       content: include.assistantMessage ? (hasContent ? curAssistant._textBuf : null) : null,
       tool_calls: include.toolCalls ? curAssistant.tool_calls : [],
-      trainable: true,
+      loss_mask_eligible: true,
+      is_model_output: true,
+      origin: makeAssistantOrigin(),
       timestamp: curAssistant.timestamp,
     });
     curAssistant = null;
@@ -376,6 +483,7 @@ export function buildMessagesFromEvents({
 
     switch (ev.type) {
       case 'thinking.start': {
+        if (!include.thinking) break;
         const a = ensureAssistant(ts);
         a._thinkingSeen = true;
         if (ev.redacted) a._thinkingRedacted = true;
@@ -383,6 +491,7 @@ export function buildMessagesFromEvents({
         break;
       }
       case 'thinking.delta': {
+        if (!include.thinking) break;
         const a = ensureAssistant(ts);
         a._thinkingSeen = true;
         if (ev.summarized) a._thinkingSummarized = true;
@@ -410,7 +519,6 @@ export function buildMessagesFromEvents({
         if (sensitive) sensitiveCallIds.add(id);
         if (filePath) touchedFiles.push(filePath);
 
-        // Redact sensitive file content inside tool call arguments (e.g. write_file/edit_file on a secret file)
         let argsString;
         if (sensitive && argsObj) {
           const redactedArgs = { ...argsObj };
@@ -440,6 +548,7 @@ export function buildMessagesFromEvents({
             tool: name,
             timestamp: new Date(ts).toISOString(),
             summary: argsObj ? (argsObj.title || argsObj.objective || argsObj.prompt || argsObj.message || argsObj.taskId || name) : name,
+            origin: makeAssistantOrigin(),
           });
         }
         if (INTER_AGENT_TOOLS.has(name)) {
@@ -448,13 +557,12 @@ export function buildMessagesFromEvents({
             tool: name,
             direction: name.includes('read') ? 'inbound' : 'outbound',
             timestamp: new Date(ts).toISOString(),
+            origin: makeAssistantOrigin(),
           });
         }
         break;
       }
       case 'tool.result': {
-        // Flush any open assistant turn BEFORE emitting tool results so ordering matches
-        // assistant(tool_calls: [c1, c2]) -> tool(c1) -> tool(c2)
         flushAssistant();
         const id = typeof ev.id === 'string' && ev.id.trim() ? ev.id.trim() : `tc_orphan_${callSeq}`;
         const call = callById.get(id) || null;
@@ -477,7 +585,9 @@ export function buildMessagesFromEvents({
             ok,
             summary: typeof ev.summary === 'string' ? ev.summary : (ok ? 'ok' : 'error'),
             duration_ms: typeof ev.ms === 'number' ? ev.ms : null,
-            trainable: false,
+            loss_mask_eligible: false,
+            is_model_output: false,
+            origin: makeToolOrigin(),
             timestamp: new Date(ts).toISOString(),
           });
         }
@@ -493,7 +603,6 @@ export function buildMessagesFromEvents({
           });
         }
 
-        // Error and recovery tracking
         if (!ok) {
           pendingErrors.push({
             tool_call_id: id,
@@ -528,6 +637,7 @@ export function buildMessagesFromEvents({
           type: ev.type,
           timestamp: new Date(ts).toISOString(),
           summary: String(ev.summary || ev.title || ev.note || ev.type).slice(0, 300),
+          origin: ev.origin && typeof ev.origin === 'object' ? ev.origin : makeAssistantOrigin(),
         });
         break;
       }
@@ -543,7 +653,6 @@ export function buildMessagesFromEvents({
 
   flushAssistant();
 
-  // Unrecovered errors are still recorded as recovered: false
   for (const prev of pendingErrors) {
     errorRecoveries.push({
       error_tool_call_id: prev.tool_call_id,
@@ -555,7 +664,6 @@ export function buildMessagesFromEvents({
     });
   }
 
-  // Final answer is the content of the last assistant message that has text
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'assistant' && typeof messages[i].content === 'string' && messages[i].content.trim()) {
       finalAnswer = messages[i].content;
@@ -576,8 +684,8 @@ export function buildMessagesFromEvents({
   };
 }
 
-// Extract git/file diffs by reusing server/diffs.js toolDiff()
-export function extractDiffsFromEvents(events = [], dataDirs = []) {
+// Extract git/file diffs by reusing server/diffs.js toolDiff() and attach provenance origin
+export function extractDiffsFromEvents(events = [], dataDirs = [], origin = null) {
   const list = Array.isArray(events) ? events : [];
   const seenIds = new Set();
   const diffs = [];
@@ -600,6 +708,7 @@ export function extractDiffsFromEvents(events = [], dataDirs = []) {
           add: 0,
           del: 0,
           excluded_sensitive: true,
+          ...(origin ? { origin } : {}),
         });
       } else {
         diffs.push({
@@ -610,6 +719,7 @@ export function extractDiffsFromEvents(events = [], dataDirs = []) {
           lines: Array.isArray(d.lines) ? d.lines.slice(0, 400) : [],
           add: Number(d.add) || 0,
           del: Number(d.del) || 0,
+          ...(origin ? { origin } : {}),
         });
       }
     } catch {
@@ -619,7 +729,7 @@ export function extractDiffsFromEvents(events = [], dataDirs = []) {
   return diffs;
 }
 
-// Determine outcome status separating agent self-report vs test verification (Section 7)
+// Determine outcome status separating agent self-report vs test verification
 export function computeOutcome({
   completionState = 'complete',
   aborted = false,
@@ -691,9 +801,13 @@ export function computeOutcome({
   };
 }
 
-export function computeTokenEstimates(messages = []) {
-  let total = 0;
-  let trainable = 0;
+// Compute 3 distinct token counters:
+//   - recorded (total): all recorded message tokens
+//   - model_generated: assistant-generated tokens (technical output, independent of training policy)
+//   - training_eligible: model_generated tokens ONLY when legally training-eligible, else 0
+export function computeTokenEstimates(messages = [], { trainingEligible = false } = {}) {
+  let recorded = 0;
+  let model_generated = 0;
   let reasoning = 0;
   let assistant_turns = 0;
   let tool_calls = 0;
@@ -711,14 +825,25 @@ export function computeTokenEstimates(messages = []) {
       tool_calls += m.tool_calls.length;
       tok += estimateTokens(JSON.stringify(m.tool_calls));
     }
-    total += tok;
+    recorded += tok;
+    const isOut = m.role === 'assistant' && (m.loss_mask_eligible !== false && m.is_model_output !== false);
     if (m.role === 'assistant') {
       assistant_turns++;
-      if (m.trainable !== false) trainable += tok;
+      if (isOut) model_generated += tok;
     }
   }
 
-  return { total, trainable, reasoning, assistant_turns, tool_calls };
+  const training_eligible = trainingEligible ? model_generated : 0;
+  return {
+    recorded,
+    total: recorded,
+    model_generated,
+    training_eligible,
+    trainable: training_eligible,
+    reasoning,
+    assistant_turns,
+    tool_calls,
+  };
 }
 
 export function normalizeTrajectory(raw = {}) {
@@ -735,16 +860,64 @@ export function normalizeTrajectory(raw = {}) {
 
   const agent_role = AGENT_ROLES.includes(raw.agent_role) ? raw.agent_role : 'solo';
 
+  const policy = raw.policy && typeof raw.policy === 'object'
+    ? raw.policy
+    : evaluateProviderPolicy({
+        model: raw.model,
+        source_agent: identity.source_agent,
+        source_model: identity.source_model,
+        provider: identity.api_provider,
+        execution_harness: identity.execution_harness,
+        api_provider: identity.api_provider,
+        workspace: raw.workspace || '',
+        dataDir: raw.dataDir || '',
+        overrides: raw.overrides || null,
+      });
+
+  const parentTaskId = raw.parent_task_id != null
+    ? String(raw.parent_task_id)
+    : raw.parentTaskId != null
+      ? String(raw.parentTaskId)
+      : null;
+
+  const provenance = buildProvenance({
+    agentRole: agent_role,
+    primaryPolicy: policy,
+    participants: raw.participants || [],
+    parentTaskId,
+    dataDir: raw.dataDir || '',
+    overrides: raw.overrides || null,
+  });
+
+  const effectiveTrainingAllowed = !!(policy.training_allowed && provenance.status === 'verified');
+  const effectivePolicy = {
+    ...policy,
+    training_allowed: effectiveTrainingAllowed,
+    training_status: provenance.status === 'mixed_restricted' ? 'restricted' : policy.training_status,
+    policy_basis: provenance.status === 'mixed_restricted' ? provenance.reason : policy.policy_basis,
+  };
+
   const built = buildMessagesFromEvents({
     systemPrompt: raw.systemPrompt || '',
     inputMessages: raw.inputMessages || [],
     events: raw.events || [],
     dataDirs: raw.dataDirs || [],
     targets,
+    agentRole: agent_role,
+    primaryPolicy: effectivePolicy,
+    hasRestrictedUpstream: provenance.has_restricted_upstream,
   });
 
+  const diffOrigin = {
+    role: agent_role,
+    provider: effectivePolicy.model_provider,
+    harness: effectivePolicy.execution_harness,
+    model: effectivePolicy.model_name,
+    derived_from_restricted: !effectiveTrainingAllowed || provenance.has_restricted_upstream,
+  };
+
   const gitDiff = targets.gitDiff !== false
-    ? (Array.isArray(raw.gitDiff) ? raw.gitDiff : extractDiffsFromEvents(raw.events || [], raw.dataDirs || []))
+    ? (Array.isArray(raw.gitDiff) ? raw.gitDiff : extractDiffsFromEvents(raw.events || [], raw.dataDirs || [], diffOrigin))
     : [];
 
   const allFiles = [
@@ -772,7 +945,7 @@ export function normalizeTrajectory(raw = {}) {
     finalAnswer: built.finalAnswer,
   });
 
-  const token_estimates = computeTokenEstimates(built.messages);
+  const token_estimates = computeTokenEstimates(built.messages, { trainingEligible: effectiveTrainingAllowed });
   const thinkingTypes = [...new Set(
     built.messages
       .filter((m) => m.role === 'assistant')
@@ -784,12 +957,30 @@ export function normalizeTrajectory(raw = {}) {
 
   const tools = targets.toolDefinitions !== false ? normalizeToolDefs(raw.tools || []) : [];
 
+  // Backward-compatible license_eligibility view aligned with effectivePolicy
+  const license_eligibility = {
+    provider: effectivePolicy.model_provider,
+    model_provider: effectivePolicy.model_provider,
+    execution_harness: effectivePolicy.execution_harness,
+    api_provider: effectivePolicy.api_provider,
+    model_license: effectivePolicy.model_license,
+    code_license: effectivePolicy.code_license,
+    collection_allowed: effectivePolicy.collection_allowed,
+    thinking_collection_allowed: effectivePolicy.thinking_collection_allowed,
+    training_allowed: effectivePolicy.training_allowed ? 'allowed' : effectivePolicy.training_status,
+    redistribution_allowed: effectivePolicy.redistribution_allowed ? 'allowed' : effectivePolicy.redistribution_status,
+    policy_version: effectivePolicy.policy_version,
+    policy_basis: effectivePolicy.policy_basis,
+    custom_agreement: effectivePolicy.custom_agreement,
+    notes: effectivePolicy.policy_basis,
+  };
+
   return {
     schema_version: SCHEMA_VERSION,
     trajectory_id,
     session_id: String(raw.session_id || raw.sessionId || ''),
     task_id: String(raw.task_id || raw.taskId || raw.turnId || trajectory_id),
-    parent_task_id: raw.parent_task_id != null ? String(raw.parent_task_id) : (raw.parentTaskId != null ? String(raw.parentTaskId) : null),
+    parent_task_id: parentTaskId,
     agent_role,
     source_agent: identity.source_agent,
     source_model: identity.source_model,
@@ -819,8 +1010,10 @@ export function normalizeTrajectory(raw = {}) {
       duration_ms: endedMs ? Math.max(0, endedMs - startedMs) : 0,
       turn_id: raw.turnId || null,
       project_id: projectKeyOf(raw.workspace || ''),
-      provider: identity.provider,
-      license_eligibility: raw.licenseEligibility || resolveLicenseEligibility({ provider: identity.provider, workspace: raw.workspace || '' }),
+      provider: identity.api_provider,
+      policy: effectivePolicy,
+      provenance,
+      license_eligibility,
       token_estimates,
       thinking_summary: {
         has_thinking,
