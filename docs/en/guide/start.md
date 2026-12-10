@@ -118,11 +118,28 @@ The first time you open it (when the data folder has no settings file and no ses
 
 You can also open it from other computers and phones on the same LAN (your home or office network), without Tailscale. They sign in with a token.
 
+Replace `192.168.1.10` with this PC's LAN IP address (how to find it: on Windows, check the IPv4 address in `ipconfig`; on Mac or Linux, run `ifconfig` or `ip a`).
+
+- Mac / Linux / Git Bash:
+
 ```sh
-HOST=0.0.0.0 CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939 npm start   # 192.168.1.10 is this PC's LAN address
+HOST=0.0.0.0 CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939 npm start
+```
+
+- Windows PowerShell:
+
+```powershell
+$env:HOST="0.0.0.0"; $env:CRUNCH_ALLOWED_HOSTS="192.168.1.10:3939"; npm start
+```
+
+- Windows Command Prompt (cmd):
+
+```cmd
+set "HOST=0.0.0.0" && set "CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939" && npm start
 ```
 
 - `HOST=0.0.0.0` makes the server listen on the LAN too. Put the address the other devices open (this PC's LAN address and the port) in `CRUNCH_ALLOWED_HOSTS`. An address that is not in it gets 421.
+- Omitting `:3939` (such as `192.168.1.10`) or including `http://` (such as `http://192.168.1.10:3939/`) is interpreted automatically. When using a port other than the server's listening port, include the port (such as `192.168.1.10:8080`).
 - This PC (`127.0.0.1`) and Tailscale need no sign-in, as before.
 - Anything else gets the sign-in page for every page until it signs in. The API, the event streams and `/api/fs` (the folder lists) answer 401.
 - **The token**: on this PC, open OPTIONS → DATA → "LAN sign-in". It is hidden at first; "Show" shows it. "Copy" copies it; paste it on the other computer's sign-in page.
@@ -133,6 +150,12 @@ HOST=0.0.0.0 CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939 npm start   # 192.168.1.10 i
 - The token, a new token and the QR code are only on this PC's screen (a page opened over the LAN or Tailscale does not show them).
 - The token is in `signin.json` in the data folder (0600 on Mac and Linux: only the owner can read it). It is one of the app's key files, so the AI cannot read it (its file tools and commands stop at the built-in prohibition). The server log never shows it.
 - LAN traffic is not encrypted (HTTP). Use it only on a LAN you trust. From outside, use Tailscale.
+
+If you cannot connect, check:
+
+- **421 (`unexpected Host "..."`)**: check the spelling of `CRUNCH_ALLOWED_HOSTS` and that the value inside `"..."` in the error is included as shown.
+- **Page does not open or times out**: check that the server started with `HOST=0.0.0.0` and that incoming connections to port 3939 are not blocked by Windows Firewall or another firewall.
+- **401 or the sign-in screen appears**: on the server PC, open OPTIONS → DATA → "LAN sign-in", copy the token and paste it, or scan the QR code.
 
 ## Phone notifications (Web Push)
 
@@ -155,7 +178,7 @@ OPTIONS → ALERTS → "Phone notifications" sends a notification to that device
 | `PORT` | `3939` | |
 | `HOST` | `127.0.0.1` | The address the server listens on. `0.0.0.0` also listens on the LAN (other devices sign in with the token: [Using it over your LAN](#using-it-over-your-lan-sign-in)) |
 | `CRUNCH_DATA_DIR` | `~/.crunch-code` | Where sessions and settings files are saved |
-| `CRUNCH_ALLOWED_HOSTS` | none | Hosts allowed when you open it with a Host other than `127.0.0.1` / `localhost` (comma-separated) |
+| `CRUNCH_ALLOWED_HOSTS` | none | Hosts allowed when you open it with a Host other than `127.0.0.1` / `localhost` (comma-separated; omitting the port or adding `http://` also works) |
 | `CRUNCH_TAILNET_USERS` | the owner of this PC's Tailscale | The accounts that can come in through Tailscale (comma-separated). Devices of other accounts get 403 |
 | `CRUNCH_FIRST_BYTE_TIMEOUT` / `CRUNCH_STREAM_IDLE_TIMEOUT` | 180 / 90 (seconds) | How long to wait before a turn is stopped: until the model's answer starts, and when the answer stops in the middle (you can make them longer for slow local models) |
 | `CRUNCH_MCP_MAX` / `CRUNCH_MCP_IDLE` | 4 / 10 (minutes) | The most equipment (MCP servers) running at once, and how long before an unused one is stopped |
