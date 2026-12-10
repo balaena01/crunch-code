@@ -17,12 +17,13 @@ export class SlashMenu {
   // input: the textarea. host: the box it sits in (the menu goes above it). session(): the session on screen (its
   // work folder and model decide commands and skills), or null. model(): the session's current model ref (invalidates
   // the cache when switched). touch(): a phone (the hint says "tap")
-  constructor({ input, host, session, model = () => '', touch = () => false }) {
+  constructor({ input, host, session, model = () => '', touch = () => false, onAction = null }) {
     this.input = input;
     this.host = host;
     this.session = session;
     this.model = model;
     this.touch = touch;
+    this.onAction = onAction;
     this.cache = new Map(); // "<session id>|<model ref>" → { at, items }
     this.items = [];
     this.sel = 0;
@@ -217,6 +218,12 @@ export class SlashMenu {
     const v = this.input.value;
     const caret = this.input.selectionStart == null ? v.length : this.input.selectionStart;
     const after = v.slice(caret).replace(/^\s+/, '');
+    if (s.name === 'rewind' && this.onAction && this.onAction('rewind')) {
+      this.input.value = after;
+      this.close();
+      this.input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
     const head = `/${s.name} `;
     this.input.value = head + after;
     this.input.focus();

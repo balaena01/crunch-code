@@ -48,6 +48,7 @@ import { groupRoute } from './routes/groups.js';
 import { appRoute, pageRoute } from './routes/app.js';
 import { gmRoute } from './routes/gm.js';
 import { savepointRoute } from './routes/savepoints.js';
+import { rewindRoute } from './routes/rewind.js';
 import { storageRoute } from './routes/storage.js';
 import { trajectoryRoute } from './routes/trajectory.js';
 import { createTrajectoryService } from './trajectory/index.js';
@@ -349,7 +350,7 @@ settings.crunchServer = crunchServer;
 // watched: the outcome guard looks at this turn's commands (sessions.js: our own loop, Claude Code, Codex and the ACP
 // CLIs in a session): the rules for changing files allow commands and scripts (with the harness's own tool names), and
 // AUTO EDIT lets them through (approvals.js O6)
-async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, onHarnessSession, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null, participants = null }) {
+async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, resumeSessionAt = null, forkSession = false, onHarnessSession, onCheckpoint = null, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null, participants = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   const useSh = settings.crunchSh && shHost.isAvailable();
   // Agent Trace Recorder (server/trajectory/): OFF by default; completely isolated from normal turn execution
@@ -520,7 +521,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     const cuEnv = computerUse.sessionEnv();
     const turnEnv = Object.keys(cuEnv).length || env ? { ...cuEnv, ...(env || {}) } : null;
     try {
-      return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, onSession: onHarnessSession, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(turnEnv ? { env: turnEnv } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
+      return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, resumeSessionAt, forkSession, onSession: onHarnessSession, onCheckpoint, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(turnEnv ? { env: turnEnv } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
     } finally {
       if (signal && onCuAbort) signal.removeEventListener('abort', onCuAbort);
       if (cuLease) cuLease.revoke();
@@ -1164,6 +1165,9 @@ async function route(req, res, url) {
   // the SAVE POINTs of Swarms and RAIDs (server/routes/savepoints.js); NEXT: none of its paths matched
   const spr = await savepointRoute(req, res, url, p, m, deps);
   if (spr !== NEXT) return spr;
+  // turn-boundary rewind (server/routes/rewind.js); NEXT: none of its paths matched
+  const rwr = await rewindRoute(req, res, url, p, m, deps);
+  if (rwr !== NEXT) return rwr;
   // the storage: sizes, free space, "clean now" (server/routes/storage.js); NEXT: none of its paths matched
   const stor = await storageRoute(req, res, url, p, m, deps);
   if (stor !== NEXT) return stor;

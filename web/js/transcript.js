@@ -410,7 +410,7 @@ export class Transcript {
   // 'partner' (a CrunchServer partner's own message: partner = its name, files = what it sent with it, each with its
   // place: a picture shows itself, any other file has SAVE, a text file or a PDF also OPEN)
   // at: when it was sent (ms): its time in the row's bottom right corner (stampOf; none when it is not known)
-  addUser(text, info, attachments = [], { queued = false, from = null, notices = null, partner = '', files = [], at = null } = {}) {
+  addUser(text, info, attachments = [], { queued = false, from = null, notices = null, partner = '', files = [], at = null, turnId = null, canRewind = false } = {}) {
     if (from === 'notice' && noticeLines(notices).length) text = noticeLines(notices).join('\n');
     const div = document.createElement('div');
     div.className = 'msg user';
@@ -418,6 +418,15 @@ export class Transcript {
       <div class="msg-head"><span class="who">YOU</span>
         <span class="score">+${fmt(info.power)} ◆ · x${info.mult.toFixed(2)} · ${info.lines} lines</span></div>
       <div class="msg-body"></div>`;
+    if (turnId && canRewind) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'msg-rewind';
+      btn.dataset.rewindTurn = turnId;
+      btn.title = t('tr.rewind.btnTitle');
+      btn.textContent = `↺ ${t('tr.rewind.btn')}`;
+      div.querySelector('.msg-head').appendChild(btn);
+    }
     div.querySelector('.msg-body').textContent = text;
     // (GameMaster's TODO items sent alone: no words, the tags say it)
     if (!text) div.querySelector('.msg-body').hidden = true;
@@ -500,6 +509,12 @@ export class Transcript {
     div.classList.add('queued');
     score.classList.add('queued');
     score.textContent = `⏭ ${t('main.queue.fromQueue')}`;
+  }
+
+  addRewindBanner(bannerEl) {
+    if (!bannerEl) return;
+    this.el.appendChild(bannerEl);
+    this.scroll();
   }
 
   startAssistant(model) {

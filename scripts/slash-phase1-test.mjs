@@ -40,25 +40,25 @@ check(reviewCommand('/review-other') === null && reviewCommand('please /review')
 
 const ccCmds = slashCommands({ provider: 'harness', harness: 'claude-code' });
 check(
-  ccCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,harness:review' && ccCmds[1].harnessLabel === 'Claude Code',
-  `Claude Code menu lists common /compact then harness /review (${ccCmds.map((c) => c.name).join(',')})`,
+  ccCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,common:rewind,harness:review' && ccCmds[2].harnessLabel === 'Claude Code',
+  `Claude Code menu lists common /compact, /rewind then harness /review (${ccCmds.map((c) => c.name).join(',')})`,
 );
 
 const cxCmds = slashCommands({ provider: 'harness', harness: 'codex' });
 check(
-  cxCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,harness:review' && cxCmds[0].descKey === 'skills.slash.cmd.compactCodex' && !cxCmds[0].hintKey && cxCmds[1].harnessLabel === 'Codex',
-  `Codex menu lists common /compact (no focus hint) then harness /review (${cxCmds.map((c) => c.name).join(',')})`,
+  cxCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,common:rewind,harness:review' && cxCmds[0].descKey === 'skills.slash.cmd.compactCodex' && !cxCmds[0].hintKey && cxCmds[2].harnessLabel === 'Codex',
+  `Codex menu lists common /compact (no focus hint), /rewind then harness /review (${cxCmds.map((c) => c.name).join(',')})`,
 );
 
 const oaiCmds = slashCommands({ provider: 'openai', harness: null });
-check(oaiCmds.map((c) => c.name).join(',') === 'compact', `OpenAI loop menu lists /compact only (${oaiCmds.map((c) => c.name).join(',')})`);
+check(oaiCmds.map((c) => c.name).join(',') === 'compact,rewind', `OpenAI loop menu lists /compact, /rewind (${oaiCmds.map((c) => c.name).join(',')})`);
 
 const agyCmds = slashCommands({ provider: 'harness', harness: 'antigravity' });
-check(agyCmds.map((c) => c.name).join(',') === 'compact', `Antigravity menu lists /compact only (${agyCmds.map((c) => c.name).join(',')})`);
+check(agyCmds.map((c) => c.name).join(',') === 'compact,rewind', `Antigravity menu lists /compact, /rewind (${agyCmds.map((c) => c.name).join(',')})`);
 
 const grokCmds = slashCommands({ provider: 'harness', harness: 'grok' });
 const gemCmds = slashCommands({ provider: 'harness', harness: 'gemini' });
-check(grokCmds.length === 0 && gemCmds.length === 0, 'Grok and Gemini menus omit unsupported /compact and /review');
+check(grokCmds.map((c) => c.name).join(',') === 'rewind' && gemCmds.map((c) => c.name).join(',') === 'rewind', 'Grok and Gemini menus list /rewind only');
 
 check(
   slashCommands({ kind: 'gm', provider: 'harness', harness: 'claude-code' }).length === 0 &&
@@ -114,8 +114,8 @@ try {
   const rCodex = await askSkillsApi('s-codex');
   const rGm = await askSkillsApi('s-gm');
   const rSkill = await askSkillsApi('s-skill');
-  check(rClaude.commands.map((c) => c.name).join(',') === 'compact,review', 'GET /api/skills returns compact,review for Claude Code session');
-  check(rCodex.commands.map((c) => c.name).join(',') === 'compact,review', 'GET /api/skills returns compact,review for Codex session');
+  check(rClaude.commands.map((c) => c.name).join(',') === 'compact,rewind,review', 'GET /api/skills returns compact,rewind,review for Claude Code session');
+  check(rCodex.commands.map((c) => c.name).join(',') === 'compact,rewind,review', 'GET /api/skills returns compact,rewind,review for Codex session');
   check(rGm.commands.length === 0 && rSkill.commands.length === 0, 'GET /api/skills returns empty commands for GM and skill sessions');
 
   // ── 3. Codex resolveReviewTarget ──────────────────────────────────────

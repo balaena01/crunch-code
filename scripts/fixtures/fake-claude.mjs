@@ -168,8 +168,12 @@ if (argv[0] === '-p' && argv[1] === '/usage') {
   process.exit(0);
 }
 
-// (a Swarm agent's own session id, so two Claude Code agents of one Swarm do not share one)
-const session = flag('--resume') || (process.env.CRUNCH_SWARM_AGENT ? `fake-session-${process.env.CRUNCH_SWARM_AGENT}` : 'fake-session-1');
+// (a Swarm agent's own session id, so two Claude Code agents of one Swarm do not share one;
+// --fork-session creates a new session id, mirroring claude --resume <id> --resume-session-at <uuid> --fork-session)
+const resumeId = flag('--resume');
+const resumeAt = flag('--resume-session-at');
+const forked = argv.includes('--fork-session');
+const session = resumeId ? (forked ? `fork-${resumeId}-${Date.now().toString(36)}` : resumeId) : (process.env.CRUNCH_SWARM_AGENT ? `fake-session-${process.env.CRUNCH_SWARM_AGENT}` : 'fake-session-1');
 let userTurns = 0; // prompts this process has had (a Swarm wake on the same process's stdin is the second)
 // (the words added to its system prompt: on the command line, or in a file when they are long, as claude.exe takes
 // them: server/harness/claude.js PROMPT_ARG_MAX)
@@ -652,7 +656,7 @@ const onLine = async (line) => {
     out({ type: 'system', subtype: 'init', session_id: session, model, tools: ['Read', 'Bash', 'Edit'] });
     const withState = stateOn && !prompt.includes('[nostate]');
     const st = (state) => withState && out({ type: 'system', subtype: 'session_state_changed', state, sdk_host_only: true, session_id: session });
-    const result = (text, usage = someUsage, turns = 2) => out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: turns, session_id: session, usage });
+    const result = (text, usage = someUsage, turns = 2) => out({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: turns, session_id: session, uuid: `cc-uuid-${session}-${userTurns}`, usage });
     const tail = () => `state=${withState ? 'yes' : 'no'} | input=${inputClosed ? 'closed' : 'open'}`;
     userTurns++;
     if (prompt.includes('[spawn-tree')) {
@@ -696,6 +700,14 @@ const onLine = async (line) => {
       await new Promise((r) => setTimeout(r, 300));
       compactDone('manual', 52000, 6100);
       result('', someUsage, 0);
+      st('idle');
+      return;
+    }
+    if (prompt.includes('[rewind-echo]')) {
+      st('running');
+      const answer = `Claude rewind-echo | resume=${resumeId || 'none'} | resumeAt=${resumeAt || 'none'} | forked=${forked ? 'yes' : 'no'} | session=${session}`;
+      speak(answer);
+      result(answer);
       st('idle');
       return;
     }

@@ -48,7 +48,7 @@ export function reviewCommand(content) {
 
 // built-in and harness-specific slash commands shown in SlashMenu (web/js/slash.js), ordered:
 // Crunch Code common commands first, then commands for the session's current harness.
-// GameMaster, skill-smith and character-studio sessions do not offer /compact or /review.
+// GameMaster, skill-smith and character-studio sessions do not offer /compact, /rewind or /review.
 const COMPACT_HARNESSES = new Set(['claude-code', 'codex', 'antigravity']);
 const REVIEW_HARNESSES = { 'claude-code': 'Claude Code', codex: 'Codex' };
 export function slashCommands({ kind = null, provider = 'openai', harness = null } = {}) {
@@ -65,6 +65,12 @@ export function slashCommands({ kind = null, provider = 'openai', harness = null
       ...(codex ? {} : { hintKey: 'skills.slash.hint.compact' }),
     });
   }
+  out.push({
+    name: 'rewind',
+    scope: 'common',
+    icon: '◀',
+    descKey: 'skills.slash.cmd.rewind',
+  });
   if (isHarness && REVIEW_HARNESSES[harness]) {
     out.push({
       name: 'review',

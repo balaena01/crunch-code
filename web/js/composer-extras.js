@@ -27,6 +27,7 @@ let root = null;
 let composer = null;
 let arena = null;
 let casino = null;
+let onSlashAction = null;
 // made in initComposerExtras
 export let attachments = null;
 export let voice = null;
@@ -34,7 +35,7 @@ let composerEl = null; // the composer (.composer)
 
 // main.js calls this once, where this code ran when it loaded (after the session tabs and GameMaster's TODO are made)
 export function initComposerExtras(deps) {
-  ({ drafts, sfx, fx, mobile, bar, paintInputHint, pushPrompt, hub, gmTodo, root, composer, arena, casino } = deps);
+  ({ drafts, sfx, fx, mobile, bar, paintInputHint, pushPrompt, hub, gmTodo, root, composer, arena, casino, onSlashAction = null } = deps);
   // ── attachments ───────────────────────────────────────────────────────
   attachments = new Attachments({
     notify: (msg) => toast(msg, C.red),
@@ -224,6 +225,7 @@ export function initComposerExtras(deps) {
       return (sv && sv.modelRef) || '';
     },
     touch: () => mobile.touch,
+    onAction: onSlashAction,
   });
   $('input').addEventListener('blur', () => {
     setTimeout(() => {

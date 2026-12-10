@@ -47,6 +47,8 @@ import { promptMaterial } from './prohibitions.js';
 import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
 import { skillPrompt, compactCommand, reviewCommand } from './skills/command.js';
+import { captureBefore, captureAfter, watchSessionsDir } from './checkpoints.js';
+import { listSessionRewinds, planSessionRewind, executeSessionRewind, undoSessionRewind } from './rewind.js';
 import { crunchSession, crunchDeps } from './crunch.js';
 import { prohibitionRules } from './prompt.js';
 import { gitBranch } from './settings.js';
@@ -445,6 +447,7 @@ export class SessionStore {
     this.writing = new Map(); // session id → its file write on its way (persist; the old form)
     // how the sessions are kept on disk (server/session-disk.js): the new form, or the old one for a session not moved yet
     this.disk = new SessionDisk({ dir, sessions: this.sessions, runs: this.runs, frozen: () => !!this.frozen });
+    watchSessionsDir(dir);
     this.groups = new GroupStore({ file: path.join(path.dirname(dir), 'groups.json'), tell: (ev) => this.tell(ev), httpError });
     onRestore(this.groups.file, () => {
       this.groups.save();
@@ -683,6 +686,8 @@ export class SessionStore {
       // what TELL NOW does: steer (words for the running turn), desk (a question to the session's agent while a
       // RAID works: askDesk) or board (a message on a Swarm's board: "@B …" for B, server/swarm/host.js post)
       steerKind: run && run.kind === 'orch' ? 'desk' : run && run.kind === 'swarm' ? 'board' : 'steer',
+      rewinds: Array.isArray(s.rewinds) ? s.rewinds.slice(-15) : [],
+      rewindSeq: s.rewindSeq || 0,
     };
   }
 
@@ -1245,9 +1250,20 @@ export class SessionStore {
     // (a RAID's own agent hears the last RAID's result in its plan instead: Raid.takeNote)
     const notice = model.provider === 'harness' && !orchestrate && !swarmTurn ? this.harnessNotice(s, model, caps) : '';
     (async () => {
+      // a harness keeps its own conversation; we keep its id per harness to resume it next turn
+      const pendingRw = model.provider === 'harness' && s.rewindPending && s.rewindPending[model.harness] ? s.rewindPending[model.harness] : null;
+      const harnessSession = model.provider === 'harness' ? (pendingRw && pendingRw.sessionId) || (s.harnessSessions || {})[model.harness] || null : null;
+      const resumeSessionAt = pendingRw ? pendingRw.messageUuid || null : null;
+      const forkSession = !!(pendingRw && pendingRw.fork);
+      run.crunchSeq = s.crunchSeq || 0;
+      run.harnessMark = null;
+      run.checkpointHandle = null;
+      run.checkpoint = null;
       try {
-        // a harness keeps its own conversation; we keep its id per harness to resume it next turn
-        const harnessSession = model.provider === 'harness' ? (s.harnessSessions || {})[model.harness] || null : null;
+        // Turn-boundary file checkpoint before the turn writes anything (skipped for GM / skill / character / manual compact)
+        if (!manual && !isGm && s.kind !== 'skill' && s.kind !== 'character' && s.workspace) {
+          run.checkpointHandle = await captureBefore(this.dir, s.id, run.turnId, s.workspace).catch(() => null);
+        }
         // GameMaster on a harness whose conversation starts anew without the user asking (its folder moved, another
         // AI took over: no conversation of this harness; or the old one could not be resumed: the harness says fresh
         // before it reads the prompt): its earlier conversation from the LOG goes in front of this prompt
@@ -1269,7 +1285,11 @@ export class SessionStore {
           if (model.provider !== 'harness' || !hid) return;
           // (Antigravity: every id it used is kept too, for its pictures in the LOG: server/media.js)
           noteHarnessSession(s, model.harness, hid);
+          if (pendingRw && s.rewindPending && s.rewindPending[model.harness]) delete s.rewindPending[model.harness];
           if (info && info.fresh && harnessSession) carry('lost');
+        };
+        const onCheckpoint = (hm) => {
+          if (hm && typeof hm === 'object') run.harnessMark = hm;
         };
         const replyLang = resolveReplyLang(this.settings.replyLang, uiLang);
         if (rulesFirst) {
@@ -1330,20 +1350,26 @@ export class SessionStore {
           const outcome = !gmSet && s.workspace && watchedSession(s, model) ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: s.permission || 'ask' }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
           approve.outcome = outcome;
           try {
-            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, onHarnessSession, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
+            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
           } finally {
             if (outcome) await outcome.end({ signal: run.ac.signal }).catch(() => {});
           }
-          // Claude Code could not find the conversation it was asked to resume (it stops with an error before it
-          // reads the prompt): forget that id, so the next turn starts with the earlier conversation
-          if ((gmHarness || plainHarness) && harnessSession && run.error && /no conversation found|session .*not found/i.test(run.error) && (s.harnessSessions || {})[model.harness] === harnessSession) {
-            const { [model.harness]: gone, ...rest } = s.harnessSessions; // eslint-disable-line no-unused-vars
-            s.harnessSessions = rest;
+          // Claude Code could not find the conversation or rewind checkpoint it was asked to resume (it stops with an
+          // error before reading the prompt): forget that id/pending fork so the next turn falls back to carryConversation
+          if ((gmHarness || plainHarness) && harnessSession && run.error && /no conversation found|session .*not found|no message found|resume_target_not_found|resume_message_not_found/i.test(run.error)) {
+            if (s.rewindPending && s.rewindPending[model.harness]) delete s.rewindPending[model.harness];
+            if ((s.harnessSessions || {})[model.harness] === harnessSession) {
+              const { [model.harness]: gone, ...rest } = s.harnessSessions; // eslint-disable-line no-unused-vars
+              s.harnessSessions = rest;
+            }
           }
         }
       } catch (err) {
         if (!run.ac.signal.aborted) emit({ type: 'error', message: err && err.key ? msg(uiLang, err.key, err.vars || {}) : String((err && err.message) || err) });
       } finally {
+        if (run.checkpointHandle) {
+          run.checkpoint = await captureAfter(this.dir, s.id, run.turnId, run.checkpointHandle).catch(() => null);
+        }
         this.finish(s, run);
       }
     })();
@@ -1749,6 +1775,8 @@ export class SessionStore {
         if (Number.isInteger(r.n) && r.n >= 0 && r.n <= run.mark && Array.isArray(r.messages)) {
           s.messages.splice(0, r.n, ...r.messages);
           run.mark += r.messages.length - r.n;
+          s.crunchSeq = (s.crunchSeq || 0) + 1;
+          run.crunchSeq = s.crunchSeq;
         }
       }
       if (!live()) return;
@@ -1881,6 +1909,8 @@ export class SessionStore {
       if (replace && Number.isInteger(replace.n) && replace.n >= 0 && replace.n <= run.mark && Array.isArray(replace.messages)) {
         s.messages.splice(0, replace.n, ...replace.messages);
         run.mark += replace.messages.length - replace.n;
+        s.crunchSeq = (s.crunchSeq || 0) + 1;
+        run.crunchSeq = s.crunchSeq;
       }
       ev = { ...ev, crunch: rest };
     }
@@ -2237,6 +2267,10 @@ export class SessionStore {
     clearTimeout(run.partyTimer);
     if (run.origin) rec.origin = run.origin;
     if (run.handoffDeferred) rec.handoffDeferred = true;
+    if (typeof run.mark === 'number') rec.msgMark = run.mark;
+    if (run.crunchSeq) rec.crunchSeq = run.crunchSeq;
+    if (run.harnessMark) rec.harnessMark = run.harnessMark;
+    if (run.checkpoint) rec.checkpoint = run.checkpoint;
     // the new form keeps the turn's row (its events go to its file: server/session-disk.js turnOf reads them back)
     const form2 = this.disk.is2(s);
     s.turns.push(form2 ? rowOfTurn(rec) : rec);
@@ -2567,6 +2601,20 @@ export class SessionStore {
   turnEdits(s) {
     if (this.disk.is2(s)) return this.disk.edits(s, (t) => turnEditsOf(t, s.workspace));
     return s.turns.map((t) => turnEditsOf(t, s.workspace));
+  }
+
+  // ── rewind (server/rewind.js) ──────────────────────────────────────────
+  rewindTurns(id) {
+    return listSessionRewinds(this, id);
+  }
+  planRewind(id, opts) {
+    return planSessionRewind(this, id, opts);
+  }
+  executeRewind(id, opts) {
+    return executeSessionRewind(this, id, opts);
+  }
+  undoRewind(id, opts) {
+    return undoSessionRewind(this, id, opts);
   }
 
   // done when the session's (or every session's) turn ends on their way are on disk: GET /api/sessions[/:id] waits for
