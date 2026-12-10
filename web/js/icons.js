@@ -1351,6 +1351,24 @@ const ICONS = {
     '...##...........',
     '................',
   ],
+  chart: [
+    '................',
+    '.#..............',
+    '.#..............',
+    '.#.....###......',
+    '.#.....#+#......',
+    '.#.....#+#......',
+    '.#.....#+#.###..',
+    '.#.....#+#.#+#..',
+    '.#.###.#+#.#+#..',
+    '.#.#+#.#+#.#+#..',
+    '.#.#+#.#+#.#+#..',
+    '.#.#+#.#+#.#+#..',
+    '.#.#+#.#+#.#+#..',
+    '.##############.',
+    '................',
+    '................',
+  ],
 };
 
 // Emoji the UI still carries in its data, labels and saved sessions → the icon that is drawn instead.
@@ -1367,7 +1385,7 @@ const EMOJI = {
   '🎨': 'brush', '🧹': 'broom', '🐛': 'bug', '🧪': 'flask', '🌐': 'globe', '🔔': 'bell', '✨': 'spark', '🪄': 'spark',
   '👻': 'spark', '🦊': 'star', '🦉': 'eye', '⌨': 'keyboard', '🗄': 'box', '🎵': 'note', '🚀': 'rocket',
   '⭐': 'star', '✅': 'check', '🃏': 'card', '🏆': 'trophy', '📸': 'camera', '📷': 'camera', '👆': 'tap', '💬': 'talk',
-  '📂': 'folder', '📦': 'box', '⏳': 'timer', '📝': 'pencil', '🛎': 'bell', '🐝': 'bee', '❓': 'question',
+  '📂': 'folder', '📦': 'box', '⏳': 'timer', '📝': 'pencil', '🛎': 'bell', '🐝': 'bee', '❓': 'question', '📊': 'chart',
 };
 // plain text marks that stay text in running text, but become icons in an icon slot (iconOf / ic)
 const MARKS = { '★': 'star', '✓': 'check', '✔': 'check', '✗': 'cross', '✖': 'cross' };
