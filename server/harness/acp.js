@@ -180,8 +180,8 @@ export async function authenticate(peer, authMethods, prefer) {
 const blockText = (b) => (b && b.type === 'text' ? String(b.text || '') : '');
 // a /compact typed as the prompt (the same words as server/skills/command.js compactCommand)
 const COMPACT = /^\s*\/compact(?:[ \t]+|\r?\n|$)/;
-// what a crunch-sh command its guard refused answers with (server/sh/gate.js, server/approvals.js blockedReason)
-const SH_REFUSED = /The user denied (this action|starting this session)|was denied by the user|Crunch Code stopped this action|Crunch Code refused this command/;
+// what a crunch-sh or crunch-mouse command its guard refused answers with (server/sh/gate.js, server/computer-use-mcp.js)
+const SH_REFUSED = /The user denied (this action|starting this session)|was denied by the user|Crunch Code stopped this action|Crunch Code refused (this command|crunch-mouse\/)/;
 
 // READ (the session's mode at the start of the turn): what an ACP agent can do, said with the prompt. Its permission
 // requests for commands that only read inside these folders are let through (server/approvals.js readsInsideOnly)
@@ -253,6 +253,44 @@ function toolArgs(u) {
 // Antigravity 1.5.23 takes a second session/prompt into the running turn: its line in acp-list.js says works 'steer',
 // and acp-agents.js sets steer: true for it (runAcpTurn cfg.steer)
 export const CAPS = { preToolHook: false, reasons: false, instructionsEachTurn: true, structured: 'text', toolsOff: false, skills: 'text', steer: false, acp: true };
+
+function parseJsonObj(v) {
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  if (typeof v === 'string' && v.trim().startsWith('{')) {
+    try {
+      const p = JSON.parse(v);
+      return p && typeof p === 'object' && !Array.isArray(p) ? p : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+// an MCP call's arguments:
+// - Antigravity lazy `call_mcp_tool` wrapper `{ ServerName, ToolName, Arguments }` (unwraps `Arguments` / `arguments`)
+// - Grok's `rawInput.tool_input`
+// - else `rawInput` without the agent's own wrapper/summary keys (`toolSummary`, `tool_name`, `toolName`, etc.)
+export function equipArgs(raw) {
+  const obj = parseJsonObj(raw) || {};
+  const nested = parseJsonObj(obj.tool_input) || obj;
+  const innerArgs = parseJsonObj(nested.Arguments ?? nested.arguments);
+  if (
+    innerArgs &&
+    (nested.ServerName || nested.serverName || nested.server_name || nested.ToolName || nested.toolName || nested.server)
+  ) {
+    return innerArgs;
+  }
+  if (obj.tool_input && typeof obj.tool_input === 'object') return obj.tool_input;
+  return Object.fromEntries(
+    Object.entries(obj).filter(
+      ([k]) => !['toolSummary', 'tool_name', 'toolName', 'ServerName', 'serverName', 'server_name', 'ToolName'].includes(k),
+    ),
+  );
+}
+
+const hasNonEmptyRawInput = (raw) =>
+  raw != null && (typeof raw === 'string' ? raw.trim().length > 0 : typeof raw === 'object' && Object.keys(raw).length > 0);
 
 // a session's config options (ACP session/new and session/load answer configOptions: [{ id, category?, currentValue,
 // options: [{ value } | { group, options: [...] }] }]): the option of a category ('model', 'mode') and its values
@@ -397,12 +435,6 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     if (!x) return null;
     if (!ax.ids.includes(x.server) && !(x.server === 'crunch_sh' && ax.ids.includes('crunch-sh')) && !(x.server === 'crunch_mouse' && ax.ids.includes('crunch-mouse'))) return null;
     return equipKit.resolve(`${x.server}/${x.tool}`);
-  };
-  // an MCP call's arguments: Grok's rawInput.tool_input, else rawInput without the agent's own words about the call
-  // (Antigravity adds "toolSummary")
-  const equipArgs = (raw) => {
-    if (raw && raw.tool_input && typeof raw.tool_input === 'object') return raw.tool_input;
-    return Object.fromEntries(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter(([k]) => !['toolSummary', 'tool_name', 'toolName'].includes(k)));
   };
   // the outcome guard (server/outcome.js; O5), when the session gives it: a command (kind execute, not an MCP tool)
   // gets its files looked at before (after its permission request is allowed, or, for an agent that does not ask, when
@@ -567,7 +599,11 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         }
         const t = tools.get(u.toolCallId) || openTool({ ...(held.get(u.toolCallId) || {}), ...u });
         held.delete(u.toolCallId);
-        for (const [k, v] of Object.entries(u)) if (v != null && k !== 'sessionUpdate') t[k] = v;
+        for (const [k, v] of Object.entries(u)) {
+          if (v == null || k === 'sessionUpdate') continue;
+          if (k === 'rawInput' && !hasNonEmptyRawInput(v) && hasNonEmptyRawInput(t.rawInput)) continue;
+          t[k] = v;
+        }
         // the outcome guard: a command seen running that no permission request came for (an agent that runs it
         // without asking) gets its window now, once (a fast command may have written before it)
         if (guard && t.status === 'in_progress' && isCommand(t) && !permAsked.has(u.toolCallId)) guard.start(u.toolCallId, describePermission(t, workspace, scratch).then((d) => d.details));
@@ -614,7 +650,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       openTool({ ...held.get(tc.toolCallId), ...tc });
       held.delete(tc.toolCallId);
     }
-    const u = { ...(tools.get(tc.toolCallId) || {}), ...tc };
+    const prev = tools.get(tc.toolCallId) || {};
+    const u = { ...prev, ...tc, ...(hasNonEmptyRawInput(tc.rawInput) ? {} : hasNonEmptyRawInput(prev.rawInput) ? { rawInput: prev.rawInput } : {}) };
     if (tc.toolCallId) permAsked.add(tc.toolCallId);
     let decision = 'deny';
     let what = { tool: toolName(u), target: String(u.title || '') };
