@@ -9,6 +9,7 @@
   <a href="docs/en/guide/privacy.md"><img src="https://img.shields.io/badge/telemetry-none-0093A8?style=flat-square&amp;labelColor=101015" alt="No telemetry" /></a>
   <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Antigravity%20%2B10%20trial%20%C2%B7%20Gemini%20CLI-0093A8?style=flat-square&amp;labelColor=101015" alt="Agents it runs: Claude Code, Codex, Grok Build, Antigravity and 10 more on trial, and Gemini CLI" />
   <a href="docs/en/guide/start.md"><img src="https://img.shields.io/badge/runs%20on-PC%20%C2%B7%20phone-0093A8?style=flat-square&amp;labelColor=101015" alt="Runs in the browser on a PC or a phone" /></a>
+  <a href="https://x.com/crunchcode_"><img src="https://img.shields.io/badge/X-@crunchcode__-0093A8?style=flat-square&amp;labelColor=101015&amp;logo=x&amp;logoColor=white" alt="X @crunchcode_" /></a>
   <br>
   <a href="https://narusenia.github.io/ai-slop-badge/"><img src="https://narusenia.github.io/ai-slop-badge/badges/ai-slop-deluxe.svg" alt="Certified AI Slop Pro Max" /></a>
 </p>
