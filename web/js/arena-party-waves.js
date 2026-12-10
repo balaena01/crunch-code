@@ -122,7 +122,7 @@ export class ArenaPartyWaves {
   // Spawn a diverse enemy wave rushing into running lane L from the right edge
   pmSpawnLaneWave(L, { extra = 0, elite = false } = {}) {
     const P = this.pm;
-    if (!P || !L || !this.pmLive(L) || P.stage !== 'field' || (P.finalBoss && P.finalBoss.active)) return 0;
+    if (!P || !L || !this.pmLive(L) || P.stage !== 'field' || (P.finalBoss && P.finalBoss.active) || !this.isDrawing()) return 0;
     const z = this.pmLaneZone(L);
     const narrow = this.w < 520;
     const cap = narrow ? 20 : 32;
@@ -314,7 +314,7 @@ export class ArenaPartyWaves {
   }
 
   // Per-frame RAID enemy wave motion & automatic non-stop replenishment
-  pmUpdateWaves(dt) {
+  pmUpdateWaves(dt, { background = false } = {}) {
     const P = this.pm;
     if (!P || !P.enemies) return;
     const now = this.t;
@@ -323,6 +323,7 @@ export class ArenaPartyWaves {
       if (P.enemies.length && (P.stage !== 'field' || P.finale)) P.enemies = [];
       return;
     }
+    if (background) return;
     const calm = this.pmCalm();
     const byLane = new Map();
     for (const e of P.enemies) {
@@ -416,7 +417,7 @@ export class ArenaPartyWaves {
     if (s) s.bossWarn();
   }
 
-  pmUpdateFinalBoss(dt) {
+  pmUpdateFinalBoss(dt, { background = false } = {}) {
     const P = this.pm;
     const B = P && P.finalBoss;
     if (!B || !B.active) return;
@@ -433,6 +434,7 @@ export class ArenaPartyWaves {
     if (B.retreat) {
       B.x += dt * 190;
       B.y = bp.y;
+      if (background) return;
       B.boomT -= dt;
       if (B.boomCount < 4 && B.boomT <= 0 && B.x < this.w + bp.R) {
         B.boomCount++;
@@ -459,8 +461,10 @@ export class ArenaPartyWaves {
         B.x = bp.x;
         B.y = bp.y;
         B.flash = 0.85;
-        this.pmJolt(22, { zoom: 0.052, flash: 0.25, stop: 0.045 });
-        this.ring(bp.x, bp.y, bp.R * 2.2, C.red, 0.45, 6);
+        if (!background) {
+          this.pmJolt(22, { zoom: 0.052, flash: 0.25, stop: 0.045 });
+          this.ring(bp.x, bp.y, bp.R * 2.2, C.red, 0.45, 6);
+        }
         if (s) s.bossLand();
       }
       return;
@@ -478,10 +482,12 @@ export class ArenaPartyWaves {
         B.boomCount = 0;
         B.flash = 1;
         B.kv += 240;
-        this.pmJolt(30, { zoom: 0.072, rot: 0.026, flash: 0.54, stop: 0.085 });
-        this.ring(bp.x, bp.y, bp.R * 2.6, GOLD, 0.5, 6);
-        const sz = this.w < 480 ? 21 : 26;
-        this.pop(clampTextX(this.w, bp.x, 'FINAL BURST!!', sz), Math.max(30, bp.y - bp.R - 14), 'FINAL BURST!!', GOLD, sz);
+        if (!background) {
+          this.pmJolt(30, { zoom: 0.072, rot: 0.026, flash: 0.54, stop: 0.085 });
+          this.ring(bp.x, bp.y, bp.R * 2.6, GOLD, 0.5, 6);
+          const sz = this.w < 480 ? 21 : 26;
+          this.pop(clampTextX(this.w, bp.x, 'FINAL BURST!!', sz), Math.max(30, bp.y - bp.R - 14), 'FINAL BURST!!', GOLD, sz);
+        }
       } else {
         B.phase = 'retreat';
         B.retreat = true;
@@ -490,11 +496,13 @@ export class ArenaPartyWaves {
         B.boomT = 0.14;
         B.flash = 1;
         B.kv += 220;
-        this.pmJolt(24, { zoom: 0.058, rot: 0.022, flash: 0.36, stop: 0.08 });
-        this.ring(bp.x, bp.y, bp.R * 2.4, C.orange, 0.55, 6);
-        this.spawn(bp.x, bp.y, 40, { colors: [C.orange, GOLD, '#ffffff'], speed: 360, g: 380, life: 0.8, kind: 'debris' });
-        const sz = this.w < 480 ? 19 : 22;
-        this.pop(clampTextX(this.w, bp.x, 'TITAN CRACKED!', sz), Math.max(30, bp.y - bp.R - 12), 'TITAN CRACKED!', C.orange, sz);
+        if (!background) {
+          this.pmJolt(24, { zoom: 0.058, rot: 0.022, flash: 0.36, stop: 0.08 });
+          this.ring(bp.x, bp.y, bp.R * 2.4, C.orange, 0.55, 6);
+          this.spawn(bp.x, bp.y, 40, { colors: [C.orange, GOLD, '#ffffff'], speed: 360, g: 380, life: 0.8, kind: 'debris' });
+          const sz = this.w < 480 ? 19 : 22;
+          this.pop(clampTextX(this.w, bp.x, 'TITAN CRACKED!', sz), Math.max(30, bp.y - bp.R - 12), 'TITAN CRACKED!', C.orange, sz);
+        }
       }
       return;
     }
@@ -504,42 +512,46 @@ export class ArenaPartyWaves {
       const prog = clamp((now - B.burstAt) / dur, 0, 1);
       B.dyingProg = prog;
       B.flash = Math.max(B.flash, 0.25 + prog * 0.65);
-      B.boomT -= dt;
-      if (B.boomT <= 0 && prog < 0.96) {
-        const idx = B.boomCount++;
-        B.boomT = Math.max(0.075, 0.135 - prog * 0.06);
-        const ang = idx * 2.399 + rand(-0.35, 0.35);
-        const dist = bp.R * rand(0.2, 1.15);
-        const bx = clamp(bp.x + B.kx + Math.cos(ang) * dist, bp.R, this.w - 10);
-        const by = clamp(bp.y + Math.sin(ang) * dist, 18, this.h - 14);
-        const col = idx % 3 === 0 ? GOLD : idx % 3 === 1 ? C.orange : TITAN_COLOR;
-        B.booms.push({ x: bx, y: by, r: bp.R * rand(0.6, 1.15) * (0.85 + prog * 0.4), color: col, born: now, dur: 0.38 });
-        if (B.booms.length > 14) B.booms.shift();
-        this.ring(bx, by, bp.R * (1.1 + prog * 0.9), col, 0.36, 4 + Math.round(prog * 2));
-        this.spawn(bx, by, 18 + Math.round(prog * 12), { colors: [col, '#ffffff', GOLD, C.red], speed: 290 + prog * 170, g: 460, life: 0.7, kind: 'debris' });
-        this.spawn(bx, by, 10, { colors: ['#ffffff', GOLD, C.orange], speed: 340, g: 160, life: 0.4 });
-        if (idx < 6) B.cracks.push(makeCrack(now));
-        B.kv += rand(75, 165) + prog * 70;
-        this.pmJolt(18 + prog * 16, { zoom: 0.036 + prog * 0.038, rot: 0.015 + prog * 0.015, flash: idx % 2 === 0 ? 0.16 : 0.08 });
-        if (s) s.bossBoom(idx, prog);
+      if (!background) {
+        B.boomT -= dt;
+        if (B.boomT <= 0 && prog < 0.96) {
+          const idx = B.boomCount++;
+          B.boomT = Math.max(0.075, 0.135 - prog * 0.06);
+          const ang = idx * 2.399 + rand(-0.35, 0.35);
+          const dist = bp.R * rand(0.2, 1.15);
+          const bx = clamp(bp.x + B.kx + Math.cos(ang) * dist, bp.R, this.w - 10);
+          const by = clamp(bp.y + Math.sin(ang) * dist, 18, this.h - 14);
+          const col = idx % 3 === 0 ? GOLD : idx % 3 === 1 ? C.orange : TITAN_COLOR;
+          B.booms.push({ x: bx, y: by, r: bp.R * rand(0.6, 1.15) * (0.85 + prog * 0.4), color: col, born: now, dur: 0.38 });
+          if (B.booms.length > 14) B.booms.shift();
+          this.ring(bx, by, bp.R * (1.1 + prog * 0.9), col, 0.36, 4 + Math.round(prog * 2));
+          this.spawn(bx, by, 18 + Math.round(prog * 12), { colors: [col, '#ffffff', GOLD, C.red], speed: 290 + prog * 170, g: 460, life: 0.7, kind: 'debris' });
+          this.spawn(bx, by, 10, { colors: ['#ffffff', GOLD, C.orange], speed: 340, g: 160, life: 0.4 });
+          if (idx < 6) B.cracks.push(makeCrack(now));
+          B.kv += rand(75, 165) + prog * 70;
+          this.pmJolt(18 + prog * 16, { zoom: 0.036 + prog * 0.038, rot: 0.015 + prog * 0.015, flash: idx % 2 === 0 ? 0.16 : 0.08 });
+          if (s) s.bossBoom(idx, prog);
+        }
       }
       if (now >= B.detonateAt) {
         B.detonated = true;
         B.detonatedAt = now;
         B.phase = 'dead';
         B.dyingProg = 1;
-        B.booms.push({ x: bp.x, y: bp.y, r: bp.R * 2.8, color: '#ffffff', born: now, dur: 0.55, finale: true });
         if (s) s.coreBlast();
-        this.pmJolt(42, { zoom: 0.11, rot: 0.038, flash: 0.85, stop: 0.15 });
-        this.ring(bp.x, bp.y, bp.R * 4.4, C.mint, 0.95, 10);
-        this.ring(bp.x, bp.y, bp.R * 3.1, '#ffffff', 0.72, 7);
-        this.ring(bp.x, bp.y, bp.R * 2.1, GOLD, 0.62, 6);
-        this.ring(bp.x, bp.y, bp.R * 1.3, TITAN_COLOR, 0.48, 5);
-        this.spawn(bp.x, bp.y, 120, { colors: [C.mint, GOLD, '#ffffff', C.pink, TITAN_COLOR], speed: 600, g: 360, life: 1.4 });
-        this.spawn(bp.x, bp.y, 44, { colors: [TITAN_COLOR, C.red, '#2b3f66', GOLD], speed: 460, g: 680, life: 1.3, kind: 'debris' });
-        this.spawn(bp.x, bp.y, 28, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 460, g: 880, life: 1.35 });
-        const sz = this.w < 480 ? 20 : 25;
-        this.pop(clampTextX(this.w, bp.x, 'TITAN SHATTERED!!', sz), bp.y - 6, 'TITAN SHATTERED!!', GOLD, sz);
+        if (!background) {
+          B.booms.push({ x: bp.x, y: bp.y, r: bp.R * 2.8, color: '#ffffff', born: now, dur: 0.55, finale: true });
+          this.pmJolt(42, { zoom: 0.11, rot: 0.038, flash: 0.85, stop: 0.15 });
+          this.ring(bp.x, bp.y, bp.R * 4.4, C.mint, 0.95, 10);
+          this.ring(bp.x, bp.y, bp.R * 3.1, '#ffffff', 0.72, 7);
+          this.ring(bp.x, bp.y, bp.R * 2.1, GOLD, 0.62, 6);
+          this.ring(bp.x, bp.y, bp.R * 1.3, TITAN_COLOR, 0.48, 5);
+          this.spawn(bp.x, bp.y, 120, { colors: [C.mint, GOLD, '#ffffff', C.pink, TITAN_COLOR], speed: 600, g: 360, life: 1.4 });
+          this.spawn(bp.x, bp.y, 44, { colors: [TITAN_COLOR, C.red, '#2b3f66', GOLD], speed: 460, g: 680, life: 1.3, kind: 'debris' });
+          this.spawn(bp.x, bp.y, 28, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 460, g: 880, life: 1.35 });
+          const sz = this.w < 480 ? 20 : 25;
+          this.pop(clampTextX(this.w, bp.x, 'TITAN SHATTERED!!', sz), bp.y - 6, 'TITAN SHATTERED!!', GOLD, sz);
+        }
       }
     }
   }

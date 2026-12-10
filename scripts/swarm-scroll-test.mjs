@@ -1,7 +1,7 @@
-// Focused regression test for mobile LOG scroll smoothness during active Swarm runs:
+// Focused regression test for mobile LOG scroll smoothness during active Swarm & RAID runs:
 //   1. Transcript touch & inertial scroll guard (web/js/transcript.js)
-//   2. Arena off-screen Swarm update throttling, particle suppression, finale preservation,
-//      and visible touch/Duo frame throttling during LOG scroll (web/js/arena.js, web/js/swarm.js)
+//   2. Arena off-screen Swarm & RAID (party / workflow) update throttling, particle/FX suppression,
+//      state/finale preservation, and visible touch/Duo frame throttling during LOG scroll
 //   3. Mobile mode-scoped non-passive touchmove listeners & immediate vertical-scroll bailout (web/js/mobile.js)
 // Pure Node (no server, no real models, never touches port 3939).
 import assert from 'node:assert/strict';
@@ -389,7 +389,252 @@ async function testArenaSwarmThrottling() {
   ok('Visible touch/Duo Swarm caps passive rendering to ~24fps and yields to ~10fps during LOG scroll');
 }
 
-// ── 3. Mobile touchmove listener scoping & vertical-scroll bailout ───────────
+// ── 3. Arena RAID (party & solo workflow) off-screen throttling & touch pacing ─
+async function testArenaRaidThrottling() {
+  let coarse = false;
+  globalThis.window.matchMedia = (q) => ({ matches: q.includes('coarse') ? coarse : false, addEventListener() {} });
+
+  const canvas = makeFakeElement('canvas', 'arena');
+  canvas.width = 480;
+  canvas.height = 340;
+  canvas.clientWidth = 480;
+  canvas.clientHeight = 340;
+
+  let quillSfx = 0;
+  let crackleSfx = 0;
+  let minionSfx = 0;
+  const noop = () => {};
+  const subProxy = new Proxy({}, { get: () => noop });
+  const sfx = new Proxy({}, {
+    get: (_, prop) => {
+      if (prop === 'swarm') return subProxy;
+      if (prop === 'quill') return () => { quillSfx++; };
+      if (prop === 'crackle') return () => { crackleSfx++; };
+      if (prop === 'minionSpawn') return () => { minionSfx++; };
+      return noop;
+    },
+  });
+  const econ = { effect: () => 1 };
+
+  const { Arena } = await import('../web/js/arena.js');
+  let partyPayouts = 0;
+  let lastPartyPayout = 0;
+  const arena = new Arena(canvas, {
+    sfx,
+    econ,
+    onReward() {},
+    onScene() {},
+    onLoot() {},
+    onCelebrate() {},
+    onPartyClick() {},
+    onPartyPayout: (reward) => {
+      partyPayouts++;
+      lastPartyPayout = reward;
+    },
+  });
+  arena.screen = { ok: false, render() {} };
+
+  let drawCalls = 0;
+  const origBackdrop = arena.sea.backdrop.bind(arena.sea);
+  arena.sea.backdrop = (...args) => {
+    drawCalls++;
+    return origBackdrop(...args);
+  };
+
+  let pmCalls = 0;
+  let pmBgCalls = 0;
+  const origPmUpdate = arena.pmUpdate.bind(arena);
+  arena.pmUpdate = (dt, opts) => {
+    pmCalls++;
+    if (opts && opts.background) pmBgCalls++;
+    return origPmUpdate(dt, opts);
+  };
+
+  let wfCalls = 0;
+  let wfBgCalls = 0;
+  const origUpdateRaid = arena.updateRaid.bind(arena);
+  arena.updateRaid = (dt, opts) => {
+    wfCalls++;
+    if (opts && opts.background) wfBgCalls++;
+    return origUpdateRaid(dt, opts);
+  };
+
+  // ── 3a. Party RAID (this.pm) off-screen lifecycle ──
+  arena.setSeen(false);
+  arena.parts = [];
+  arena.pops = [];
+  arena.rings = [];
+
+  arena.orchEvent({ type: 'orch.start', authority: 1 });
+  arena.plannerDelta('Plan task one and two');
+  for (let i = 0; i < 60; i++) arena.frame(1 / 60); // 1s in plan stage
+  assert.equal(drawCalls, 0, 'party plan: zero draws off-screen');
+  assert.ok(pmCalls >= 3 && pmCalls <= 4, `party plan throttled to ~250ms (got ${pmCalls})`);
+  assert.equal(pmBgCalls, pmCalls, 'party plan updates use background: true');
+  assert.equal(arena.pm.runes.length, 0, 'party plan: zero runes spawned off-screen');
+  assert.equal(quillSfx, 0, 'party plan: zero quill SFX spam off-screen');
+  assert.equal(crackleSfx, 0, 'party plan: zero crackle SFX spam off-screen');
+  assert.equal(arena.parts.length, 0, 'party plan: zero inward particles off-screen');
+
+  // Plan + auto-march (authority 1) -> cards deal at ~100ms fast cadence & march to field
+  arena.orchEvent({
+    type: 'orch.plan',
+    tasks: [
+      { id: 't1', title: 'Task 1', type: 'code', deps: [] },
+      { id: 't2', title: 'Task 2', type: 'test', deps: ['t1'] },
+    ],
+  });
+  arena.orchEvent({
+    type: 'orch.party',
+    slots: [
+      { taskId: 't1', modelRef: 'mock/a' },
+      { taskId: 't2', modelRef: 'mock/b' },
+    ],
+  });
+  for (let i = 0; i < 60; i++) arena.frame(1 / 60); // 1s deal + march
+  assert.equal(arena.pm.stage, 'field', 'off-screen party dealing completes and marches to field');
+  assert.equal(arena.pm.deck.length, 0, 'off-screen card deck emptied');
+
+  // Active field battle off-screen (1.5s: 0.75s hero enter + 0.75s fight)
+  arena.orchEvent({ type: 'orch.task', taskId: 't1', status: 'dispatched', attempt: 1, modelRef: 'mock/a' });
+  for (let i = 0; i < 60; i++) arena.frame(1 / 60); // finish hero enter
+  pmCalls = 0;
+  pmBgCalls = 0;
+  const L1 = arena.pm.lanes.get('t1');
+  const dealtBefore = L1.mon.dealt;
+  for (let i = 0; i < 60; i++) arena.frame(1 / 60); // 1s active field combat
+  assert.ok(pmCalls >= 3 && pmCalls <= 4, `party field throttled to ~250ms (got ${pmCalls})`);
+  assert.equal(pmBgCalls, pmCalls, 'party field updates use background: true');
+  assert.equal(arena.pm.enemies.length, 0, 'party field: zero wave enemies off-screen');
+  assert.equal(arena.pm.beams.length, 0, 'party field: zero laser beams off-screen');
+  assert.equal(arena.pm.buffBeams.length, 0, 'party field: zero buff beams off-screen');
+  assert.equal(arena.pm.shots.length, 0, 'party field: zero slash shots off-screen');
+  assert.equal((L1.hero.afterimages || []).length, 0, 'party field: zero hero dash afterimages off-screen');
+  assert.equal(arena.parts.length, 0, 'party field: zero particles off-screen');
+  assert.equal(arena.pops.length, 0, 'party field: zero pops off-screen');
+  assert.equal(arena.rings.length, 0, 'party field: zero rings off-screen');
+  assert.ok(L1.mon.dealt > dealtBefore, `party field honest HP still progresses off-screen (${dealtBefore.toFixed(1)} -> ${L1.mon.dealt.toFixed(1)})`);
+  ok('Off-screen party RAID throttles updates to ~250ms, suppresses visual FX/waves, and keeps HP & transitions synced');
+
+  // Complete tasks & trigger win finale while STILL off-screen
+  arena.orchEvent({ type: 'orch.task', taskId: 't1', status: 'completed' });
+  for (let i = 0; i < 18; i++) arena.frame(1 / 60);
+  assert.equal(arena.pm.lanes.get('t2').locked, false, 'dependent task t2 unlocks off-screen when t1 completes');
+  arena.orchEvent({ type: 'orch.task', taskId: 't2', status: 'dispatched', attempt: 1, modelRef: 'mock/b' });
+  arena.orchEvent({ type: 'orch.task', taskId: 't2', status: 'completed' });
+  arena.orchEvent({
+    type: 'orch.end',
+    status: 'done',
+    summary: { tasks: [{ id: 't1', status: 'completed' }, { id: 't2', status: 'completed' }] },
+  });
+  for (let i = 0; i < 360; i++) arena.frame(1 / 60); // 6s finale
+  assert.equal(arena.pm.finalBoss.detonated, true, 'off-screen Final Titan still reaches detonated state');
+  assert.equal(arena.pm.finalBoss.booms.length, 0, 'off-screen Final Titan skips visual boom bursts');
+  assert.equal(arena.pm.finalBoss.cracks.length, 0, 'off-screen Final Titan skips visual cracks');
+  assert.equal(partyPayouts, 1, 'off-screen party RAID tally still pays out');
+  assert.ok(lastPartyPayout > 0, `off-screen party payout positive (${lastPartyPayout})`);
+  assert.equal(drawCalls, 0, 'zero draws during entire off-screen party RAID');
+
+  // Back on screen: draws on very next frame
+  arena.setSeen(true);
+  arena.frame(1 / 60);
+  assert.equal(drawCalls, 1, 'party RAID draws immediately when returning on screen');
+  ok('Off-screen party RAID finale completes cleanly with payout and resumes drawing on setSeen(true)');
+
+  // ── 3b. Solo RAID (this.wf / workflow) off-screen lifecycle ──
+  arena.resetTurn();
+  arena.setSeen(false);
+  drawCalls = 0;
+  wfCalls = 0;
+  wfBgCalls = 0;
+  minionSfx = 0;
+  arena.parts = [];
+  arena.pops = [];
+  arena.rings = [];
+
+  arena.workflowStart({
+    id: 'wf-1',
+    title: 'Solo Raid',
+    phases: [
+      {
+        id: 'p1',
+        title: 'Build',
+        members: [
+          { id: 'm1', label: 'A' },
+          { id: 'm2', label: 'B' },
+        ],
+      },
+    ],
+  });
+  arena.workflowUpdate({ id: 'wf-1', phaseId: 'p1', memberId: 'm1', status: 'running' });
+  arena.workflowUpdate({ id: 'wf-1', phaseId: 'p1', memberId: 'm2', status: 'running' });
+  for (let i = 0; i < 120; i++) arena.frame(1 / 60); // 2s (past stall > 1.0 minion threshold)
+  assert.equal(drawCalls, 0, 'solo RAID: zero draws off-screen');
+  assert.ok(wfCalls >= 7 && wfCalls <= 8, `solo RAID throttled to ~250ms (got ${wfCalls} in 2s)`);
+  assert.equal(wfBgCalls, wfCalls, 'solo RAID updates use background: true');
+  assert.equal(arena.wf.minions.length, 0, 'solo RAID: zero minions spawned off-screen');
+  assert.equal(minionSfx, 0, 'solo RAID: zero minionSpawn SFX off-screen');
+  assert.equal(arena.armory.items.length, 0, 'solo RAID: zero armory projectiles off-screen');
+  assert.equal(arena.parts.length, 0, 'solo RAID: zero particles off-screen');
+  assert.equal(arena.rings.length, 0, 'solo RAID: zero rings off-screen');
+  assert.ok(arena.wf.phases[0].members[0].dealt > 0, 'solo RAID honest HP still progresses off-screen');
+
+  arena.workflowEnd({ id: 'wf-1', ok: true });
+  assert.equal(arena.wf.done, true, 'solo RAID ends cleanly while off-screen');
+  ok('Off-screen solo RAID throttles to ~250ms, skips minions/weapons/trails, and keeps HP & end state synced');
+
+  // ── 3c. Visible touch/Duo targetStep() for party & workflow ──
+  arena.setSeen(true);
+  arena.wipe = 0;
+  arena.flashAll = 0;
+  arena.hitstop = 0;
+  arena.impacts = [];
+  arena.recoil = { x: 0, y: 0 };
+  arena.hold = null;
+  arena.lastTapAt = -9;
+
+  for (const sc of ['party', 'workflow']) {
+    arena.scene = sc;
+    // Autonomous light shake/pops should NOT break passive 24fps cap on touch devices
+    arena.shake = 4;
+    arena.pops = [{ x: 10, y: 10, str: '50', color: '#fff', size: 14, rot: 0, born: arena.t, life: 1 }];
+
+    // Desktop PC: full 60fps
+    coarse = false;
+    document.documentElement.classList.remove('is-mobile', 'is-duo');
+    assert.equal(arena.targetStep(), 0, `${sc}: desktop PC stays 60fps`);
+
+    // Duo touch device: passive ~24fps
+    coarse = true;
+    document.documentElement.classList.add('is-duo');
+    const step24 = arena.targetStep();
+    assert.ok(step24 >= 0.035 && step24 <= 0.045, `${sc}: Duo passive capped to ~24fps (step=${step24.toFixed(4)})`);
+
+    // Active LOG scroll: drops to ~10fps
+    arena.noteScroll(true);
+    const step10 = arena.targetStep();
+    assert.ok(step10 >= 0.09 && step10 <= 0.11, `${sc}: Duo LOG scroll yields to ~10fps (step=${step10.toFixed(4)})`);
+    arena.noteScroll(false);
+
+    // Tap on ARENA: immediately returns to 60fps (even after pointerup releases hold)
+    arena.click({ clientX: 120, clientY: 120 });
+    arena.hold = null;
+    assert.equal(arena.targetStep(), 0, `${sc}: tap returns immediately to 60fps`);
+
+    // After tap window (> 0.45s), returns to ~24fps
+    arena.t += 0.5;
+    arena.recoil = { x: 0, y: 0 };
+    arena.impacts = [];
+    arena.hitstop = 0;
+    arena.flashAll = 0;
+    const back24 = arena.targetStep();
+    assert.ok(back24 >= 0.035 && back24 <= 0.045, `${sc}: returns to ~24fps after tap window (step=${back24.toFixed(4)})`);
+  }
+  document.documentElement.classList.remove('is-duo');
+  ok('Visible touch/Duo RAID (party & workflow) caps passive rendering to ~24fps, yields 10fps on LOG scroll, and jumps to 60fps on tap');
+}
+
+// ── 4. Mobile touchmove listener scoping & vertical-scroll bailout ───────────
 async function testMobileTouchListeners() {
   const byId = new Map();
   const bySel = new Map();
@@ -560,5 +805,6 @@ async function testMobileTouchListeners() {
 
 await testTranscriptTouchScroll();
 await testArenaSwarmThrottling();
+await testArenaRaidThrottling();
 await testMobileTouchListeners();
 console.log(`\nALL ${passed} CHECKS PASSED`);

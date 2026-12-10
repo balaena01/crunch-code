@@ -93,6 +93,7 @@ export class ArenaCards {
 
   // particle that streams inward toward (cx, cy)
   inward(cx, cy, dist, color, life = 0.35, size = 2) {
+    if (!this.isDrawing()) return;
     const a = Math.random() * TAU;
     const d = dist * (0.8 + Math.random() * 0.4);
     this.parts.push({ x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d, vx: (-Math.cos(a) * d) / life, vy: (-Math.sin(a) * d) / life, life, max: life, size, color, g: 0, kind: 'spark', rot: 0, vr: 0 });
@@ -100,6 +101,7 @@ export class ArenaCards {
 
   // particle flowing from the caster into the stage
   stream(x0, y0, x1, y1, color) {
+    if (!this.isDrawing()) return;
     const life = 0.32 + Math.random() * 0.12;
     const jy = (Math.random() - 0.5) * 40;
     this.parts.push({ x: x0, y: y0 + jy * 0.2, vx: (x1 - x0) / life, vy: (y1 + jy - y0) / life, life, max: life, size: 1.8, color, g: 0, kind: 'spark', rot: 0, vr: 0 });

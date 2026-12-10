@@ -290,6 +290,7 @@ export class ArenaSolo {
   }
 
   ring(x, y, r, color, life = 0.35, width = 4) {
+    if (!this.isDrawing()) return;
     this.rings.push({ x, y, r, color, life, width, born: this.t });
     if (this.rings.length > 40) this.rings.shift();
   }
@@ -431,7 +432,7 @@ export class ArenaSolo {
     this.celebrate(3, 'RAID CLEAR!', { sub: Wf.title, color: C.lemon, x: this.w / 2, y: this.h / 2, kind: 'raid' });
   }
 
-  updateRaid(dt) {
+  updateRaid(dt, { background = false } = {}) {
     const Wf = this.wf;
     this.layoutRaid();
     const ph = this.raidPhase();
@@ -453,6 +454,12 @@ export class ArenaSolo {
     if (ph && b && !b.dead && this.t >= b.born && dt > 0) {
       for (const m of ph.members) {
         if (m.status !== 'running') continue;
+        if (background) {
+          // off screen: keep honest HP progress synced without throwing weapons, trails, or sounds
+          const target = Math.min(SHARE * 0.94, SHARE * 0.9 * (1 - Math.exp(-(this.t - m.runSince) / 3)));
+          if (m.dealt < target) m.dealt += (target - m.dealt) * Math.min(1, dt * 1.5);
+          continue;
+        }
         m.atkT -= dt;
         if (m.atkT > 0) continue;
         m.atkEvery = 0.45 + Math.random() * 0.45;
@@ -463,16 +470,20 @@ export class ArenaSolo {
         if (dmg >= 1) this.memberAttack(m, ph, Math.round(dmg), false);
       }
     }
-    this.armory.update(dt, (x, y, kind) => {
-      if (Math.random() < 0.7) {
-        this.spawn(x, y, 1, { colors: kind === 'rocket' ? ['rgba(255,255,255,0.7)', C.dim] : [C.orange, C.lemon, C.red], speed: 30, g: kind === 'rocket' ? -30 : -60, life: kind === 'meteor' ? 0.6 : 0.35, size: kind === 'meteor' ? 4 : 2 });
-      }
-    });
+    if (background) {
+      if (this.armory.items && this.armory.items.length) this.armory.update(dt);
+    } else {
+      this.armory.update(dt, (x, y, kind) => {
+        if (Math.random() < 0.7) {
+          this.spawn(x, y, 1, { colors: kind === 'rocket' ? ['rgba(255,255,255,0.7)', C.dim] : [C.orange, C.lemon, C.red], speed: 30, g: kind === 'rocket' ? -30 : -60, life: kind === 'meteor' ? 0.6 : 0.35, size: kind === 'meteor' ? 4 : 2 });
+        }
+      });
+    }
 
     if (dt <= 0) return;
     const stall = this.t - Wf.lastEvent;
     Wf.enrage = Wf.done ? 0 : clamp((stall - 1.4) / 1.6, 0, 1);
-    if (ph && ph.status === 'running' && b && !b.dead && stall > 1.0 && Wf.minions.length < 5) {
+    if (!background && ph && ph.status === 'running' && b && !b.dead && stall > 1.0 && Wf.minions.length < 5) {
       Wf.spawnT -= dt;
       if (Wf.spawnT <= 0) {
         Wf.spawnT = 0.8 + Math.random() * 0.7;
