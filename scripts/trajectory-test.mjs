@@ -9,7 +9,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { TrajectoryMasker, isSensitiveFilePath, auditTrajectory } from '../server/trajectory/masker.js';
+import { TrajectoryMasker, isSensitiveFilePath, auditTrajectory, remaskTrajectoryPaths } from '../server/trajectory/masker.js';
 import { normalizeTrajectory, SCHEMA_VERSION } from '../server/trajectory/normalizer.js';
 import { TrajectoryStorage } from '../server/trajectory/storage.js';
 import { TrajectoryCollector } from '../server/trajectory/collector.js';
@@ -827,7 +827,7 @@ await test('15. exportJsonl() unconditionally runs auditTrajectory() and rejects
   const aud = auditTrajectory(rawPathTraj);
   assert.equal(aud.hasCritical, true);
   assert.ok(aud.criticalWarnings.some((w) => w.kind === 'raw_user_path'));
-  const rawExp = exportJsonl([rawPathTraj], { exportMode: 'debug', format: 'debug_trace', dataDir });
+  const rawExp = exportJsonl([rawPathTraj], { exportMode: 'debug', format: 'debug_trace', dataDir, remaskPaths: false });
   assert.equal(rawExp.blocked, true);
   assert.equal(rawExp.code, 'AUDIT_FAILED');
 });
@@ -1049,6 +1049,225 @@ await test('17. Direct /api/trajectory/* calls enforce trainingExportEnabled, Po
   } finally {
     await new Promise((r) => srv.close(r));
   }
+});
+
+// ── Test 18: Exhaustive multi-OS path masking (Windows/MSYS2/Cygwin/macOS/Linux/WSL) ─
+await test('18. Multi-OS path masking covers Windows verbatim/file://, MSYS2/Cygwin, macOS, Linux, WSL, VAR= and PATH:', async () => {
+  const m = new TrajectoryMasker({
+    mode: 'randomized',
+    homeDir: 'C:\\Users\\alice',
+    username: 'alice',
+    workspace: 'C:\\Users\\alice\\work\\secret-repo',
+  });
+
+  const samples = [
+    // Windows forms
+    ['win_back', 'C:\\Users\\alice\\work\\secret-repo\\src\\a.js'],
+    ['win_fwd', 'C:/Users/alice/work/secret-repo/src/a.js'],
+    ['win_verbatim', '\\\\?\\C:\\Users\\alice\\work\\secret-repo\\src\\a.js'],
+    ['win_file_uri', 'file:///C:/Users/alice/work/secret-repo/src/a.js'],
+    ['win_var', 'REPO=C:\\Users\\alice\\work\\secret-repo\\src\\a.js'],
+    // MSYS2 / Git Bash / Cygwin / crunch-sh forms
+    ['msys_plain', '/c/Users/alice/.crunch-code/scratch/sess123/out.log'],
+    ['msys_var', 'S=/c/Users/alice/.crunch-code/scratch/sess123/out.log'],
+    ['msys_path_list', 'PATH=/usr/bin:/c/Users/alice/bin:/d/work/my-app/bin'],
+    ['msys_d_work', '/d/work/my-app/src/main.rs'],
+    ['cygwin', '/cygdrive/c/Users/alice/work/secret-repo/src/a.js'],
+    // macOS forms
+    ['macos_users', '/Users/alice/work/secret-repo/src/a.ts'],
+    ['macos_private_users', '/private/Users/alice/work/secret-repo/src/a.ts'],
+    ['macos_var_folders', '/var/folders/ab/cdefghijklmnop12/T/crunch/tmp.txt'],
+    ['macos_private_var_folders', '/private/var/folders/ab/cdefghijklmnop12/T/crunch/tmp.txt'],
+    ['macos_file_uri', 'file:///Users/alice/work/secret-repo/src/a.ts'],
+    ['macos_var', 'HOME_DIR=/Users/alice/work/secret-repo'],
+    ['macos_path_list', 'PATH=/usr/local/bin:/Users/alice/.local/bin:/Users/bob/tools'],
+    // Linux forms
+    ['linux_home', '/home/bob/work/private-app/index.py'],
+    ['linux_path_list', 'PATH=/usr/bin:/home/bob/bin'],
+    // WSL forms
+    ['wsl_mnt', '/mnt/c/Users/alice/work/secret-repo/src/a.js'],
+    ['wsl_unc_back', '\\\\wsl.localhost\\Ubuntu-24.04\\home\\bob\\repo\\lib.rs'],
+    ['wsl_dollar', '\\\\wsl$\\Debian\\home\\bob\\repo\\lib.rs'],
+    ['wsl_unc_fwd', '//wsl.localhost/Ubuntu-24.04/home/bob/repo/lib.rs'],
+    ['wsl_file_uri', 'file://wsl.localhost/Ubuntu-24.04/home/bob/repo/lib.rs'],
+    ['wsl_json_escaped', JSON.stringify({ p: '\\\\wsl.localhost\\Ubuntu-24.04\\home\\bob\\repo\\lib.rs' })],
+  ];
+
+  const results = {};
+  for (const [label, raw] of samples) {
+    const masked = label === 'wsl_json_escaped' ? m.maskValue(raw) : m.maskText(raw);
+    results[label] = masked;
+    for (const forbidden of ['alice', 'bob', 'secret-repo', 'Ubuntu-24.04', 'Debian', 'cdefghijklmnop12']) {
+      assert.equal(masked.toLowerCase().includes(forbidden.toLowerCase()), false, `${label}: leaked "${forbidden}" in ${masked}`);
+    }
+    const aud = auditTrajectory({ text: masked });
+    assert.equal(aud.hasCritical, false, `${label}: auditTrajectory flagged masked output as critical: ${JSON.stringify(aud.criticalWarnings)} -> ${masked}`);
+  }
+
+  // Verify OS style & prefixes are preserved
+  assert.ok(results.win_verbatim.startsWith('\\\\?\\C:\\Users\\user_'), `verbatim prefix preserved: ${results.win_verbatim}`);
+  assert.ok(results.win_file_uri.startsWith('file:///C:/Users/user_'), `win file URI preserved: ${results.win_file_uri}`);
+  assert.ok(results.msys_var.startsWith('S=/c/Users/user_'), `MSYS2 VAR= preserved: ${results.msys_var}`);
+  assert.ok(results.cygwin.startsWith('/cygdrive/c/Users/user_'), `Cygwin prefix preserved: ${results.cygwin}`);
+  assert.ok(results.macos_file_uri.startsWith('file:///Users/user_'), `macOS file URI preserved: ${results.macos_file_uri}`);
+  assert.ok(results.macos_private_users.startsWith('/private/Users/user_'), `macOS /private/Users preserved: ${results.macos_private_users}`);
+  assert.ok(results.macos_var_folders.startsWith('/var/folders/tmp_'), `macOS /var/folders masked: ${results.macos_var_folders}`);
+  assert.ok(results.wsl_unc_fwd.startsWith('//wsl.localhost/wsl_'), `WSL forward UNC preserved: ${results.wsl_unc_fwd}`);
+  assert.ok(results.wsl_file_uri.startsWith('file://wsl.localhost/wsl_'), `WSL file URI preserved: ${results.wsl_file_uri}`);
+
+  // Verify cross-style consistency: Windows C:\, MSYS2 /c/, Cygwin /cygdrive/c/, WSL /mnt/c/ share exact same user_<hex> and proj_<hex>
+  const winUser = results.win_back.match(/user_[0-9a-f]+/)[0];
+  const winProj = results.win_back.match(/proj_[0-9a-f]+/)[0];
+  assert.ok(results.msys_var.includes(winUser), 'MSYS2 path reuses same user alias within trajectory');
+  assert.ok(results.cygwin.includes(winUser) && results.cygwin.includes(winProj), 'Cygwin path reuses same user & proj alias');
+  assert.ok(results.wsl_mnt.includes(winUser) && results.wsl_mnt.includes(winProj), 'WSL /mnt path reuses same user & proj alias');
+  assert.ok(results.win_verbatim.includes(winUser) && results.win_verbatim.includes(winProj), 'Verbatim path reuses same user & proj alias');
+  assert.ok(results.win_file_uri.includes(winUser) && results.win_file_uri.includes(winProj), 'file:///C:/ path reuses same user & proj alias');
+});
+
+// ── Test 19: Strict idempotency + auditTrajectory() alignment across all OSes ─
+await test('19. Re-masking already-masked paths is strictly idempotent and auditTrajectory catches every unmasked OS path form', async () => {
+  // 1. Idempotency: masking with masker1, then re-masking with fresh masker2 (both randomized and normalized) must be identical!
+  const m1 = new TrajectoryMasker({
+    mode: 'randomized',
+    homeDir: 'C:\\Users\\alice',
+    username: 'alice',
+    workspace: 'C:\\Users\\alice\\work\\secret-repo',
+  });
+  const once = m1.maskValue({
+    win: 'C:\\Users\\alice\\work\\secret-repo\\src\\a.js',
+    winFwd: 'C:/Users/alice/work/secret-repo/src/a.js',
+    msys: 'S=/c/Users/alice/.crunch-code/scratch/s1/log.txt',
+    cygwin: '/cygdrive/c/Users/alice/work/secret-repo/a.js',
+    tmpWin: 'C:\\Users\\alice\\AppData\\Local\\Temp\\build-1\\out.txt',
+    macos: '/Users/alice/work/secret-repo/a.ts',
+    macosTmp: '/private/var/folders/ab/cdefghijklmnop12/T/x.txt',
+    linux: '/home/bob/work/app/index.js',
+    wslUnc: '\\\\wsl.localhost\\Ubuntu-24.04\\home\\bob\\repo\\a.rs',
+    wslFwd: '//wsl.localhost/Ubuntu-24.04/home/bob/repo/a.rs',
+    fileUri: 'file:///C:/Users/alice/work/secret-repo/src/a.js',
+  });
+
+  const twice = remaskTrajectoryPaths(once, { mode: 'randomized' });
+  assert.deepEqual(twice, once, 're-masking already-masked paths must be bit-for-bit idempotent');
+
+  const mNorm = new TrajectoryMasker({ mode: 'normalized', noHostContext: true });
+  const normOnce = mNorm.maskText('C:\\Users\\alice\\repo\\a.js /Users/bob/app /home/alice/x \\\\wsl.localhost\\Ubuntu\\home\\bob\\y');
+  const normTwice = remaskTrajectoryPaths({ s: normOnce }, { mode: 'normalized' }).s;
+  assert.equal(normTwice, normOnce, 'normalized mode must also be strictly idempotent');
+  assert.equal(auditTrajectory({ s: normOnce }).hasCritical, false, 'normalized placeholders must not trigger false-positive audit warnings');
+
+  // 2. auditTrajectory() MUST flag every unmasked OS home/WSL/macOS path form as critical raw_user_path
+  const unmaskedCases = [
+    'C:\\Users\\alice\\repo\\a.js',
+    'C:/Users/alice/repo/a.js',
+    '\\\\?\\C:\\Users\\alice\\repo\\a.js',
+    'file:///C:/Users/alice/repo/a.js',
+    'S=/c/Users/alice/.crunch-code/scratch/abc',
+    '/cygdrive/c/Users/alice/repo/a.js',
+    '/mnt/c/Users/alice/repo/a.js',
+    '/Users/alice/repo/a.ts',
+    '/private/Users/alice/repo/a.ts',
+    '/home/bob/repo/a.py',
+    '/var/folders/ab/cdefghijklmnop12/T/file',
+    '/private/var/folders/ab/cdefghijklmnop12/T/file',
+    '\\\\wsl.localhost\\Ubuntu-24.04\\home\\bob\\repo',
+    '//wsl.localhost/Ubuntu-24.04/home/bob/repo',
+    'file://wsl.localhost/Ubuntu-24.04/home/bob/repo',
+  ];
+  for (const sample of unmaskedCases) {
+    const res = auditTrajectory({ content: sample });
+    assert.equal(res.hasCritical, true, `auditTrajectory MUST detect unmasked path: ${sample}`);
+    assert.ok(res.criticalWarnings.some((w) => w.kind === 'raw_user_path'), `expected raw_user_path for: ${sample}`);
+  }
+});
+
+// ── Test 20: Legacy stored trace with /c/Users/... cleanly re-masked at export time ─
+await test('20. Legacy stored trace with MSYS2 /c/Users/... is re-masked in memory on review & export (debug + training) without mutating JSONL or hiding secrets', async () => {
+  const dataDir = makeTempDataDir('legacy-remask');
+  writeOverrides(dataDir, [
+    {
+      match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+      training_allowed: true,
+      policy_basis: 'Approved local model for re-mask test',
+      custom_agreement: makeValidAgreement('AGR-2026-REMASK'),
+    },
+  ]);
+
+  const svc = createTrajectoryService({ dataDir });
+  svc.updateSettings({ enabled: true, trainingExportEnabled: true });
+
+  // Write a simulated previously-saved trace containing ALREADY-MASKED C:\Users\user_8ea257\...
+  // PLUS a legacy unmasked MSYS2 path S=/c/Users/alice/.crunch-code/scratch/abc
+  const legacyTraceId = 'traj_legacy_msys_001';
+  const storedTrace = normalizeTrajectory({
+    trajectory_id: legacyTraceId,
+    sessionId: 'sess-legacy-msys',
+    workspace: 'C:\\Users\\user_8ea257\\workspaces\\proj_18e40d',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    dataDir,
+    inputMessages: [{ role: 'user', content: 'Run script in C:\\Users\\user_8ea257\\workspaces\\proj_18e40d' }],
+    events: [
+      { type: 'tool.call', id: 'tc1', name: 'run_command', args: JSON.stringify({ cmd: 'S=/c/Users/alice/.crunch-code/scratch/abc/run.sh && cat /Users/bob/notes.txt' }) },
+      { type: 'tool.result', id: 'tc1', ok: true, output: 'PATH=/usr/bin:/c/Users/alice/bin' },
+      { type: 'text.delta', text: 'Completed.' },
+    ],
+  });
+
+  await svc.storage.appendRecord(legacyTraceId, { record_type: 'complete', trajectory: storedTrace });
+  const fileOnDiskBefore = fs.readFileSync(svc.storage.recordPath(legacyTraceId), 'utf8');
+
+  // Direct raw audit sees the legacy unmasked path
+  assert.equal(auditTrajectory(storedTrace).hasCritical, true);
+
+  // 1. Debug review & export re-mask in memory, pass audit, keep user_8ea257 intact, and never touch disk file
+  const dbgRev = svc.reviewExport({ exportMode: 'debug', format: 'debug_trace' });
+  assert.equal(dbgRev.ok, true, `debug review should pass after re-mask: ${JSON.stringify(dbgRev.criticalWarnings)}`);
+  assert.equal(dbgRev.matchedCount, 1);
+
+  const dbgExp = svc.exportJsonl({ exportMode: 'debug', format: 'debug_trace' });
+  assert.equal(dbgExp.ok, true);
+  assert.equal(dbgExp.jsonl.includes('alice'), false, 'alice must be re-masked in debug export');
+  assert.equal(dbgExp.jsonl.includes('bob'), false, 'bob must be re-masked in debug export');
+  assert.ok(dbgExp.jsonl.includes('user_8ea257'), 'already-masked user_8ea257 must remain untouched (idempotent)');
+  assert.ok(dbgExp.jsonl.includes('proj_18e40d'), 'already-masked proj_18e40d must remain untouched (idempotent)');
+  assert.equal(validateExportLine(dbgExp.jsonl.trim(), 'debug_trace').ok, true);
+
+  // 2. Training review & export behave identically and pass audit
+  const trRev = svc.reviewExport({ exportMode: 'training', format: 'openai_messages' });
+  assert.equal(trRev.ok, true);
+  assert.equal(trRev.matchedCount, 1);
+
+  const trExp = svc.exportJsonl({ exportMode: 'training', format: 'openai_messages' });
+  assert.equal(trExp.ok, true);
+  assert.equal(trExp.jsonl.includes('alice'), false, 'alice must be re-masked in training export');
+  assert.equal(trExp.jsonl.includes('bob'), false, 'bob must be re-masked in training export');
+  assert.ok(trExp.jsonl.includes('user_8ea257'));
+  assert.equal(validateExportLine(trExp.jsonl.trim(), 'openai_messages').ok, true);
+
+  // 3. Inspector getItem() also returns cleanly re-masked view without modifying stored JSONL
+  const inspected = svc.getItem(legacyTraceId);
+  assert.equal(inspected.audit.hasCritical, false);
+  assert.equal(JSON.stringify(inspected.trajectory).includes('alice'), false);
+  assert.equal(fs.readFileSync(svc.storage.recordPath(legacyTraceId), 'utf8'), fileOnDiskBefore, 'stored JSONL on disk must never be mutated');
+
+  // 4. Security check: a legacy trace containing a leaked API key is STILL hard-blocked (paths-only re-mask never hides secrets!)
+  const secretTraceId = 'traj_legacy_secret_002';
+  const secretTrace = normalizeTrajectory({
+    trajectory_id: secretTraceId,
+    sessionId: 'sess-legacy-sec',
+    workspace: 'C:\\Users\\user_8ea257\\workspaces\\proj_18e40d',
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    dataDir,
+    inputMessages: [{ role: 'user', content: `S=/c/Users/alice/x key=${FAKE_ANTHROPIC}` }],
+    events: [{ type: 'text.delta', text: 'Done' }],
+  });
+  await svc.storage.appendRecord(secretTraceId, { record_type: 'complete', trajectory: secretTrace });
+  const blockedExp = svc.exportJsonl({ exportMode: 'debug', format: 'debug_trace' });
+  assert.equal(blockedExp.ok, false);
+  assert.equal(blockedExp.blocked, true);
+  assert.equal(blockedExp.code, 'AUDIT_FAILED');
+  assert.ok(blockedExp.criticalWarnings.some((w) => w.kind === 'anthropic_key'));
 });
 
 // Clean up temporary test folder

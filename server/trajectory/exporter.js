@@ -12,7 +12,7 @@
 // - Both modes unconditionally re-run `auditTrajectory()` inside `exportJsonl()` and refuse export
 //   if any critical secret or unmasked user path is detected (no audit bypass path exists).
 
-import { auditTrajectory } from './masker.js';
+import { auditTrajectory, remaskTrajectoryPaths } from './masker.js';
 import { SCHEMA_VERSION } from './normalizer.js';
 import { evaluateTrajectoryPolicy, loadPolicyOverrides, POLICY_VERSION } from './policy.js';
 
@@ -474,32 +474,38 @@ function prepareExport(trajectories, options = {}) {
     // Gate 2: Optional user filters
     if (!matchesFilters(t, filters, evaluation)) continue;
 
+    // Gate 2.5: Safe, idempotent in-memory path re-masking for previously saved traces (e.g. legacy /c/Users/...).
+    // Deliberately paths-only: never hides leaked secrets, and original JSONL files on disk are never mutated.
+    const candidate = options.remaskPaths === false
+      ? t
+      : remaskTrajectoryPaths(t, { mode: options.pathMaskMode || 'randomized' });
+
     // Gate 3: Mandatory auditTrajectory() check (NO bypass flag exists!)
-    const audit = auditTrajectory(t);
+    const audit = auditTrajectory(candidate);
     if (!audit.clean) {
       for (const w of audit.warnings) {
-        const entry = { trajectory_id: t.trajectory_id, kind: w.kind, severity: w.severity || 'warning', detail: w.detail };
+        const entry = { trajectory_id: candidate.trajectory_id, kind: w.kind, severity: w.severity || 'warning', detail: w.detail };
         if (warnings.length < 40) warnings.push(entry);
         if (w.severity === 'critical') criticalWarnings.push(entry);
       }
     }
 
-    const records = formatTrajectoryRecords(t, format, evaluation);
+    const records = formatTrajectoryRecords(candidate, format, evaluation);
     if (!records.length) continue;
 
-    // Also audit formatted output records to ensure zero critical secrets appear in emitted payload
+    // Also audit formatted output records to ensure zero critical secrets or raw paths appear in emitted payload
     for (const rec of records) {
       const recAudit = auditTrajectory(rec);
       if (recAudit.hasCritical) {
         for (const cw of recAudit.criticalWarnings) {
-          if (!criticalWarnings.some((x) => x.trajectory_id === t.trajectory_id && x.kind === cw.kind)) {
-            criticalWarnings.push({ trajectory_id: t.trajectory_id, kind: cw.kind, severity: 'critical', detail: cw.detail });
+          if (!criticalWarnings.some((x) => x.trajectory_id === candidate.trajectory_id && x.kind === cw.kind)) {
+            criticalWarnings.push({ trajectory_id: candidate.trajectory_id, kind: cw.kind, severity: 'critical', detail: cw.detail });
           }
         }
       }
     }
 
-    matched.push({ trajectory: t, evaluation, records });
+    matched.push({ trajectory: candidate, evaluation, records });
   }
 
   return {

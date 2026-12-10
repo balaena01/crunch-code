@@ -15,7 +15,7 @@ import {
   LICENSE_FILTERS,
   resolveExportMode,
 } from './exporter.js';
-import { auditTrajectory, PATH_MASK_MODES } from './masker.js';
+import { auditTrajectory, remaskTrajectoryPaths, PATH_MASK_MODES } from './masker.js';
 import { evaluateTrajectoryPolicy, getPolicyOverview } from './policy.js';
 
 export function createTrajectoryService({ dataDir, settings = null, getSecrets = null } = {}) {
@@ -81,8 +81,9 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
       return storage.list(query);
     },
     getItem(id) {
-      const trajectory = storage.get(id);
-      if (!trajectory) return null;
+      const raw = storage.get(id);
+      if (!raw) return null;
+      const trajectory = remaskTrajectoryPaths(raw, { mode: storage.config.pathMaskMode });
       return {
         trajectory,
         audit: auditTrajectory(trajectory),
@@ -102,6 +103,7 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
       return reviewExport(trajectories, {
         ...options,
         dataDir: resolvedDataDir,
+        pathMaskMode: storage.config.pathMaskMode,
         trainingExportEnabled: exportMode === 'training' ? !!storage.config.trainingExportEnabled : true,
       });
     },
@@ -112,6 +114,7 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
       return exportJsonl(trajectories, {
         ...options,
         dataDir: resolvedDataDir,
+        pathMaskMode: storage.config.pathMaskMode,
         trainingExportEnabled: exportMode === 'training' ? !!storage.config.trainingExportEnabled : true,
       });
     },
