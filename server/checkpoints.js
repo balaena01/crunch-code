@@ -20,6 +20,15 @@ const DAY_MS = 86400000;
 
 // In-process blob-pin registry (sessionsDir → Set of watched session dirs, scanned on pruneBlobs)
 const watchedSessionDirs = new Set();
+// Lightweight per-file pinned-hash cache: resolvedSessionsDir → Map<filePath, { sig, hashes }>
+const pinnedCacheByDir = new Map();
+const pinnedCacheStats = { hits: 0, misses: 0 };
+
+function invalidatePinnedFile(filePath) {
+  if (!filePath) return;
+  const target = path.resolve(filePath);
+  for (const cache of pinnedCacheByDir.values()) cache.delete(target);
+}
 
 function collectHashesFromSnap(snap, out) {
   if (!snap || typeof snap !== 'object') return;
@@ -29,17 +38,26 @@ function collectHashesFromSnap(snap, out) {
   }
 }
 
-function collectPinnedHashes(sessionsDir) {
+export function collectPinnedHashes(sessionsDir) {
   const out = new Set();
+  if (!sessionsDir) return out;
+  const root = path.resolve(sessionsDir);
   let dirs = [];
   try {
-    dirs = fs.readdirSync(sessionsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    dirs = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
   } catch {
+    pinnedCacheByDir.delete(root);
     return out;
   }
+  let fileCache = pinnedCacheByDir.get(root);
+  if (!fileCache) {
+    fileCache = new Map();
+    pinnedCacheByDir.set(root, fileCache);
+  }
+  const seen = new Set();
   for (const sid of dirs) {
     for (const sub of ['checkpoints', 'rewinds']) {
-      const folder = path.join(sessionsDir, sid, sub);
+      const folder = path.join(root, sid, sub);
       let files = [];
       try {
         files = fs.readdirSync(folder).filter((f) => f.endsWith('.json'));
@@ -47,18 +65,47 @@ function collectPinnedHashes(sessionsDir) {
         continue;
       }
       for (const f of files) {
+        const filePath = path.join(folder, f);
+        let st;
         try {
-          const data = JSON.parse(fs.readFileSync(path.join(folder, f), 'utf8'));
-          collectHashesFromSnap(data && data.before, out);
-          collectHashesFromSnap(data && data.after, out);
-          collectHashesFromSnap(data && data.preRewindSnap, out);
+          st = fs.statSync(filePath);
+        } catch {
+          continue;
+        }
+        seen.add(filePath);
+        const sig = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+        const cached = fileCache.get(filePath);
+        if (cached && cached.sig === sig) {
+          pinnedCacheStats.hits++;
+          for (const h of cached.hashes) out.add(h);
+          continue;
+        }
+        pinnedCacheStats.misses++;
+        const local = new Set();
+        try {
+          const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+          collectHashesFromSnap(data && data.before, local);
+          collectHashesFromSnap(data && data.after, local);
+          collectHashesFromSnap(data && data.preRewindSnap, local);
         } catch {
           /* ignore corrupt entry */
         }
+        const hashes = [...local];
+        fileCache.set(filePath, { sig, hashes });
+        for (const h of hashes) out.add(h);
       }
     }
   }
+  for (const k of fileCache.keys()) {
+    if (!seen.has(k)) fileCache.delete(k);
+  }
   return out;
+}
+
+export function pinnedHashCacheStats() {
+  let files = 0;
+  for (const c of pinnedCacheByDir.values()) files += c.size;
+  return { dirs: pinnedCacheByDir.size, files, hits: pinnedCacheStats.hits, misses: pinnedCacheStats.misses };
 }
 
 registerBlobKeeper(() => {
@@ -134,7 +181,9 @@ export async function captureBefore(sessionsDir, sessionId, turnId, workspace) {
       offReason: (pl && pl.why) || 'off',
     };
     try {
-      writeAtomic(checkpointFileOf(sessionsDir, sessionId, turnId), JSON.stringify(rec));
+      const p = checkpointFileOf(sessionsDir, sessionId, turnId);
+      writeAtomic(p, JSON.stringify(rec));
+      invalidatePinnedFile(p);
     } catch {
       /* non-fatal */
     }
@@ -152,7 +201,9 @@ export async function captureBefore(sessionsDir, sessionId, turnId, workspace) {
     offReason: beforeSnap ? null : 'snapshotFailed',
   };
   try {
-    writeAtomic(checkpointFileOf(sessionsDir, sessionId, turnId), JSON.stringify(rec));
+    const p = checkpointFileOf(sessionsDir, sessionId, turnId);
+    writeAtomic(p, JSON.stringify(rec));
+    invalidatePinnedFile(p);
   } catch {
     /* non-fatal */
   }
@@ -181,7 +232,9 @@ export async function captureAfter(sessionsDir, sessionId, turnId, handle) {
   rec.after = serializeSnap(afterSnap);
   rec.changedFiles = changed.slice(0, 500);
   try {
-    writeAtomic(checkpointFileOf(sessionsDir, sessionId, turnId), JSON.stringify(rec));
+    const p = checkpointFileOf(sessionsDir, sessionId, turnId);
+    writeAtomic(p, JSON.stringify(rec));
+    invalidatePinnedFile(p);
     pruneSessionCheckpoints(sessionsDir, sessionId);
   } catch {
     /* non-fatal */
@@ -233,6 +286,7 @@ export function pruneSessionCheckpoints(sessionsDir, sessionId, { maxTurns = CHE
     if (i >= maxTurns || it.at < cutoff) {
       try {
         fs.rmSync(it.path, { force: true });
+        invalidatePinnedFile(it.path);
         removed.push(it.file);
       } catch {
         /* ignore */
@@ -272,6 +326,9 @@ export async function planFileRewind({ sessionsDir, sessionId, workspace, target
   if (!expectedAfter && cp.after && cp.after.kind === pl.kind) expectedAfter = deserializeSnap(cp.after);
 
   const totalDiff = await changesBetween(pl, targetBefore, curSnap);
+  // If no post-turn `after` snapshot exists (e.g. a crashed/aborted turn), we cannot tell AI edits apart from
+  // manual user edits: treat all diffs conservatively as `external` so nothing is silently overwritten.
+  const missingAfter = !expectedAfter;
   const afterToNow = expectedAfter ? await changesBetween(pl, expectedAfter, curSnap) : [];
   const externalSet = new Set(afterToNow.map((c) => c.rel));
 
@@ -287,7 +344,7 @@ export async function planFileRewind({ sessionsDir, sessionId, workspace, target
       skipped.push({ rel: c.rel, status: c.status, reason: 'missingBlob' });
       continue;
     }
-    if (externalSet.has(c.rel)) {
+    if (missingAfter || externalSet.has(c.rel)) {
       external.push({ rel: c.rel, status: c.status, _change: c });
     } else {
       restore.push({ rel: c.rel, status: c.status, _change: c });
@@ -297,6 +354,7 @@ export async function planFileRewind({ sessionsDir, sessionId, workspace, target
   return {
     ok: true,
     reason: null,
+    missingAfter,
     pl,
     targetBefore,
     restore,
@@ -309,6 +367,7 @@ export function publicPlan(plan) {
   return {
     ok: !!plan.ok,
     reason: plan.reason || null,
+    ...(plan.missingAfter ? { missingAfter: true } : {}),
     restore: (plan.restore || []).map(({ rel, status }) => ({ rel, status })),
     external: (plan.external || []).map(({ rel, status }) => ({ rel, status })),
     skipped: (plan.skipped || []).map(({ rel, status, reason, limitMB }) => ({ rel, status, reason, ...(limitMB ? { limitMB } : {}) })),
@@ -316,9 +375,10 @@ export function publicPlan(plan) {
 }
 
 // Restores files in plan.restore + any files in plan.external explicitly listed in allowExternal.
-// Captures a pre-rewind snapshot (with store: true) right before touching disk so 1-click Undo can restore everything.
+// Captures a pre-rewind snapshot (with store: true) right before touching disk so 1-click Undo can restore everything,
+// and a post-rewind snapshot (with store: false) afterward so Undo can detect later manual edits.
 export async function applyFileRewind({ sessionsDir, sessionId, rewindId, plan, allowExternal = [] }) {
-  if (!plan || !plan.ok || !plan.pl) return { ok: false, preRewindSnap: null, restored: [], failed: [], skippedExternal: [] };
+  if (!plan || !plan.ok || !plan.pl) return { ok: false, preRewindSnap: null, postRewindSnap: null, restored: [], failed: [], skippedExternal: [] };
   const pl = plan.pl;
   const allowSet = new Set((Array.isArray(allowExternal) ? allowExternal : []).map(String));
   const preRewindSnap = await snapshot(pl, { store: true });
@@ -332,9 +392,11 @@ export async function applyFileRewind({ sessionsDir, sessionId, rewindId, plan, 
     if (r.ok) restored.push({ rel: item.rel, status: item.status, how: r.how });
     else failed.push({ rel: item.rel, status: item.status, error: r.error || 'restoreFailed' });
   }
+  const postRewindSnap = await snapshot(pl, { store: false }).catch(() => null);
   return {
     ok: true,
     preRewindSnap: serializeSnap(preRewindSnap),
+    postRewindSnap: serializeSnap(postRewindSnap),
     restored,
     failed,
     skippedExternal,
@@ -342,33 +404,54 @@ export async function applyFileRewind({ sessionsDir, sessionId, rewindId, plan, 
 }
 
 // Reverts files back to the preRewindSnap saved right before a rewind ran.
-export async function undoFileRewind({ sessionsDir, sessionId, rewindId, workspace, preRewindSnap }) {
-  if (!preRewindSnap || !workspace) return { ok: false, restored: [], failed: [] };
+// Files modified after postRewindSnap (manual edits made after the rewind) are skipped unless allowed via allowExternal.
+export async function undoFileRewind({ sessionsDir, sessionId, rewindId, workspace, preRewindSnap, postRewindSnap = null, appliedFiles = null, allowExternal = false }) {
+  if (!preRewindSnap || !workspace) return { ok: false, restored: [], failed: [], skippedExternal: [] };
   const pl = await placeOf(workspace);
-  if (!pl || pl.kind === 'off' || pl.kind !== preRewindSnap.kind) return { ok: false, restored: [], failed: [] };
+  if (!pl || pl.kind === 'off' || pl.kind !== preRewindSnap.kind) return { ok: false, restored: [], failed: [], skippedExternal: [] };
   const before = deserializeSnap(preRewindSnap);
   const cur = await snapshot(pl, { store: false });
-  if (!cur) return { ok: false, restored: [], failed: [] };
+  if (!cur) return { ok: false, restored: [], failed: [], skippedExternal: [] };
   const diffs = await changesBetween(pl, before, cur);
+
+  let externalSet = new Set();
+  if (postRewindSnap && postRewindSnap.kind === pl.kind) {
+    const afterRewind = deserializeSnap(postRewindSnap);
+    const postToNow = await changesBetween(pl, afterRewind, cur);
+    externalSet = new Set(postToNow.map((c) => c.rel));
+  } else if (Array.isArray(appliedFiles)) {
+    const appliedSet = new Set(appliedFiles.map((f) => (typeof f === 'string' ? f : f && f.rel)).filter(Boolean));
+    externalSet = new Set(diffs.filter((c) => !appliedSet.has(c.rel)).map((c) => c.rel));
+  }
+
+  const allowAll = allowExternal === true;
+  const allowSet = !allowAll && Array.isArray(allowExternal) ? new Set(allowExternal.map(String)) : null;
   const trash = path.join(rewindsDirOf(sessionsDir, sessionId), `${rewindId}-undo-trash`);
   const restored = [];
   const failed = [];
+  const skippedExternal = [];
   for (const c of diffs) {
     if ((c.from && c.from.big) || (c.to && c.to.big)) {
       failed.push({ rel: c.rel, status: c.status, error: 'big' });
+      continue;
+    }
+    if (externalSet.has(c.rel) && !allowAll && !(allowSet && allowSet.has(c.rel))) {
+      skippedExternal.push(c.rel);
       continue;
     }
     const r = await restoreChange(pl, c, { trash });
     if (r.ok) restored.push({ rel: c.rel, status: c.status, how: r.how });
     else failed.push({ rel: c.rel, status: c.status, error: r.error || 'restoreFailed' });
   }
-  return { ok: true, restored, failed };
+  return { ok: true, restored, failed, skippedExternal };
 }
 
 // ── rewind backup record I/O ─────────────────────────────────────────────
 export function writeRewindBackup(sessionsDir, sessionId, record) {
   watchSessionsDir(sessionsDir);
-  writeAtomic(rewindFileOf(sessionsDir, sessionId, record.id), JSON.stringify(record));
+  const p = rewindFileOf(sessionsDir, sessionId, record.id);
+  writeAtomic(p, JSON.stringify(record));
+  invalidatePinnedFile(p);
 }
 
 export function readRewindBackup(sessionsDir, sessionId, rewindId) {

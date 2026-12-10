@@ -185,7 +185,7 @@ export async function executeSessionRewind(store, sessionId, { turnId, mode = 'b
   const prevSummaryKey = s.summaryKey || null;
 
   // 1. Apply file rewind first (takes preRewindSnap before touching disk)
-  let fileRes = { ok: true, preRewindSnap: null, restored: [], failed: [], skippedExternal: [] };
+  let fileRes = { ok: true, preRewindSnap: null, postRewindSnap: null, restored: [], failed: [], skippedExternal: [] };
   if (needsFiles) {
     fileRes = await applyFileRewind({
       sessionsDir: store.dir,
@@ -289,6 +289,7 @@ export async function executeSessionRewind(store, sessionId, { turnId, mode = 'b
     undone: false,
     undoneAt: null,
     droppedTurns,
+    postRewindTurnIds: s.turns.map((t) => t.id),
     prevMessages,
     prevHarnessSessions,
     prevRewindPending,
@@ -296,6 +297,7 @@ export async function executeSessionRewind(store, sessionId, { turnId, mode = 'b
     prevLastSummary,
     prevSummaryKey,
     preRewindSnap: fileRes.preRewindSnap,
+    postRewindSnap: fileRes.postRewindSnap || null,
     appliedFiles: fileRes.restored,
     failedFiles: fileRes.failed,
     skippedExternal: fileRes.skippedExternal,
@@ -338,7 +340,7 @@ export async function executeSessionRewind(store, sessionId, { turnId, mode = 'b
 }
 
 // 1-click Undo: restores files from preRewindSnap and re-attaches dropped turns/messages/harnessSessions.
-export async function undoSessionRewind(store, sessionId, { rewindId } = {}) {
+export async function undoSessionRewind(store, sessionId, { rewindId, allowExternal = false } = {}) {
   const s = store.get(sessionId);
   disallowSpecial(s);
   const backup = readRewindBackup(store.dir, s.id, String(rewindId || ''));
@@ -359,7 +361,28 @@ export async function undoSessionRewind(store, sessionId, { rewindId } = {}) {
 
   if (store.disk && typeof store.disk.idle === 'function') await store.disk.idle(s.id);
 
-  let fileRes = { ok: true, restored: [], failed: [] };
+  // Guard against conversation divergence: refuse Undo if new turns or another conversation rewind happened afterward.
+  if (needsConvo) {
+    const curIds = s.turns.map((t) => t.id);
+    let diverged = false;
+    if (Array.isArray(backup.postRewindTurnIds)) {
+      const expected = backup.postRewindTurnIds;
+      diverged = curIds.length !== expected.length || curIds.some((id, i) => id !== expected[i]);
+    } else {
+      const row = Array.isArray(s.rewinds) ? s.rewinds.find((r) => r.id === backup.id) : null;
+      const lastId = curIds.length ? curIds[curIds.length - 1] : null;
+      const hasNewerTurn = s.turns.some((t) => (t.startedAt || 0) > (backup.at || 0));
+      const hasNewerConvoRewind = Array.isArray(s.rewinds) && s.rewinds.some(
+        (r) => r.id !== backup.id && !r.undone && (r.at || 0) > (backup.at || 0) && (r.mode === 'both' || r.mode === 'conversation'),
+      );
+      diverged = hasNewerTurn || hasNewerConvoRewind || (row != null && 'afterTurnId' in row && lastId !== row.afterTurnId);
+    }
+    if (diverged) {
+      throw makeHttpError(409, 'Cannot undo this rewind because new turns or another rewind changed the conversation afterward.', { code: 'turnsChanged' });
+    }
+  }
+
+  let fileRes = { ok: true, restored: [], failed: [], skippedExternal: [] };
   if (needsFiles && backup.preRewindSnap) {
     fileRes = await undoFileRewind({
       sessionsDir: store.dir,
@@ -367,6 +390,9 @@ export async function undoSessionRewind(store, sessionId, { rewindId } = {}) {
       rewindId: backup.id,
       workspace: s.workspace,
       preRewindSnap: backup.preRewindSnap,
+      postRewindSnap: backup.postRewindSnap || null,
+      appliedFiles: Array.isArray(backup.appliedFiles) ? backup.appliedFiles : null,
+      allowExternal,
     });
   }
 
@@ -411,6 +437,7 @@ export async function undoSessionRewind(store, sessionId, { rewindId } = {}) {
     rewindId: backup.id,
     restored: fileRes.restored,
     failed: fileRes.failed,
+    skippedExternal: fileRes.skippedExternal || [],
     turnsRestored: restoreTurns.length,
     session: store.meta(s),
   };
