@@ -1270,6 +1270,93 @@ await test('20. Legacy stored trace with MSYS2 /c/Users/... is re-masked in memo
   assert.ok(blockedExp.criticalWarnings.some((w) => w.kind === 'anthropic_key'));
 });
 
+// ── Test 21: WSL 0-1 slash & file:/, escaped \n/\r/\t paths, Windows \new_dir preservation, and ... ellipsis ─
+await test('21. Handles 0-1 slash WSL & file:/ URIs, escaped \\n/\\r/\\t POSIX paths, Windows \\new_dir intact, and ... ellipsis placeholders', async () => {
+  const m = new TrajectoryMasker({
+    mode: 'randomized',
+    homeDir: 'C:\\Users\\alice',
+    username: 'alice',
+    workspace: 'C:\\Users\\alice\\work\\secret-repo',
+  });
+
+  // 1. WSL with 0 or 1 leading slash + file:/ single-slash URI
+  const wslCases = [
+    ['wsl_1slash', 'File /wsl.localhost/Ubuntu/home/alice/work/repo/app.py'],
+    ['wsl_0slash', 'File wsl.localhost/Ubuntu/home/alice/work/repo/app.py'],
+    ['wsl_box_drawing', '── wsl.localhost/Ubuntu/home/alice/work/repo/app.py'],
+    ['wsl_file_1slash', '[app.py](file:/wsl.localhost/Ubuntu/home/alice/work/repo/app.py)'],
+    ['wsl_dollar_0slash', 'Open wsl$/Debian/home/bob/work/repo/main.rs'],
+  ];
+  for (const [label, raw] of wslCases) {
+    // Unmasked form MUST be detected by auditTrajectory()
+    const rawAud = auditTrajectory({ text: raw });
+    assert.equal(rawAud.hasCritical, true, `${label}: auditTrajectory must detect unmasked WSL form`);
+    assert.ok(rawAud.criticalWarnings.some((w) => w.kind === 'raw_user_path'), `${label}: expected raw_user_path`);
+
+    // Masked form MUST mask distro + user + repo and pass auditTrajectory()
+    const masked = m.maskText(raw);
+    for (const leak of ['alice', 'bob', 'Ubuntu', 'Debian']) {
+      assert.equal(masked.toLowerCase().includes(leak.toLowerCase()), false, `${label}: leaked "${leak}" in ${masked}`);
+    }
+    const postAud = auditTrajectory({ text: masked });
+    assert.equal(postAud.hasCritical, false, `${label}: masked form failed audit: ${JSON.stringify(postAud.criticalWarnings)} -> ${masked}`);
+  }
+  assert.ok(m.maskText('[app.py](file:/wsl.localhost/Ubuntu/home/alice/work/repo/app.py)').includes('file:/wsl.localhost/wsl_'), 'file:/ prefix preserved');
+  assert.ok(m.maskText('File /wsl.localhost/Ubuntu/home/alice/work/repo/app.py').startsWith('File /wsl.localhost/wsl_'), '1-slash WSL prefix preserved');
+  assert.ok(m.maskText('── wsl.localhost/Ubuntu/home/alice/work/repo/app.py').startsWith('── wsl.localhost/wsl_'), '0-slash WSL prefix preserved');
+
+  // 2. Escaped literal \n, \r\n, \t before and between POSIX / MSYS2 / macOS / WSL paths
+  const escapedInput = 'Command output:\\n/home/alice/work/repo/file.py\\n/home/alice/work/repo/file2.py\\r\\n/Users/bob/app/a.ts\\t/c/Users/alice/.crunch-code/scratch/s1/out.log\\n/mnt/c/Users/alice/work/secret-repo/x.js\\n/var/folders/ab/cdefghijklmnop12/T/tmp.txt';
+  const escapedMasked = m.maskText(escapedInput);
+  for (const leak of ['alice', 'bob', 'cdefghijklmnop12']) {
+    assert.equal(escapedMasked.toLowerCase().includes(leak.toLowerCase()), false, `escaped path leaked "${leak}" in ${escapedMasked}`);
+  }
+  // Literal \n, \r\n, \t delimiters MUST remain intact
+  assert.ok(escapedMasked.includes('output:\\n/home/user_'), `escaped \\n preserved: ${escapedMasked}`);
+  assert.ok(escapedMasked.includes('file.py\\n/home/user_'), `between-path \\n preserved: ${escapedMasked}`);
+  assert.ok(escapedMasked.includes('\\r\\n/Users/user_'), `escaped \\r\\n preserved: ${escapedMasked}`);
+  assert.ok(escapedMasked.includes('\\t/c/Users/user_'), `escaped \\t preserved: ${escapedMasked}`);
+  assert.ok(escapedMasked.includes('\\n/mnt/c/Users/user_'), `escaped \\n before /mnt preserved: ${escapedMasked}`);
+  assert.ok(escapedMasked.includes('\\n/var/folders/tmp_'), `escaped \\n before /var/folders preserved: ${escapedMasked}`);
+  assert.equal(auditTrajectory({ text: escapedMasked }).hasCritical, false, `escaped masked output must pass audit: ${escapedMasked}`);
+
+  // Windows path containing \new_dir / \tmp / \repo MUST NOT be split by escaped-\n logic
+  const winNewDir = m.maskText('C:\\Users\\alice\\work\\secret-repo\\new_dir\\temp_file\\readme.md');
+  assert.ok(winNewDir.endsWith('\\new_dir\\temp_file\\readme.md'), `Windows \\new_dir must remain intact: ${winNewDir}`);
+  assert.equal(winNewDir.toLowerCase().includes('alice'), false);
+  assert.equal(auditTrajectory({ text: winNewDir }).hasCritical, false);
+
+  // 3. Ellipsis (...) after already-masked or generic distro WSL placeholders MUST NOT false-positive,
+  //    while real distro names with ellipsis (Ubuntu...) MUST still be detected & masked!
+  const commentOk = '// WSL UNC \\\\\\\\wsl.localhost\\\\wsl_c6a37e... or //wsl.localhost/Distro...';
+  assert.equal(auditTrajectory({ text: commentOk }).hasCritical, false, 'already-masked wsl_<hex>... and generic Distro... must not false-positive');
+  const remaskedComment = remaskTrajectoryPaths({ text: commentOk }, { mode: 'randomized' }).text;
+  assert.equal(remaskedComment, commentOk, 'already-masked wsl_<hex>... and Distro... must stay idempotent');
+
+  const realDistroEllipsis = 'See //wsl.localhost/Ubuntu... and \\\\wsl.localhost\\Ubuntu-24.04...';
+  assert.equal(auditTrajectory({ text: realDistroEllipsis }).hasCritical, true, 'real distro with ellipsis (Ubuntu...) MUST still trigger audit');
+  const maskedRealEllipsis = m.maskText(realDistroEllipsis);
+  assert.equal(maskedRealEllipsis.includes('Ubuntu'), false, `real distro with ellipsis must be masked: ${maskedRealEllipsis}`);
+  assert.ok(maskedRealEllipsis.includes('wsl_') && maskedRealEllipsis.includes('...'));
+  assert.equal(auditTrajectory({ text: maskedRealEllipsis }).hasCritical, false);
+
+  // 4. Verbatim UNC WSL paths (\\?\UNC\wsl.localhost\... and //?/UNC/wsl.localhost/...),
+  //    adjacent POSIX assignment without space (/tmp/x/SPEC2=/home/alice), and literal `/Users/... ` placeholder
+  const uncWsl = '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home\\alice\\repo and //?/UNC/wsl.localhost/Ubuntu/home/alice/repo';
+  assert.equal(auditTrajectory({ text: uncWsl }).hasCritical, true);
+  const maskedUncWsl = m.maskText(uncWsl);
+  assert.equal(maskedUncWsl.toLowerCase().includes('alice'), false, `verbatim UNC WSL leaked alice: ${maskedUncWsl}`);
+  assert.equal(maskedUncWsl.includes('Ubuntu'), false, `verbatim UNC WSL leaked Ubuntu: ${maskedUncWsl}`);
+  assert.equal(auditTrajectory({ text: maskedUncWsl }).hasCritical, false, `masked verbatim UNC WSL failed audit: ${maskedUncWsl}`);
+
+  const noSpaceAssign = '/tmp/run/SPEC2=/home/alice/app';
+  const maskedNoSpace = m.maskText(noSpaceAssign);
+  assert.equal(maskedNoSpace.includes('alice'), false, `adjacent =/home/alice must be masked: ${maskedNoSpace}`);
+  assert.equal(auditTrajectory({ text: maskedNoSpace }).hasCritical, false);
+
+  assert.equal(auditTrajectory({ text: 'Example placeholder: /Users/... (ellipsis only)' }).hasCritical, false, 'literal /Users/... ellipsis placeholder must not false-positive');
+});
+
 // Clean up temporary test folder
 fs.rmSync(baseTmp, { recursive: true, force: true });
 
