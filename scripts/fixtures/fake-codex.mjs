@@ -659,6 +659,33 @@ rl.on('line', (line) => {
     runTurn(params, thread, turnId);
     return;
   }
+  if (method === 'thread/compact/start') {
+    const threadId = params.threadId;
+    if (!threadId || !threads.has(threadId)) return out({ id, error: { code: -32600, message: 'thread not found' } });
+    const turnId = `cmp_turn_${Date.now()}`;
+    out({ id, result: {} });
+    notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+    notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: { totalTokens: 64000, inputTokens: 60000, outputTokens: 4000 }, modelContextWindow: 200000 } });
+    notify('item/started', { threadId, turnId, item: { type: 'contextCompaction', id: 'cmp_m1' } });
+    notify('item/completed', { threadId, turnId, item: { type: 'contextCompaction', id: 'cmp_m1' } });
+    notify('thread/compacted', { threadId, turnId });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    return;
+  }
+  if (method === 'review/start') {
+    const threadId = params.threadId;
+    if (!threadId || !threads.has(threadId)) return out({ id, error: { code: -32600, message: 'thread not found' } });
+    const turnId = `rev_turn_${Date.now()}`;
+    out({ id, result: { turn: { id: turnId, status: 'inProgress', items: [], error: null }, reviewThreadId: threadId } });
+    notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+    notify('item/started', { threadId, turnId, item: { type: 'enteredReviewMode', id: 'rev_in', review: 'reviewing' } });
+    notify('item/completed', { threadId, turnId, item: { type: 'enteredReviewMode', id: 'rev_in', review: 'reviewing' } });
+    notify('item/started', { threadId, turnId, item: { type: 'exitedReviewMode', id: 'rev_out', review: '' } });
+    const summary = `Codex review: delivery=${params.delivery || 'none'} | target=${JSON.stringify(params.target || null)}`;
+    notify('item/completed', { threadId, turnId, item: { type: 'exitedReviewMode', id: 'rev_out', review: summary } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    return;
+  }
   // an instruction for the running turn: only that turn, and not empty (the errors as Codex words them)
   if (method === 'turn/steer') {
     const input = Array.isArray(params.input) ? params.input : [];

@@ -17,6 +17,8 @@ export default {
     'srv.notice.cliCancelled': 'Claude Code が {tool} を自分で取り消しました。Crunch Code が許可の問い合わせに答えられなかったためです。ユーザーが断ったのではありません',
     'srv.notice.prevStopped': 'このセッションの前の Claude Code がまだ動いていたので、止めてからこのターンを始めました',
     'srv.notice.guardStop': '{label} のコマンドが守るファイル（{files}）を変えたので、このターンを止めました。元に戻したか、そのままにしたかは、次の指示といっしょに {label} に伝えます',
+    'srv.notice.codexCompactNoThread': 'まだ Codex の会話がないため、/compact で要約する履歴がありません。先にメッセージを送ってください',
+    'srv.notice.codexCompactNoFocus': 'Codex の /compact は追加の指示に対応していないため、会話全体をそのまま要約します',
   },
   en: {
     'srv.summary.aborted': '■ Stopped',
@@ -35,5 +37,7 @@ export default {
     'srv.notice.cliCancelled': 'Claude Code cancelled {tool} by itself, because Crunch Code could not answer its question. You did not refuse it.',
     'srv.notice.prevStopped': "This session's earlier Claude Code process was still running. It was stopped before this turn started.",
     'srv.notice.guardStop': 'A command of {label} changed protected files ({files}), so this turn was stopped. Whether they were put back or kept is told to {label} with your next message.',
+    'srv.notice.codexCompactNoThread': 'There is no Codex conversation to compact yet. Send a message first.',
+    'srv.notice.codexCompactNoFocus': 'Codex /compact does not take custom focus instructions. Compacting the conversation as usual.',
   },
 };

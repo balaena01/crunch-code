@@ -699,6 +699,14 @@ const onLine = async (line) => {
       st('idle');
       return;
     }
+    if (/^\s*\/code-review(?:\s|$)/.test(prompt)) {
+      st('running');
+      const answer = `Claude code-review: ${prompt.trim()} | reminder=${prompt.includes('<system-reminder>') ? 'yes' : 'no'} | carry=${prompt.includes('<earlier-conversation>') ? 'yes' : 'no'}`;
+      speak(answer);
+      result(answer);
+      st('idle');
+      return;
+    }
     if (prompt.includes('[compact]') || prompt.includes('[compact-fail]')) {
       compacting(0);
       await new Promise((r) => setTimeout(r, 200));
