@@ -5,9 +5,10 @@
 //   msg    a message to this agent (from another agent or the user)
 //   ready  a task this agent holds waited for something, and it is there now
 //   lost   the kernel took a task of this agent back (its lease ran out and another agent claimed it)
-// Two more are never interrupts: remind (it ended a turn holding a task that can run) and info (a word about its own
-// action). Every note is delivered once, by the first of: the runner takes it from the inbox (our loop at the start
-// of its next step), it is added after the result of the agent's next swarm_* operation, or a new turn starts with it.
+// Three more are never interrupts: continue (our loop hit the per-turn step limit while holding work), remind (it
+// ended a turn holding a task that can run) and info (a word about its own action). Every note is delivered once, by
+// the first of: the runner takes it from the inbox (our loop at the start of its next step), it is added after the
+// result of the agent's next swarm_* operation, or a new turn starts with it.
 // One more interrupt, for Codex only: why (why Crunch Code declined its change or command; a Codex decline carries no
 // words, so they go in with turn/steer).
 //
@@ -42,6 +43,12 @@ export class SwarmAgent {
     this.log = { events: [], listeners: new Set(), dropped: 0 };
     this.subs = new Set(); // inbox.onPush (a runner that writes a note at once)
     this.ops = 0; // tool calls of the turn that is running, swarm_board left out
+    this.okOps = 0; // non-board tool calls that succeeded in the running turn
+    this.workCallIds = new Set(); // non-board tool call ids in flight
+    this.lastStepLimit = false; // the turn that just ended hit config.maxSteps
+    this.stepLimitStreak = 0; // consecutive step-limit continuations on the same runnable task set
+    this.stepLimitKey = ''; // task:epoch key for stepLimitStreak
+    this.turnKernelOps = 0; // swarm.kernelOps when the running turn started
     this.lastWokeAt = 0;
     this.lastEventAt = 0;
     this.pendingApprovals = 0;

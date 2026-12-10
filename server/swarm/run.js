@@ -34,7 +34,8 @@ import { contentText, messageTokens } from '../tokens.js';
 import { resolveReplyLang } from '../languages.js';
 import { GitPlace } from './files.js';
 import { SwarmAgent } from './agent.js';
-import { systemText, firstPrompt, wakePrompt, noteBlock, harnessRules, TOOLS, COMMAND_DEF } from './prompts.js';
+import { systemText, firstPrompt, wakePrompt, noteBlock, harnessRules, TOOLS, commandDef } from './prompts.js';
+import { isCrunchShAvailable } from '../sh/index.js';
 import { runMockSwarmTurn } from './mockagents.js';
 import { fenceOf, allocPorts, Backgrounds } from './commands.js';
 import { swarmKit, scrubToken } from './mcp.js';
@@ -55,6 +56,7 @@ const MERGER = '@merge';
 const SUMMARY_MAX = 500; // characters of a task's summary (swarm_finish)
 const MERGER_LEASE = 365 * 24 * 3600 * 1000; // the merger's own task: held for the whole run, however long it is
 const MSG_WAKES = 3; // turns in a row an agent is woken by other agents' messages alone, with no accepted operation
+export const STEP_LIMIT_STREAK_MAX = 5; // consecutive step-limit auto-continuations allowed on the same runnable task set
 const CONVO_MAX = 60000; // tokens: a longer conversation of our loop starts again at the next wake
 const STOP_WAIT = 15000; // after STOP or the time limit: how long the agents' turns may take to end
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1368,7 +1370,7 @@ export class Swarm {
     // 2. an idle agent with a note for it
     for (const a of list) {
       if (!idle(a)) continue;
-      const notes = a.pending((n) => n.kind === 'msg' || n.kind === 'ready' || n.kind === 'lost' || n.kind === 'remind');
+      const notes = a.pending((n) => n.kind === 'msg' || n.kind === 'ready' || n.kind === 'lost' || n.kind === 'continue' || n.kind === 'remind');
       if (!notes.length) continue;
       const aiOnly = notes.every((n) => n.kind === 'msg' && n.from !== 'you');
       if (aiOnly) {
@@ -1382,7 +1384,7 @@ export class Swarm {
         if (a.msgWakes >= MSG_WAKES) continue;
         a.msgWakes++;
       } else a.msgWakes = 0;
-      const first = ['lost', 'ready', 'msg', 'remind'].find((k) => notes.some((n) => n.kind === k));
+      const first = ['lost', 'ready', 'msg', 'continue', 'remind'].find((k) => notes.some((n) => n.kind === k));
       launched = this.launch(a, `wake:${first}`) || launched;
     }
     // 3. free work: a task nobody holds, or a runnable one whose holder is not working and let its lease run out.
@@ -1464,6 +1466,10 @@ export class Swarm {
     agent.lastWokeAt = Date.now();
     agent.lastEventAt = Date.now();
     agent.ops = 0;
+    agent.okOps = 0;
+    agent.workCallIds.clear();
+    agent.lastStepLimit = false;
+    agent.turnKernelOps = this.kernelOps;
     if (why !== 'wake:task') agent.offer = null;
     this.emit({ type: 'swarm.agent', agent: agent.id, state: 'working', why, turn: agent.turnN, turns: this.turnCount });
     this.activity();
@@ -1482,7 +1488,7 @@ export class Swarm {
     try {
       if (agent.model.provider === 'mock') await runMockSwarmTurn(this, agent, { why, notes, signal: this.ac.signal });
       else if (agent.harness) await this.harnessTurn(agent, block, why);
-      else await this.modelTurn(agent, block);
+      else await this.modelTurn(agent, block, why);
       agent.failures = 0;
     } catch (err) {
       if (!this.ac.signal.aborted) {
@@ -1497,15 +1503,16 @@ export class Swarm {
   }
 
   // one turn of our own loop: the Swarm's rules and tools, the agent's folder, its inbox, the kernel's write check
-  async modelTurn(agent, block) {
+  async modelTurn(agent, block, why = 'start') {
     const H = this.handlers(agent);
     const extraTools = TOOLS.map((def) => ({ def, run: (args) => H[def.function.name](args || {}) }));
     const root = this.place.rootOf(agent.id);
     const scratch = this.scratchFor(agent.id);
-    const sys = systemText(this.lang, { lease: this.lease, scratch: !!scratch });
+    const useSh = !(this.host && this.host.settings && this.host.settings.crunchSh === false) && isCrunchShAvailable();
+    const sys = systemText(this.lang, { lease: this.lease, scratch: !!scratch, crunchSh: useSh });
     const fresh = agent.turnN === 1 || !agent.messages || agent.messages.reduce((n, m) => n + messageTokens(m), 0) > CONVO_MAX;
     const start = firstPrompt(this.lang, { goal: this.goal, agent: agent.id, n: this.agents.size, root, first: !this.resume && agent.turnN === 1 && this.leader === agent.id, resumed: !!this.resume, ports: agent.ports, sp: this.spNote || null, linked: this.linkNote || null });
-    const prompt = agent.turnN === 1 ? (block ? `${start}\n\n${block}` : start) : wakePrompt(this.lang, block);
+    const prompt = agent.turnN === 1 ? (block ? `${start}\n\n${block}` : start) : wakePrompt(this.lang, block, { continued: why === 'wake:continue' });
     // our loop takes no separate system text: the Swarm's rules go first in the message
     const messages = fresh ? [{ role: 'user', content: `${sys}\n\n${agent.turnN === 1 ? prompt : `${start}\n\n${prompt}`}` }] : [...agent.messages, { role: 'user', content: prompt }];
     let ended = null;
@@ -1514,7 +1521,8 @@ export class Swarm {
       emit: (ev) => {
         if (ev.type === 'turn.end') {
           ended = Array.isArray(ev.messages) ? ev.messages : [];
-          agent.record({ type: 'turn.end' });
+          if (ev.stepLimitReached) agent.lastStepLimit = true;
+          agent.record({ type: 'turn.end', ...(ev.stepLimitReached ? { stepLimitReached: true } : {}) });
           return;
         }
         this.agentEvent(agent, ev);
@@ -1542,7 +1550,7 @@ export class Swarm {
       // run_command with background, in the agent's folder with its ports; after it, the files it changed outside
       // the agent's tasks (server/agent.js commandDef, runCommand, afterTool)
       swarmTools: {
-        commandDef: COMMAND_DEF,
+        commandDef: commandDef({ crunchSh: useSh }),
         runCommand: (args, signal) => this.commandRun(agent, args, signal),
         afterTool: (name, args, res) => (name === 'run_command' ? this.afterCommand(agent, args, res) : ''),
       },
@@ -1714,7 +1722,12 @@ export class Swarm {
     agent.record(ev);
     agent.lastEventAt = Date.now();
     // (reading the board and saying "done" are not work: a reminded turn with only those counts as stalled)
-    if (ev.type === 'tool.call' && !/^(?:mcp__crunch__|crunch__)?swarm_(?:board|done)$/.test(String(ev.name || ''))) agent.ops++;
+    if (ev.type === 'tool.call' && !/^(?:mcp__crunch__|crunch__)?swarm_(?:board|done)$/.test(String(ev.name || ''))) {
+      agent.ops++;
+      if (ev.id != null) agent.workCallIds.add(ev.id);
+    } else if (ev.type === 'tool.result' && ev.id != null && agent.workCallIds.delete(ev.id) && ev.ok) {
+      agent.okOps++;
+    }
     this.touch(agent);
   }
 
@@ -1741,22 +1754,56 @@ export class Swarm {
       return;
     }
     let state = agent.failures >= 2 ? 'error' : 'idle';
+    let holdOthers = false;
     if (!this.ac.signal.aborted && this.gate && !this.gate.broken && state === 'idle') {
       // it holds a task that could run: reminded once (per task and epoch); a reminded turn that did nothing: stalled
       const tasks = await this.boardTasks().catch(() => []);
       const byId = new Map(tasks.map((t) => [t.id, t]));
       const runnable = tasks.filter((t) => t.owner === agent.id && (t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId))));
-      const fresh = runnable.filter((t) => !agent.reminded.has(`${t.id}:${t.epoch}`));
-      for (const t of fresh) {
-        agent.reminded.add(`${t.id}:${t.epoch}`);
-        const meta = this.tasks.get(t.id) || {};
-        agent.addNote('remind', `You ended your turn holding task ${t.id}${meta.title ? ` "${meta.title}"` : ''} (${t.status}). Do it and finish it (swarm_finish); if it needs another task's result first, wait for it with swarm_await (you are woken when it is there); or give it back (swarm_release).`, { task: t.id });
+      const hasWork = runnable.length > 0 || (!tasks.length && agent.id === this.leader);
+      const hitStepLimit = !failed && !agent.harness && agent.lastStepLimit;
+      if (hitStepLimit && hasWork) {
+        if (!this.ending && !this.stopped && !this.limitReason) {
+          const workKey = runnable.map((t) => `${t.id}:${t.epoch}`).sort().join(',');
+          if (workKey !== agent.stepLimitKey) {
+            agent.stepLimitKey = workKey;
+            agent.stepLimitStreak = 0;
+          }
+          const madeProgress = agent.okOps > 0 || this.kernelOps !== agent.turnKernelOps;
+          if (madeProgress && agent.stepLimitStreak < STEP_LIMIT_STREAK_MAX) {
+            agent.stepLimitStreak++;
+            const list = runnable.map((t) => {
+              const meta = this.tasks.get(t.id) || {};
+              return `task ${t.id}${meta.title ? ` "${meta.title}"` : ''} (${t.status})`;
+            });
+            const holding = list.length ? ` You still hold ${list.join(', ')}.` : '';
+            agent.addNote(
+              'continue',
+              `Your previous turn hit the per-turn step limit (${this.cfg.stepsPerTurn} steps) and is continuing automatically.${holding} Resume from where you left off without redoing finished work. Finish your task (swarm_finish) or call swarm_done when nothing is left for you.`,
+              runnable.length === 1 ? { task: runnable[0].id } : {},
+            );
+            if (!tasks.length && agent.id === this.leader) holdOthers = true;
+          } else if (runnable.length) {
+            state = 'stalled';
+          }
+        }
+      } else {
+        agent.stepLimitStreak = 0;
+        agent.stepLimitKey = '';
+        if (!this.ending && !this.stopped && !this.limitReason) {
+          const fresh = runnable.filter((t) => !agent.reminded.has(`${t.id}:${t.epoch}`));
+          for (const t of fresh) {
+            agent.reminded.add(`${t.id}:${t.epoch}`);
+            const meta = this.tasks.get(t.id) || {};
+            agent.addNote('remind', `You ended your turn holding task ${t.id}${meta.title ? ` "${meta.title}"` : ''} (${t.status}). Do it and finish it (swarm_finish); if it needs another task's result first, wait for it with swarm_await (you are woken when it is there); or give it back (swarm_release).`, { task: t.id });
+          }
+          if (runnable.length && !fresh.length && !agent.ops && !failed) state = 'stalled';
+        }
       }
-      if (runnable.length && !fresh.length && !agent.ops && !failed) state = 'stalled';
     }
     if (failed && state === 'idle' && agent.failures === 1) this.emit({ type: 'swarm.agent', agent: agent.id, state: 'error', why: failed, again: true });
     agent.state = state;
-    if (this.leader === agent.id) this.letOthersGo();
+    if (this.leader === agent.id && !holdOthers) this.letOthersGo();
     this.emit({ type: 'swarm.agent', agent: agent.id, state, turn: agent.turnN, ...(state === 'error' ? { why: agent.lastError } : {}) });
     this.activity();
     this.saveAgent(agent);

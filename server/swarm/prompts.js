@@ -58,13 +58,21 @@ const withCheckRule = (L, text) => {
   return [...lines.slice(0, -1), CHECK_RULE[L], lines[lines.length - 1]].join('\n');
 };
 
-export function systemText(lang, { lease, scratch = false } = {}) {
+const CRUNCH_SH_RULE = {
+  ja: 'run_command のシェル: 通常の run_command は POSIX シェル（crunch-sh）で動く。ls・cat・rg・grep・rm・$CRUNCH_SCRATCH のような POSIX 構文を使う（Windows でも cmd.exe の dir・type・findstr・%VAR% は使わない）。background: true だけは OS のシェル（Windows では cmd.exe）で動く。',
+  en: 'run_command shell: foreground run_command runs in a POSIX shell (crunch-sh). Use POSIX syntax (ls, cat, rg/grep, rm, $CRUNCH_SCRATCH), not Windows cmd.exe commands (dir, type, findstr, %VAR%), even on Windows. Only background: true uses the OS shell (cmd.exe on Windows).',
+};
+
+export function systemText(lang, { lease, scratch = false, crunchSh = false } = {}) {
   const L = lang === 'en' ? 'en' : 'ja';
-  const base = withCheckRule(L, SYSTEM[L].replace('{lease}', String(Math.round(lease / 1000))));
-  if (!scratch) return base;
-  // the scratch folder itself is named by our loop's system prompt (prompt.js scratchLines); here only how it differs
-  // in a Swarm: no swarm_acquire for it, and it never reaches the folder
-  return `${base}\n${L === 'en' ? 'Temporary files (notes, logs) go in your scratch folder, not in the working folder. Writing there needs no swarm_acquire; it never goes into the shared branch.' : '一時ファイル（メモ・ログ）は、作業フォルダではなく作業場所（scratch）に置く。作業場所に書くのに swarm_acquire はいらない。作業場所のファイルは共有ブランチに入らない。'}`;
+  const parts = [withCheckRule(L, SYSTEM[L].replace('{lease}', String(Math.round(lease / 1000))))];
+  if (crunchSh) parts.push(CRUNCH_SH_RULE[L]);
+  if (scratch) {
+    // the scratch folder itself is named by our loop's system prompt (prompt.js scratchLines); here only how it differs
+    // in a Swarm: no swarm_acquire for it, and it never reaches the folder
+    parts.push(L === 'en' ? 'Temporary files (notes, logs) go in your scratch folder, not in the working folder. Writing there needs no swarm_acquire; it never goes into the shared branch.' : '一時ファイル（メモ・ログ）は、作業フォルダではなく作業場所（scratch）に置く。作業場所に書くのに swarm_acquire はいらない。作業場所のファイルは共有ブランチに入らない。');
+  }
+  return parts.join('\n');
 }
 
 // Claude Code / Codex / Grok Build agents (stage 2): the same rules, with the board's tools on the MCP server
@@ -176,9 +184,26 @@ export const COMMAND_DEF = {
   },
 };
 
+export function commandDef({ crunchSh = false } = {}) {
+  if (!crunchSh) return COMMAND_DEF;
+  return {
+    ...COMMAND_DEF,
+    function: {
+      ...COMMAND_DEF.function,
+      description: `${COMMAND_DEF.function.description} Foreground commands run in a POSIX shell (crunch-sh): use POSIX syntax (ls, rg/grep, $VAR), not Windows cmd.exe syntax (dir, findstr, %VAR%). Only background: true uses the OS shell.`,
+    },
+  };
+}
+
 // a new turn after the agent's last one ended: what woke it, then "go on"
-export function wakePrompt(lang, block) {
-  const go = lang === 'en' ? 'Read swarm_board and continue. Call swarm_done when nothing is left for you.' : 'swarm_board を読んで続けて。自分の仕事がもうなければ swarm_done を呼んで。';
+export function wakePrompt(lang, block, { continued = false } = {}) {
+  const go = continued
+    ? (lang === 'en'
+      ? 'The previous turn hit the per-turn step limit. Continue from where you left off without redoing finished work. Call swarm_done when nothing is left for you.'
+      : '前のターンは1ターンのステップ上限に達した。終わった作業はやり直さず、続きから進めて。自分の仕事がもうなければ swarm_done を呼んで。')
+    : (lang === 'en'
+      ? 'Read swarm_board and continue. Call swarm_done when nothing is left for you.'
+      : 'swarm_board を読んで続けて。自分の仕事がもうなければ swarm_done を呼んで。');
   return block ? `${block}\n\n${go}` : go;
 }
 
