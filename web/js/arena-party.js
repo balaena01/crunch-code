@@ -510,8 +510,8 @@ export class ArenaParty {
     }
   }
 
-  // ── per frame ──
-  pmUpdate(dt) {
+  // ── per frame (background: true skips visual-only runes/dashes/beams/waves when ARENA is off-screen) ──
+  pmUpdate(dt, { background = false } = {}) {
     const P = this.pm;
     const t = this.t;
     const W = this.w;
@@ -519,7 +519,7 @@ export class ArenaParty {
     // the war table stays up until the party marches (a cancelled RAID ends on the table)
     const war = P.stage === 'plan' || P.stage === 'deal' || P.stage === 'gate' || !P.marched;
     // drifting runes over the war table
-    if (war && dt > 0) {
+    if (war && dt > 0 && !background) {
       P.runeT -= dt * Math.max(0.25, this.density);
       if (P.runeT <= 0 && P.runes.length < 28) {
         P.runeT = 0.26 + Math.random() * 0.3;
@@ -553,13 +553,13 @@ export class ArenaParty {
         while (I.acc >= 1 && I.word) {
           I.acc -= 1;
           I.word.i++;
-          if (!this.pmQuiet) this.sfx.quill();
+          if (!this.pmQuiet && !background) this.sfx.quill();
           if (I.word.i >= Array.from(I.word.text).length) {
             I.cur += (I.cur ? '  ' : '') + I.word.text;
             I.word = null;
             I.ideas++;
             I.glow = 1;
-            if (!this.pmQuiet) {
+            if (!this.pmQuiet && !background) {
               const c = this.pmCrystal();
               for (let k = 0; k < 4; k++) this.inward(c.x, c.y, 50, pick([C.grape, C.cyan, C.lemon]), 0.45, 1.6);
             }
@@ -568,7 +568,7 @@ export class ArenaParty {
       } else {
         I.doodle += dt * 0.32;
         if (I.doodle > 1.3) I.doodle = 0;
-        if (!this.pmQuiet && Math.random() < dt * 5) this.sfx.quill();
+        if (!this.pmQuiet && !background && Math.random() < dt * 5) this.sfx.quill();
       }
     }
     // dealing: one card per beat; the gate / the march wait for the deck
@@ -640,6 +640,14 @@ export class ArenaParty {
       if (!this.pmLive(L)) continue;
       running++;
       if (Hh.state !== 'fight' || t < Hh.enterAt + 0.75 || dt <= 0) continue;
+      if (background) {
+        // off screen: keep honest HP bar progressing smoothly without spawning beams, slashes, or afterimages
+        if (M && !M.dead) {
+          const target = Math.min(SHARE * 0.95, this.pmTarget(L));
+          if (M.dealt < target) M.dealt += (target - M.dealt) * Math.min(1, dt * 1.5);
+        }
+        continue;
+      }
       const haste = this.pmHasBuff(Hh, 'haste') ? 1.75 : 1;
       // snappy lunge dashes with afterimage trail
       Hh.dashT = (Hh.dashT || 0.8) - dt * haste;
@@ -663,7 +671,7 @@ export class ArenaParty {
         P.shots.push({ L, kind: 'wave', color: hasAtk ? C.lemon : Hh.color, born: t + 0.04, dur: 0.22, dmg, weight: 'light' });
       }
     }
-    this.pmUpdateFx(dt);
+    this.pmUpdateFx(dt, { background });
     // projectiles: slash waves, skills, mana
     for (let i = P.shots.length - 1; i >= 0; i--) {
       const s = P.shots[i];
@@ -698,16 +706,20 @@ export class ArenaParty {
         }
       }
     }
-    if (P.integrator && !P.integrator.endAt && P.titan && Math.random() < dt * 2.5) {
+    if (!background && P.integrator && !P.integrator.endAt && P.titan && Math.random() < dt * 2.5) {
       const tp = this.pmTitanPos();
       this.spawn(tp.x - tp.R * 0.6, tp.y + tp.R * 0.3, 3, { colors: [C.lemon, C.orange, '#fff'], speed: 160, g: 400, life: 0.4 });
       if (!this.pmQuiet) this.sfx.weapon('hammer', 'light');
     }
     this.pc.pop = Math.max(0, this.pc.pop - dt * 4);
     if (!this.wf) {
-      this.armory.update(dt, (x, y, kind) => {
-        if (Math.random() < 0.6) this.spawn(x, y, 1, { colors: kind === 'rocket' ? ['rgba(255,255,255,0.7)', C.dim] : [C.orange, C.lemon, C.red], speed: 30, g: kind === 'rocket' ? -30 : -60, life: kind === 'meteor' ? 0.6 : 0.35, size: kind === 'meteor' ? 4 : 2 });
-      });
+      if (background) {
+        if (this.armory.items && this.armory.items.length) this.armory.update(dt);
+      } else {
+        this.armory.update(dt, (x, y, kind) => {
+          if (Math.random() < 0.6) this.spawn(x, y, 1, { colors: kind === 'rocket' ? ['rgba(255,255,255,0.7)', C.dim] : [C.orange, C.lemon, C.red], speed: 30, g: kind === 'rocket' ? -30 : -60, life: kind === 'meteor' ? 0.6 : 0.35, size: kind === 'meteor' ? 4 : 2 });
+        });
+      }
     }
   }
 

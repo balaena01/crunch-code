@@ -116,8 +116,11 @@ export class Arena {
     this.maxDpr = 1.5; // PC DPR cap: keeps text crisp and Bayer cells integer (2 * 1.5 = 3 px) with 44% fewer pixels than 2x
     this.fpsCap = 0; // optional external FPS cap (0 = automatic per-scene pacing)
     this.swarmBgAcc = 0; // accumulated dt while Swarm runs off-screen (throttled ~250ms)
+    this.pmBgAcc = 0; // accumulated dt while party RAID runs off-screen (throttled ~250ms)
+    this.wfBgAcc = 0; // accumulated dt while solo RAID runs off-screen (throttled ~250ms)
     this.partsBgAcc = 0; // accumulated dt for off-screen particle decay
     this.scrollBusyUntil = 0; // performance.now() timestamp while LOG is touched/scrolling
+    this.lastTapAt = -9; // arena.t of the most recent tap/click (keeps touch RAID/Swarm at 60fps right after a tap)
     if (typeof document !== 'undefined') {
       this._onVis = () => {
         this.hidden = !!document.hidden;
@@ -239,6 +242,8 @@ export class Arena {
     if (on && !this.seen) {
       this.drawNow = true;
       this.swarmBgAcc = 0;
+      this.pmBgAcc = 0;
+      this.wfBgAcc = 0;
       this.partsBgAcc = 0;
       if (this.wf) this.wf.routeX = null; // the RAID's route marker starts where it is now, instead of gliding there
     }
@@ -622,6 +627,7 @@ export class Arena {
   click(e, repeat = false) {
     this.sfx.init();
     this.drawNow = true; // the tap shows on the next frame, even on a calm screen
+    this.lastTapAt = this.t;
     const r = this.c.getBoundingClientRect();
     const x = e.clientX - r.left;
     const y = e.clientY - r.top;
@@ -858,8 +864,37 @@ export class Arena {
     if (this.pf) this.updatePrefill(dt);
     if (this.th) this.updateThink(dt);
     if (this.wr) this.updateWrite(dt);
-    if (this.wf) this.updateRaid(simDt);
-    if (this.pm) this.pmUpdate(simDt, dt);
+    if (this.wf) {
+      if (visible) {
+        this.wfBgAcc = 0;
+        this.updateRaid(simDt);
+      } else {
+        // off screen: throttle solo RAID updates (~250ms) and skip visual-only attacks/minions/trails
+        this.wfBgAcc += simDt;
+        if (this.wfBgAcc >= 0.25) {
+          const stepDt = this.wfBgAcc;
+          this.wfBgAcc = 0;
+          this.updateRaid(stepDt, { background: true });
+        }
+      }
+    }
+    if (this.pm) {
+      if (visible) {
+        this.pmBgAcc = 0;
+        this.pmUpdate(simDt);
+      } else {
+        // off screen: throttle party RAID updates (~250ms, ~100ms during dealing/finale/stamps) and skip visual-only FX
+        this.pmBgAcc += simDt;
+        const P = this.pm;
+        const fast = !!(P.finale || P.tally || (P.finalBoss && P.finalBoss.active) || P.deck.length || P.marchWanted || P.gateWanted || P.stampQ.length || P.sparkQ.length);
+        const bgStep = fast ? 0.1 : 0.25;
+        if (this.pmBgAcc >= bgStep) {
+          const stepDt = this.pmBgAcc;
+          this.pmBgAcc = 0;
+          this.pmUpdate(stepDt, { background: true });
+        }
+      }
+    }
     if (this.swarmBoard) {
       if (visible) {
         this.swarmBgAcc = 0;
@@ -1036,12 +1071,13 @@ export class Arena {
     if (scrollBusy && touchDev && !this.hold) {
       return Math.max(1 / 10 - 0.004, cap);
     }
-    // visible Swarm on touch devices: cap passive rendering (~24 fps) so canvas + WebGL uploads don't starve touch
-    // scrolling (floating combat pops happen continuously, so check direct tap/impact FX instead of pops)
+    // visible Swarm / RAID on touch devices: cap passive rendering (~24 fps) so canvas + WebGL uploads don't starve
+    // touch scrolling; direct taps/holds and heavy impact FX return to 60 fps immediately
     if (
-      this.scene === 'swarm' &&
+      (this.scene === 'swarm' || this.scene === 'party' || this.scene === 'workflow') &&
       touchDev &&
       !this.hold &&
+      this.t - this.lastTapAt > 0.45 &&
       !this.shieldFx &&
       this.wipe <= 0 &&
       this.flashAll <= 0 &&

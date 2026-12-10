@@ -109,7 +109,7 @@ export class ArenaPartyFx {
   // ── rapid neon lasers & real-event SUPER-LASERS cleaving through lane enemy waves ──
   pmFireBeam(L, { color = null, width = 5.5, dur = 0.22, superBeam = false, titan = false, dmg = 0, silent = false } = {}) {
     const P = this.pm;
-    if (!P || this.pmQuiet || !L || !L.hero) return;
+    if (!P || this.pmQuiet || !L || !L.hero || !this.isDrawing()) return;
     const M = L.mon;
     if (!titan && (!M || M.dead)) return;
     const hc = this.pmHeroCenter(L);
@@ -167,7 +167,7 @@ export class ArenaPartyFx {
 
   // hero high-speed lunge dash leaving fading afterimages
   pmDashHero(L) {
-    if (this.pmCalm() || this.pmQuiet || !L || !L.hero) return;
+    if (this.pmCalm() || this.pmQuiet || !L || !L.hero || !this.isDrawing()) return;
     const Hh = L.hero;
     const hc = this.pmHeroCenter(L);
     if (!Hh.afterimages) Hh.afterimages = [];
@@ -240,10 +240,12 @@ export class ArenaPartyFx {
     const P = this.pm;
     if (!P || !fromL || !toL || fromL.id === toL.id || !fromL.hero || !toL.hero || this.pmQuiet || P.finale) return;
     const k = kind || PM_BUFF_KINDS[(P.buffCount + fromL.idx) % PM_BUFF_KINDS.length];
-    P.buffBeams.push({ from: fromL.id, to: toL.id, kind: k, born: this.t, dur: 0.62 });
-    if (P.buffBeams.length > 14) P.buffBeams.shift();
+    if (this.isDrawing()) {
+      P.buffBeams.push({ from: fromL.id, to: toL.id, kind: k, born: this.t, dur: 0.62 });
+      if (P.buffBeams.length > 14) P.buffBeams.shift();
+      this.pmJolt(5.5, { zoom: 0.012 });
+    }
     this.pmApplyBuff(toL, k, dur, true);
-    this.pmJolt(5.5, { zoom: 0.012 });
     this.pmAddOverdrive(k === 'sync' ? 18 : 13, fromL);
   }
 
@@ -517,7 +519,7 @@ export class ArenaPartyFx {
   }
 
   // ── per-frame RAID FX update (called from pmUpdate) ──
-  pmUpdateFx(dt) {
+  pmUpdateFx(dt, { background = false } = {}) {
     const P = this.pm;
     if (!P || !P.cam) return;
     const now = this.t;
@@ -545,7 +547,7 @@ export class ArenaPartyFx {
       if (this.pmLive(L)) live.push(L);
     }
     // mutual support buff beams between active parallel workers
-    if (!this.pmQuiet && !P.finale && P.stage === 'field' && dt > 0 && live.length >= 2) {
+    if (!background && !this.pmQuiet && !P.finale && P.stage === 'field' && dt > 0 && live.length >= 2) {
       P.supportT -= dt;
       if (P.supportT <= 0) {
         P.supportT = rand(1.5, 2.4);
@@ -577,14 +579,14 @@ export class ArenaPartyFx {
       o.y = o.y0 + (this.pmCalm() ? 0 : Math.sin((now - o.born) * 2.2 + o.ph) * 12);
     }
     if (P.orbs.length) P.orbs = P.orbs.filter((o) => o.x > -o.r * 3 && o.x < this.w + o.r * 3);
-    const orbOk = !P.finale && !this.pmQuiet && this.scene === 'party' && P.stage === 'field' && this.seen !== false && !this.covered && live.length > 0;
+    const orbOk = !background && !P.finale && !this.pmQuiet && this.scene === 'party' && P.stage === 'field' && this.seen !== false && !this.covered && live.length > 0;
     if (!orbOk) P.orbAt = Math.max(P.orbAt, now + 4);
     else if (now >= P.orbAt) {
       this.pmSpawnOrb();
       P.orbAt = now + rand(...PM_ORB_GAP);
     }
-    this.pmUpdateWaves(dt);
-    this.pmUpdateFinalBoss(dt);
+    this.pmUpdateWaves(dt, { background });
+    this.pmUpdateFinalBoss(dt, { background });
     this.pmUpdateTally();
   }
 
