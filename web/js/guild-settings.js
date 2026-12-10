@@ -244,7 +244,7 @@ export class GuildSettings {
     swNum(t('guild.set.swarmLimit'), t('guild.set.swarmLimitHelp'), 'timeLimitMin', { min: 1, max: 1440, allowEmpty: true, start: 60, placeholder: t('guild.none'), suffix: t('guild.min') });
     swNum(t('guild.set.swarmTaskLimit'), t('guild.set.swarmTaskLimitHelp'), 'taskLimit', { min: 1, max: 1000 });
     swNum(t('guild.set.swarmTurnLimit'), t('guild.set.swarmTurnLimitHelp'), 'turnLimit', { min: 1, max: 5000, allowEmpty: true, start: (sw.agents ?? CONFIG_DEFAULTS.swarm.agents) * 20, placeholder: t('guild.set.swarmTurnAuto') });
-    swNum(t('guild.set.swarmSteps'), t('guild.set.swarmStepsHelp'), 'stepsPerTurn', { min: 4, max: 200 });
+    swNum(t('guild.set.swarmSteps'), t('guild.set.swarmStepsHelp'), 'stepsPerTurn', { min: 4, max: 300 });
     swNum(t('guild.set.swarmLease'), t('guild.set.swarmLeaseHelp'), 'leaseSec', { min: 30, max: 3600, suffix: t('guild.sec') });
     // the SAVE POINT (a folder that is not a git repository): how long it stays, when the SAVE POINT check comes, and
     // the size over which a file is not recorded

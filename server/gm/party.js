@@ -17,6 +17,7 @@ const short = (v, n) => {
   const s = String(v == null ? '' : v);
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 };
+const modelText = (m) => (typeof m === 'string' ? m : (m && (m.label || m.ref)) || '');
 
 // the time limit a Swarm started with (GUILD → SETTINGS; tests: the same hook as server/swarm/run.js startTimers)
 function limitOf(ev) {
@@ -46,7 +47,7 @@ export function trackParty(run, ev, ctx = {}) {
   if (!ev.type.startsWith('swarm.')) return out;
   // ── a Swarm: its board, from its events ──
   if (ev.type === 'swarm.start') {
-    run.party = { kind: 'swarm', id: ev.id || '', goal: short(ev.goal, 300), startedAt: (ev.t || Date.now()) - (ev.usedMs || 0), limitMs: limitOf(ev), tasks: new Map(), agents: new Map((ev.agents || []).map((a) => [a.id, { id: a.id, model: a.model || '', state: 'new', pct: null, near: false }])), mergedFiles: 0, over: false };
+    run.party = { kind: 'swarm', id: ev.id || '', goal: short(ev.goal, 300), startedAt: (ev.t || Date.now()) - (ev.usedMs || 0), limitMs: limitOf(ev), tasks: new Map(), agents: new Map((ev.agents || []).map((a) => [a.id, { id: a.id, model: modelText(a.model), state: 'new', pct: null, near: false }])), mergedFiles: 0, over: false };
     run.party.limits = ev.limits || null;
     run.party.turns = ev.turns || 0;
     run.party.criteria = [];
@@ -85,7 +86,10 @@ export function trackParty(run, ev, ctx = {}) {
       const a = agent(ev.agent);
       a.state = ev.state;
       if (ev.state === 'working') p.turns = ev.turns ?? p.turns + 1;
-      if (ev.state === 'stalled') tell(`stalled:${ev.agent}`, 'stalled', `${ev.agent}${a.model ? ` (${a.model})` : ''}`, 'swarm');
+      if (ev.state === 'stalled') {
+        const m = modelText(a.model);
+        tell(`stalled:${ev.agent}`, 'stalled', `${ev.agent}${m ? ` (${m})` : ''}`, 'swarm');
+      }
       const all = [...p.agents.values()];
       // (no AI can work: each rests with its plan used up, or failed). detail: "resting or failed / all"
       if (all.length && all.every((x) => x.state === 'held' || x.state === 'error')) tell('allResting', 'allResting', `${all.length}/${all.length}`, 'swarm');
@@ -230,7 +234,7 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
     criteria: p.criteria,
     check: p.check || null,
     tasks: [...p.tasks.values()].map((t) => ({ id: t.id, title: t.title, status: t.status, owner: t.owner || null, ...(t.doneBy ? { doneBy: t.doneBy } : {}) })),
-    agents: [...p.agents.values()].map((a) => ({ id: a.id, model: a.model, state: a.state, usage: a.pct == null ? null : `${a.pct}%`, near: !!a.near })),
+    agents: [...p.agents.values()].map((a) => ({ id: a.id, model: modelText(a.model), state: a.state, usage: a.pct == null ? null : `${a.pct}%`, near: !!a.near })),
     mergedFiles: p.mergedFiles,
   };
 }

@@ -50,13 +50,13 @@ import { DETAIL_MAX, cleanCheck, cleanTitle, detectCheck, checkLine, goalTitle, 
 export const NAMES = ['A', 'B', 'C', 'D', 'E'];
 // savepoint*: the SAVE POINT (a folder that is not a git repository): days kept after its last action, the check's
 // limits (files, MB) and the size over which a file is not recorded (MB)
-export const SWARM_DEFAULTS = { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 40, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
+export const SWARM_DEFAULTS = { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 80, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
 const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
 const MERGER = '@merge';
 const SUMMARY_MAX = 500; // characters of a task's summary (swarm_finish)
 const MERGER_LEASE = 365 * 24 * 3600 * 1000; // the merger's own task: held for the whole run, however long it is
 const MSG_WAKES = 3; // turns in a row an agent is woken by other agents' messages alone, with no accepted operation
-export const STEP_LIMIT_STREAK_MAX = 5; // consecutive step-limit auto-continuations allowed on the same runnable task set
+export const STEP_LIMIT_STREAK_MAX = 12; // consecutive step-limit auto-continuations allowed on the same runnable task set
 const CONVO_MAX = 60000; // tokens: a longer conversation of our loop starts again at the next wake
 const STOP_WAIT = 15000; // after STOP or the time limit: how long the agents' turns may take to end
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -120,7 +120,7 @@ export function swarmConfig(config) {
     timeLimitMin: int(c.timeLimitMin, SWARM_DEFAULTS.timeLimitMin, 0, 24 * 60),
     taskLimit: int(c.taskLimit, SWARM_DEFAULTS.taskLimit, 1, 1000),
     turnLimit: int(c.turnLimit, SWARM_DEFAULTS.turnLimit, 0, 5000),
-    stepsPerTurn: int(c.stepsPerTurn, SWARM_DEFAULTS.stepsPerTurn, 4, 200),
+    stepsPerTurn: int(c.stepsPerTurn, SWARM_DEFAULTS.stepsPerTurn, 4, 300),
     leaseSec: int(c.leaseSec, SWARM_DEFAULTS.leaseSec, 30, 3600),
     savepointDays: int(c.savepointDays, SWARM_DEFAULTS.savepointDays, 1, 90),
     savepointFiles: int(c.savepointFiles, SWARM_DEFAULTS.savepointFiles, 1, 10000000),
@@ -1772,14 +1772,20 @@ export class Swarm {
           const madeProgress = agent.okOps > 0 || this.kernelOps !== agent.turnKernelOps;
           if (madeProgress && agent.stepLimitStreak < STEP_LIMIT_STREAK_MAX) {
             agent.stepLimitStreak++;
+            const remaining = STEP_LIMIT_STREAK_MAX - agent.stepLimitStreak;
             const list = runnable.map((t) => {
               const meta = this.tasks.get(t.id) || {};
               return `task ${t.id}${meta.title ? ` "${meta.title}"` : ''} (${t.status})`;
             });
             const holding = list.length ? ` You still hold ${list.join(', ')}.` : '';
+            const wrapUp = remaining === 0
+              ? ' WARNING: This is your FINAL auto-continue turn for this task (hitting the step limit again will mark you stalled). Stop exploring or reading more files, write your deliverables right now, and call swarm_finish.'
+              : remaining <= 2
+                ? ` Only ${remaining} auto-continue turn${remaining === 1 ? '' : 's'} remain${remaining === 1 ? 's' : ''} after this one for this task. Start wrapping up exploration, write your deliverables, and call swarm_finish.`
+                : '';
             agent.addNote(
               'continue',
-              `Your previous turn hit the per-turn step limit (${this.cfg.stepsPerTurn} steps) and is continuing automatically.${holding} Resume from where you left off without redoing finished work. Finish your task (swarm_finish) or call swarm_done when nothing is left for you.`,
+              `Your previous turn hit the per-turn step limit (${this.cfg.stepsPerTurn} steps) and is continuing automatically.${holding} Resume from where you left off without redoing finished work.${wrapUp} Finish your task (swarm_finish) or call swarm_done when nothing is left for you.`,
               runnable.length === 1 ? { task: runnable[0].id } : {},
             );
             if (!tasks.length && agent.id === this.leader) holdOthers = true;

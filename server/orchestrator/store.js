@@ -78,7 +78,7 @@ export const DEFAULT_CONFIG = {
   // agent turn, the lease in seconds (a holder that does nothing this long loses a task that could run); the SAVE
   // POINT of a folder that is not a git repository: days kept after its last action, the SAVE POINT check's limits
   // (files, MB), the size in MB over which a file is not recorded
-  swarm: { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 40, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
+  swarm: { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 80, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
 };
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
@@ -181,7 +181,7 @@ export class OrchStore {
       timeLimitMin: int(v.timeLimitMin ?? SWARM_LIMIT_DEFAULTS.timeLimitMin, 0, 24 * 60, 'swarm.timeLimitMin'),
       taskLimit: int(v.taskLimit ?? SWARM_LIMIT_DEFAULTS.taskLimit, 1, 1000, 'swarm.taskLimit'),
       turnLimit: int(v.turnLimit ?? SWARM_LIMIT_DEFAULTS.turnLimit, 0, 5000, 'swarm.turnLimit'),
-      stepsPerTurn: int(v.stepsPerTurn, 4, 200, 'swarm.stepsPerTurn'),
+      stepsPerTurn: int(v.stepsPerTurn, 4, 300, 'swarm.stepsPerTurn'),
       leaseSec: int(v.leaseSec, 30, 3600, 'swarm.leaseSec'),
       savepointDays: int(v.savepointDays == null ? 7 : v.savepointDays, 1, 90, 'swarm.savepointDays'),
       savepointFiles: int(v.savepointFiles == null ? 20000 : v.savepointFiles, 1, 10000000, 'swarm.savepointFiles'),

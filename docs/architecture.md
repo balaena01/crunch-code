@@ -666,7 +666,7 @@ git でないフォルダ（`detect` が `notRepo`、読み取り専用モード
 - **期限**（`keep`、期限の4分の1ごと）: 待っているタスク、BOSS を待つ持ち主、作業中でイベントが来ている持ち主のタスクを `renew` する。AI のターンのイベントも、そのたびに延ばす（`touch`）。
 - **コマンド**（自前のループとモック）: `agent.approve` が先に `Swarm.fenceCommand`（`commands.js fenceOf`）を通す。当たれば、モードに関係なく `approval.auto`（理由 `swarm:git` か `swarm:fence`）で断り、AI に理由の文を返し、`swarm.fence` を出す。当たらなければ `requestApproval`（モード・BOSS・ALWAYS・禁則事項）。自前のループには `runTurn` の `swarmTools` で、`background` 付きの `run_command`（`commandDef`）・その実行（`runCommand`: AI の作業場所で、ポートの変数を足す）・結果のあとに足す文（`afterTool`）を渡す（`server/agent.js`）。モックは同じ道を `Swarm.agentCommand` で通る。
 - **コマンドのあと**（`afterCommand`）: `swarm.cmd` を出し、`checkStrays` で作業場所の変更（`git status`）のうち押さえていないパスを探す。まだ伝えていないものは `swarm.stray`（told）と、コマンドの結果の後ろの文で伝える。`swarm_revert` で戻したら `swarm.stray`（undone）。共有ブランチを取り込む前（`syncAgent`）に、取り込みで上書きされる押さえていない変更を戻す（reverted、why: sync）。期限切れで取り戻されたタスクのパスをまた押さえるときは、残っていた変更を戻す（reverted、why: lost）。
-- **設定**: オーケストレーターの設定 `swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 40, leaseSec: 180 }`（GUILD → SETTINGS）。`timeLimitMin` 0 は上限なし。テストだけ: `CRUNCH_TEST_HOOKS=1` と `CRUNCH_TEST_SWARM_LIMIT_MS` で、目標に `[limit]` があるときの上限をミリ秒で決める。`CRUNCH_TEST_BG_WAIT_MS` で、裏の作業の最初の出力を待つ時間（ふつうは 5 秒）を決める。
+- **設定**: オーケストレーターの設定 `swarm: { agents: 3, timeLimitMin: 0, stepsPerTurn: 80, leaseSec: 180 }`（GUILD → SETTINGS）。`timeLimitMin` 0 は上限なし。テストだけ: `CRUNCH_TEST_HOOKS=1` と `CRUNCH_TEST_SWARM_LIMIT_MS` で、目標に `[limit]` があるときの上限をミリ秒で決める。`CRUNCH_TEST_BG_WAIT_MS` で、裏の作業の最初の出力を待つ時間（ふつうは 5 秒）を決める。
 
 API:
 
