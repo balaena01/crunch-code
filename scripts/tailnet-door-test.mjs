@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RequestGuard, isLocalRequest } from '../server/security.js';
+import { SignIn } from '../server/signin.js';
 import { TailnetDoor } from '../server/tailnet-door.js';
 import { keeper, startServer } from './lib/testserver.mjs';
 import { fetchPass, passHeaders } from './lib/page-pass.mjs';
@@ -95,6 +96,125 @@ function findFreePort(host = '127.0.0.1') {
   g.clearDynamic();
   check(g.check(mkReq('127.0.0.1', { host: 'box.tail1234.ts.net' }))?.[0] === 421, 'RequestGuard revokes dynamic host after clearDynamic');
   check(g.check(mkReq('127.0.0.1', { host: 'static.example.test:3946' })) === null, 'RequestGuard preserves static host after clearDynamic');
+
+  // 1b. RequestGuard host normalization & security rejection cases
+  const gn = new RequestGuard({
+    port: 3946,
+    extraHosts: [
+      '192.168.1.10',
+      '  MY-PC.LOCAL  ',
+      '[fe80::1]',
+      '192.168.1.20:8080',
+      '[fd00::1]:8080',
+      'http://192.168.1.30:3946/',
+      'https://crunch.example.com/',
+      'http://192.168.1.31/',
+      'http://192.168.1.32:8080/',
+      'http://[fd00::2]:3946/',
+      // Invalid / unsafe entries that MUST be ignored:
+      '*',
+      '*.example.com',
+      '192.168.1.*',
+      'http://*.example.com/',
+      'user@192.168.1.40',
+      'http://user:pass@192.168.1.41:3946/',
+      'https://user@bad.example.com/', // secret-scan: allow
+      '192.168.1.42/admin',
+      '192.168.1.43/',
+      'http://192.168.1.44:3946/admin',
+      'http://192.168.1.45:3946//',
+      'http://192.168.1.46:3946/.',
+      'http://192.168.1.47:3946/?a=1',
+      'http://192.168.1.48:3946/#frag',
+      'ftp://192.168.1.49:3946/',
+      'javascript:alert(1)',
+      '192.168.1.50 192.168.1.51',
+      '192.168.1.52\r\nX-Inject: 1',
+      '192.168.1.53:0',
+      '192.168.1.54:99999',
+      '192.168.1.55:abc',
+      '192.168.1.56:',
+      'fe80::2',
+      'bad$host.local',
+      'http://evil.test\\@good.test/',
+    ],
+  });
+
+  // Port-omitted hosts register both bare host and :<port>
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.10' })) === null, 'RequestGuard allows port-omitted IPv4 bare host');
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.10:3946' })) === null, 'RequestGuard appends listening port to port-omitted IPv4');
+  check(
+    gn.check(mkReq('192.168.1.99', { host: '192.168.1.10:3946', origin: 'http://192.168.1.10:3946', 'content-type': 'application/json' }, 'POST')) === null,
+    'RequestGuard allows same-origin POST on port-completed host',
+  );
+  check(gn.check(mkReq('192.168.1.99', { host: 'my-pc.local' })) === null && gn.check(mkReq('192.168.1.99', { host: 'my-pc.local:3946' })) === null, 'RequestGuard normalizes case/padding and completes port for hostname');
+  check(gn.check(mkReq('fe80::9', { host: '[fe80::1]' })) === null && gn.check(mkReq('fe80::9', { host: '[fe80::1]:3946' })) === null, 'RequestGuard completes port for port-omitted IPv6 literal');
+
+  // Explicit ports are preserved strictly without adding :<port>
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.20:8080' })) === null, 'RequestGuard allows explicit port on IPv4');
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.20:3946' }))?.[0] === 421, 'RequestGuard does NOT add listening port when IPv4 port is explicit');
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.20' }))?.[0] === 421, 'RequestGuard does NOT add bare host when IPv4 port is explicit');
+  check(gn.check(mkReq('fd00::9', { host: '[fd00::1]:8080' })) === null, 'RequestGuard allows explicit port on IPv6 literal');
+  check(gn.check(mkReq('fd00::9', { host: '[fd00::1]:3946' }))?.[0] === 421 && gn.check(mkReq('fd00::9', { host: '[fd00::1]' }))?.[0] === 421, 'RequestGuard does NOT add listening port when IPv6 port is explicit');
+
+  // Scheme + trailing slash stripping
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.30:3946' })) === null, 'RequestGuard strips http:// and trailing slash with explicit port');
+  check(gn.check(mkReq('192.168.1.99', { host: 'crunch.example.com' })) === null, 'RequestGuard strips https:// and trailing slash');
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.31' })) === null && gn.check(mkReq('192.168.1.99', { host: '192.168.1.31:3946' })) === null, 'RequestGuard completes port for http:// URL without port');
+  check(gn.check(mkReq('192.168.1.99', { host: '192.168.1.32:8080' })) === null && gn.check(mkReq('192.168.1.99', { host: '192.168.1.32:3946' }))?.[0] === 421, 'RequestGuard keeps explicit port from http:// URL without adding listening port');
+  check(gn.check(mkReq('fd00::9', { host: '[fd00::2]:3946' })) === null, 'RequestGuard strips http:// and trailing slash for IPv6 URL');
+
+  // Unsafe / malformed entries were rejected and unknown hosts still return 421 with exact message
+  const expectedBad = [
+    '*',
+    'sub.example.com',
+    '192.168.1.99',
+    '192.168.1.40',
+    '192.168.1.41:3946',
+    'bad.example.com',
+    '192.168.1.42',
+    '192.168.1.43',
+    '192.168.1.44:3946',
+    '192.168.1.45:3946',
+    '192.168.1.46:3946',
+    '192.168.1.47:3946',
+    '192.168.1.48:3946',
+    '192.168.1.49:3946',
+    '192.168.1.50',
+    '192.168.1.52',
+    '192.168.1.53:0',
+    '192.168.1.54:99999',
+    '192.168.1.55:abc',
+    '192.168.1.56',
+    'fe80::2',
+    'bad$host.local',
+    'evil.test',
+  ];
+  const badLeaked = expectedBad.filter((h) => gn.allowedHosts.has(h) || gn.check(mkReq('192.168.1.99', { host: h })) === null);
+  check(badLeaked.length === 0, `RequestGuard rejects wildcards, credentials, paths, whitespace, control chars, bad ports/schemes (${badLeaked.join(', ') || 'all blocked'})`);
+  const deny421 = gn.check(mkReq('192.168.1.99', { host: 'unknown.example:3946' }));
+  check(deny421 && deny421[0] === 421 && deny421[1] === 'unexpected Host "unknown.example:3946" (set CRUNCH_ALLOWED_HOSTS to allow it)', 'RequestGuard keeps exact 421 message for disallowed host');
+
+  // setDynamic also normalizes URLs and rejects unsafe inputs
+  gn.setDynamic(['https://dyn.tail1234.ts.net/', '*', 'http://user:pass@evil.example/', 'http://evil.example/path', 'dyn.bad$host']);
+  check(gn.allowedHosts.has('dyn.tail1234.ts.net') && !gn.allowedHosts.has('dyn.tail1234.ts.net:3946') && !gn.allowedHosts.has('*') && !gn.allowedHosts.has('evil.example') && !gn.allowedHosts.has('dyn.bad$host'), 'setDynamic normalizes valid URLs and rejects unsafe entries without adding listening port');
+  gn.clearDynamic();
+
+  // SignIn.lanUrls picks up port-completed and URL-normalized LAN entries as QR-eligible
+  const si = new SignIn({ dataDir: path.join(TMP_BASE, 'crunch-lanurls-unused') });
+  const lan = si.lanUrls({ port: 3946, allowedHosts: gn.allowedHosts, host: '0.0.0.0' });
+  const lanMap = new Map(lan.urls.map((u) => [u.url, u.allowed]));
+  check(
+    lan.open === true &&
+      lanMap.get('http://192.168.1.10:3946') === true &&
+      lanMap.get('http://my-pc.local:3946') === true &&
+      lanMap.get('http://[fe80::1]:3946') === true &&
+      lanMap.get('http://192.168.1.30:3946') === true &&
+      lanMap.get('http://192.168.1.31:3946') === true &&
+      !lanMap.has('http://192.168.1.41:3946') &&
+      !lanMap.has('http://192.168.1.44:3946'),
+    'SignIn.lanUrls includes normalized & port-completed hosts as QR-allowed and excludes rejected hosts',
+  );
 }
 
 // ── 2. Unit tests: TailnetDoor ────────────────────────────────────────────
