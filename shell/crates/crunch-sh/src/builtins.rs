@@ -16,7 +16,6 @@ use futures::future::LocalBoxFuture;
 use futures::FutureExt;
 use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
 use ignore::overrides::OverrideBuilder;
 
@@ -26,7 +25,8 @@ use crate::builtins_fs::{
     GuardedCpCommand, GuardedMkdirCommand, GuardedMvCommand, GuardedRmCommand, GuardedTouchCommand,
 };
 use crate::builtins_read::{
-    DuCommand, FindCommand, GrepCommand, HeadCommand, SliceCommand, StatCommand, TailCommand,
+    parse_context_num, search_bytes_with_context, DuCommand, FindCommand, GrepCommand, HeadCommand,
+    SearchFormat, SliceCommand, StatCommand, TailCommand,
 };
 use crate::builtins_text::{
     CutCommand, DiffCommand, EnvCommand, NlCommand, PathUtilCommand, PathUtilKind, PrintfCommand,
@@ -252,7 +252,9 @@ impl ShellCommand for ExternalCommand {
                         return if msg.contains("command not found") { 127 } else { 1 };
                     }
                 };
-                match crunch_proc::run_external(
+                let stderr_shared = Arc::new(std::sync::Mutex::new(stderr));
+                let stderr_stream = stderr_shared.clone();
+                match crunch_proc::run_external_streaming(
                     &exe,
                     &args,
                     &cwd,
@@ -260,6 +262,14 @@ impl ShellCommand for ExternalCommand {
                     stdin_opt,
                     deadline,
                     &abort,
+                    move |chunk| {
+                        let _ = stdout.write_all(chunk);
+                    },
+                    move |chunk| {
+                        if let Ok(mut w) = stderr_stream.lock() {
+                            let _ = w.write_all(chunk);
+                        }
+                    },
                 ) {
                     Ok(ext) => {
                         if ext.reaped_helpers > 0 {
@@ -270,16 +280,12 @@ impl ShellCommand for ExternalCommand {
                         if ext.timed_out {
                             stats.timed_out.store(true, Ordering::Relaxed);
                         }
-                        if !ext.stdout.is_empty() {
-                            let _ = stdout.write_all(&ext.stdout);
-                        }
-                        if !ext.stderr.is_empty() {
-                            let _ = stderr.write_all(&ext.stderr);
-                        }
                         ext.exit_code
                     }
                     Err(msg) => {
-                        let _ = stderr.write_line(&msg);
+                        if let Ok(mut w) = stderr_shared.lock() {
+                            let _ = w.write_line(&msg);
+                        }
                         1
                     }
                 }
@@ -1009,6 +1015,8 @@ impl ShellCommand for RgCommand {
                 let mut hidden = false;
                 let mut no_ignore = false;
                 let mut max_count: Option<u64> = None;
+                let mut before_ctx: usize = 0;
+                let mut after_ctx: usize = 0;
                 let mut globs: Vec<String> = Vec::new();
                 let mut patterns: Vec<String> = Vec::new();
                 let mut paths: Vec<String> = Vec::new();
@@ -1029,9 +1037,10 @@ impl ShellCommand for RgCommand {
                         "--no-ignore" => no_ignore = true,
                         "-e" | "--regexp" => {
                             i += 1;
-                            if let Some(p) = args.get(i) {
-                                patterns.push(p.clone());
-                            }
+                            let Some(p) = args.get(i) else {
+                                return (2, Vec::new(), b"rg: option '-e' requires an argument\n".to_vec());
+                            };
+                            patterns.push(p.clone());
                         }
                         "-g" | "--glob" => {
                             i += 1;
@@ -1045,6 +1054,69 @@ impl ShellCommand for RgCommand {
                                 max_count = v.parse().ok();
                             }
                         }
+                        "-A" | "--after-context" => {
+                            i += 1;
+                            match parse_context_num("rg", a, args.get(i).map(String::as_str)) {
+                                Ok(n) => after_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        "-B" | "--before-context" => {
+                            i += 1;
+                            match parse_context_num("rg", a, args.get(i).map(String::as_str)) {
+                                Ok(n) => before_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        "-C" | "--context" => {
+                            i += 1;
+                            match parse_context_num("rg", a, args.get(i).map(String::as_str)) {
+                                Ok(n) => {
+                                    before_ctx = n;
+                                    after_ctx = n;
+                                }
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--after-context=") => {
+                            let val = s.strip_prefix("--after-context=");
+                            match parse_context_num("rg", "--after-context", val) {
+                                Ok(n) => after_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--before-context=") => {
+                            let val = s.strip_prefix("--before-context=");
+                            match parse_context_num("rg", "--before-context", val) {
+                                Ok(n) => before_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--context=") => {
+                            let val = s.strip_prefix("--context=");
+                            match parse_context_num("rg", "--context", val) {
+                                Ok(n) => {
+                                    before_ctx = n;
+                                    after_ctx = n;
+                                }
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--max-count=") => {
+                            if let Some(v) = s.strip_prefix("--max-count=") {
+                                max_count = v.parse().ok();
+                            }
+                        }
+                        s if s.starts_with("--regexp=") => {
+                            if let Some(p) = s.strip_prefix("--regexp=") {
+                                patterns.push(p.to_string());
+                            }
+                        }
+                        s if s.starts_with("--glob=") => {
+                            if let Some(g) = s.strip_prefix("--glob=") {
+                                globs.push(g.to_string());
+                            }
+                        }
                         "--" => {
                             for rest in &args[i + 1..] {
                                 if patterns.is_empty() {
@@ -1055,8 +1127,10 @@ impl ShellCommand for RgCommand {
                             }
                             break;
                         }
-                        s if s.starts_with('-') && s.len() > 1 => {
-                            for ch in s[1..].chars() {
+                        s if s.starts_with('-') && !s.starts_with("--") && s.len() > 1 => {
+                            let flags = &s[1..];
+                            for (idx, ch) in flags.char_indices() {
+                                let tail = &flags[idx + ch.len_utf8()..];
                                 match ch {
                                     'i' => ignore_case = true,
                                     'F' => fixed_strings = true,
@@ -1066,10 +1140,66 @@ impl ShellCommand for RgCommand {
                                     'c' => count_only = true,
                                     'v' => invert_match = true,
                                     'w' => word_regexp = true,
+                                    'e' => {
+                                        if !tail.is_empty() {
+                                            patterns.push(tail.to_string());
+                                        } else {
+                                            i += 1;
+                                            let Some(p) = args.get(i) else {
+                                                return (2, Vec::new(), b"rg: option '-e' requires an argument\n".to_vec());
+                                            };
+                                            patterns.push(p.clone());
+                                        }
+                                        break;
+                                    }
+                                    'g' => {
+                                        if !tail.is_empty() {
+                                            globs.push(tail.to_string());
+                                        } else {
+                                            i += 1;
+                                            if let Some(g) = args.get(i) {
+                                                globs.push(g.clone());
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    'm' => {
+                                        let v = if !tail.is_empty() {
+                                            Some(tail)
+                                        } else {
+                                            i += 1;
+                                            args.get(i).map(String::as_str)
+                                        };
+                                        if let Some(raw) = v {
+                                            max_count = raw.parse().ok();
+                                        }
+                                        break;
+                                    }
+                                    'A' | 'B' | 'C' => {
+                                        let v = if !tail.is_empty() {
+                                            Some(tail)
+                                        } else {
+                                            i += 1;
+                                            args.get(i).map(String::as_str)
+                                        };
+                                        match parse_context_num("rg", &format!("-{ch}"), v) {
+                                            Ok(n) => match ch {
+                                                'A' => after_ctx = n,
+                                                'B' => before_ctx = n,
+                                                _ => {
+                                                    before_ctx = n;
+                                                    after_ctx = n;
+                                                }
+                                            },
+                                            Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                                        }
+                                        break;
+                                    }
                                     _ => {}
                                 }
                             }
                         }
+                        s if s.starts_with("--") => {}
                         _ => {
                             if patterns.is_empty() {
                                 patterns.push(a.clone());
@@ -1120,37 +1250,50 @@ impl ShellCommand for RgCommand {
                     }
                 };
 
+                let use_ctx = !count_only && !files_with_matches;
                 let mut sb = SearcherBuilder::new();
                 sb.binary_detection(BinaryDetection::quit(b'\x00'))
                     .invert_match(invert_match)
-                    .line_number(show_line_num);
+                    .line_number(true)
+                    .before_context(if use_ctx { before_ctx } else { 0 })
+                    .after_context(if use_ctx { after_ctx } else { 0 });
                 let mut searcher = sb.build();
 
                 let mut out = String::new();
                 let mut err = String::new();
                 let mut any_match = false;
                 let mut had_error = false;
+                let emit_break = use_ctx && (before_ctx > 0 || after_ctx > 0);
 
-                // Search stdin if explicitly "-" or if no paths and stdin has data.
-                if paths.len() == 1 && paths[0] == "-" {
+                // Search stdin if explicitly "-" or if no paths were given and stdin received piped data.
+                let stdin_buf = if paths.len() == 1 && paths[0] == "-" {
+                    Some(read_pipe_all(&mut stdin))
+                } else if paths.is_empty() {
                     let buf = read_pipe_all(&mut stdin);
-                    let mut count = 0u64;
-                    let _ = searcher.search_slice(
+                    if !buf.is_empty() {
+                        Some(buf)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(buf) = stdin_buf {
+                    let count = search_bytes_with_context(
+                        &mut searcher,
                         &matcher,
                         &buf,
-                        UTF8(|lnum, line| {
-                            any_match = true;
-                            count += 1;
-                            if !count_only && !files_with_matches {
-                                if show_line_num {
-                                    out.push_str(&format!("{lnum}:{line}"));
-                                } else {
-                                    out.push_str(line);
-                                }
-                            }
-                            Ok(max_count.is_none_or(|m| count < m))
-                        }),
+                        SearchFormat {
+                            display_name: None,
+                            show_line_num,
+                            count_only,
+                            files_with_matches,
+                            max_count,
+                            emit_context_break: emit_break,
+                        },
+                        &mut out,
                     );
+                    any_match = count > 0;
                     if count_only {
                         out.push_str(&format!("{count}\n"));
                     }
@@ -1225,30 +1368,22 @@ impl ShellCommand for RgCommand {
                         .unwrap_or(&file_path)
                         .to_string_lossy()
                         .replace('\\', "/");
-                    let mut count = 0u64;
-                    let _ = searcher.search_slice(
+                    let count = search_bytes_with_context(
+                        &mut searcher,
                         &matcher,
                         &bytes,
-                        UTF8(|lnum, line| {
-                            any_match = true;
-                            count += 1;
-                            if files_with_matches {
-                                return Ok(false);
-                            }
-                            if !count_only {
-                                if show_line_num {
-                                    out.push_str(&format!("{display_path}:{lnum}:{line}"));
-                                } else {
-                                    out.push_str(&format!("{display_path}:{line}"));
-                                }
-                                if !line.ends_with('\n') {
-                                    out.push('\n');
-                                }
-                            }
-                            Ok(max_count.is_none_or(|m| count < m))
-                        }),
+                        SearchFormat {
+                            display_name: Some(&display_path),
+                            show_line_num,
+                            count_only,
+                            files_with_matches,
+                            max_count,
+                            emit_context_break: emit_break,
+                        },
+                        &mut out,
                     );
                     if count > 0 {
+                        any_match = true;
                         if files_with_matches {
                             out.push_str(&format!("{display_path}\n"));
                         } else if count_only {

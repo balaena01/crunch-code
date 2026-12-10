@@ -20,6 +20,17 @@ use tokio::sync::Notify;
 fn main() {
     let args: Vec<OsString> = std::env::args_os().collect();
 
+    // Early branch BEFORE tokio initialization for isolated Windows CTRL_BREAK_EVENT delivery.
+    #[cfg(windows)]
+    if args.get(1).and_then(|s| s.to_str()) == Some("__send-break") {
+        let pid = args
+            .get(2)
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        std::process::exit(crunch_proc::deliver_ctrl_break_to_pid(pid));
+    }
+
     // Early branch BEFORE tokio initialization for `crunch-sh wrap -- <exe> <args...>`.
     // Keeps startup latency minimal (< 10 ms) and passes stdio through unchanged.
     if args.get(1).and_then(|s| s.to_str()) == Some("wrap") {

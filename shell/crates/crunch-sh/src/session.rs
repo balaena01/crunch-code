@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, WaitTimeoutResult};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crunch_proc::{SessionPipeReader, SessionProcess, SessionStdin};
+use crunch_proc::{AbortHandle, ProcessSignal, SessionPipeReader, SessionProcess, SessionStdin};
 use deno_task_shell::parser::{self, CommandInner, PipelineInner, Sequence};
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -19,9 +19,9 @@ use crate::output;
 use crate::policy::{AccessPolicy, PathAccess};
 
 const MAX_SESSION_BUF_BYTES: usize = 1024 * 1024;
-const DEFAULT_WAIT_FOR_TIMEOUT_MS: u64 = 10_000;
-const MAX_WAIT_FOR_TIMEOUT_MS: u64 = 30_000;
-const MAX_WAIT_MS: u64 = 10_000;
+pub const DEFAULT_WAIT_FOR_TIMEOUT_MS: u64 = 30_000;
+pub const MAX_WAIT_FOR_TIMEOUT_MS: u64 = 120_000;
+const MAX_WAIT_MS: u64 = 120_000;
 const SHUTDOWN_PIPE_DRAIN_MS: u64 = 250;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -47,6 +47,28 @@ pub struct SessionParams {
     pub policy: Option<AccessPolicy>,
     #[serde(default)]
     pub turn_id: Option<String>,
+    #[serde(default)]
+    pub ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub tail_lines: Option<usize>,
+    #[serde(default)]
+    pub grep: Option<String>,
+    #[serde(default)]
+    pub signal: Option<String>,
+    #[serde(default)]
+    pub eof: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub pid: u32,
+    pub cmd: String,
+    pub cwd: String,
+    pub exited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub buf_bytes: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -61,6 +83,10 @@ pub struct SessionResponse {
     pub exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Vec<SessionSummary>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signal_note: Option<String>,
 }
 
 fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -159,6 +185,8 @@ impl SessionOutputState {
 
 struct LiveSession {
     pid: u32,
+    cmd: String,
+    cwd: String,
     turn_id: Option<String>,
     proc: SessionProcess,
     stdin: Arc<Mutex<Option<SessionStdin>>>,
@@ -203,6 +231,13 @@ impl LiveSession {
     }
 }
 
+pub struct DetachRunResult {
+    pub text: String,
+    pub exit_code: i32,
+    pub timed_out: bool,
+    pub detached: Option<(String, u32)>,
+}
+
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, LiveSession>>,
     next_id: AtomicU64,
@@ -225,13 +260,79 @@ impl SessionManager {
     pub fn handle(&self, params: SessionParams) -> Result<SessionResponse, String> {
         match params.action.as_str() {
             "start" => self.start(params),
+            "list" => self.list(params),
             "read" => self.read(params),
             "write" => self.write(params),
+            "signal" => self.signal(params),
             "kill" => self.kill(params),
             other => Err(format!(
-                "unknown session action '{other}' (expected: start, read, write, kill)"
+                "unknown session action '{other}' (expected: start, list, read, write, signal, kill)"
             )),
         }
+    }
+
+    fn list(&self, params: SessionParams) -> Result<SessionResponse, String> {
+        let allow_ids: Option<HashSet<String>> = params.ids.map(|v| v.into_iter().collect());
+        let snapshot: Vec<_> = {
+            let map = lock_unpoisoned(&self.sessions);
+            map.iter()
+                .filter(|(id, _)| allow_ids.as_ref().is_none_or(|set| set.contains(id.as_str())))
+                .map(|(id, s)| (id.clone(), s.pid, s.cmd.clone(), s.cwd.clone(), s.shared.clone()))
+                .collect()
+        };
+
+        let mut list: Vec<SessionSummary> = snapshot
+            .into_iter()
+            .map(|(id, pid, cmd, cwd, shared)| {
+                let (lock, _) = &*shared;
+                let g = lock_unpoisoned(lock);
+                SessionSummary {
+                    id,
+                    pid,
+                    cmd,
+                    cwd,
+                    exited: g.exited,
+                    exit_code: g.exit_code,
+                    buf_bytes: g.buf.len(),
+                }
+            })
+            .collect();
+
+        list.sort_by(|a, b| {
+            let na = a.id.strip_prefix('s').and_then(|s| s.parse::<u64>().ok());
+            let nb = b.id.strip_prefix('s').and_then(|s| s.parse::<u64>().ok());
+            na.cmp(&nb).then_with(|| a.id.cmp(&b.id))
+        });
+
+        let text = if list.is_empty() {
+            String::new()
+        } else {
+            list.iter()
+                .map(|s| {
+                    let state = if s.exited {
+                        format!("exit {}", s.exit_code.unwrap_or(0))
+                    } else {
+                        "running".to_string()
+                    };
+                    format!(
+                        "{} pid={} ({}) buf={}B cwd={} cmd={}",
+                        s.id, s.pid, state, s.buf_bytes, s.cwd, s.cmd
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        Ok(SessionResponse {
+            id: None,
+            pid: None,
+            text,
+            exited: false,
+            exit_code: None,
+            matched: None,
+            sessions: Some(list),
+            signal_note: None,
+        })
     }
 
     fn start(&self, params: SessionParams) -> Result<SessionResponse, String> {
@@ -255,22 +356,7 @@ impl SessionManager {
             return Err(format!("session cwd is not a directory: {}", cwd.display()));
         }
 
-        let mut env = crunch_proc::cached_process_env();
-        if let Some(ref extra) = params.env {
-            for (k, v) in extra {
-                #[cfg(windows)]
-                {
-                    let stale = env
-                        .keys()
-                        .find(|existing| existing.to_string_lossy().eq_ignore_ascii_case(k))
-                        .cloned();
-                    if let Some(sk) = stale {
-                        env.remove(&sk);
-                    }
-                }
-                env.insert(OsString::from(k), OsString::from(v));
-            }
-        }
+        let env = build_session_env(params.env.as_ref());
 
         let mut proc = spawn_session_command(cmd, &cwd, &env)?;
         let pid = proc.pid;
@@ -305,6 +391,8 @@ impl SessionManager {
         let id = format!("s{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let session = LiveSession {
             pid,
+            cmd: cmd.to_string(),
+            cwd: cwd.to_string_lossy().replace('\\', "/"),
             turn_id: params.turn_id,
             proc,
             stdin: Arc::new(Mutex::new(Some(stdin_w))),
@@ -337,6 +425,8 @@ impl SessionManager {
             exited,
             exit_code,
             matched,
+            sessions: None,
+            signal_note: None,
         })
     }
 
@@ -345,6 +435,15 @@ impl SessionManager {
             .id
             .as_deref()
             .ok_or_else(|| "session read requires `id`".to_string())?;
+        // Validate grep regex before waiting or draining buffered output.
+        let grep_matcher = match params.grep.as_deref() {
+            Some(pat) if !pat.is_empty() => Some(
+                RegexMatcherBuilder::new()
+                    .build(pat)
+                    .map_err(|e| format!("invalid grep regex '{pat}': {e}"))?,
+            ),
+            _ => None,
+        };
         let shared = {
             let map = lock_unpoisoned(&self.sessions);
             map.get(id)
@@ -369,13 +468,17 @@ impl SessionManager {
         };
 
         let (text, exited, exit_code) = drain_session_state(&shared);
+        let stripped = output::strip_ansi(&text);
+        let filtered = filter_session_output(&stripped, grep_matcher.as_ref(), params.tail_lines);
         Ok(SessionResponse {
             id: Some(id.to_string()),
             pid: None,
-            text: output::strip_ansi(&text),
+            text: filtered,
             exited,
             exit_code,
             matched,
+            sessions: None,
+            signal_note: None,
         })
     }
 
@@ -384,10 +487,11 @@ impl SessionManager {
             .id
             .as_deref()
             .ok_or_else(|| "session write requires `id`".to_string())?;
-        let input = params
-            .input
-            .as_deref()
-            .ok_or_else(|| "session write requires `input`".to_string())?;
+        let close_eof = params.eof.unwrap_or(false);
+        let input = params.input.as_deref();
+        if input.is_none() && !close_eof {
+            return Err("session write requires `input` (or `eof: true`)".to_string());
+        }
 
         let (stdin_arc, shared) = {
             let map = lock_unpoisoned(&self.sessions);
@@ -399,10 +503,15 @@ impl SessionManager {
 
         {
             let mut guard = lock_unpoisoned(&stdin_arc);
-            let writer = guard
-                .as_mut()
-                .ok_or_else(|| format!("session '{id}' stdin is closed"))?;
-            writer.write_all(input.as_bytes())?;
+            if let Some(data) = input {
+                let writer = guard
+                    .as_mut()
+                    .ok_or_else(|| format!("session '{id}' stdin is closed"))?;
+                writer.write_all(data.as_bytes())?;
+            }
+            if close_eof {
+                let _ = guard.take();
+            }
         }
 
         let matched = if let Some(ref wf) = params.wait_for {
@@ -428,6 +537,58 @@ impl SessionManager {
             exited,
             exit_code,
             matched,
+            sessions: None,
+            signal_note: None,
+        })
+    }
+
+    fn signal(&self, params: SessionParams) -> Result<SessionResponse, String> {
+        let id = params
+            .id
+            .as_deref()
+            .ok_or_else(|| "session signal requires `id`".to_string())?;
+        let sig_raw = params.signal.as_deref().unwrap_or("SIGINT").trim();
+        let sig = parse_process_signal(sig_raw)?;
+
+        let (note, shared, pid) = {
+            let map = lock_unpoisoned(&self.sessions);
+            let s = map
+                .get(id)
+                .ok_or_else(|| format!("unknown session id '{id}'"))?;
+            let note = s.proc.send_signal(sig)?;
+            (note, s.shared.clone(), s.pid)
+        };
+
+        let wait_ms = params
+            .timeout_ms
+            .or(params.wait_ms)
+            .unwrap_or(200)
+            .min(MAX_WAIT_FOR_TIMEOUT_MS);
+        let matched = if let Some(ref wf) = params.wait_for {
+            let spec = parse_wait_for(wf)?;
+            Some(wait_for_condition(&shared, &spec, Duration::from_millis(wait_ms)))
+        } else if wait_ms > 0 {
+            wait_for_exit_or_timeout(&shared, Duration::from_millis(wait_ms));
+            None
+        } else {
+            None
+        };
+
+        let (text, exited, exit_code) = drain_session_state(&shared);
+        if exited {
+            if let Some(sess) = lock_unpoisoned(&self.sessions).remove(id) {
+                sess.shutdown();
+            }
+        }
+        Ok(SessionResponse {
+            id: Some(id.to_string()),
+            pid: Some(pid),
+            text: output::strip_ansi(&text),
+            exited,
+            exit_code,
+            matched,
+            sessions: None,
+            signal_note: Some(note),
         })
     }
 
@@ -451,6 +612,123 @@ impl SessionManager {
             exited: true,
             exit_code,
             matched: None,
+            sessions: None,
+            signal_note: None,
+        })
+    }
+
+    /// Runs an external command and waits up to `timeout` for completion.
+    /// If it finishes before `timeout`, cleans up and returns `(text, exit_code, None)`.
+    /// If `abort` fires, terminates immediately and returns `(partial_text, 124, None)`.
+    /// If `timeout` expires while still running, promotes the live process into this
+    /// `SessionManager` without killing it and returns `(partial_text, 124, Some((id, pid)))`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_or_detach(
+        &self,
+        cmd: &str,
+        cwd: &Path,
+        extra_env: Option<&HashMap<String, String>>,
+        turn_id: Option<String>,
+        timeout: Duration,
+        abort: &AbortHandle,
+    ) -> Result<DetachRunResult, String> {
+        let env = build_session_env(extra_env);
+        let mut proc = spawn_session_command(cmd, cwd, &env)?;
+        let pid = proc.pid;
+        let (stdin_w, stdout_r, stderr_r, waiter) = proc
+            .take_io()
+            .ok_or_else(|| "failed to acquire session stdio handles".to_string())?;
+
+        let shared = Arc::new((
+            Mutex::new(SessionOutputState {
+                buf: VecDeque::with_capacity(4096),
+                exited: false,
+                exit_code: None,
+                stdout_eof: false,
+                stderr_eof: false,
+                generation: 0,
+            }),
+            Condvar::new(),
+        ));
+
+        let out_th = spawn_reader_thread(stdout_r, shared.clone(), true);
+        let err_th = spawn_reader_thread(stderr_r, shared.clone(), false);
+        let shared_w = shared.clone();
+        let watch_th = thread::spawn(move || {
+            let code = waiter.wait_exit();
+            let (lock, cvar) = &*shared_w;
+            let mut g = lock_unpoisoned(lock);
+            g.exited = true;
+            g.exit_code = Some(code);
+            cvar.notify_all();
+        });
+
+        let live = LiveSession {
+            pid,
+            cmd: cmd.to_string(),
+            cwd: cwd.to_string_lossy().replace('\\', "/"),
+            turn_id,
+            proc,
+            stdin: Arc::new(Mutex::new(Some(stdin_w))),
+            shared: shared.clone(),
+            watch_thread: Some(watch_th),
+            reader_threads: vec![out_th, err_th],
+        };
+
+        let deadline = Instant::now() + timeout;
+        let mut aborted = false;
+        let finished = {
+            let (lock, cvar) = &*shared;
+            let mut g = lock_unpoisoned(lock);
+            loop {
+                if g.is_finished() {
+                    break true;
+                }
+                if abort.is_aborted() {
+                    aborted = true;
+                    break false;
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    break false;
+                }
+                let slice = Duration::from_millis(25).min(deadline.duration_since(now));
+                let (ng, _) = wait_timeout_unpoisoned(cvar, g, slice);
+                g = ng;
+            }
+        };
+
+        if finished {
+            live.shutdown();
+            let (text, _, exit_code) = drain_session_state(&shared);
+            return Ok(DetachRunResult {
+                text,
+                exit_code: exit_code.unwrap_or(0),
+                timed_out: false,
+                detached: None,
+            });
+        }
+
+        if aborted {
+            live.shutdown();
+            let (text, _, _) = drain_session_state(&shared);
+            return Ok(DetachRunResult {
+                text,
+                exit_code: 124,
+                timed_out: true,
+                detached: None,
+            });
+        }
+
+        // Timed out while still running: promote to a live background session without killing it.
+        let id = format!("s{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        lock_unpoisoned(&self.sessions).insert(id.clone(), live);
+        let (text, _, _) = drain_session_state(&shared);
+        Ok(DetachRunResult {
+            text,
+            exit_code: 124,
+            timed_out: true,
+            detached: Some((id, pid)),
         })
     }
 
@@ -580,6 +858,91 @@ fn wait_for_condition(
             }
         }
     }
+}
+
+fn parse_process_signal(raw: &str) -> Result<ProcessSignal, String> {
+    match raw.to_ascii_uppercase().as_str() {
+        "SIGINT" | "INT" | "2" => Ok(ProcessSignal::SigInt),
+        "SIGTERM" | "TERM" | "15" => Ok(ProcessSignal::SigTerm),
+        "SIGKILL" | "KILL" | "9" => Ok(ProcessSignal::SigKill),
+        other => Err(format!(
+            "unsupported signal '{other}' (expected: SIGINT, SIGTERM, SIGKILL)"
+        )),
+    }
+}
+
+fn build_session_env(extra: Option<&HashMap<String, String>>) -> HashMap<OsString, OsString> {
+    let mut env = crunch_proc::cached_process_env();
+    if let Some(map) = extra {
+        for (k, v) in map {
+            #[cfg(windows)]
+            {
+                let stale = env
+                    .keys()
+                    .find(|existing| existing.to_string_lossy().eq_ignore_ascii_case(k))
+                    .cloned();
+                if let Some(sk) = stale {
+                    env.remove(&sk);
+                }
+            }
+            env.insert(OsString::from(k), OsString::from(v));
+        }
+    }
+    // Lightweight unbuffered hint for piped Python processes (never overrides explicit user env).
+    let has_py_unbuf = env
+        .keys()
+        .any(|k| k.to_string_lossy().eq_ignore_ascii_case("PYTHONUNBUFFERED"));
+    if !has_py_unbuf {
+        env.insert(OsString::from("PYTHONUNBUFFERED"), OsString::from("1"));
+    }
+    env
+}
+
+fn wait_for_exit_or_timeout(
+    shared: &Arc<(Mutex<SessionOutputState>, Condvar)>,
+    max_wait: Duration,
+) {
+    let deadline = Instant::now() + max_wait;
+    let (lock, cvar) = &**shared;
+    let mut g = lock_unpoisoned(lock);
+    while !g.is_finished() {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let (ng, res) = wait_timeout_unpoisoned(cvar, g, deadline.duration_since(now));
+        g = ng;
+        if res.timed_out() {
+            break;
+        }
+    }
+}
+
+fn filter_session_output(
+    text: &str,
+    grep_matcher: Option<&RegexMatcher>,
+    tail_lines: Option<usize>,
+) -> String {
+    if grep_matcher.is_none() && tail_lines.is_none() {
+        return text.to_string();
+    }
+    let had_trailing_nl = text.ends_with('\n');
+    let mut lines: Vec<&str> = text.lines().collect();
+    if let Some(m) = grep_matcher {
+        lines.retain(|l| m.is_match(l.as_bytes()).unwrap_or(false));
+    }
+    if let Some(n) = tail_lines {
+        let start = lines.len().saturating_sub(n);
+        lines.drain(..start);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = lines.join("\n");
+    if had_trailing_nl {
+        out.push('\n');
+    }
+    out
 }
 
 fn drain_session_state(shared: &Arc<(Mutex<SessionOutputState>, Condvar)>) -> (String, bool, Option<i32>) {

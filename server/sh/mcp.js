@@ -7,13 +7,14 @@ import { runGuarded, runBatchGuarded, sessionGuarded } from './gate.js';
 export const SH_MCP_TOOLS = [
   {
     name: 'run',
-    description: 'Run one POSIX command through crunch-sh with Crunch Code guard checks, output cap, and scratch spill.',
+    description: 'Run one POSIX command through crunch-sh with Crunch Code guard checks, output cap, and scratch spill. Built-ins include rg, fd, grep, sed, jq, awk, and token-saving helpers: outline <path> (symbol/heading index), slice <file:start-end> (numbered line range), smart_digest [file|stdin] (JSON/MD/diff/log summary); pass --help for options.',
     inputSchema: {
       type: 'object',
       properties: {
         cmd: { type: 'string', description: 'POSIX command line to execute.' },
         cwd: { type: 'string', description: 'Optional working directory (absolute or workspace-relative).' },
         timeout_ms: { type: 'integer', description: 'Timeout in milliseconds (1000..300000, default 60000).' },
+        detach_on_timeout: { type: 'boolean', description: 'If true, promote a still-running external command to a background session on timeout instead of killing it, returning session_id and partial output.' },
         max_output_bytes: { type: 'integer', description: 'Maximum inline output bytes before spilling to CRUNCH_SCRATCH.' },
       },
       required: ['cmd'],
@@ -21,7 +22,7 @@ export const SH_MCP_TOOLS = [
   },
   {
     name: 'run_batch',
-    description: 'Run multiple POSIX commands in parallel or as a dependency DAG (id, after, after_any, $OUT_<id>, $FILE_<id>) through crunch-sh after checking every command against Crunch Code guards.',
+    description: 'Run multiple POSIX commands in parallel or as a dependency DAG through crunch-sh after checking every command against Crunch Code guards. Set id and after/after_any to chain steps; downstream jobs receive $OUT_<id> (stdout, up to 32 KB) and $FILE_<id> (full stdout file path).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -61,17 +62,21 @@ export const SH_MCP_TOOLS = [
   },
   {
     name: 'session',
-    description: 'Manage a persistent background process session (start, read, write, kill) inside crunch-sh.',
+    description: 'Manage persistent background process sessions (start, list, read, write, signal, kill) inside crunch-sh.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['start', 'read', 'write', 'kill'], description: 'Session action.' },
-        session_id: { type: 'string', description: 'Session ID returned by start (required for read, write, kill).' },
+        action: { type: 'string', enum: ['start', 'list', 'read', 'write', 'signal', 'kill'], description: 'Session action.' },
+        session_id: { type: 'string', description: 'Session ID returned by start or run(detach_on_timeout) (required for read, write, signal, kill).' },
         cmd: { type: 'string', description: 'Command to start (required for action="start").' },
         cwd: { type: 'string', description: 'Optional working directory for action="start".' },
         input: { type: 'string', description: 'Text to write to stdin for action="write".' },
-        wait_for: { type: 'string', description: 'Optional regex or "port:<N>" readiness condition to wait for.' },
-        timeout_ms: { type: 'integer', description: 'Wait timeout in milliseconds.' },
+        eof: { type: 'boolean', description: 'Optional: for action="write", close stdin after writing input to send EOF.' },
+        signal: { type: 'string', enum: ['SIGINT', 'SIGTERM', 'SIGKILL'], description: 'Optional: signal to send for action="signal" (default "SIGINT").' },
+        wait_for: { type: 'string', description: 'Optional regex or "port:<N>" readiness condition to wait for (default 30s, max 120s).' },
+        timeout_ms: { type: 'integer', description: 'Wait timeout in milliseconds (default 30000 for wait_for, max 120000).' },
+        tail_lines: { type: 'integer', description: 'Optional: for action="read", return only the last N lines.' },
+        grep: { type: 'string', description: 'Optional: for action="read", filter output lines matching this regex.' },
       },
       required: ['action'],
     },
@@ -83,7 +88,7 @@ export const RUN_BATCH_TOOL_DEF = {
   type: 'function',
   function: {
     name: 'run_batch',
-    description: 'Run multiple POSIX shell commands in parallel through crunch-sh. Each command is checked individually against prohibitions and approvals before any command executes.',
+    description: 'Run multiple POSIX shell commands in parallel or as a dependency DAG (id, after, after_any, $OUT_<id>, $FILE_<id>) through crunch-sh. Each command is checked individually against prohibitions and approvals before any command executes.',
     parameters: SH_MCP_TOOLS[1].inputSchema,
   },
 };

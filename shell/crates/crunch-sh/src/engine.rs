@@ -18,6 +18,7 @@ use crate::builtins::{build_custom_commands, ExecCtx, ExecStats};
 use crate::cache::WorkspaceCache;
 use crate::output;
 use crate::policy::{AccessPolicy, PathAccess};
+use crate::session::SessionManager;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct RunParams {
@@ -38,6 +39,8 @@ pub struct RunParams {
     pub spill_dir: Option<PathBuf>,
     #[serde(default)]
     pub turn_id: Option<String>,
+    #[serde(default)]
+    pub detach_on_timeout: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -53,6 +56,10 @@ pub struct RunOutput {
     pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spilled_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detached_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detached_pid: Option<u32>,
 }
 
 fn quick_error(start: Instant, msg: &str, exit_code: i32) -> RunOutput {
@@ -72,6 +79,8 @@ fn quick_error(start: Instant, msg: &str, exit_code: i32) -> RunOutput {
         reaped_helpers: 0,
         timed_out: false,
         spilled_path: None,
+        detached_session_id: None,
+        detached_pid: None,
     }
 }
 
@@ -92,6 +101,128 @@ pub async fn run_command(
     cancel_notify: Arc<Notify>,
 ) -> RunOutput {
     run_command_with_cache(params, abort, cancel_notify, WorkspaceCache::new()).await
+}
+
+/// Runs a command with optional promotion to a background `session` when `detach_on_timeout` is set.
+/// Built-in and redirected commands stay inside the policy-enforced engine with partial output retention.
+pub async fn run_command_with_detach(
+    params: RunParams,
+    abort: AbortHandle,
+    cancel_notify: Arc<Notify>,
+    cache: Arc<WorkspaceCache>,
+    sessions: Arc<SessionManager>,
+) -> RunOutput {
+    if !params.detach_on_timeout.unwrap_or(false) {
+        return run_command_with_cache(params, abort, cancel_notify, cache).await;
+    }
+    let Some(timeout_ms) = params.timeout_ms else {
+        return run_command_with_cache(params, abort, cancel_notify, cache).await;
+    };
+
+    let start = Instant::now();
+    let policy = Arc::new(params.policy.clone().unwrap_or_default());
+    let resolved_cwd = match resolve_cwd(params.cwd.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return quick_error(start, &e, 1),
+    };
+    let resolved_cwd = match policy.check_abs_path(&resolved_cwd, PathAccess::List) {
+        Ok(p) => p,
+        Err(msg) => return quick_error(start, &msg, 1),
+    };
+    if !resolved_cwd.is_dir() {
+        return quick_error(
+            start,
+            &format!("cwd is not an existing directory: {}", resolved_cwd.display()),
+            1,
+        );
+    }
+
+    let (_, info) = match ast::inspect_command(&params.cmd, &resolved_cwd, params.env.as_ref()) {
+        Ok(pair) => pair,
+        Err(e) => return quick_error(start, &e, 2),
+    };
+
+    // Commands using built-ins or shell redirections remain in the guarded shell engine.
+    if info.has_builtin || !info.redirects.is_empty() {
+        return run_command_with_cache(params, abort, cancel_notify, cache).await;
+    }
+
+    let spill_dir = params.spill_dir.clone().or_else(|| {
+        params
+            .env
+            .as_ref()
+            .and_then(|e| e.get("CRUNCH_SCRATCH"))
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("CRUNCH_SCRATCH").map(PathBuf::from))
+    });
+    let cmd = params.cmd.clone();
+    let cwd_for_run = resolved_cwd.clone();
+    let env_for_run = params.env.clone();
+    let turn_id = params.turn_id.clone();
+    let abort_run = abort.clone();
+    let sessions_run = sessions.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        sessions_run.run_or_detach(
+            &cmd,
+            &cwd_for_run,
+            env_for_run.as_ref(),
+            turn_id,
+            Duration::from_millis(timeout_ms),
+            &abort_run,
+        )
+    })
+    .await;
+
+    let outcome = match res {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return quick_error(start, &e, 1),
+        Err(e) => return quick_error(start, &format!("detach task error: {e}"), 1),
+    };
+    let (raw_text, exit_code, timed_out, detached) = (
+        outcome.text,
+        outcome.exit_code,
+        outcome.timed_out,
+        outcome.detached,
+    );
+
+    let mut clean_out = output::strip_ansi(&raw_text);
+    if params.compact.unwrap_or(false) {
+        clean_out = output::fold_compact(&clean_out);
+    }
+    let cap = params
+        .max_output_bytes
+        .unwrap_or(output::DEFAULT_RUN_MAX_OUTPUT_BYTES);
+    let capped = output::cap_output(clean_out.clone(), cap, spill_dir.as_deref());
+
+    if !info.read_only {
+        cache.invalidate_under(&resolved_cwd);
+        if let Some(ref ws) = policy.workspace {
+            cache.invalidate_under(ws);
+        }
+    }
+
+    let (detached_session_id, detached_pid) = match detached {
+        Some((sid, pid)) => (Some(sid), Some(pid)),
+        None => (None, None),
+    };
+
+    RunOutput {
+        exit_code,
+        stdout: clean_out,
+        stderr: String::new(),
+        text: capped.text,
+        elapsed_ms: start.elapsed().as_millis(),
+        used_builtin: false,
+        used_external: true,
+        reaped_helpers: 0,
+        timed_out,
+        spilled_path: capped
+            .spilled_path
+            .map(|p| p.to_string_lossy().into_owned()),
+        detached_session_id,
+        detached_pid,
+    }
 }
 
 pub async fn run_command_with_cache(
@@ -242,7 +373,8 @@ pub async fn run_command_with_cache(
                 ks_cancel.send(SignalKind::SIGKILL);
             });
 
-            // Timeout watcher.
+            // Timeout watcher: trigger abort first so streaming external commands finish flushing
+            // partial stdout/stderr into pipes before SIGKILL cancels shell builtins.
             let timer_task = timeout_ms.map(|ms| {
                 let ks = kill_signal.clone();
                 let ab = abort_run.clone();
@@ -251,13 +383,14 @@ pub async fn run_command_with_cache(
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                     st.timed_out.store(true, Ordering::Relaxed);
                     ab.trigger();
+                    tokio::time::sleep(Duration::from_millis(200)).await;
                     ks.send(SignalKind::SIGKILL);
                 })
             });
 
             let exec_fut = execute_with_pipes(list, state, stdin, stdout_w, stderr_w);
             let code = if let Some(ms) = timeout_ms {
-                match tokio::time::timeout(Duration::from_millis(ms.saturating_add(300)), exec_fut).await {
+                match tokio::time::timeout(Duration::from_millis(ms.saturating_add(1000)), exec_fut).await {
                     Ok(c) => {
                         if stats_run.timed_out.load(Ordering::Relaxed) || abort_run.is_aborted() {
                             124
@@ -352,6 +485,8 @@ pub async fn run_command_with_cache(
         spilled_path: capped
             .spilled_path
             .map(|p| p.to_string_lossy().into_owned()),
+        detached_session_id: None,
+        detached_pid: None,
     }
 }
 
@@ -547,6 +682,8 @@ pub async fn run_batch_with_cache(
                         reaped_helpers: 0,
                         timed_out: true,
                         spilled_path: None,
+                        detached_session_id: None,
+                        detached_pid: None,
                     }
                 }));
                 continue;
@@ -565,6 +702,7 @@ pub async fn run_batch_with_cache(
                         max_output_bytes: Some(0),
                         spill_dir: None,
                         turn_id: None,
+                        detach_on_timeout: None,
                     },
                     abort_c.clone(),
                     notify_c.clone(),
@@ -793,6 +931,7 @@ async fn run_dag_jobs(
                         max_output_bytes: Some(0),
                         spill_dir: None,
                         turn_id: None,
+                        detach_on_timeout: None,
                     },
                     abort_c.clone(),
                     notify_c.clone(),

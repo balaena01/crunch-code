@@ -22,6 +22,7 @@ import {
   buildPolicy,
 } from '../../server/sh/index.js';
 import { requestApproval, answerApproval, setWorkspaceOf, forgetScope } from '../../server/approvals.js';
+import { crunchShRules } from '../../server/prompt.js';
 import { releaseFetchChecks } from './release-fetch-checks.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -106,9 +107,34 @@ export async function shPhase3Checks({ check }) {
     }, null, 2),
   );
 
-  // ── 1. Schema invariant (0 anyOf/oneOf/$ref after DAG extension) ──
+  // ── 1. Schema invariant (0 anyOf/oneOf/$ref after DAG & session list/filter extensions) ──
   const badKeys = hasForbiddenKeys(SH_MCP_TOOLS);
   check(SH_MCP_TOOLS.length === 3 && badKeys.length === 0, `Phase 3 MCP schema still has 3 tools and 0 anyOf/oneOf/$ref (found: ${badKeys.join(',')})`);
+  const runDesc = SH_MCP_TOOLS[0].description || '';
+  const runProps = SH_MCP_TOOLS[0].inputSchema.properties;
+  const batchDesc = SH_MCP_TOOLS[1].description || '';
+  const sessProps = SH_MCP_TOOLS[2].inputSchema.properties;
+  const promptText = crunchShRules().join('\n');
+  check(
+    runDesc.includes('outline') &&
+      runDesc.includes('slice') &&
+      runDesc.includes('smart_digest') &&
+      !!runProps.detach_on_timeout &&
+      batchDesc.includes('$OUT_<id>') &&
+      batchDesc.includes('$FILE_<id>') &&
+      sessProps.action.enum.includes('list') &&
+      sessProps.action.enum.includes('signal') &&
+      !!sessProps.signal &&
+      !!sessProps.eof &&
+      !!sessProps.tail_lines &&
+      !!sessProps.grep &&
+      promptText.includes('outline') &&
+      promptText.includes('smart_digest') &&
+      promptText.includes('$OUT_<id>') &&
+      promptText.includes('detach_on_timeout') &&
+      promptText.includes('120s'),
+    'MCP descriptions, flat schemas (detach_on_timeout/list/signal/eof/tail_lines/grep), and prompt rules advertise Phase A+B features',
+  );
 
   // ── 2. MCP DAG execution + DAG prohibition blocking + new built-ins ──
   const client = new CrunchShClient();
@@ -220,6 +246,190 @@ export async function shPhase3Checks({ check }) {
         /\[digest:json/.test(extTxt),
       'MCP run executes sed, awk, outline, and smart_digest built-ins',
     );
+
+    // Session list ownership isolation + read filters (tail_lines, grep, invalid regex)
+    const scopeB = 'p3-scope-b';
+    setWorkspaceOf((sc) => (sc === scope || sc === scopeB ? wsDir : null));
+    const approveB = (opts) => requestApproval({ ...opts, scope: scopeB, mode: 'full' });
+    const leaseB = host.issue('p3-owner-b', {
+      scope: scopeB,
+      turnId: 'p3-turn-b',
+      workspace: wsDir,
+      scratch: scratchDir,
+      roots: [scratchDir],
+      approve: approveB,
+      emit,
+      outcome: null,
+      signal: null,
+    });
+    let sessAId = '';
+    try {
+      const emitScript = path.join(scratchDir, 'p3-sess.js');
+      fs.writeFileSync(
+        emitScript,
+        "console.log('S_READY');\nprocess.stdin.setEncoding('utf8');\nprocess.stdin.on('data', (d) => { for (const l of d.trim().split(/\\r?\\n/)) if (l) console.log(l); });\n",
+      );
+      const sStart = await postJson(
+        mcpUrl,
+        {
+          jsonrpc: '2.0',
+          id: 30,
+          method: 'tools/call',
+          params: {
+            name: 'session',
+            arguments: { action: 'start', cmd: `"${process.execPath}" "${emitScript}"`, wait_for: 'S_READY', timeout_ms: 8000 },
+          },
+        },
+        lease.token,
+      );
+      const sStartTxt = sStart.json?.result?.content?.[0]?.text || '';
+      const mSid = /session (s\d+)/.exec(sStartTxt);
+      sessAId = mSid ? mSid[1] : '';
+      check(!!sessAId && !sStart.json?.result?.isError, `session start succeeded for list/filter check (${sessAId})`);
+
+      if (sessAId) {
+        const listA = await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 31, method: 'tools/call', params: { name: 'session', arguments: { action: 'list' } } },
+          lease.token,
+        );
+        const listATxt = listA.json?.result?.content?.[0]?.text || '';
+        const listB = await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 32, method: 'tools/call', params: { name: 'session', arguments: { action: 'list' } } },
+          leaseB.token,
+        );
+        const listBTxt = listB.json?.result?.content?.[0]?.text || '';
+        const peekB = await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 33, method: 'tools/call', params: { name: 'session', arguments: { action: 'read', session_id: sessAId } } },
+          leaseB.token,
+        );
+        check(
+          !listA.json?.result?.isError &&
+            listATxt.includes(sessAId) &&
+            !listB.json?.result?.isError &&
+            !listBTxt.includes(sessAId) &&
+            /no active sessions/.test(listBTxt) &&
+            peekB.json?.result?.isError === true,
+          `session list strictly isolates ownedSessions per scope (A sees ${sessAId}, B sees none and cannot read A)`,
+        );
+
+        await postJson(
+          mcpUrl,
+          {
+            jsonrpc: '2.0',
+            id: 34,
+            method: 'tools/call',
+            params: { name: 'session', arguments: { action: 'write', session_id: sessAId, input: 'LOG x\nERR 1\nERR 2\nERR 3\nFIN\n' } },
+          },
+          lease.token,
+        );
+        const badRegex = await postJson(
+          mcpUrl,
+          {
+            jsonrpc: '2.0',
+            id: 35,
+            method: 'tools/call',
+            params: { name: 'session', arguments: { action: 'read', session_id: sessAId, grep: '[unclosed' } },
+          },
+          lease.token,
+        );
+        const badRegexTxt = badRegex.json?.result?.content?.[0]?.text || '';
+        const goodRead = await postJson(
+          mcpUrl,
+          {
+            jsonrpc: '2.0',
+            id: 36,
+            method: 'tools/call',
+            params: {
+              name: 'session',
+              arguments: { action: 'read', session_id: sessAId, wait_for: 'FIN', timeout_ms: 5000, grep: '^ERR ', tail_lines: 2 },
+            },
+          },
+          lease.token,
+        );
+        const goodReadTxt = goodRead.json?.result?.content?.[0]?.text || '';
+        check(
+          badRegex.json?.result?.isError === true &&
+            /invalid grep regex/i.test(badRegexTxt) &&
+            !goodRead.json?.result?.isError &&
+            goodReadTxt.includes('ERR 2') &&
+            goodReadTxt.includes('ERR 3') &&
+            !goodReadTxt.includes('ERR 1') &&
+            !goodReadTxt.includes('LOG x'),
+          'session read rejects invalid grep regex safely without draining buffer, then filters with grep + tail_lines',
+        );
+      }
+
+      // Phase B: run(detach_on_timeout: true) promotes to owned session, isolated per scope, and accepts signal
+      const detScript = path.join(scratchDir, 'p3-detach.js');
+      fs.writeFileSync(
+        detScript,
+        "console.log('DET_START');\nsetTimeout(() => console.log('DET_CONT'), 1300);\nsetInterval(() => {}, 1000);\n",
+      );
+      const detRun = await postJson(
+        mcpUrl,
+        {
+          jsonrpc: '2.0',
+          id: 38,
+          method: 'tools/call',
+          params: {
+            name: 'run',
+            arguments: { cmd: `"${process.execPath}" "${detScript}"`, timeout_ms: 1000, detach_on_timeout: true },
+          },
+        },
+        lease.token,
+      );
+      const detTxt = detRun.json?.result?.content?.[0]?.text || '';
+      const mDet = /detached to session (s\d+)/.exec(detTxt);
+      const detSid = mDet ? mDet[1] : '';
+      check(
+        !!detSid && detTxt.includes('DET_START'),
+        `run(detach_on_timeout: true) returns partial output and promotes to session (${detSid})`,
+      );
+      if (detSid) {
+        const listDetB = await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 39, method: 'tools/call', params: { name: 'session', arguments: { action: 'list' } } },
+          leaseB.token,
+        );
+        const sigDetB = await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 40, method: 'tools/call', params: { name: 'session', arguments: { action: 'signal', session_id: detSid, signal: 'SIGINT' } } },
+          leaseB.token,
+        );
+        const readDetA = await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 41, method: 'tools/call', params: { name: 'session', arguments: { action: 'read', session_id: detSid, wait_for: 'DET_CONT', timeout_ms: 5000 } } },
+          lease.token,
+        );
+        const sigDetA = await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'session', arguments: { action: 'signal', session_id: detSid, signal: 'SIGINT', timeout_ms: 2000 } } },
+          lease.token,
+        );
+        check(
+          !(listDetB.json?.result?.content?.[0]?.text || '').includes(detSid) &&
+            sigDetB.json?.result?.isError === true &&
+            !readDetA.json?.result?.isError &&
+            (readDetA.json?.result?.content?.[0]?.text || '').includes('DET_CONT') &&
+            !sigDetA.json?.result?.isError,
+          `promoted session ${detSid} is isolated to owner scope, readable, and stops cleanly via signal(SIGINT)`,
+        );
+      }
+    } finally {
+      if (sessAId) {
+        await postJson(
+          mcpUrl,
+          { jsonrpc: '2.0', id: 37, method: 'tools/call', params: { name: 'session', arguments: { action: 'kill', session_id: sessAId } } },
+          lease.token,
+        ).catch(() => {});
+      }
+      leaseB.revoke();
+      forgetScope(scopeB);
+      setWorkspaceOf((sc) => (sc === scope ? wsDir : null));
+    }
 
     // ── 3. Warm vs Cold 64 MB RAM cache benchmark on repo's server/ + web/ ──
     const benchClient = new CrunchShClient();

@@ -522,8 +522,16 @@ pub async fn serve_ndjson() -> Result<(), String> {
                         let active_c = active.clone();
                         let stdout_c = stdout.clone();
                         let cache_c = cache.clone();
+                        let sessions_c = sessions.clone();
                         tokio::spawn(async move {
-                            let res = engine::run_command_with_cache(params, abort, notify, cache_c).await;
+                            let res = engine::run_command_with_detach(
+                                params,
+                                abort,
+                                notify,
+                                cache_c,
+                                sessions_c,
+                            )
+                            .await;
                             if let Ok(mut map) = active_c.lock() {
                                 map.remove(&key);
                             }
