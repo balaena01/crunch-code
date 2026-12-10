@@ -133,6 +133,7 @@ const workerLog = new WorkerLog($('worker-log'), {
     tr.sid = focusId; // a worker's pictures come from the same session's folders
     tr.foldWork = false; // (a worker's steps are what its log is opened for: not folded under one line)
     tr.onOpenFile = (x) => diffView.showFile({ sid: tr.sid, ...x }); // (its text files too: the side panel's FILE view)
+    tr.onScrollActivity = (active) => arena.noteScroll(active);
     return tr.startAssistant(label);
   },
 });
@@ -242,6 +243,7 @@ const arena = new Arena($('arena'), {
   },
   onPartyPayout: (total, tier) => payoutFinale(total, tier),
 });
+transcript.onScrollActivity = (active) => arena.noteScroll(active);
 // the agent of the session on screen has answered and only work it started runs in the background (meta.phase 'bg':
 // a long test, training a model; the STOP button says STOP BACKGROUND), with no BOSS, PARTY, RAID or Swarm waiting on
 // the arena, and the AI's tool cards played out (while they play, the arena keeps its TOOL scene: arena.js frame):

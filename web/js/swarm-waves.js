@@ -66,7 +66,7 @@ function makeEnemy(B, kind, x, y, tx, ty, pattern, idx) {
 
 // Spawn a fresh diverse formation wave (6 distinct layouts so waves never feel repetitive)
 export function spawnWave(B, { elite = false, extra = 0, quiet = false } = {}) {
-  if (B.ended || (B.boss && B.boss.active)) return 0;
+  if (B.ended || (B.boss && B.boss.active) || (B.a && B.a.isDrawing && !B.a.isDrawing())) return 0;
   const L = B.L();
   const z = waveZone(B);
   B.wave = (B.wave || 0) + 1;
@@ -169,7 +169,7 @@ export function spawnWave(B, { elite = false, extra = 0, quiet = false } = {}) {
 
 // Reinforce current wave with a tight squad (called on swarm.post / fix round)
 export function reinforceWave(B, { count = 4, elite = false } = {}) {
-  if (B.ended || (B.boss && B.boss.active)) return 0;
+  if (B.ended || (B.boss && B.boss.active) || (B.a && B.a.isDrawing && !B.a.isDrawing())) return 0;
   const L = B.L();
   const z = waveZone(B);
   const cap = L.narrow ? 24 : 34;

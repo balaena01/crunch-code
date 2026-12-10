@@ -243,6 +243,14 @@ export class Transcript {
     this.autoTop = -1; // the scrollTop we set ourselves: its scroll event is not yours
     this.lastTop = 0;
     this.scrollQueued = false; // a scroll() is waiting for the running code to finish
+    // touch/inertial scroll guard: while a finger drags or native momentum glides, rapid events (e.g. Swarm)
+    // must not call setTop() and cancel native scrolling
+    this.touching = false;
+    this.touchStartY = 0;
+    this.touchScrollUntil = 0;
+    this.touchSettleT = 0;
+    this.pendingFollow = false;
+    this.onScrollActivity = null; // (active: boolean) → main.js throttles ARENA during active LOG scroll
     // the LOG on screen (a phone's LOG page; a computer's always): scroll() measures the page only then. Off screen
     // (the ARENA or MENU page) the follow waits, and runs once when the LOG comes back (scrollLater)
     this.onScreen = true;
@@ -256,6 +264,10 @@ export class Transcript {
     watchOnScreen(this, el);
     if (el && el.addEventListener) {
       el.addEventListener('scroll', () => this.onScroll(), { passive: true });
+      el.addEventListener('touchstart', (e) => this.onTouchStart(e), { passive: true });
+      el.addEventListener('touchmove', (e) => this.onTouchMove(e), { passive: true });
+      el.addEventListener('touchend', (e) => this.onTouchEnd(e), { passive: true });
+      el.addEventListener('touchcancel', (e) => this.onTouchEnd(e), { passive: true });
       el.addEventListener('click', (e) => {
         const b = e.target && e.target.closest ? e.target.closest('.md-file') : null;
         if (!b || !this.onOpenFile) return;
@@ -277,7 +289,83 @@ export class Transcript {
   clear() {
     this.el.innerHTML = '';
     this.follow = true;
+    this.clearTouchScroll();
     this.hideNew();
+  }
+
+  nowMs() {
+    return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+  }
+
+  isTouchScrolling() {
+    return this.touching || this.nowMs() < this.touchScrollUntil;
+  }
+
+  clearTouchScroll() {
+    this.touching = false;
+    this.touchScrollUntil = 0;
+    this.pendingFollow = false;
+    if (this.touchSettleT) {
+      clearTimeout(this.touchSettleT);
+      this.touchSettleT = 0;
+    }
+  }
+
+  scheduleTouchSettle(ms = 240) {
+    if (this.touchSettleT) clearTimeout(this.touchSettleT);
+    this.touchSettleT = setTimeout(() => this.flushTouchSettle(), ms);
+  }
+
+  flushTouchSettle() {
+    this.touchSettleT = 0;
+    if (this.touching) return;
+    const rem = this.touchScrollUntil - this.nowMs();
+    if (rem > 0) {
+      this.scheduleTouchSettle(Math.ceil(rem) + 20);
+      return;
+    }
+    this.touchScrollUntil = 0;
+    if (this.onScrollActivity) this.onScrollActivity(false);
+    const hadPending = this.pendingFollow;
+    this.pendingFollow = false;
+    if (this.follow) {
+      this.refold();
+      if (hadPending) {
+        this.setTop(this.root.scrollHeight);
+        this.hideNew();
+      }
+    } else if (hadPending) {
+      this.showNew();
+    }
+  }
+
+  onTouchStart(e) {
+    const t0 = e && e.touches && e.touches[0];
+    this.touching = true;
+    this.touchStartY = t0 ? t0.clientY : 0;
+    if (this.touchSettleT) {
+      clearTimeout(this.touchSettleT);
+      this.touchSettleT = 0;
+    }
+    if (this.onScrollActivity) this.onScrollActivity(true);
+  }
+
+  onTouchMove(e) {
+    if (!this.touching) return;
+    const t0 = e && e.touches && e.touches[0];
+    if (t0 && t0.clientY - this.touchStartY > 4) {
+      // finger dragging downward = scrolling up toward older lines: leave follow before the first scroll event
+      if (this.follow) this.follow = false;
+      if (this.pendingFollow) this.showNew();
+    }
+    if (this.onScrollActivity) this.onScrollActivity(true);
+  }
+
+  onTouchEnd(e) {
+    if (e && e.touches && e.touches.length > 0) return;
+    this.touching = false;
+    this.touchScrollUntil = this.nowMs() + 220;
+    this.scheduleTouchSettle(240);
   }
 
   onScroll() {
@@ -288,6 +376,13 @@ export class Transcript {
       return;
     }
     this.autoTop = -1;
+    const touchActive = this.isTouchScrolling();
+    if (touchActive) {
+      // native inertial momentum is still gliding: extend the guard window so setTop() waits until it stops
+      this.touchScrollUntil = Math.max(this.touchScrollUntil, this.nowMs() + 220);
+      this.scheduleTouchSettle(240);
+    }
+    if (this.onScrollActivity) this.onScrollActivity(true);
     const gap = el.scrollHeight - top - el.clientHeight;
     const up = top < this.lastTop - 1;
     this.lastTop = top;
@@ -295,7 +390,7 @@ export class Transcript {
     const was = this.follow;
     this.follow = up ? gap < 4 : gap < 40;
     if (this.follow) this.hideNew();
-    if (this.follow && !was) this.refold();
+    if (this.follow && !was && !touchActive) this.refold();
   }
 
   // back at the newest line: the turn that was left unfolded while you read it is folded again
@@ -315,6 +410,7 @@ export class Transcript {
   }
 
   toNewest() {
+    this.clearTouchScroll();
     this.follow = true;
     this.refold();
     this.setTop(this.root.scrollHeight);
@@ -337,17 +433,31 @@ export class Transcript {
   // A microtask still runs before the next frame is drawn
   scroll(force) {
     if (this.quiet) return;
-    if (force) this.follow = true;
+    if (force) {
+      this.clearTouchScroll();
+      this.follow = true;
+    }
     // off screen: reading the height would lay out the whole LOG for nothing; done when it shows again
     if (!this.onScreen) {
       this.scrollLater = true;
+      return;
+    }
+    if (!force && this.isTouchScrolling()) {
+      this.pendingFollow = true;
+      if (!this.follow) this.showNew();
       return;
     }
     if (this.scrollQueued) return;
     this.scrollQueued = true;
     queueMicrotask(() => {
       this.scrollQueued = false;
+      if (!force && this.isTouchScrolling()) {
+        this.pendingFollow = true;
+        if (!this.follow) this.showNew();
+        return;
+      }
       if (this.follow) {
+        this.pendingFollow = false;
         this.setTop(this.root.scrollHeight);
         this.hideNew();
       } else this.showNew();

@@ -80,17 +80,17 @@ export class Mobile {
     this.menuEnd = false;
     this.anim = 0;
     this.drag = null;
-    this.pager.addEventListener('touchstart', (e) => this.touchStart(e), { passive: true });
-    // not passive: a sideways swipe takes the touch (preventDefault), so the page under it does not scroll too
-    this.pager.addEventListener('touchmove', (e) => this.touchMove(e), { passive: false });
-    this.pager.addEventListener('touchend', (e) => this.touchEnd(e), { passive: true });
-    this.pager.addEventListener('touchcancel', (e) => this.touchEnd(e, true), { passive: true });
+    this._phoneTouchBound = false;
+    this._phoneTS = (e) => this.touchStart(e);
+    this._phoneTM = (e) => this.touchMove(e);
+    this._phoneTE = (e) => this.touchEnd(e);
+    this._phoneTC = (e) => this.touchEnd(e, true);
+    this._duoTouchBound = false;
+    this._duoTS = (e) => this.duoTouchStart(e);
+    this._duoTM = (e) => this.duoTouchMove(e);
+    this._duoTE = (e) => this.duoTouchEnd(e);
+    this._duoTC = (e) => this.duoTouchEnd(e, true);
     this.pager.addEventListener('wheel', (e) => this.wheel(e), { passive: true });
-    // duo mode: swipe from left pane rightward → MENU from left, from right pane leftward → MENU from right
-    document.addEventListener('touchstart', (e) => this.duoTouchStart(e), { passive: true });
-    document.addEventListener('touchmove', (e) => this.duoTouchMove(e), { passive: false });
-    document.addEventListener('touchend', (e) => this.duoTouchEnd(e), { passive: true });
-    document.addEventListener('touchcancel', (e) => this.duoTouchEnd(e, true), { passive: true });
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || !this.duo || !this.duoMenu) return;
       if (document.querySelector('.modal:not([hidden]), .lightbox')) return;
@@ -214,6 +214,42 @@ export class Mobile {
     target.insertBefore(el, before);
   }
 
+  syncPhoneTouch(on) {
+    const want = !!on && !!this.pager;
+    if (want === this._phoneTouchBound) return;
+    this._phoneTouchBound = want;
+    if (want) {
+      this.pager.addEventListener('touchstart', this._phoneTS, { passive: true });
+      // not passive: a sideways swipe takes the touch (preventDefault), so the page under it does not scroll too
+      this.pager.addEventListener('touchmove', this._phoneTM, { passive: false });
+      this.pager.addEventListener('touchend', this._phoneTE, { passive: true });
+      this.pager.addEventListener('touchcancel', this._phoneTC, { passive: true });
+    } else if (this.pager) {
+      this.pager.removeEventListener('touchstart', this._phoneTS);
+      this.pager.removeEventListener('touchmove', this._phoneTM);
+      this.pager.removeEventListener('touchend', this._phoneTE);
+      this.pager.removeEventListener('touchcancel', this._phoneTC);
+    }
+  }
+
+  syncDuoTouch(on) {
+    const want = !!on;
+    if (want === this._duoTouchBound) return;
+    this._duoTouchBound = want;
+    if (want) {
+      // duo mode: swipe from left pane rightward → MENU from left, from right pane leftward → MENU from right
+      document.addEventListener('touchstart', this._duoTS, { passive: true });
+      document.addEventListener('touchmove', this._duoTM, { passive: false });
+      document.addEventListener('touchend', this._duoTE, { passive: true });
+      document.addEventListener('touchcancel', this._duoTC, { passive: true });
+    } else {
+      document.removeEventListener('touchstart', this._duoTS);
+      document.removeEventListener('touchmove', this._duoTM);
+      document.removeEventListener('touchend', this._duoTE);
+      document.removeEventListener('touchcancel', this._duoTC);
+    }
+  }
+
   layout() {
     const mode = this.mqDuo.matches ? 'duo' : this.mq.matches ? 'phone' : this.mqNarrow.matches ? 'narrow' : 'wide';
     if (mode === this.mode) {
@@ -250,6 +286,8 @@ export class Mobile {
     }
     this.homes.clear();
     this.mode = mode;
+    this.syncPhoneTouch(mode === 'phone');
+    this.syncDuoTouch(mode === 'duo');
     const q = (s) => document.querySelector(s);
     if (mode === 'phone') {
       root.classList.add('is-mobile');
@@ -508,7 +546,10 @@ export class Mobile {
       const dy = p.clientY - d.y0;
       if (Math.abs(dx) < DRAG && Math.abs(dy) < DRAG) return;
       d.mode = Math.abs(dx) > Math.abs(dy) && !this.innerTakes(d.target, dx) ? 'side' : 'other';
-      if (d.mode !== 'side') return;
+      if (d.mode !== 'side') {
+        this.drag = null;
+        return;
+      }
       // the pages may still be sliding from the last swipe: they stop where they are, and follow the finger from there
       this.stop();
       this.measure();
@@ -716,22 +757,22 @@ export class Mobile {
       const dy = p.clientY - d.y0;
       if (Math.abs(dx) < DUO_DRAG && Math.abs(dy) < DUO_DRAG) return;
       if (Math.abs(dx) <= Math.abs(dy) * 1.25) {
-        d.mode = 'other';
+        this.duoDrag = null;
         return;
       }
       if (this.innerTakes(d.target, dx)) {
-        d.mode = 'other';
+        this.duoDrag = null;
         return;
       }
       if (!d.startOpen && d.target && d.target.closest && d.target.closest('.arena-panel') && performance.now() - d.t0 > DUO_ARENA_HOLD_MS) {
-        d.mode = 'other';
+        this.duoDrag = null;
         return;
       }
       if (d.startOpen) {
         // close only when swiping back toward the edge the drawer came from
         const closing = (d.side === 'left' && dx < 0) || (d.side === 'right' && dx > 0);
         if (!closing) {
-          d.mode = 'other';
+          this.duoDrag = null;
           return;
         }
       } else {
@@ -740,7 +781,7 @@ export class Mobile {
         if (dx > 0 && d.x0 <= W * 0.65) d.side = 'left';
         else if (dx < 0 && d.x0 >= W * 0.35) d.side = 'right';
         else {
-          d.mode = 'other';
+          this.duoDrag = null;
           return;
         }
       }
