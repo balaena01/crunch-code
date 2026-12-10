@@ -101,6 +101,51 @@ function sanitizeConfig(raw = {}) {
 }
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{4,80}$/;
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+function sleepSyncMs(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const until = Date.now() + ms;
+    while (Date.now() < until) { /* brief busy fallback */ }
+  }
+}
+
+// Crash-safe atomic write with Windows EPERM/EBUSY/EACCES rename retry + safe fallback.
+export function atomicWriteFileSync(targetPath, content, { fsImpl = fs, maxRetries = 4, retryDelayMs = 15 } = {}) {
+  const tmp = `${targetPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+  fsImpl.writeFileSync(tmp, content, 'utf8');
+  let lastErr = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      fsImpl.renameSync(tmp, targetPath);
+      return { fallback: false, attempts: attempt + 1 };
+    } catch (err) {
+      lastErr = err;
+      if (!err || !RETRYABLE_RENAME_CODES.has(err.code)) {
+        try {
+          fsImpl.rmSync(tmp, { force: true });
+        } catch {
+          /* ignore cleanup error */
+        }
+        throw err;
+      }
+      if (attempt < maxRetries && retryDelayMs > 0) sleepSyncMs(retryDelayMs * (attempt + 1));
+    }
+  }
+  // All rename attempts hit transient Windows lock (EPERM/EBUSY/EACCES): fall back to direct write and clean up temp file
+  try {
+    fsImpl.writeFileSync(targetPath, content, 'utf8');
+    return { fallback: true, attempts: maxRetries + 1, lastCode: lastErr && lastErr.code };
+  } finally {
+    try {
+      fsImpl.rmSync(tmp, { force: true });
+    } catch {
+      /* ignore cleanup error */
+    }
+  }
+}
 
 function parseJsonlFile(filePath) {
   let text;
@@ -311,9 +356,7 @@ export class TrajectoryStorage {
   _saveMetrics() {
     try {
       fs.mkdirSync(this.storageDir, { recursive: true });
-      const tmp = `${this.metricsFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this._metrics, null, 2), 'utf8');
-      fs.renameSync(tmp, this.metricsFile);
+      atomicWriteFileSync(this.metricsFile, JSON.stringify(this._metrics, null, 2));
     } catch {
       /* never disrupt caller on metrics write error */
     }
@@ -350,9 +393,7 @@ export class TrajectoryStorage {
     }
     this.config = sanitizeConfig(merged);
     fs.mkdirSync(this.dataDir, { recursive: true });
-    const tmp = `${this.configFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.config, null, 2), 'utf8');
-    fs.renameSync(tmp, this.configFile);
+    atomicWriteFileSync(this.configFile, JSON.stringify(this.config, null, 2));
     this._metrics = this._loadMetrics();
     if (fs.existsSync(this.recordsDir)) {
       this.enforceLimits();
