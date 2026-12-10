@@ -51,10 +51,10 @@ export class ArenaBoss {
       this.spawn(this.w * 0.2, y + R, 30, { colors: [C.cyan, '#fff'], speed: 260, g: 0, life: 0.6, angle: Math.PI, spread: 0.8 });
     }
     this.lockUntil = this.t + (auto ? 0.45 : 0.9);
-    // back to the fight when a raid is still running (the raid holds the stage, so 'tool' would
-    // leave the arena parked on the resolved boss until the raid ends). A result screen already waiting
+    // back to the fight when a Swarm or raid is still running (they hold the stage, so 'tool' would
+    // leave the arena on an empty SKILL CAST or parked on the resolved boss). A result screen already waiting
     // stays next (an AUTO-PARRY resolves 0.3 s late; a fast turn may have ended meanwhile)
-    if (this.queued !== 'clear') this.queued = this.raidActive ? 'workflow' : 'tool';
+    if (this.queued !== 'clear') this.queued = this.holdScene() || 'tool';
   }
 
   // drop the encounter without a verdict (switched to another session)
@@ -71,7 +71,7 @@ export class ArenaBoss {
     if (!this.enc) return;
     if (this.enc.state === 'wait') this.enc.state = 'dodge';
     this.enc.resolvedAt = this.enc.resolvedAt || this.t;
-    if (this.scene === 'boss') this.request(this.raidActive ? 'workflow' : 'tool');
+    if (this.scene === 'boss') this.request(this.holdScene() || 'tool');
   }
 
   encounterPos() {

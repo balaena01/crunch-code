@@ -277,10 +277,23 @@ export class Arena {
     return this.wf && !this.wf.done;
   }
 
-  // the scene that owns the stage right now: a party (orchestrator) turn, else a running raid.
+  // true while a Swarm board owns the stage (running fight or active finale / payout)
+  get swarmActive() {
+    const B = this.swarmBoard;
+    if (!B) return false;
+    if (!B.ended) return true;
+    if (B.payoutDue) return true;
+    if (B.boss && B.boss.active && B.boss.phase !== 'dead') return true;
+    const F = B.finale;
+    if (F && F.kind !== 'none' && (!F.out || this.t < F.born + F.span)) return true;
+    return false;
+  }
+
+  // the scene that owns the stage right now: a party (orchestrator) turn, a running Swarm, or a running raid.
   // Other scenes wait in the queue; only the result screen may cut in.
   holdScene() {
     if (this.pm && !this.pm.done) return 'party';
+    if (this.swarmActive) return 'swarm';
     if (this.raidActive) return 'workflow';
     return null;
   }
@@ -290,13 +303,18 @@ export class Arena {
       this.queued = null;
       return;
     }
+    const hold = this.holdScene();
     if (this.enc && this.enc.state === 'wait' && !this.enc.party && scene !== 'boss') {
-      this.queued = scene;
+      if (scene === 'clear' || !hold) this.queued = scene;
+      else if (this.queued !== 'clear') this.queued = hold;
       return;
     }
-    const hold = this.holdScene();
-    if (this.t < this.lockUntil || (hold && scene !== hold && scene !== 'clear') || this.theaterKeeps(scene)) {
-      this.queued = scene;
+    if (hold && scene !== hold && scene !== 'clear') {
+      if (this.scene !== hold && this.queued !== hold && this.queued !== 'clear') this.queued = hold;
+      return;
+    }
+    if (this.t < this.lockUntil || this.theaterKeeps(scene)) {
+      if (this.queued !== 'clear' || scene === 'clear') this.queued = scene;
       return;
     }
     this.setScene(scene);
@@ -321,6 +339,7 @@ export class Arena {
     if (this.pm && this.pm.done && scene !== 'party') this.pm = null;
     this.scene = scene;
     this.wipe = 1;
+    this.drawNow = true;
     if (this.onScene) this.onScene(scene, scene === 'party' && this.pm ? this.pmInfo() : SCENES[scene]);
   }
 

@@ -2,7 +2,8 @@
 //   1. Transcript touch & inertial scroll guard (web/js/transcript.js)
 //   2. Arena off-screen Swarm & RAID (party / workflow) update throttling, particle/FX suppression,
 //      state/finale preservation, and visible touch/Duo frame throttling during LOG scroll
-//   3. Mobile mode-scoped non-passive touchmove listeners & immediate vertical-scroll bailout (web/js/mobile.js)
+//   3. Swarm stage hold across AUTO-PARRY / manual BOSS ENCOUNTER / encounterClose / theaterBusy
+//   4. Mobile mode-scoped non-passive touchmove listeners & immediate vertical-scroll bailout (web/js/mobile.js)
 // Pure Node (no server, no real models, never touches port 3939).
 import assert from 'node:assert/strict';
 
@@ -634,6 +635,130 @@ async function testArenaRaidThrottling() {
   ok('Visible touch/Duo RAID (party & workflow) caps passive rendering to ~24fps, yields 10fps on LOG scroll, and jumps to 60fps on tap');
 }
 
+// ── 3b. Swarm stays on 'swarm' after AUTO-PARRY, manual BOSS, encounterClose & theaterBusy ─
+async function testSwarmBossReturn() {
+  globalThis.window.matchMedia = () => ({ matches: false, addEventListener() {} });
+
+  const canvas = makeFakeElement('canvas', 'arena');
+  canvas.width = 480;
+  canvas.height = 340;
+  canvas.clientWidth = 480;
+  canvas.clientHeight = 340;
+
+  const noop = () => {};
+  const subProxy = new Proxy({}, { get: () => noop });
+  const sfx = new Proxy({}, { get: (_, prop) => (prop === 'swarm' ? subProxy : noop) });
+  const econ = { effect: () => 1 };
+
+  const { Arena } = await import('../web/js/arena.js');
+  const { SwarmBoard } = await import('../web/js/swarm.js');
+
+  const arena = new Arena(canvas, {
+    sfx,
+    econ,
+    onReward() {},
+    onScene() {},
+    onLoot() {},
+    onCelebrate() {},
+    onPartyClick() {},
+    onPartyPayout() {},
+  });
+  arena.screen = { ok: false, render() {} };
+  arena.setSeen(true);
+
+  const board = new SwarmBoard(arena, { quiet: () => false, onWin() {}, onPayout() {} });
+  arena.swarmBoard = board;
+  arena.setScene('swarm');
+  board.onEvent({
+    type: 'swarm.start',
+    id: 'sw-boss',
+    goal: 'Survive boss',
+    agents: [
+      { id: 'worker-1', name: 'worker-1', role: 'worker' },
+      { id: 'worker-2', name: 'worker-2', role: 'worker' },
+    ],
+  });
+  board.onEvent({ type: 'swarm.agent', agent: 'worker-1', state: 'working' });
+
+  let swarmDraws = 0;
+  const origDraw = board.draw.bind(board);
+  board.draw = (g) => {
+    swarmDraws++;
+    return origDraw(g);
+  };
+
+  assert.equal(arena.swarmActive, true, 'swarmActive is true while Swarm runs');
+  assert.equal(arena.holdScene(), 'swarm', 'holdScene() returns swarm while Swarm runs');
+
+  // 1) AUTO-PARRY (auto: true) with stray tool/write requests during wait & resolve lock
+  arena.encounterStart({ tool: 'run_command', name: 'SHELL DRAGON', color: '#ff9f1c', risk: 'medium', target: 'git status', auto: true });
+  assert.equal(arena.scene, 'boss', 'AUTO-PARRY switches to boss scene');
+  arena.request('tool');
+  arena.request('write');
+  arena.encounterResolve('allow', { auto: true, label: 'AUTO-PARRY!' });
+  assert.equal(arena.queued, 'swarm', 'AUTO-PARRY queues return to swarm');
+  // Stray request('tool') during the 0.45s parry lock must not overwrite queued 'swarm'
+  arena.request('tool');
+  assert.equal(arena.queued, 'swarm', 'stray request(tool) during parry lock preserves queued swarm');
+  swarmDraws = 0;
+  for (let i = 0; i < 40; i++) arena.frame(1 / 60); // ~0.67s (> 0.45s auto lock)
+  assert.equal(arena.scene, 'swarm', 'AUTO-PARRY returns cleanly to swarm (not tool)');
+  assert.ok(swarmDraws > 0, `swarmBoard.draw() resumes after AUTO-PARRY (draws=${swarmDraws})`);
+
+  // 2) Manual PARRY (allow)
+  arena.encounterStart({ tool: 'edit_file', name: 'FILE GOLEM', color: '#38bdf8', risk: 'medium', target: 'a.js', auto: false });
+  assert.equal(arena.scene, 'boss');
+  arena.encounterResolve('allow');
+  assert.equal(arena.queued, 'swarm', 'manual allow queues return to swarm');
+  swarmDraws = 0;
+  for (let i = 0; i < 65; i++) arena.frame(1 / 60); // ~1.08s (> 0.9s manual lock)
+  assert.equal(arena.scene, 'swarm', 'manual allow returns cleanly to swarm');
+  assert.ok(swarmDraws > 0, 'swarmBoard.draw() resumes after manual allow');
+
+  // 3) Manual DODGE (deny)
+  arena.encounterStart({ tool: 'run_command', name: 'SHELL DRAGON', color: '#ff3b5c', risk: 'high', target: 'rm -rf', auto: false });
+  assert.equal(arena.scene, 'boss');
+  arena.encounterResolve('deny');
+  assert.equal(arena.queued, 'swarm', 'manual deny queues return to swarm');
+  swarmDraws = 0;
+  for (let i = 0; i < 65; i++) arena.frame(1 / 60);
+  assert.equal(arena.scene, 'swarm', 'manual deny returns cleanly to swarm');
+  assert.ok(swarmDraws > 0, 'swarmBoard.draw() resumes after manual deny');
+
+  // 4) encounterClose()
+  arena.encounterStart({ tool: 'edit_file', name: 'FILE GOLEM', color: '#38bdf8', risk: 'low', target: 'b.js', auto: false });
+  assert.equal(arena.scene, 'boss');
+  arena.encounterClose();
+  swarmDraws = 0;
+  arena.frame(1 / 60);
+  assert.equal(arena.scene, 'swarm', 'encounterClose() returns immediately to swarm');
+  assert.ok(swarmDraws > 0, 'swarmBoard.draw() runs immediately after encounterClose()');
+
+  // 5) theaterBusy() does not steal the stage from active Swarm
+  arena.toolCall({ id: 'tc-swarm-1', name: 'Read', input: { path: 'a.js' } });
+  for (let i = 0; i < 30; i++) arena.frame(1 / 60);
+  assert.equal(arena.scene, 'swarm', 'active SKILL CAST theater never steals stage from running Swarm');
+
+  // 6) Finale holds stage, then showResult('clear') still cuts in after finale finishes, and resetTurn clears it
+  board.onEvent({
+    type: 'swarm.end',
+    status: 'done',
+    tasks: { done: 1, failed: 0 },
+    verification: { results: [{ criterion: 'OK', verdict: 'met' }] },
+  });
+  assert.equal(arena.swarmActive, true, 'swarmActive stays true during win finale');
+  arena.showResult({ time: 2, ttft: 0.5, tokIn: 100, tokOut: 50, tokThink: 0, cacheRate: null, tools: 1, raid: false, dopa: 10, rank: 'A' });
+  assert.equal(arena.scene, 'swarm', 'showResult waits while Swarm finale lock is active');
+  for (let i = 0; i < 360; i++) arena.frame(1 / 60); // 6s: finale completes & lock expires
+  assert.equal(arena.swarmActive, false, 'swarmActive turns false after finale finishes');
+  assert.equal(arena.scene, 'clear', 'result screen takes over after Swarm finale');
+
+  arena.resetTurn();
+  assert.equal(arena.swarmBoard, null, 'resetTurn clears swarmBoard');
+  assert.equal(arena.swarmActive, false, 'swarmActive is false after resetTurn');
+  ok('Swarm holds stage across AUTO-PARRY, manual allow/deny, encounterClose, theaterBusy, and hands off to clear after finale');
+}
+
 // ── 4. Mobile touchmove listener scoping & vertical-scroll bailout ───────────
 async function testMobileTouchListeners() {
   const byId = new Map();
@@ -806,5 +931,6 @@ async function testMobileTouchListeners() {
 await testTranscriptTouchScroll();
 await testArenaSwarmThrottling();
 await testArenaRaidThrottling();
+await testSwarmBossReturn();
 await testMobileTouchListeners();
 console.log(`\nALL ${passed} CHECKS PASSED`);
