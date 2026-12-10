@@ -128,6 +128,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - 送るもの: そのファイルの GET の要求だけ。User-Agent は `crunch-code`（どの版・どの人でも同じ）。今の版・ID・設定・Cookie は送らない。
 - Cloudflare に残るもの: ふつうの Web サイトと同じく、Cloudflare は要求の IP アドレスと時刻を受け取る（Cloudflare の決まりによる）。Crunch Code の作者は、だれが読んだかを数える仕組みを置いていない。
 - 新しい版があると、画面の上に帯が出る。比べるのは、この PC の `package.json` の版。結果はデータフォルダの `update.json` に残す（読んだ版と「この版は知らせない」）。
+- Windows デスクトップ版（`.exe`）でこの PC（`127.0.0.1`）から「更新する」を押したときだけ、`https://github.com/balaena01/crunch-code/releases/download/…` からインストーラー（`.exe`）を取得する（Node の HTTPS → OS の `curl.exe` → `gh release download` の順。送るのはダウンロードの要求だけ）。取得後、`latest.json` の SHA-256 とサーバー・Tauri 本体の両方で一致を確認したファイルだけをデータフォルダの `updates/` に保存して起動する。一致しないファイルや許可ホスト外の URL は実行しない。
 - 読めなかったとき（ネットがない、サイトが答えない）: サーバーのログに 1 行出して、次の回（24 時間後）まで待つ。
 - 止め方: OPTIONS → DATA の「新しい版を確かめる」を OFF。`CRUNCH_UPDATE_CHECK=off` で止めて固定できる。テスト用サーバー（`CRUNCH_PROVIDER=mock`）は読まない（`CRUNCH_UPDATE_URL` で読む先を変えたときだけ読む）。
 
@@ -208,6 +209,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 | `progress.json`、`battle.json` | Cr・LV・SHOP・STREAK・STATS・TOOL DEX・GOALS、共通バトル |
 | `usage/` | USAGE の履歴（8 日分）と、使い切った枠の記録（`holds.json`） |
 | `update.json` | 新しい版の確認: 最後に読んだ `latest.json` の中身、その時刻、「この版は知らせない」にした版、ON / OFF |
+| `updates/` | Windows デスクトップ版でアプリ内更新を実行したときに、SHA-256 を検証して保存したインストーラー（`.exe`。次の更新時に古い分を置き換える） |
 | `push.json` | Web Push の鍵（秘密鍵を含む）と、通知する端末の一覧（0600） |
 | `equipments/` | 装備の設定、入れた値（`env.json`、0600）、ツールが返した画像（`.images/`、新しい 300 枚） |
 | `run/` | Claude Code のターンに渡す装備の設定（入れた値を含む、0600）と、長いときの system prompt に足す文（GameMaster の規則など、0600）。ターンが終わると削除する |

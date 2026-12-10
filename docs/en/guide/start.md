@@ -41,9 +41,15 @@ When a new version of Crunch Code is out, a "New version vX.Y.Z is out" banner s
 
 How to update:
 
-1. Run `git pull` in the Crunch Code folder (the banner's screen has the command with the folder, and a copy button).
-2. Use "Restart the server" in OPTIONS → DATA to switch to a server with the new code ("Restart the server…" on the banner's screen opens it too).
-3. If you did not install it with git, get the new version again and put it in place of the current folder. Sessions, settings and Cr are in the data folder (`~/.crunch-code`), so they stay.
+- **Windows desktop app (`.exe`)**:
+  1. On this PC (`127.0.0.1`), press "Update" on the banner or in the update dialog (remote devices such as phones cannot start an update).
+  2. The server downloads the installer (`.exe`) from `https://github.com/balaena01/crunch-code/releases/download/…`, verifies its SHA-256 against `latest.json`, and saves it under `updates/` in the data folder.
+  3. If any sessions are running, it waits until they finish (or starts right away if you press "Update now"), then closes Crunch Code and opens the installer. Sessions, settings and Cr stay in the data folder (`~/.crunch-code`).
+  4. When a release has no SHA-256 installer entry yet, or when download or verification fails, nothing unverified is run and a link to the release page is shown.
+- **git / Node.js install**:
+  1. Run `git pull` in the Crunch Code folder (the banner's screen has the command with the folder, and a copy button).
+  2. Use "Restart the server" in OPTIONS → DATA to switch to a server with the new code ("Restart the server…" on the banner's screen opens it too).
+  3. If you did not install it with git, get the new version again and put it in place of the current folder. Sessions, settings and Cr are in the data folder (`~/.crunch-code`), so they stay.
 
 ## Work folders and free space (OPTIONS → DATA → STORAGE)
 

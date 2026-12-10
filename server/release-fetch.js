@@ -41,7 +41,8 @@ export function mirrorUrl(base, name) {
 }
 
 // One GET with Node's http(s); follows up to 5 redirects, never from HTTPS to plain HTTP.
-export function httpGet(url, { userAgent = 'crunch-code-fetch', timeout = GET_IDLE_MS, hops = 0 } = {}) {
+// maxBytes > 0 caps the response body size (returns an Error if exceeded).
+export function httpGet(url, { userAgent = 'crunch-code-fetch', timeout = GET_IDLE_MS, maxBytes = 0, hops = 0 } = {}) {
   return new Promise((resolve, reject) => {
     let u;
     try {
@@ -68,7 +69,7 @@ export function httpGet(url, { userAgent = 'crunch-code-fetch', timeout = GET_ID
           reject(new Error('a redirect away from HTTPS was refused'));
           return;
         }
-        resolve(httpGet(next.toString(), { userAgent, timeout, hops: hops + 1 }));
+        resolve(httpGet(next.toString(), { userAgent, timeout, maxBytes, hops: hops + 1 }));
         return;
       }
       if (code !== 200) {
@@ -77,7 +78,15 @@ export function httpGet(url, { userAgent = 'crunch-code-fetch', timeout = GET_ID
         return;
       }
       const chunks = [];
-      res.on('data', (c) => chunks.push(c));
+      let total = 0;
+      res.on('data', (c) => {
+        total += c.length;
+        if (maxBytes > 0 && total > maxBytes) {
+          req.destroy(new Error('the file is too big'));
+          return;
+        }
+        chunks.push(c);
+      });
       res.on('end', () => resolve(Buffer.concat(chunks)));
       res.on('error', reject);
     });
@@ -167,14 +176,14 @@ function readIf(file) {
 
 // download(url, { repo, tag, name, gh }) -> the bytes, or an Error whose message lists why each way failed.
 // get / execFile / env / platform / tmpRoot are for the tests.
-export function makeDownloader({ get = httpGet, execFile = nodeExecFile, env = process.env, platform = process.platform, tmpRoot = null, userAgent = 'crunch-code-fetch' } = {}) {
+export function makeDownloader({ get = httpGet, execFile = nodeExecFile, env = process.env, platform = process.platform, tmpRoot = null, userAgent = 'crunch-code-fetch', maxBytes = 0 } = {}) {
   return async function download(url, { repo = null, tag = null, name, gh = true } = {}) {
     const file = path.basename(String(name || 'download'));
     const keep = [file, String(tag || '')];
     const tried = [];
     const failed = (way, why) => tried.push(`${way}: ${scrub(why, keep) || 'failed'}`);
     try {
-      return await get(url, { userAgent });
+      return await get(url, { userAgent, ...(maxBytes > 0 ? { maxBytes } : {}) });
     } catch (err) {
       failed(String(url).startsWith('http:') ? 'http' : 'https', err && err.message ? err.message : err);
     }
