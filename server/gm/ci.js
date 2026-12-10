@@ -26,22 +26,71 @@ const MAX_WATCHES = 5;
 const BAD = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
 
 const CMD_TOOLS = new Set(['run_command', 'Bash', 'PowerShell', 'shell']);
+const SH_TOOL_RE = /^(?:mcp(?:__|[_:]))?(?:crunch[-_]sh)(?:__|[_/:])(run|run_batch)$/i;
 const PUSH = /(?:^|[\s;&|(])git(?:\s+-C\s+("[^"]*"|'[^']*'|[^\s;&|]+))?(?:\s+-c\s+[^\s;&|]+)*\s+push(?=\s|$|[;&|)])/;
 
-export function pushOf(ev) {
-  if (!ev || ev.type !== 'tool.call' || !CMD_TOOLS.has(ev.name)) return null;
-  let a;
-  try {
-    a = typeof ev.args === 'string' ? JSON.parse(ev.args) : ev.args || {};
-  } catch {
-    return null;
+function parseArgsObj(raw) {
+  if (raw == null) return {};
+  if (typeof raw === 'string') {
+    try {
+      const v = JSON.parse(raw);
+      return v && typeof v === 'object' ? v : {};
+    } catch {
+      return null;
+    }
   }
-  const cmd = Array.isArray(a.command) ? a.command.join(' ') : String(a.command || '');
-  const m = PUSH.exec(cmd);
+  return typeof raw === 'object' ? raw : {};
+}
+
+function matchPush(cmd, cwd) {
+  const text = Array.isArray(cmd) ? cmd.join(' ') : String(cmd || '');
+  const m = PUSH.exec(text);
   if (!m) return null;
   // (a dry run or a branch deleted starts no CI)
-  if (/\s(--dry-run|-n|--delete|-d)(?=\s|$)/.test(cmd.slice(m.index))) return null;
-  return { cwd: a.cwd || a.workdir || null, dir: m[1] ? m[1].replace(/^["']|["']$/g, '') : null };
+  if (/\s(--dry-run|-n|--delete|-d)(?=\s|$)/.test(text.slice(m.index))) return null;
+  return { cwd: cwd || null, dir: m[1] ? m[1].replace(/^["']|["']$/g, '') : null };
+}
+
+function unwrapCrunchSh(name, a) {
+  const toolName = String(name || '').trim();
+  if (toolName === 'run_batch') return { kind: 'run_batch', args: a };
+  const m = SH_TOOL_RE.exec(toolName);
+  if (m) return { kind: m[1].toLowerCase(), args: a };
+  if (toolName === 'call_mcp_tool') {
+    const srv = String(a.ServerName || a.serverName || a.server || '').trim().toLowerCase();
+    const tool = String(a.ToolName || a.toolName || a.tool || '').trim().toLowerCase();
+    if ((srv === 'crunch-sh' || srv === 'crunch_sh') && (tool === 'run' || tool === 'run_batch')) {
+      const inner = parseArgsObj(a.Arguments ?? a.arguments);
+      return inner ? { kind: tool, args: inner } : null;
+    }
+  }
+  return null;
+}
+
+export function pushOf(ev) {
+  if (!ev || ev.type !== 'tool.call') return null;
+  const a = parseArgsObj(ev.args);
+  if (!a) return null;
+  if (CMD_TOOLS.has(ev.name)) {
+    return matchPush(a.command, a.cwd || a.workdir || null);
+  }
+  const sh = unwrapCrunchSh(ev.name, a);
+  if (!sh) return null;
+  if (sh.kind === 'run') {
+    return matchPush(sh.args.cmd ?? sh.args.command, sh.args.cwd || sh.args.workdir || null);
+  }
+  const batchCwd = sh.args.cwd || sh.args.workdir || null;
+  const jobs = Array.isArray(sh.args.jobs) ? sh.args.jobs : Array.isArray(sh.args.cmds) ? sh.args.cmds : [];
+  for (const job of jobs) {
+    if (typeof job === 'string') {
+      const hit = matchPush(job, batchCwd);
+      if (hit) return hit;
+    } else if (job && typeof job === 'object') {
+      const hit = matchPush(job.cmd ?? job.command, job.cwd || job.workdir || batchCwd);
+      if (hit) return hit;
+    }
+  }
+  return null;
 }
 
 const git = (args, cwd) =>
