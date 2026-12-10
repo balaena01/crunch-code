@@ -50,7 +50,7 @@ node <このスキル>/scripts/agent-touchpoints.mjs --agent <id> --label "<画�
 
 ここで言うファイルは、リポジトリの scripts フォルダの中にある（このスキルの scripts フォルダではない）。
 
-1. 偽の CLI を、リポジトリの scripts フォルダの fixtures に用意する。ACP なら fixtures の fake-acp.mjs に、そのエージェントの引数と USAGE のメソッドの答えを足す。
+1. 偽の CLI を、リポジトリの scripts フォルダの fixtures に用意する。ACP なら fixtures の fake-acp.mjs に、そのエージェントの引数と USAGE のメソッドの答えを足す。あわせて、実機ログからツール呼び出し・許可要求（lazy MCP の `call_mcp_tool` や `crunch-sh` を含む）の 1 サンプルをそのままフィクスチャへ写し、テストで再現できるようにする。
 2. サーバーのテスト（リポジトリの scripts フォルダの server-test.js）で、サーバーの環境（`CRUNCH_CLAUDE_BIN` が並ぶ行）に `CRUNCH_<ID>_BIN` を足す。
 3. 同じ server-test.js の USAGE のテスト（`h%3Agrok` を読んでいる所の近く）に、`h%3A<id>` を読んで bars と行を確かめるテストを足す。
 4. テストは run-tests スキルで選んで流す。少なくとも `npm run check`（構文）、`npm run i18n`（言葉）、`npm run secrets`（秘密の値）、サーバーのテスト。
@@ -64,6 +64,7 @@ node <このスキル>/scripts/agent-touchpoints.mjs --agent <id> --label "<画�
 
 - ターン: 考え中・本文・ツールのカード・画像が LOG に出る。
 - 許可: 全部の許可モードで BOSS に出る。禁止事項（CAPS）、作業場所、返事の言語のルール。
+- 実機 READ 1 ターン確認: 新しいハーネス・権限モード・MCP ツール連携（`crunch-sh` 等）を入れたら、実機で 1 ターンだけ READ モードを動かし、読み取り系が意図せず確認待ちにならないか・書き込み系がすり抜けないかを確かめる。
 - steer とキュー（`CAPS.steer`）、診断（`server/diagnostics.js`）、裏方のモデルに選べるか、RAID の作業役と計画役。
 - 実機の USAGE: テスト用のサーバー（3943 など、`CRUNCH_DATA_DIR` は一時フォルダ）で USAGE を開き、枠と戻る時刻が出るのを見る。ポート 3939 の本番サーバーは止めない・再起動しない。
 
