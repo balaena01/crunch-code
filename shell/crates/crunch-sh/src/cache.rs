@@ -70,6 +70,33 @@ struct CacheInner {
     invalidations: u64,
 }
 
+fn canonical_best_effort(p: &Path) -> PathBuf {
+    let cleaned = strip_verbatim_prefix(&lexical_clean(p));
+    if let Ok(c) = fs::canonicalize(&cleaned) {
+        return strip_verbatim_prefix(&c);
+    }
+    let mut cur = cleaned.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            let mut out = strip_verbatim_prefix(&canon_parent);
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    cleaned
+}
+
 fn norm_key(p: &Path) -> String {
     let cleaned = strip_verbatim_prefix(&lexical_clean(p));
     let s = cleaned.to_string_lossy().replace('\\', "/");
@@ -232,26 +259,38 @@ impl WorkspaceCache {
         let inner = Arc::new(Mutex::new(CacheInner::default()));
         let inner_cb = Arc::clone(&inner);
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-            let Ok(mut guard) = inner_cb.lock() else {
-                return;
-            };
-            match res {
+            let keys: Option<Vec<String>> = match res {
                 Ok(ev) => {
                     if matches!(ev.kind, EventKind::Access(_)) {
                         return;
                     }
                     if ev.paths.is_empty() {
-                        guard.clear();
+                        None
                     } else {
+                        let mut out = Vec::with_capacity(ev.paths.len() * 2);
                         for p in &ev.paths {
-                            let k = norm_key(p);
-                            guard.invalidate_key(&k);
+                            let raw_k = norm_key(p);
+                            let canon_k = norm_key(&canonical_best_effort(p));
+                            out.push(raw_k.clone());
+                            if canon_k != raw_k {
+                                out.push(canon_k);
+                            }
                         }
+                        Some(out)
                     }
                 }
-                Err(_) => {
-                    guard.clear();
+                Err(_) => None,
+            };
+            let Ok(mut guard) = inner_cb.lock() else {
+                return;
+            };
+            match keys {
+                Some(list) => {
+                    for k in list {
+                        guard.invalidate_key(&k);
+                    }
                 }
+                None => guard.clear(),
             }
         })
         .ok();
@@ -262,10 +301,11 @@ impl WorkspaceCache {
     }
 
     fn ensure_watched(&self, dir: &Path) {
-        if !dir.is_dir() {
+        let canon = canonical_best_effort(dir);
+        if !canon.is_dir() {
             return;
         }
-        let key = norm_key(dir);
+        let key = norm_key(&canon);
         {
             let Ok(guard) = self.inner.lock() else {
                 return;
@@ -280,7 +320,7 @@ impl WorkspaceCache {
         let Some(watcher) = w_guard.as_mut() else {
             return;
         };
-        if watcher.watch(dir, RecursiveMode::Recursive).is_ok() {
+        if watcher.watch(&canon, RecursiveMode::Recursive).is_ok() {
             if let Ok(mut guard) = self.inner.lock() {
                 guard.watched_roots.insert(key);
             }
@@ -288,18 +328,20 @@ impl WorkspaceCache {
     }
 
     fn watch_root_for(&self, path: &Path, policy: &AccessPolicy) {
+        let p_canon = canonical_best_effort(path);
+        let p_key = norm_key(&p_canon);
         if let Some(ref ws) = policy.workspace {
-            let ws_key = norm_key(ws);
-            let p_key = norm_key(path);
-            if path_is_within(&ws_key, &p_key) && policy.is_cacheable_path(ws) {
-                self.ensure_watched(ws);
+            let ws_canon = canonical_best_effort(ws);
+            let ws_key = norm_key(&ws_canon);
+            if path_is_within(&ws_key, &p_key) && policy.is_cacheable_path(&ws_canon) {
+                self.ensure_watched(&ws_canon);
                 return;
             }
         }
-        let dir = if path.is_dir() {
-            path
+        let dir = if p_canon.is_dir() {
+            p_canon.as_path()
         } else {
-            path.parent().unwrap_or(path)
+            p_canon.parent().unwrap_or(p_canon.as_path())
         };
         if policy.is_cacheable_path(dir) {
             self.ensure_watched(dir);
@@ -435,9 +477,13 @@ impl WorkspaceCache {
     }
 
     pub fn invalidate_path(&self, path: &Path) {
-        let key = norm_key(path);
+        let raw_key = norm_key(path);
+        let canon_key = norm_key(&canonical_best_effort(path));
         if let Ok(mut guard) = self.inner.lock() {
-            guard.invalidate_key(&key);
+            guard.invalidate_key(&raw_key);
+            if canon_key != raw_key {
+                guard.invalidate_key(&canon_key);
+            }
         }
     }
 
@@ -530,6 +576,75 @@ mod tests {
         cache.invalidate_path(&f);
         let b4 = cache.read_file(&f, &policy).unwrap();
         assert_eq!(&*b4, b"hello v3\n");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canonical_best_effort_handles_deleted_and_nested_missing_paths() {
+        let dir = test_temp_dir("canon_deleted");
+        let ws = dir.join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let ws_canon = strip_verbatim_prefix(&fs::canonicalize(&ws).unwrap());
+
+        let ghost = ws.join("missing_sub").join("deleted.txt");
+        let resolved = canonical_best_effort(&ghost);
+        assert_eq!(
+            norm_key(&resolved),
+            norm_key(&ws_canon.join("missing_sub").join("deleted.txt"))
+        );
+
+        let f = ws.join("gone.txt");
+        fs::write(&f, "temp data\n").unwrap();
+        let policy = AccessPolicy {
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        let cache = WorkspaceCache::new();
+        assert_eq!(&*cache.read_file(&f, &policy).unwrap(), b"temp data\n");
+        assert_eq!(cache.stats().file_count, 1);
+
+        // Delete the file before explicit invalidation: canonical_best_effort walks up to parent.
+        fs::remove_file(&f).unwrap();
+        cache.invalidate_path(&f);
+        assert_eq!(cache.stats().file_count, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalidate_path_and_watch_root_work_across_symlinked_paths() {
+        use std::os::unix::fs::symlink;
+
+        let dir = test_temp_dir("symlink_inv");
+        let real_ws = dir.join("real_ws");
+        let link_ws = dir.join("link_ws");
+        fs::create_dir_all(&real_ws).unwrap();
+        symlink(&real_ws, &link_ws).unwrap();
+
+        let real_f = real_ws.join("note.txt");
+        let link_f = link_ws.join("note.txt");
+        fs::write(&real_f, "v1\n").unwrap();
+
+        let policy = AccessPolicy {
+            workspace: Some(link_ws.clone()),
+            ..Default::default()
+        };
+        let cache = WorkspaceCache::new();
+        assert_eq!(&*cache.read_file(&link_f, &policy).unwrap(), b"v1\n");
+        assert_eq!(&*cache.read_file(&real_f, &policy).unwrap(), b"v1\n");
+        assert!(cache.stats().file_hits >= 1);
+
+        // Invalidate using the symlinked path: must drop the canonicalized cache entry.
+        fs::write(&real_f, "v2\n").unwrap();
+        cache.invalidate_path(&link_f);
+        assert_eq!(&*cache.read_file(&link_f, &policy).unwrap(), b"v2\n");
+
+        // Deleting through real path and invalidating through symlinked path also clears cache.
+        fs::remove_file(&real_f).unwrap();
+        cache.invalidate_path(&link_f);
+        assert_eq!(cache.stats().file_count, 0);
 
         let _ = fs::remove_dir_all(&dir);
     }
