@@ -79,41 +79,45 @@ const MASKED_TMP_RE = /^(?:tmp|tmp_[0-9a-f]{6,12})$/i;
 const MASKED_DIR_RE = /^(?:root_\d+|dir_[0-9a-f]{6,12})$/i;
 
 // ── Path parsing regexes (Windows, Verbatim, file://, WSL, MSYS2/Cygwin, macOS, Linux) ──
-// Path body excludes `:` so POSIX PATH=a:b and stack traces path.js:42:10 split cleanly.
-const PATH_BODY = `[^\\s"'\`<>|*?;\r\n,)}\\]:]+`;
-const POSIX_BOUNDARY = `(?<=^|[\\s"'\`=:,;(\\[{])`;
+// WIN_PATH_BODY keeps `\` for Windows paths (e.g. C:\Users\alice\new_dir); POSIX_PATH_BODY excludes `\` and `=`
+// so escaped `\n` / `\r` / `\t` / `\"` and `KEY=/path` assignments cleanly delimit adjacent POSIX paths.
+const WIN_PATH_BODY = `[^\\s"'\`<>|*?;\r\n,)}\\]:]+`;
+const POSIX_PATH_BODY = `[^\\s"'\`<>|*?;\r\n,)}\\]:\\\\=]+`;
+// Match at start, whitespace, quotes, =, :, ;, brackets, or escaped literal \n / \r / \t
+const POSIX_BOUNDARY = `(?<=^|[\\s"'\`=:,;(\\[{]|\\\\[nrt])`;
 
-// 1. file:// URI paths (file:///C:/..., file:///Users/..., file:///home/..., file://wsl.localhost/...)
+// 1. file:// and file:/ URI paths (file:///C:/..., file:///Users/..., file://wsl.localhost/..., file:/wsl.localhost/...)
 const FILE_URI_RE = new RegExp(
-  `\\bfile:\\/\\/(?:\\/(?:[A-Za-z]:\\/${PATH_BODY}|(?:home|Users|private\\/Users|private\\/var\\/folders|var\\/folders|tmp|var\\/tmp|mnt\\/[a-z]|cygdrive\\/[a-z]|opt|srv|workspace|workspaces)\\/${PATH_BODY})|wsl(?:\\.localhost|\\$)\\/${PATH_BODY})`,
+  `\\bfile:\\/{1,2}(?:\\/(?:[A-Za-z]:\\/${POSIX_PATH_BODY}|(?:home|Users|private\\/Users|private\\/var\\/folders|var\\/folders|tmp|var\\/tmp|mnt\\/[a-z]|cygdrive\\/[a-z]|opt|srv|workspace|workspaces)\\/${POSIX_PATH_BODY})|wsl(?:\\.localhost|\\$)\\/${POSIX_PATH_BODY})`,
   'gi',
 );
 
-// 2. WSL UNC paths: \\wsl.localhost\Distro\..., \\wsl$\Distro\..., //wsl.localhost/Distro/..., JSON-escaped \\\\
+// 2. WSL UNC paths: \\wsl.localhost\Distro\..., \\?\UNC\wsl.localhost\Distro\..., //?/UNC/wsl.localhost/Distro/...,
+//    \\wsl$\Distro\..., //wsl.localhost/Distro/..., /wsl.localhost/Distro/..., wsl.localhost/Distro/..., JSON-escaped \\\\
 const WSL_UNC_RE = new RegExp(
-  `(?:\\\\{2,4}wsl(?:\\.localhost|\\$)(?:\\\\{1,2}${PATH_BODY})+|${POSIX_BOUNDARY}\\/\\/wsl(?:\\.localhost|\\$)(?:\\/${PATH_BODY})+)`,
+  `(?:\\\\{2,4}(?:\\?\\\\{1,2}UNC\\\\{1,2})?wsl(?:\\.localhost|\\$)(?:\\\\{1,2}${WIN_PATH_BODY})+|${POSIX_BOUNDARY}(?:\\/\\/\\?\\/UNC\\/)?\\/{0,2}wsl(?:\\.localhost|\\$)(?:\\/${POSIX_PATH_BODY})+|(?<=\\/)wsl(?:\\.localhost|\\$)(?:\\/${POSIX_PATH_BODY})+)`,
   'gi',
 );
 
 // 3. Windows verbatim prefix \\?\C:\... (and JSON-escaped \\\\?\\C:\\...)
 const WIN_VERBATIM_RE = new RegExp(
-  `\\\\{2,4}\\?\\\\{1,2}[A-Za-z]:(?:\\\\{1,2}|\\/)${PATH_BODY}`,
+  `\\\\{2,4}\\?\\\\{1,2}[A-Za-z]:(?:\\\\{1,2}|\\/)${WIN_PATH_BODY}`,
   'g',
 );
 
 // 4. Standard Windows drive paths: C:\..., C:/..., C:\\..., VAR=C:\...
 const WIN_ABS_RE = new RegExp(
-  `(?<![A-Za-z0-9_])([A-Za-z]):(\\\\{1,2}|\\/)${PATH_BODY}`,
+  `(?<![A-Za-z0-9_])([A-Za-z]):(\\\\{1,2}|\\/)${WIN_PATH_BODY}`,
   'g',
 );
 
 // 5. WSL /mnt/<drive>/... and Cygwin /cygdrive/<drive>/...
 const WSL_MNT_RE = new RegExp(
-  `${POSIX_BOUNDARY}(\\/mnt\\/[a-z](?:\\/${PATH_BODY})*)`,
+  `${POSIX_BOUNDARY}(\\/mnt\\/[a-z](?:\\/${POSIX_PATH_BODY})*)`,
   'gi',
 );
 const CYGWIN_DRIVE_RE = new RegExp(
-  `${POSIX_BOUNDARY}(\\/cygdrive\\/[a-z](?:\\/${PATH_BODY})*)`,
+  `${POSIX_BOUNDARY}(\\/cygdrive\\/[a-z](?:\\/${POSIX_PATH_BODY})*)`,
   'gi',
 );
 
@@ -121,17 +125,17 @@ const CYGWIN_DRIVE_RE = new RegExp(
 //    - /<drive>/Users/... (any drive letter)
 //    - /<c-z>/<dir>/<subpath> or /<c-z>/<known-root-dir> (e.g. /d/work/repo, S=/c/Users/..., PATH=...:/c/Users/...)
 const MSYS_USER_RE = new RegExp(
-  `${POSIX_BOUNDARY}(\\/[a-z]\\/Users(?:\\/${PATH_BODY})*)`,
+  `${POSIX_BOUNDARY}(\\/[a-z]\\/Users(?:\\/${POSIX_PATH_BODY})*)`,
   'gi',
 );
 const MSYS_DRIVE_RE = new RegExp(
-  `${POSIX_BOUNDARY}(\\/[c-z]\\/(?:(?:work|workspaces|projects|repos|dev|src|code|temp|tmp|ProgramData|Windows)\\b(?:\\/${PATH_BODY})*|(?!\\d+(?:$|[\\s"'\`:;,)}\\]\\]]))[A-Za-z0-9._-]+\\/${PATH_BODY}))`,
+  `${POSIX_BOUNDARY}(\\/[c-z]\\/(?:(?:work|workspaces|projects|repos|dev|src|code|temp|tmp|ProgramData|Windows)\\b(?:\\/${POSIX_PATH_BODY})*|(?!\\d+(?:$|[\\s"'\`:;,)}\\]\\\\]))[A-Za-z0-9._-]+\\/${POSIX_PATH_BODY}))`,
   'gi',
 );
 
 // 7. macOS / Linux POSIX paths: /Users/..., /private/Users/..., /var/folders/..., /private/var/folders/..., /home/..., /tmp/...
 const POSIX_HOME_RE = new RegExp(
-  `${POSIX_BOUNDARY}(\\/(?:home|Users|private\\/Users|root|tmp|var\\/tmp|var\\/folders|private\\/var\\/folders|opt|srv|workspace|workspaces)(?:\\/${PATH_BODY})*)`,
+  `${POSIX_BOUNDARY}(\\/(?:home|Users|private\\/Users|root|tmp|var\\/tmp|var\\/folders|private\\/var\\/folders|opt|srv|workspace|workspaces)(?:\\/${POSIX_PATH_BODY})*)`,
   'g',
 );
 
@@ -151,9 +155,10 @@ function normalizeForMatch(p) {
   let s = String(p || '').trim();
   if (!s) return '';
 
-  // Strip file:// URI wrapper for root matching
-  if (/^file:\/\//i.test(s)) {
-    const rest = s.slice(7);
+  // Strip file:// or file:/ URI wrapper for root matching
+  const fileUri = s.match(/^file:\/{1,2}(.*)$/i);
+  if (fileUri) {
+    const rest = fileUri[1];
     if (/^\/[A-Za-z]:\//.test(rest)) s = rest.slice(1);
     else if (/^wsl(?:\.localhost|\$)\//i.test(rest)) s = `//${rest}`;
     else s = rest;
@@ -167,8 +172,9 @@ function normalizeForMatch(p) {
   if (/^[A-Za-z]:[\\/]/.test(s)) {
     return `${s[0].toLowerCase()}:/${s.slice(3).replace(/\\/g, '/').replace(/\/+$/, '')}`;
   }
-  // WSL UNC \\wsl.localhost\Distro\... or //wsl.localhost/Distro/...
-  const wsl = s.match(/^(?:\\{2,4}|\/\/)wsl(?:\.localhost|\$)(?:\\+|\/+)([^\\/]+)(?:[\\/](.*))?$/i);
+  // WSL UNC \\wsl.localhost\Distro\..., \\?\UNC\wsl.localhost\Distro\..., //?/UNC/wsl.localhost/Distro/...,
+  // //wsl.localhost/Distro/..., /wsl.localhost/Distro/..., wsl.localhost/Distro/...
+  const wsl = s.match(/^(?:\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?|(?:\/\/\?\/UNC\/)?\/{0,2})wsl(?:\.localhost|\$)(?:\\+|\/+)([^\\/]+)(?:[\\/](.*))?$/i);
   if (wsl) {
     const distro = wsl[1].toLowerCase();
     const rest = (wsl[2] || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
@@ -523,23 +529,23 @@ export class TrajectoryMasker {
     let s = raw;
     let uriPrefix = '';
 
-    // 1. file:// URI prefix
-    const fileUri = s.match(/^(file:\/\/)(.*)$/i);
+    // 1. file:// or file:/ URI prefix
+    const fileUri = s.match(/^(file:\/{1,2})(.*)$/i);
     if (fileUri) {
       uriPrefix = fileUri[1];
       s = fileUri[2];
       // file:///C:/... -> strip single leading slash before drive letter
       if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1);
-      // file://wsl.localhost/... -> normalize to //wsl.localhost/... for wsl_unc parsing
+      // file://wsl.localhost/... or file:/wsl.localhost/... -> normalize for wsl_unc parsing
       else if (/^wsl(?:\.localhost|\$)\//i.test(s)) s = `//${s}`;
     }
 
-    // 2. WSL UNC (backslash or forward-slash)
-    const wslBack = s.match(/^(\\{2,4}wsl(?:\.localhost|\$))(\\{1,2})([^\\]+)(.*)$/i);
+    // 2. WSL UNC (backslash or 0-2 forward slashes, with optional \\?\UNC\ or //?/UNC/ prefix)
+    const wslBack = s.match(/^(\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?wsl(?:\.localhost|\$))(\\{1,2})([^\\]+)(.*)$/i);
     if (wslBack) {
       return { kind: 'wsl_unc', prefix: wslBack[1], sep: wslBack[2], rawDistro: wslBack[3], uriPrefix };
     }
-    const wslFwd = s.match(/^(\/\/wsl(?:\.localhost|\$))(\/)([^/]+)(.*)$/i);
+    const wslFwd = s.match(/^((?:\/\/\?\/UNC\/)?\/{0,2}wsl(?:\.localhost|\$))(\/)([^/]+)(.*)$/i);
     if (wslFwd) {
       return { kind: 'wsl_unc', prefix: wslFwd[1], sep: wslFwd[2], rawDistro: wslFwd[3], uriPrefix };
     }
@@ -673,16 +679,17 @@ export class TrajectoryMasker {
   }
 
   _maskGenericPath(raw, norm, style) {
-    // Strip file:// URI wrapper before extracting segments
+    // Strip file:// or file:/ URI wrapper before extracting segments
     let body = raw;
-    if (style.uriPrefix && /^file:\/\//i.test(body)) {
-      body = body.slice(7);
+    const fileUri = style.uriPrefix && body.match(/^file:\/{1,2}(.*)$/i);
+    if (fileUri) {
+      body = fileUri[1];
       if (/^\/[A-Za-z]:\//.test(body)) body = body.slice(1);
       else if (/^wsl(?:\.localhost|\$)\//i.test(body)) body = `//${body}`;
     }
 
     if (style.kind === 'wsl_unc') {
-      const m = body.match(/^(?:\\{2,4}|\/\/)wsl(?:\.localhost|\$)(?:\\+|\/+)([^\\/]+)(?:[\\/](.*))?$/i);
+      const m = body.match(/^(?:\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?|(?:\/\/\?\/UNC\/)?\/{0,2})wsl(?:\.localhost|\$)(?:\\+|\/+)([^\\/]+)(?:[\\/](.*))?$/i);
       const rawDistro = m ? m[1] : 'Linux';
       const distro = this._aliasDistro(rawDistro);
       const segs = splitSegments(m && m[2] ? m[2] : '');
@@ -1081,12 +1088,13 @@ export const CRITICAL_AUDIT_KINDS = new Set([
   'raw_user_path',
 ]);
 
-// Detect unmasked personal home / WSL / MSYS2 / Cygwin / macOS temp paths while allowing masked tokens
-const UNMASKED_WIN_USER_RE = /[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)(?!user(?:_[0-9a-f]{6,12})?(?:\\|\/|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9._-]{2,40})(?:\\{1,2}|\/|"|'|\s|$)/gi;
-const UNMASKED_DRIVE_USER_RE = /(?:\/cygdrive|\/mnt)?\/[a-z]\/Users\/(?!user(?:_[0-9a-f]{6,12})?(?:\/|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9._-]{2,40})(?:\/|"|'|\s|$)/gi;
-const UNMASKED_POSIX_HOME_RE = /(?:\/private)?\/(?:home|Users)\/(?!user(?:_[0-9a-f]{6,12})?(?:\/|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9._-]{2,40})(?:\/|"|'|\s|$)/g;
-const UNMASKED_WSL_UNC_RE = /(?:\\{2,4}|\/\/)wsl(?:\.localhost|\$)(?:\\{1,2}|\/)(?!wsl_[0-9a-f]{6,12}(?:\\|\/|"|'|\s|$))(?!distro(?:\\|\/|"|'|\s|$))([A-Za-z0-9._-]{2,40})(?:\\{1,2}|\/|"|'|\s|$)/gi;
-const UNMASKED_MACOS_VAR_FOLDERS_RE = /(?:\/private)?\/var\/folders\/(?!tmp(?:_[0-9a-f]{6,12})?(?:\/|"|'|\s|$))[A-Za-z0-9_-]{2}\/[A-Za-z0-9_=-]{8,}\//g;
+// Detect unmasked personal home / WSL / MSYS2 / Cygwin / macOS temp paths while allowing masked tokens (including with trailing ...)
+// Username/distro segments must begin and end with alnum/_/- so literal ellipsis placeholders like `/Users/...` are never false-positived.
+const UNMASKED_WIN_USER_RE = /[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)(?!user(?:_[0-9a-f]{6,12})?(?:\\|\/|\.{2,}|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\\{1,2}|\/|\.{2,}|"|'|\s|$)/gi;
+const UNMASKED_DRIVE_USER_RE = /(?:\/cygdrive|\/mnt)?\/[a-z]\/Users\/(?!user(?:_[0-9a-f]{6,12})?(?:\/|\\|\.{2,}|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\/|\\|\.{2,}|"|'|\s|$)/gi;
+const UNMASKED_POSIX_HOME_RE = /(?:\/private)?\/(?:home|Users)\/(?!user(?:_[0-9a-f]{6,12})?(?:\/|\\|\.{2,}|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\/|\\|\.{2,}|"|'|\s|$)/g;
+const UNMASKED_WSL_UNC_RE = /(?:\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?|(?<![A-Za-z0-9_.])\/{0,2})wsl(?:\.localhost|\$)(?:\\{1,2}|\/)(?!wsl_[0-9a-f]{6,12}(?:\\|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$))(?!distro(?:\\|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\\{1,2}|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$)/gi;
+const UNMASKED_MACOS_VAR_FOLDERS_RE = /(?:\/private)?\/var\/folders\/(?!tmp(?:_[0-9a-f]{6,12})?(?:\/|\\|\.{2,}|"|'|\s|$))[A-Za-z0-9_-]{2}\/[A-Za-z0-9_=-]{8,}\//g;
 
 export function auditTrajectory(trajectory) {
   const warnings = [];
