@@ -58,19 +58,34 @@ const fail = (res, status, code, message, head = {}) => {
   send(res, status, { error: { code, message } });
 };
 
-// a body over the limit is read to its end and dropped, so the 413 answer reaches the partner (one far over it ends
-// the connection)
-function readBody(req, limit) {
+// a body over the limit is read to its end and dropped, so the 413 answer reaches the partner; one far over it
+// rejects immediately with 413 too_large and destroys the stream so it never hangs or becomes a generic 500
+export function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let done = false;
     const chunks = [];
+    const finish = (err, val) => {
+      if (done) return;
+      done = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const tooLarge = () => callError(413, 'too_large', `the body is over ${limit} bytes`);
     req.on('data', (c) => {
+      if (done) return;
       size += c.length;
       if (size <= limit) chunks.push(c);
-      else if (size > limit * 2) req.destroy();
+      else if (size > limit * 2) {
+        finish(tooLarge());
+        req.destroy();
+      }
     });
-    req.on('end', () => (size > limit ? reject(callError(413, 'too_large', `the body is over ${limit} bytes`)) : resolve(Buffer.concat(chunks).toString('utf8'))));
-    req.on('error', reject);
+    req.on('end', () => finish(size > limit ? tooLarge() : null, size > limit ? undefined : Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => finish(size > limit ? tooLarge() : err));
+    req.on('close', () => {
+      if (!done) finish(size > limit ? tooLarge() : new Error('request closed'));
+    });
   });
 }
 
@@ -86,18 +101,43 @@ async function readJson(req, limit) {
   throw callError(400, 'bad_request', 'the body must be one JSON object');
 }
 
+const RATE_WINDOW_MS = 60000;
+const RATE_PRUNE_AT = 64;
+
+// Sliding-window rate limiter per partner id; sweeps expired entries periodically and when map size grows so
+// disconnected partners do not stay in memory.
+export function createRateLimiter({ windowMs = RATE_WINDOW_MS, max = API_LIMITS.perMinute, pruneAt = RATE_PRUNE_AT } = {}) {
+  const rate = new Map();
+  let lastSweep = 0;
+  const sweep = (now = Date.now()) => {
+    for (const [k, ts] of rate) {
+      const kept = ts.filter((t) => now - t < windowMs);
+      if (kept.length) rate.set(k, kept);
+      else rate.delete(k);
+    }
+    lastSweep = now;
+  };
+  const check = (id, now = Date.now()) => {
+    if (rate.size >= pruneAt || (rate.size > 0 && now - lastSweep >= windowMs)) sweep(now);
+    const list = (rate.get(id) || []).filter((t) => now - t < windowMs);
+    if (list.length >= max) {
+      if (list.length) rate.set(id, list);
+      else rate.delete(id);
+      return true;
+    }
+    list.push(now);
+    rate.set(id, list);
+    return false;
+  };
+  return { check, sweep, map: rate };
+}
+
 // host: the CrunchServer (host.js); version: Crunch Code's version; whois(ip) → the device's name, or null
 // extra(req, res, ctx) → true when it answered (the MCP door and the files: later stages), else false
 export function partnerApi({ host, version = '', whois = async () => null, extra = null }) {
   const { registry, relay } = host;
-  const rate = new Map(); // partner → [times of the last minute's requests]
-  const overRate = (id) => {
-    const now = Date.now();
-    const list = (rate.get(id) || []).filter((t) => now - t < 60000);
-    list.push(now);
-    rate.set(id, list);
-    return list.length > API_LIMITS.perMinute;
-  };
+  const limiter = createRateLimiter(); // partner → [times of the last minute's requests]
+  const overRate = (id) => limiter.check(id);
   const names = new Map(); // ip → { name, at }
   const nameOf = async (ip) => {
     const hit = names.get(ip);

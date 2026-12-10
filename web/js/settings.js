@@ -30,8 +30,8 @@ const el = (tag, cls, text) => {
   if (text != null) e.textContent = text;
   return e;
 };
-// text for a translation whose words hold markup (the trial agents' install line)
-const htmlText = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// text for a translation whose words hold markup (the trial agents' install line, error notes)
+export const htmlText = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
 export class OptionsMenu {
   // onSetup(): the SETUP chip in the head opens the first-run setup again (web/js/setup.js); onRestart(): DATA's
@@ -208,7 +208,7 @@ export class OptionsMenu {
     try {
       s = await api('GET', '/api/settings');
     } catch (err) {
-      this.note(t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') }));
+      this.note(t('opt.readFailed', { error: htmlText(err.message) }));
       return;
     }
     if (this.current !== 'language') return;
@@ -562,7 +562,7 @@ export class OptionsMenu {
     custom.addEventListener('click', () => this.renderModelsPage(s, { id: '', isNew: true, custom: true, draft: { id: '', label: '', baseURL: 'https://', models: [], keySource: '', hasKey: false } }));
     add.appendChild(custom);
     this.body.appendChild(add);
-    this.note(t('opt.models.keyNote', { dir: s.dataDir.replace(/[&<>]/g, '') }));
+    this.note(t('opt.models.keyNote', { dir: htmlText(s.dataDir) }));
     // CrunchServer: outside AI partners as models (web/js/crunch-server.js)
     this.body.appendChild(el('div', 'opt-sub', t('opt.cs.title')));
     const csBox = el('div', 'cs-box');
@@ -580,7 +580,7 @@ export class OptionsMenu {
     try {
       r = await api('GET', '/api/harnesses');
     } catch (err) {
-      box.textContent = t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') });
+      box.textContent = t('opt.readFailed', { error: err.message });
       return;
     }
     if (this.current !== 'models' || !box.isConnected) return;
@@ -880,7 +880,7 @@ export class OptionsMenu {
   }
 
   flash(msg) {
-    const n = this.note(`✗ ${msg.replace(/[&<>]/g, '')}`, 'bad');
+    const n = this.note(`✗ ${htmlText(msg)}`, 'bad');
     setTimeout(() => n.remove(), 4000);
   }
 
@@ -890,7 +890,7 @@ export class OptionsMenu {
     try {
       d = await api('GET', '/api/instructions');
     } catch (err) {
-      this.note(t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') }));
+      this.note(t('opt.readFailed', { error: htmlText(err.message) }));
       return;
     }
     if (this.current !== 'instructions') return;
@@ -961,7 +961,7 @@ export class OptionsMenu {
     try {
       w = await api('GET', '/api/workspaces');
     } catch (err) {
-      this.note(t('opt.readFailed', { error: String(err.message).replace(/[&<>]/g, '') }));
+      this.note(t('opt.readFailed', { error: htmlText(err.message) }));
       return;
     }
     if (this.current !== 'folders') return;
@@ -1550,7 +1550,7 @@ export class OptionsMenu {
     const stateText = st
       ? {
           local: t('opt.data.crunchShStateLocal'),
-          release: t('opt.data.crunchShStateRelease', { tag: st.tag || '' }),
+          release: t('opt.data.crunchShStateRelease', { tag: htmlText(st.tag || '') }),
           env: t('opt.data.crunchShStateEnv'),
           disabled: t('opt.data.crunchShStateDisabled'),
           missing: t('opt.data.crunchShStateMissing'),
