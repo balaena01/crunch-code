@@ -24,6 +24,7 @@ use crate::builtins_ext::{AwkCommand, JqCommand, OutlineCommand, SedCommand, Sma
 use crate::builtins_fs::{
     GuardedCpCommand, GuardedMkdirCommand, GuardedMvCommand, GuardedRmCommand, GuardedTouchCommand,
 };
+use crate::builtins_probe::ProbeCommand;
 use crate::builtins_read::{
     parse_context_num, search_bytes_with_context, DuCommand, FindCommand, GrepCommand, HeadCommand,
     SearchFormat, SliceCommand, StatCommand, TailCommand,
@@ -118,6 +119,7 @@ pub fn build_custom_commands(
     map.insert("slice".to_string(), Rc::new(SliceCommand { ctx: ctx.clone() }));
     map.insert("outline".to_string(), Rc::new(OutlineCommand { ctx: ctx.clone() }));
     map.insert("smart_digest".to_string(), Rc::new(SmartDigestCommand { ctx: ctx.clone() }));
+    map.insert("probe".to_string(), Rc::new(ProbeCommand { ctx: ctx.clone() }));
     // Pipe / text / helper built-ins
     map.insert("sed".to_string(), Rc::new(SedCommand { ctx: ctx.clone() }));
     map.insert("jq".to_string(), Rc::new(JqCommand { ctx: ctx.clone() }));

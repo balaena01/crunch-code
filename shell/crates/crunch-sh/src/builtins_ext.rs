@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use deno_task_shell::{ExecuteResult, ShellCommand, ShellCommandContext};
 use futures::future::LocalBoxFuture;
 use futures::FutureExt;
+use ignore::overrides::OverrideBuilder;
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Number, Value};
 
@@ -1852,7 +1853,72 @@ pub struct OutlineCommand {
     pub ctx: ExecCtx,
 }
 
-fn outline_file(display_path: &str, text: &str, max_lines: usize) -> Vec<String> {
+const DEFAULT_OUTLINE_MAX_LINES: usize = 120;
+const DEFAULT_OUTLINE_MAX_FILES: usize = 80;
+const MAX_OUTLINE_LINES: usize = 2000;
+const MAX_OUTLINE_FILES: usize = 1000;
+
+const OUTLINE_EXCLUDED_DIRS: &[&str] = &[
+    "node_modules",
+    "target",
+    ".git",
+    "dist",
+    "build",
+    "__pycache__",
+    ".venv",
+    ".next",
+];
+
+const OUTLINE_BINARY_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "tiff", "wasm", "exe", "dll", "so",
+    "dylib", "pdf", "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "mp3", "mp4", "wav", "ogg",
+    "webm", "mov", "ttf", "otf", "woff", "woff2", "eot", "bin", "o", "a", "rlib", "rmeta",
+    "class", "jar", "pyc", "pyo", "pdb", "lib", "sqlite", "db",
+];
+
+fn clip_outline_line(line: &str) -> &str {
+    let trimmed = line.trim();
+    if trimmed.len() > 140 {
+        &trimmed[..trimmed.floor_char_boundary(140)]
+    } else {
+        trimmed
+    }
+}
+
+fn is_control_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "else"
+            | "for"
+            | "while"
+            | "switch"
+            | "return"
+            | "case"
+            | "goto"
+            | "sizeof"
+            | "catch"
+            | "throw"
+            | "delete"
+            | "new"
+            | "typeof"
+            | "using"
+            | "lock"
+            | "fixed"
+            | "foreach"
+            | "synchronized"
+    )
+}
+
+fn push_hit(hits: &mut Vec<String>, max_lines: usize, truncated: &mut bool, line: String) -> bool {
+    if hits.len() >= max_lines {
+        *truncated = true;
+        return false;
+    }
+    hits.push(line);
+    true
+}
+
+fn outline_file_with_more(display_path: &str, text: &str, max_lines: usize) -> (Vec<String>, bool) {
     let ext = Path::new(display_path)
         .extension()
         .and_then(|e| e.to_str())
@@ -1860,64 +1926,334 @@ fn outline_file(display_path: &str, text: &str, max_lines: usize) -> Vec<String>
         .unwrap_or_default();
 
     let mut hits = Vec::new();
+    let mut truncated = false;
+
+    if max_lines == 0 {
+        return (hits, !text.trim().is_empty());
+    }
+
     if ext == "json" {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
-            for (k, v) in map.iter().take(max_lines) {
-                let kind = match v {
-                    Value::Array(a) => format!("array[{}]", a.len()),
-                    Value::Object(m) => format!("object{{{}}}", m.len()),
-                    Value::String(_) => "string".to_string(),
-                    Value::Number(_) => "number".to_string(),
-                    Value::Bool(_) => "bool".to_string(),
-                    Value::Null => "null".to_string(),
-                };
-                hits.push(format!("{display_path}: key \"{k}\" ({kind})"));
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(map)) => {
+                for (k, v) in map.iter() {
+                    let kind = match v {
+                        Value::Array(a) => format!("array[{}]", a.len()),
+                        Value::Object(m) => format!("object{{{}}}", m.len()),
+                        Value::String(_) => "string".to_string(),
+                        Value::Number(_) => "number".to_string(),
+                        Value::Bool(_) => "bool".to_string(),
+                        Value::Null => "null".to_string(),
+                    };
+                    if !push_hit(
+                        &mut hits,
+                        max_lines,
+                        &mut truncated,
+                        format!("{display_path}: key \"{k}\" ({kind})"),
+                    ) {
+                        break;
+                    }
+                }
+                return (hits, truncated);
             }
-            return hits;
+            Ok(Value::Array(arr)) => {
+                hits.push(format!("{display_path}: array[{}]", arr.len()));
+                return (hits, false);
+            }
+            _ => {}
         }
     }
 
+    // Markdown: track fenced code blocks so `# comment` inside ```bash isn't emitted as H1.
+    if matches!(ext.as_str(), "md" | "markdown" | "mdx") {
+        let Ok(re) = Regex::new(r"^#{1,6}\s+\S") else {
+            return (hits, false);
+        };
+        let mut in_fence = false;
+        let mut fence_ch = b'`';
+        for (idx, raw) in text.lines().enumerate() {
+            let line = raw.trim_end_matches('\r');
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                let ch = trimmed.as_bytes()[0];
+                if !in_fence {
+                    in_fence = true;
+                    fence_ch = ch;
+                } else if ch == fence_ch {
+                    in_fence = false;
+                }
+                continue;
+            }
+            if !in_fence && re.is_match(line) {
+                let clipped = clip_outline_line(line);
+                if !push_hit(
+                    &mut hits,
+                    max_lines,
+                    &mut truncated,
+                    format!("{display_path}:{}: {clipped}", idx + 1),
+                ) {
+                    break;
+                }
+            }
+        }
+        return (hits, truncated);
+    }
+
+    // CSS / SCSS / Sass / Less: skip /* ... */ block comments, emit top-level selectors & at-rules.
+    if matches!(ext.as_str(), "css" | "scss" | "sass" | "less") {
+        let Ok(at_re) = Regex::new(
+            r"^\s*@(?:media|keyframes|layer|supports|mixin|function|font-face|container|page|property)\b",
+        ) else {
+            return (hits, false);
+        };
+        let mut in_comment = false;
+        for (idx, raw) in text.lines().enumerate() {
+            let line = raw.trim_end_matches('\r');
+            let trimmed = line.trim();
+            if in_comment {
+                if trimmed.contains("*/") {
+                    in_comment = false;
+                }
+                continue;
+            }
+            if trimmed.starts_with("/*") {
+                if !trimmed.contains("*/") {
+                    in_comment = true;
+                }
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                continue;
+            }
+            let is_top_selector = !line.starts_with([' ', '\t'])
+                && trimmed.ends_with('{')
+                && !trimmed.starts_with('}')
+                && !trimmed.starts_with('@');
+            if at_re.is_match(line) || is_top_selector {
+                let clipped = clip_outline_line(line);
+                if !push_hit(
+                    &mut hits,
+                    max_lines,
+                    &mut truncated,
+                    format!("{display_path}:{}: {clipped}", idx + 1),
+                ) {
+                    break;
+                }
+            }
+        }
+        return (hits, truncated);
+    }
+
+    // C / C++: declarations, macros, and column-0 function definitions/prototypes.
+    if matches!(
+        ext.as_str(),
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx"
+    ) {
+        let Ok(decl_re) = Regex::new(
+            r"^\s*(?:template\s*<[^>]*>\s*)?(?:(?:typedef|static|inline|extern|virtual|constexpr)\s+)*(?:struct|class|enum|union|namespace|typedef|using)\s+[A-Za-z_]",
+        ) else {
+            return (hits, false);
+        };
+        let Ok(macro_re) = Regex::new(r"^\s*#\s*define\s+[A-Za-z_]\w*") else {
+            return (hits, false);
+        };
+        let Ok(fn_re) = Regex::new(
+            r"^(?:[A-Za-z_][\w:*&<>\s]*?\s+)?([A-Za-z_~][\w:~]*)\s*\([^;]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:override\s*)?(?:final\s*)?(?:\{|;)?\s*$",
+        ) else {
+            return (hits, false);
+        };
+        for (idx, raw) in text.lines().enumerate() {
+            let line = raw.trim_end_matches('\r');
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+            {
+                continue;
+            }
+            let matched = decl_re.is_match(line)
+                || macro_re.is_match(line)
+                || (!line.starts_with([' ', '\t', '#'])
+                    && fn_re.captures(line).is_some_and(|cap| {
+                        let first = trimmed.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
+                        let name = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+                        !is_control_keyword(first) && !is_control_keyword(name)
+                    }));
+            if matched {
+                let clipped = clip_outline_line(line);
+                if !push_hit(
+                    &mut hits,
+                    max_lines,
+                    &mut truncated,
+                    format!("{display_path}:{}: {clipped}", idx + 1),
+                ) {
+                    break;
+                }
+            }
+        }
+        return (hits, truncated);
+    }
+
+    // Java / C#: types, namespaces, and modifier-prefixed methods/constructors.
+    if matches!(ext.as_str(), "java" | "cs") {
+        let Ok(type_re) = Regex::new(
+            r"^\s*(?:(?:public|private|protected|internal|static|final|abstract|sealed|partial|readonly|unsafe|ref|file)\s+)*(?:class|interface|enum|record|struct|namespace)\s+[A-Za-z_]",
+        ) else {
+            return (hits, false);
+        };
+        let Ok(method_re) = Regex::new(
+            r"^\s*(?:(?:public|private|protected|internal|static|final|abstract|sealed|virtual|override|async|synchronized|extern|new)\s+)+(?:[\w.<>\[\],?\s]+\s+)?([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(",
+        ) else {
+            return (hits, false);
+        };
+        for (idx, raw) in text.lines().enumerate() {
+            let line = raw.trim_end_matches('\r');
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with("//")
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with('*')
+            {
+                continue;
+            }
+            let matched = type_re.is_match(line)
+                || method_re.captures(line).is_some_and(|cap| {
+                    let name = cap.get(1).map(|m| m.as_str()).unwrap_or("");
+                    !is_control_keyword(name)
+                });
+            if matched {
+                let clipped = clip_outline_line(line);
+                if !push_hit(
+                    &mut hits,
+                    max_lines,
+                    &mut truncated,
+                    format!("{display_path}:{}: {clipped}", idx + 1),
+                ) {
+                    break;
+                }
+            }
+        }
+        return (hits, truncated);
+    }
+
     let re = match ext.as_str() {
-        "rs" => Regex::new(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|impl|mod|type|const)\b").ok(),
+        "rs" => Regex::new(
+            r"^\s*(?:(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern(?:\s+\x22[^\x22]*\x22)?\s+)?(?:fn|struct|enum|trait|impl|mod|type|const|static)\b|macro_rules!\s+[A-Za-z_])",
+        )
+        .ok(),
         "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" => Regex::new(
-            r"^\s*(?:export\s+(?:default\s+)?)?(?:(?:async\s+)?function\b|class\b|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:interface|type|enum)\s+[A-Za-z_$])"
-        ).ok(),
-        "py" => Regex::new(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]").ok(),
+            r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:(?:async\s+)?function(?:\s*\*)?\b|class\b|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s+)?function\b|(?:interface|type|enum|namespace)\s+[A-Za-z_$])",
+        )
+        .ok(),
+        "py" | "pyi" => Regex::new(r"^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]").ok(),
         "go" => Regex::new(r"^\s*(?:func|type)\s+").ok(),
-        "md" | "markdown" => Regex::new(r"^#{1,4}\s+\S").ok(),
-        _ => Regex::new(r"^\s*(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:fn|func|function|def|class|struct|enum|trait|impl|interface|#{1,4}\s)\b").ok(),
+        "sh" | "bash" | "zsh" | "ksh" => Regex::new(
+            r"^\s*(?:function\s+[A-Za-z_][\w-]*|[A-Za-z_][\w-]*\s*\(\s*\)\s*(?:\{|$))",
+        )
+        .ok(),
+        "yaml" | "yml" => Regex::new(
+            r#"^(?:[A-Za-z0-9_.\-/]+|"[^"]+"|'[^']+')\s*:"#,
+        )
+        .ok(),
+        "toml" => Regex::new(
+            r#"^(?:\s*\[\[?[^\]\r\n]+\]\]?|(?:[A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*=)"#,
+        )
+        .ok(),
+        "html" | "htm" | "vue" | "svelte" => RegexBuilder::new(
+            r#"^\s*<(?:(?:title|h[1-4]|header|nav|main|section|article|aside|footer|form|dialog|template|script|style)\b|[a-zA-Z][\w-]*\b[^>]*\bid\s*=)"#,
+        )
+        .case_insensitive(true)
+        .build()
+        .ok(),
+        _ => Regex::new(
+            r"^\s*(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:fn|func|function|def|class|struct|enum|trait|impl|interface|module|#{1,4}\s)\b",
+        )
+        .ok(),
     };
 
     let Some(re) = re else {
-        return hits;
+        return (hits, false);
     };
     for (idx, raw) in text.lines().enumerate() {
         let line = raw.trim_end_matches('\r');
         if re.is_match(line) {
-            let trimmed = line.trim();
-            let clipped = if trimmed.len() > 140 {
-                &trimmed[..trimmed.floor_char_boundary(140)]
-            } else {
-                trimmed
-            };
-            hits.push(format!("{display_path}:{}: {clipped}", idx + 1));
-            if hits.len() >= max_lines {
+            let clipped = clip_outline_line(line);
+            if !push_hit(
+                &mut hits,
+                max_lines,
+                &mut truncated,
+                format!("{display_path}:{}: {clipped}", idx + 1),
+            ) {
                 break;
             }
         }
     }
-    hits
+    (hits, truncated)
+}
+
+fn outline_path_excluded(rel: &Path) -> bool {
+    for comp in rel.components() {
+        if let Some(name) = comp.as_os_str().to_str() {
+            if OUTLINE_EXCLUDED_DIRS
+                .iter()
+                .any(|ex| ex.eq_ignore_ascii_case(name))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn outline_is_binary_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            let low = e.to_ascii_lowercase();
+            OUTLINE_BINARY_EXTS.contains(&low.as_str())
+        })
+}
+
+fn outline_bytes_look_binary(bytes: &[u8]) -> bool {
+    let sample = &bytes[..bytes.len().min(8192)];
+    sample.contains(&0)
+}
+
+fn outline_matches_exts(path: &Path, exts: &[String]) -> bool {
+    if exts.is_empty() {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let low = ext.to_ascii_lowercase();
+    exts.iter().any(|want| want == &low)
 }
 
 const OUTLINE_HELP: &str = "\
-Usage: outline [-n|--max-lines <N>] <file|dir>...
+Usage: outline [options] <file|dir>...
 
-Extract top-level symbols (fn/class/struct/def/func), Markdown headings, or top-level JSON keys.
+Extract symbols/headings/keys from files or build a cross-directory symbol map.
+Languages: JS/TS/JSX/TSX, Rust, Python, Go, C/C++, Java/C#, Shell, Markdown, CSS/SCSS, HTML/Vue/Svelte, JSON, YAML, TOML.
+Directory mode respects .gitignore and skips node_modules, target, .git, dist, build, __pycache__, .venv, and binary files.
 
 Options:
-  -n, --max-lines <N>  Maximum output lines (default: 120, max: 2000)
+  -n, --max-lines <N>  Maximum symbol lines (default: 120, max: 2000)
+  -d, --depth <N>      Max directory depth (1 = direct children; default: unlimited)
+      --max-files <N>  Max files to outline in directory mode (default: 80, max: 1000)
+  -e, --ext <EXT>      Filter by extension, repeatable or comma-separated (e.g. --ext rs,ts)
+  -g, --glob <PAT>     Filter relative paths by glob, repeatable (supports !negation)
   -h, --help           Show this help
 ";
+
+fn parse_ext_arg(val: &str, out: &mut Vec<String>) {
+    for part in val.split(',') {
+        let cleaned = part.trim().trim_start_matches('.').to_ascii_lowercase();
+        if !cleaned.is_empty() && !out.contains(&cleaned) {
+            out.push(cleaned);
+        }
+    }
+}
 
 impl ShellCommand for OutlineCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
@@ -1930,29 +2266,98 @@ impl ShellCommand for OutlineCommand {
             let stderr = context.stderr;
 
             let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let mut max_lines = 120usize;
+                let mut max_lines = DEFAULT_OUTLINE_MAX_LINES;
+                let mut max_files = DEFAULT_OUTLINE_MAX_FILES;
+                let mut max_depth: Option<usize> = None;
+                let mut exts: Vec<String> = Vec::new();
+                let mut globs: Vec<String> = Vec::new();
                 let mut paths = Vec::new();
                 let mut i = 0;
                 let mut after_dd = false;
                 while i < args.len() {
-                    if !after_dd && args[i] == "--" {
+                    let a = args[i].as_str();
+                    if !after_dd && a == "--" {
                         after_dd = true;
                         i += 1;
                         continue;
                     }
-                    if !after_dd && (args[i] == "-h" || args[i] == "--help") {
+                    if !after_dd && (a == "-h" || a == "--help") {
                         return (0, OUTLINE_HELP.as_bytes().to_vec(), Vec::new());
                     }
-                    if !after_dd && (args[i] == "--max-lines" || args[i] == "-n") {
+                    if !after_dd && (a == "--max-lines" || a == "-n") {
                         i += 1;
-                        if let Some(v) = args.get(i) {
-                            max_lines = v.parse().unwrap_or(120).clamp(1, 2000);
+                        let Some(v) = args.get(i) else {
+                            return (2, Vec::new(), b"outline: --max-lines requires a number\n".to_vec());
+                        };
+                        max_lines = v.parse().unwrap_or(DEFAULT_OUTLINE_MAX_LINES).clamp(1, MAX_OUTLINE_LINES);
+                    } else if !after_dd && a.starts_with("--max-lines=") {
+                        if let Some(v) = a.strip_prefix("--max-lines=") {
+                            max_lines = v.parse().unwrap_or(DEFAULT_OUTLINE_MAX_LINES).clamp(1, MAX_OUTLINE_LINES);
                         }
-                    } else if !after_dd && args[i].starts_with("--max-lines=") {
-                        if let Some(v) = args[i].strip_prefix("--max-lines=") {
-                            max_lines = v.parse().unwrap_or(120).clamp(1, 2000);
+                    } else if !after_dd && (a == "--depth" || a == "-d" || a == "--max-depth") {
+                        i += 1;
+                        let Some(v) = args.get(i) else {
+                            return (2, Vec::new(), b"outline: --depth requires a number\n".to_vec());
+                        };
+                        match v.parse::<usize>() {
+                            Ok(n) if n >= 1 => max_depth = Some(n),
+                            _ => {
+                                return (
+                                    2,
+                                    Vec::new(),
+                                    format!("outline: invalid --depth '{v}' (must be >= 1)\n").into_bytes(),
+                                );
+                            }
                         }
-                    } else if after_dd || !args[i].starts_with('-') {
+                    } else if !after_dd && (a.starts_with("--depth=") || a.starts_with("--max-depth=")) {
+                        let v = a.split_once('=').map(|(_, v)| v).unwrap_or("");
+                        match v.parse::<usize>() {
+                            Ok(n) if n >= 1 => max_depth = Some(n),
+                            _ => {
+                                return (
+                                    2,
+                                    Vec::new(),
+                                    format!("outline: invalid --depth '{v}' (must be >= 1)\n").into_bytes(),
+                                );
+                            }
+                        }
+                    } else if !after_dd && a == "--max-files" {
+                        i += 1;
+                        let Some(v) = args.get(i) else {
+                            return (2, Vec::new(), b"outline: --max-files requires a number\n".to_vec());
+                        };
+                        max_files = v.parse().unwrap_or(DEFAULT_OUTLINE_MAX_FILES).clamp(1, MAX_OUTLINE_FILES);
+                    } else if !after_dd && a.starts_with("--max-files=") {
+                        if let Some(v) = a.strip_prefix("--max-files=") {
+                            max_files = v.parse().unwrap_or(DEFAULT_OUTLINE_MAX_FILES).clamp(1, MAX_OUTLINE_FILES);
+                        }
+                    } else if !after_dd && (a == "--ext" || a == "-e") {
+                        i += 1;
+                        let Some(v) = args.get(i) else {
+                            return (2, Vec::new(), b"outline: --ext requires an extension\n".to_vec());
+                        };
+                        parse_ext_arg(v, &mut exts);
+                    } else if !after_dd && a.starts_with("--ext=") {
+                        if let Some(v) = a.strip_prefix("--ext=") {
+                            parse_ext_arg(v, &mut exts);
+                        }
+                    } else if !after_dd && (a == "--glob" || a == "-g") {
+                        i += 1;
+                        let Some(v) = args.get(i) else {
+                            return (2, Vec::new(), b"outline: --glob requires a pattern\n".to_vec());
+                        };
+                        globs.push(v.clone());
+                    } else if !after_dd && a.starts_with("--glob=") {
+                        if let Some(v) = a.strip_prefix("--glob=") {
+                            globs.push(v.to_string());
+                        }
+                    } else if !after_dd && a.starts_with('-') {
+                        return (
+                            2,
+                            Vec::new(),
+                            format!("outline: unknown option '{a}' (try `outline --help`)\n").into_bytes(),
+                        );
+                    } else {
                         paths.push(args[i].clone());
                     }
                     i += 1;
@@ -1968,6 +2373,11 @@ impl ShellCommand for OutlineCommand {
                 let mut out_lines = Vec::new();
                 let mut err = String::new();
                 let mut code = 0;
+                let mut had_dir = false;
+                let mut total_eligible_files = 0usize;
+                let mut files_inspected = 0usize;
+                let mut hit_file_cap = false;
+                let mut hit_line_cap = false;
 
                 for raw in paths {
                     let resolved = match ctx.policy.check_path(&cwd, &raw, PathAccess::Read) {
@@ -1979,18 +2389,30 @@ impl ShellCommand for OutlineCommand {
                         }
                     };
                     if resolved.is_file() {
+                        if out_lines.len() >= max_lines {
+                            hit_line_cap = true;
+                            continue;
+                        }
                         match ctx.cache.read_file(&resolved, &ctx.policy) {
                             Ok(bytes) => {
+                                if outline_bytes_look_binary(&bytes) {
+                                    continue;
+                                }
                                 let disp = resolved
                                     .strip_prefix(&cwd)
                                     .unwrap_or(&resolved)
                                     .to_string_lossy()
                                     .replace('\\', "/");
-                                out_lines.extend(outline_file(
+                                let rem = max_lines.saturating_sub(out_lines.len());
+                                let (hits, more) = outline_file_with_more(
                                     &disp,
                                     &String::from_utf8_lossy(&bytes),
-                                    max_lines,
-                                ));
+                                    rem,
+                                );
+                                out_lines.extend(hits);
+                                if more {
+                                    hit_line_cap = true;
+                                }
                             }
                             Err(msg) => {
                                 err.push_str(&format!("outline: {msg}\n"));
@@ -1998,28 +2420,98 @@ impl ShellCommand for OutlineCommand {
                             }
                         }
                     } else if resolved.is_dir() {
+                        had_dir = true;
+                        let overrides = if !globs.is_empty() {
+                            let mut ob = OverrideBuilder::new(&resolved);
+                            for g in &globs {
+                                if let Err(e) = ob.add(g) {
+                                    return (
+                                        2,
+                                        Vec::new(),
+                                        format!("outline: invalid glob '{g}': {e}\n").into_bytes(),
+                                    );
+                                }
+                            }
+                            match ob.build() {
+                                Ok(ov) => Some(ov),
+                                Err(e) => {
+                                    return (
+                                        2,
+                                        Vec::new(),
+                                        format!("outline: invalid glob pattern: {e}\n").into_bytes(),
+                                    );
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        let has_positive_glob = globs.iter().any(|g| !g.starts_with('!'));
+
                         match ctx.cache.walk_tree(&resolved, false, true, &ctx.policy) {
                             Ok(entries) => {
+                                let mut candidates: Vec<(String, std::path::PathBuf)> = Vec::new();
                                 for ent in entries.iter().filter(|e| e.is_file) {
-                                    if out_lines.len() >= max_lines {
-                                        break;
-                                    }
-                                    if let Ok(bytes) = ctx.cache.read_file(&ent.abs_path, &ctx.policy) {
-                                        if bytes.contains(&0) {
+                                    if let Some(d) = max_depth {
+                                        if ent.depth > d {
                                             continue;
                                         }
-                                        let disp = ent
-                                            .abs_path
-                                            .strip_prefix(&cwd)
-                                            .unwrap_or(&ent.abs_path)
-                                            .to_string_lossy()
-                                            .replace('\\', "/");
+                                    }
+                                    let rel_to_root =
+                                        ent.abs_path.strip_prefix(&resolved).unwrap_or(&ent.abs_path);
+                                    if outline_path_excluded(rel_to_root)
+                                        || outline_is_binary_ext(&ent.abs_path)
+                                        || !outline_matches_exts(&ent.abs_path, &exts)
+                                    {
+                                        continue;
+                                    }
+                                    if let Some(ref ov) = overrides {
+                                        let m = ov.matched(&ent.abs_path, false);
+                                        let keep = if m.is_ignore() {
+                                            false
+                                        } else if m.is_whitelist() {
+                                            true
+                                        } else {
+                                            !has_positive_glob
+                                        };
+                                        if !keep {
+                                            continue;
+                                        }
+                                    }
+                                    let disp = ent
+                                        .abs_path
+                                        .strip_prefix(&cwd)
+                                        .unwrap_or(&ent.abs_path)
+                                        .to_string_lossy()
+                                        .replace('\\', "/");
+                                    candidates.push((disp, ent.abs_path.clone()));
+                                }
+                                candidates.sort_by(|a, b| a.0.cmp(&b.0));
+                                total_eligible_files += candidates.len();
+
+                                for (disp, abs_path) in candidates {
+                                    if files_inspected >= max_files {
+                                        hit_file_cap = true;
+                                        break;
+                                    }
+                                    if out_lines.len() >= max_lines {
+                                        hit_line_cap = true;
+                                        break;
+                                    }
+                                    if let Ok(bytes) = ctx.cache.read_file(&abs_path, &ctx.policy) {
+                                        if outline_bytes_look_binary(&bytes) {
+                                            continue;
+                                        }
+                                        files_inspected += 1;
                                         let rem = max_lines.saturating_sub(out_lines.len());
-                                        out_lines.extend(outline_file(
+                                        let (hits, more) = outline_file_with_more(
                                             &disp,
                                             &String::from_utf8_lossy(&bytes),
                                             rem,
-                                        ));
+                                        );
+                                        out_lines.extend(hits);
+                                        if more {
+                                            hit_line_cap = true;
+                                        }
                                     }
                                 }
                             }
@@ -2028,8 +2520,35 @@ impl ShellCommand for OutlineCommand {
                                 code = 1;
                             }
                         }
+                    } else {
+                        err.push_str(&format!("outline: {}: No such file or directory\n", raw));
+                        code = 1;
                     }
                 }
+
+                if hit_file_cap || hit_line_cap {
+                    if had_dir {
+                        let skipped = total_eligible_files.saturating_sub(files_inspected);
+                        let reason = match (hit_file_cap, hit_line_cap) {
+                            (true, true) => "max-files and max-lines reached",
+                            (true, false) => "max-files reached",
+                            (false, true) => "max-lines reached",
+                            (false, false) => "",
+                        };
+                        out_lines.push(format!(
+                            "[outline: {reason}; shown {} lines across {}/{} files ({skipped} skipped) — refine with --max-lines, --max-files, --depth, --ext, or --glob]",
+                            out_lines.len(),
+                            files_inspected,
+                            total_eligible_files
+                        ));
+                    } else {
+                        out_lines.push(format!(
+                            "[outline: truncated at {} lines (more symbols omitted; use -n <N>)]",
+                            out_lines.len()
+                        ));
+                    }
+                }
+
                 let out = if out_lines.is_empty() {
                     String::new()
                 } else {
@@ -2299,5 +2818,117 @@ impl ShellCommand for SmartDigestCommand {
             ExecuteResult::from_exit_code(code)
         }
         .boxed_local()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outline_extracts_extended_languages() {
+        let (c_hits, _) = outline_file_with_more(
+            "demo.cpp",
+            "#define MAX_N 10\nstruct Node {\n  int x;\n};\nint compute(int a, int b) {\n  if (a > 0) {\n    return a + b;\n  }\n  return 0;\n}\n",
+            50,
+        );
+        let c_joined = c_hits.join("\n");
+        assert!(c_joined.contains("#define MAX_N 10"), "{c_joined}");
+        assert!(c_joined.contains("struct Node"), "{c_joined}");
+        assert!(c_joined.contains("int compute(int a, int b)"), "{c_joined}");
+        assert!(!c_joined.contains("if (a > 0)"), "{c_joined}");
+
+        let (java_hits, _) = outline_file_with_more(
+            "App.java",
+            "public class App {\n  public static void main(String[] args) {\n    if (true) {\n    }\n  }\n}\n",
+            50,
+        );
+        let java_joined = java_hits.join("\n");
+        assert!(java_joined.contains("public class App"), "{java_joined}");
+        assert!(java_joined.contains("public static void main"), "{java_joined}");
+
+        let (cs_hits, _) = outline_file_with_more(
+            "Svc.cs",
+            "namespace Demo.Core;\npublic sealed record Item(int Id);\npublic async Task RunAsync() {\n}\n",
+            50,
+        );
+        let cs_joined = cs_hits.join("\n");
+        assert!(cs_joined.contains("namespace Demo.Core"), "{cs_joined}");
+        assert!(cs_joined.contains("public sealed record Item"), "{cs_joined}");
+        assert!(cs_joined.contains("public async Task RunAsync"), "{cs_joined}");
+
+        let (sh_hits, _) = outline_file_with_more(
+            "deploy.sh",
+            "#!/usr/bin/env bash\nfunction setup_env {\n  echo ok\n}\nrun_tests() {\n  echo run\n}\n",
+            50,
+        );
+        let sh_joined = sh_hits.join("\n");
+        assert!(sh_joined.contains("function setup_env"), "{sh_joined}");
+        assert!(sh_joined.contains("run_tests()"), "{sh_joined}");
+
+        let (md_hits, _) = outline_file_with_more(
+            "doc.md",
+            "# Title\n```bash\n# not a heading\n```\n## Section Two\n",
+            50,
+        );
+        let md_joined = md_hits.join("\n");
+        assert!(md_joined.contains("# Title"), "{md_joined}");
+        assert!(md_joined.contains("## Section Two"), "{md_joined}");
+        assert!(!md_joined.contains("not a heading"), "{md_joined}");
+
+        let (css_hits, _) = outline_file_with_more(
+            "app.css",
+            "/* .ignored { */\n.card {\n  color: red;\n}\n@media (max-width: 600px) {\n  .card { color: blue; }\n}\n",
+            50,
+        );
+        let css_joined = css_hits.join("\n");
+        assert!(css_joined.contains(".card {"), "{css_joined}");
+        assert!(css_joined.contains("@media (max-width: 600px)"), "{css_joined}");
+        assert!(!css_joined.contains("ignored"), "{css_joined}");
+
+        let (html_hits, _) = outline_file_with_more(
+            "index.html",
+            "<html><head><title>App</title></head>\n<body>\n<main id=\"root\">\n<div id=\"panel\">hi</div>\n<span>plain</span>\n</main>\n</body></html>\n",
+            50,
+        );
+        let html_joined = html_hits.join("\n");
+        assert!(html_joined.contains("<main id=\"root\">"), "{html_joined}");
+        assert!(html_joined.contains("<div id=\"panel\">"), "{html_joined}");
+        assert!(!html_joined.contains("<span>plain</span>"), "{html_joined}");
+
+        let (yaml_hits, _) = outline_file_with_more(
+            "ci.yml",
+            "name: CI\non:\n  push:\njobs:\n  test:\n",
+            50,
+        );
+        let yaml_joined = yaml_hits.join("\n");
+        assert!(yaml_joined.contains("name: CI"), "{yaml_joined}");
+        assert!(yaml_joined.contains("jobs:"), "{yaml_joined}");
+        assert!(!yaml_joined.contains("push:"), "{yaml_joined}");
+
+        let (toml_hits, _) = outline_file_with_more(
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\n[dependencies]\nserde = \"1\"\n",
+            50,
+        );
+        let toml_joined = toml_hits.join("\n");
+        assert!(toml_joined.contains("[package]"), "{toml_joined}");
+        assert!(toml_joined.contains("[dependencies]"), "{toml_joined}");
+        assert!(toml_joined.contains("name = \"demo\""), "{toml_joined}");
+    }
+
+    #[test]
+    fn outline_reports_truncation_flag_and_excludes_dirs() {
+        let (hits, more) = outline_file_with_more(
+            "lib.rs",
+            "pub fn a() {}\npub fn b() {}\npub fn c() {}\n",
+            2,
+        );
+        assert_eq!(hits.len(), 2);
+        assert!(more);
+        assert!(outline_path_excluded(Path::new("node_modules/pkg/index.js")));
+        assert!(outline_path_excluded(Path::new("sub/target/debug/x.rs")));
+        assert!(outline_path_excluded(Path::new("dist/bundle.js")));
+        assert!(!outline_path_excluded(Path::new("src/main.rs")));
     }
 }

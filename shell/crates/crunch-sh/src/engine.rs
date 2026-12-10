@@ -49,6 +49,7 @@ pub struct RunOutput {
     pub stdout: String,
     pub stderr: String,
     pub text: String,
+    pub raw_bytes: usize,
     pub elapsed_ms: u128,
     pub used_builtin: bool,
     pub used_external: bool,
@@ -68,11 +69,13 @@ fn quick_error(start: Instant, msg: &str, exit_code: i32) -> RunOutput {
     } else {
         format!("{msg}\n")
     };
+    let raw_bytes = stderr.len();
     RunOutput {
         exit_code,
         stdout: String::new(),
         stderr: stderr.clone(),
         text: stderr,
+        raw_bytes,
         elapsed_ms: start.elapsed().as_millis(),
         used_builtin: true,
         used_external: false,
@@ -186,6 +189,7 @@ pub async fn run_command_with_detach(
         outcome.detached,
     );
 
+    let raw_bytes = raw_text.len();
     let mut clean_out = output::strip_ansi(&raw_text);
     if params.compact.unwrap_or(false) {
         clean_out = output::fold_compact(&clean_out);
@@ -212,6 +216,7 @@ pub async fn run_command_with_detach(
         stdout: clean_out,
         stderr: String::new(),
         text: capped.text,
+        raw_bytes,
         elapsed_ms: start.elapsed().as_millis(),
         used_builtin: false,
         used_external: true,
@@ -432,6 +437,7 @@ pub async fn run_command_with_cache(
         Err(e) => return quick_error(start, &format!("execution join error: {e}"), 1),
     };
 
+    let raw_bytes = raw_stdout.len().saturating_add(raw_stderr.len());
     let mut clean_out = output::strip_ansi(&raw_stdout);
     let mut clean_err = output::strip_ansi(&raw_stderr);
     if params.compact.unwrap_or(false) {
@@ -477,6 +483,7 @@ pub async fn run_command_with_cache(
         stdout: clean_out,
         stderr: clean_err,
         text: capped.text,
+        raw_bytes,
         elapsed_ms: start.elapsed().as_millis(),
         used_builtin: stats.used_builtin.load(Ordering::Relaxed),
         used_external,
@@ -537,6 +544,7 @@ pub struct BatchParams {
 pub struct BatchOutput {
     pub results: Vec<RunOutput>,
     pub text: String,
+    pub raw_bytes: usize,
     pub total_elapsed_ms: u128,
     pub failed_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -676,6 +684,7 @@ pub async fn run_batch_with_cache(
                         stdout: String::new(),
                         stderr: "cancelled\n".to_string(),
                         text: "cancelled\n".to_string(),
+                        raw_bytes: "cancelled\n".len(),
                         elapsed_ms: 0,
                         used_builtin: false,
                         used_external: false,
@@ -759,6 +768,11 @@ pub async fn run_batch_with_cache(
         total_elapsed_ms
     ));
 
+    let text_children_len: usize = results.iter().map(|r| r.text.len()).sum();
+    let raw_children_len: usize = results.iter().map(|r| r.raw_bytes).sum();
+    let overhead = combined.len().saturating_sub(text_children_len);
+    let raw_bytes = raw_children_len.saturating_add(overhead);
+
     let budget = params
         .max_output_bytes
         .unwrap_or(output::DEFAULT_BATCH_MAX_OUTPUT_BYTES);
@@ -767,6 +781,7 @@ pub async fn run_batch_with_cache(
     Ok(BatchOutput {
         results,
         text: capped.text,
+        raw_bytes,
         total_elapsed_ms,
         failed_count,
         spilled_path: capped

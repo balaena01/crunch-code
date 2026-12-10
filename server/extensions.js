@@ -13,6 +13,7 @@ import {
   resolveShBinary,
   fetchShBinary,
 } from './sh/release.js';
+import { getShMetrics } from './sh/metrics.js';
 import {
   readMouseRelease,
   isMouseReleaseReady,
@@ -122,6 +123,7 @@ export class ExtensionsManager {
     const downloaded = hasDownloadedSh(this.dataDir);
     const releaseReady = isShReleaseReady(rel, this.platformKey);
     const locks = (this.settings && this.settings.env && this.settings.env.locks) || {};
+    const metrics = this.shHost && typeof this.shHost.getMetrics === 'function' ? this.shHost.getMetrics() : getShMetrics();
     return {
       id: 'crunch-sh',
       name: 'Crunch Sh',
@@ -136,6 +138,7 @@ export class ExtensionsManager {
       enabled: this.settings ? !!this.settings.crunchSh : true,
       locked: locks.crunchSh || null,
       installing: this._inFlight.has('crunch-sh'),
+      metrics,
     };
   }
 

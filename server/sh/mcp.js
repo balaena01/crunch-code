@@ -7,7 +7,7 @@ import { runGuarded, runBatchGuarded, sessionGuarded } from './gate.js';
 export const SH_MCP_TOOLS = [
   {
     name: 'run',
-    description: 'Run one POSIX command through crunch-sh with Crunch Code guard checks, output cap, and scratch spill. Built-ins include rg, fd, grep, sed, jq, awk, and token-saving helpers: outline <path> (symbol/heading index), slice <file:start-end> (numbered line range), smart_digest [file|stdin] (JSON/MD/diff/log summary); pass --help for options.',
+    description: 'Run one POSIX command through crunch-sh with Crunch Code guard checks, output cap, and scratch spill. Built-ins include rg, fd, grep, sed, jq, awk, and helpers: outline <file|dir> (multi-language symbol/heading/key map with --depth/--max-files/--ext/--glob), slice <file:start-end> (numbered line range), smart_digest [file|stdin] (JSON/MD/diff/log summary), and probe <localhost-url|host:port> (loopback-only HTTP/TCP check with --wait); pass --help for options.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -95,7 +95,7 @@ export const RUN_BATCH_TOOL_DEF = {
 
 const ok = (id, result) => ({ jsonrpc: '2.0', id, result });
 
-export function shMcpRoute(req, res, { tokens, client, ownedSessions }) {
+export function shMcpRoute(req, res, { tokens, client, ownedSessions, metrics }) {
   return serveMcp(req, res, {
     find: (t) => tokens.find(t),
     answer: async (msg, ctx) => {
@@ -114,7 +114,7 @@ export function shMcpRoute(req, res, { tokens, client, ownedSessions }) {
       if (msg.method === 'tools/call') {
         const name = msg.params && msg.params.name;
         const args = (msg.params && msg.params.arguments) || {};
-        const execCtx = { ...ctx, client, ownedSessions };
+        const execCtx = { ...ctx, client, ownedSessions, metrics };
         let r;
         if (name === 'run') r = await runGuarded(execCtx, args);
         else if (name === 'run_batch') r = await runBatchGuarded(execCtx, args);
