@@ -134,7 +134,7 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
 
 ### How the agents work
 
-- **Long turns**: each AI works in one long turn until it has no work left. The step limit of one turn is "Steps per turn" in GUILD → SETTINGS (40 at first). When it is used up, that turn ends, and if there is still work, it goes on in the next turn (the conversation continues).
+- **Long turns**: each AI works in one long turn until it has no work left. The step limit of one turn is "Steps per turn" in GUILD → SETTINGS (80 at first). When it is used up, that turn ends, and if there is still work, it goes on in the next turn (the conversation continues).
 - **Notices during work (interrupts)**: these three reach a working AI the same way as TELL NOW:
   1. a message to that AI
   2. what that AI's task was waiting for (a dependency finished, an artifact) is ready
