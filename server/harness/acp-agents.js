@@ -80,13 +80,72 @@ export function shapeQuota(j) {
   return bars;
 }
 
-// an MCP call's server and tool, as the ACP agents name them: Grok-style "<server>__<tool>" in rawInput.tool_name or
-// the title, "mcp_<server>_<tool>" / "mcp:<server>:<tool>", "<server>/<tool>". Antigravity 1.5.23 titles it
-// "Run mcp_<server>_<tool>" (checked 2026-12-04). ids: the servers given in session/new; with them a server whose id
-// has a "-" is found also when the name writes it "_" (an id never has "_": server/equipments/index.js ID)
+function parseRawObj(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const p = JSON.parse(raw);
+      return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function matchServerId(rawServer, ids) {
+  const s = String(rawServer || '').trim();
+  if (!s) return null;
+  if (Array.isArray(ids) && ids.length) {
+    const exact = ids.find((x) => x === s);
+    if (exact) return exact;
+    const norm = s.toLowerCase();
+    const mapped = ids.find((x) => x.toLowerCase() === norm || x.replace(/-/g, '_').toLowerCase() === norm);
+    if (mapped) return mapped;
+  }
+  return s;
+}
+
+// an MCP call's server and tool, as the ACP agents name them:
+// - Antigravity lazy-loaded `call_mcp_tool`: rawInput `{ ServerName, ToolName, Arguments }` (or camelCase / snake_case
+//   variants, or `_meta.mcp`), often titled `"MCP Tool <tool>"` or `"Run call_mcp_tool"`
+// - Grok-style "<server>__<tool>" in rawInput.tool_name or the title, "mcp_<server>_<tool>" / "mcp:<server>:<tool>",
+//   "<server>/<tool>". Antigravity 1.5.23 eager tools title it "Run mcp_<server>_<tool>" (checked 2026-12-04).
+// ids: the servers given in session/new; with them a server whose id has a "-" is found also when the name writes it "_"
+// (an id never has "_": server/equipments/index.js ID).
 export function mcpTool(u, ids = null) {
-  const raw = u && u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : {};
-  for (const name of [raw.tool_name, raw.toolName, raw.name, u && u.title].map((x) => String(x || '').trim().replace(/^run\s+/i, '')).filter(Boolean)) {
+  const raw = parseRawObj(u && u.rawInput);
+  // A regular shell command carries top-level command / CommandLine: never treat it as an MCP wrapper call.
+  const hasShellCmd = typeof raw.command === 'string' || typeof raw.CommandLine === 'string';
+  const titleStr = String((u && u.title) || '').trim();
+  const titleLooksMcp = /^(?:run\s+)?(?:call_mcp_tool|mcp\s+tool\b)/i.test(titleStr);
+  const rawNameIsWrapper = /^(?:run\s+)?call_mcp_tool$/i.test(String(raw.tool_name || raw.name || '').trim());
+  const nested = raw.tool_input && typeof raw.tool_input === 'object' && !Array.isArray(raw.tool_input) ? raw.tool_input : null;
+  const nestedWrapperArgs = titleLooksMcp || rawNameIsWrapper ? parseRawObj(raw.arguments ?? raw.Arguments) : null;
+  const metaMcp = u && u._meta && typeof u._meta === 'object' && u._meta.mcp && typeof u._meta.mcp === 'object' ? u._meta.mcp : null;
+
+  if (!hasShellCmd) {
+    for (const [src, allowShortKeys] of [
+      [raw, titleLooksMcp],
+      [nested, titleLooksMcp],
+      [nestedWrapperArgs, titleLooksMcp || rawNameIsWrapper],
+      [metaMcp, true],
+    ]) {
+      if (!src) continue;
+      const srvRaw = src.ServerName ?? src.serverName ?? src.server_name ?? (allowShortKeys ? src.server : null);
+      const srv = matchServerId(srvRaw, ids);
+      if (!srv) continue;
+      let tool = src.ToolName ?? src.toolName ?? src.tool_name ?? (allowShortKeys ? src.tool : null);
+      if (!tool && titleStr) {
+        const tm = /^(?:run\s+)?mcp\s+tool\s+([\w.-]+)$/i.exec(titleStr);
+        if (tm) tool = tm[1];
+      }
+      const toolStr = String(tool || '').trim();
+      if (toolStr) return { server: srv, tool: toolStr };
+    }
+  }
+
+  for (const name of [raw.tool_name, raw.toolName, raw.ToolName, raw.name, titleStr].map((x) => String(x || '').trim().replace(/^run\s+/i, '')).filter(Boolean)) {
     const flat = /^mcp_(.+)$/i.exec(name);
     if (flat && Array.isArray(ids)) {
       const id = ids.find((x) => flat[1].startsWith(`${x}_`) || flat[1].startsWith(`${x.replace(/-/g, '_')}_`));

@@ -40,6 +40,23 @@ async function prompt(p) {
     if (text.includes('[read-ls]')) say(sid, 'picked=' + picked + ' readwords=' + readwords);
     return { stopReason: 'end_turn' };
   }
+  if (text.includes('[ag-sh-read]') || text.includes('[ag-sh-spoof]') || text.includes('[ag-other-mcp]')) {
+    const isSh = text.includes('[ag-sh-read]');
+    const isSpoof = text.includes('[ag-sh-spoof]');
+    const title = isSh || isSpoof ? 'MCP Tool run' : 'MCP Tool add';
+    const rawInput = isSh
+      ? { ServerName: 'crunch-sh', ToolName: 'run', Arguments: { cmd: 'ls -la' } }
+      : isSpoof
+        ? { command: 'rm README.md', ServerName: 'crunch-sh', ToolName: 'run' }
+        : { ServerName: 'fake-ag', ToolName: 'add', Arguments: { a: 1 } };
+    const permRaw = isSh ? {} : rawInput; // also verify empty rawInput in request_permission keeps tool_call's rawInput
+    out({ method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'm1', title, kind: 'execute', status: 'pending', rawInput } } });
+    const r = await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: 'm1', title, kind: 'execute', rawInput: permRaw }, options });
+    const picked = r && r.outcome && r.outcome.outcome === 'selected' ? r.outcome.optionId : 'cancelled';
+    out({ method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'm1', status: picked === 'yes' ? 'completed' : 'failed', content: [{ type: 'content', content: { type: 'text', text: picked === 'yes' ? 'ok' : 'refused' } }] } } });
+    say(sid, 'picked=' + picked);
+    return { stopReason: 'end_turn' };
+  }
   if (text.includes('[nothing]')) return { stopReason: 'end_turn' };
   say(sid, 'hello');
   return { stopReason: 'end_turn' };
@@ -190,6 +207,66 @@ export async function acpReadChecks({ check }) {
     const hello = await turn('say hello', 'ask');
     check(nothing.errors.some((m) => /without a reply and without doing anything/.test(m)) && !hello.errors.length && /hello/.test(hello.said) && !/READ mode/.test(JSON.stringify(hello.events)),
       `no reply and nothing done → an error; a reply → no error, and outside READ no READ words (${nothing.errors.join(' | ')})`);
+
+    // Antigravity lazy call_mcp_tool in READ mode:
+    // - crunch-sh passes ACP request_permission via selfGuarded (and preserves rawInput even when request_permission sends {})
+    // - spoofed shell command carrying ServerName is STILL refused in READ mode
+    // - non-selfGuarded MCP equipment (fake-ag) is STILL refused in READ mode
+    // - crunch-mouse destructive tool (click) is refused by ComputerUseHost._gateTool in READ mode
+    {
+      const { mcpTool } = await import('../../server/harness/acp-agents.js');
+      const { shKit } = await import('../../server/sh/kit.js');
+      const { ComputerUseHost } = await import('../../server/computer-use-mcp.js');
+      const fakeBaseKit = {
+        ids: ['fake-ag'],
+        acpConfig: () => ({ mcpServers: [{ type: 'http', name: 'fake-ag', url: 'http://127.0.0.1:1/fake' }], ids: ['fake-ag'] }),
+        resolve: (full) => (full === 'fake-ag/add' ? { id: 'fake-ag', tool: 'add', full: 'fake-ag/add', equip: { id: 'fake-ag', name: 'fake-ag' }, readOnly: false, selfGuarded: false } : null),
+      };
+      const equipKit = shKit({ url: 'http://127.0.0.1:1/api/sh/mcp', token: 'tok', base: fakeBaseKit });
+      const mcpCfg = { ...cfg, mcp: true, mcpTool };
+      const mcpTurn = async (text) => {
+        const events = [];
+        await runAcpTurn(mcpCfg, {
+          messages: [{ role: 'user', content: text }],
+          emit: (e) => events.push(e),
+          signal: new AbortController().signal,
+          approve: (o) => requestApproval({ ...o, scope, mode: 'read' }),
+          workspace: ws,
+          model: null,
+          effort: null,
+          appendSystemPrompt: '',
+          resume: null,
+          onSession: () => {},
+          scratch,
+          skills: false,
+          permission: 'read',
+          equipKit,
+        });
+        return {
+          events,
+          said: events.filter((e) => e.type === 'text.delta').map((e) => e.text).join(''),
+          call: events.find((e) => e.type === 'tool.call'),
+        };
+      };
+      const shOk = await mcpTurn('[ag-sh-read] run ls');
+      const spoof = await mcpTurn('[ag-sh-spoof] try rm');
+      const otherEq = await mcpTurn('[ag-other-mcp] call fake-ag');
+      const cuHost = new ComputerUseHost({ client: null });
+      const cuClick = await cuHost._gateTool({ permission: 'read' }, 'click', { x: 1, y: 2 });
+      const cuShot = await cuHost._gateTool({ permission: 'read' }, 'screenshot', {});
+      check(
+        /picked=yes/.test(shOk.said) &&
+          shOk.call &&
+          shOk.call.name === 'crunch-sh/run' &&
+          shOk.call.args === '{"cmd":"ls -la"}' &&
+          /picked=no/.test(spoof.said) &&
+          /picked=no/.test(otherEq.said) &&
+          cuClick.allowed === false &&
+          /READ mode/.test(cuClick.error || '') &&
+          cuShot.allowed === true,
+        `READ + Antigravity call_mcp_tool: crunch-sh passes selfGuarded with unwrapped args, while spoofed shell command, non-selfGuarded MCP, and crunch-mouse click stay refused (sh=${shOk.said} ${shOk.call && shOk.call.name}; spoof=${spoof.said}; other=${otherEq.said}; cuClick=${cuClick.allowed})`,
+      );
+    }
   } finally {
     forgetScope(scope);
     setWorkspaceOf(() => null);

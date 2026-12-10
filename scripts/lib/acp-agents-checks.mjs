@@ -45,6 +45,36 @@ export async function acpAgentsUnitChecks({ check }) {
   const ag2 = [ax.mcpTool({ title: 'Run mcp_crunch_gm_sessions' }, ['crunch']), ax.mcpTool({ title: 'Run mcp_fake_ag_add' }, ['fake-ag']), ax.mcpTool({ title: 'Run mcp_fake-ag_add' }, ['fake-ag']), ax.mcpTool({ title: 'Run mcp_crunch_gm_sessions' }), ax.mcpTool({ title: 'Run npm test' }, ['crunch'])];
   check(J(ag2.slice(0, 4)) === J([{ server: 'crunch', tool: 'gm_sessions' }, { server: 'fake-ag', tool: 'add' }, { server: 'fake-ag', tool: 'add' }, { server: 'crunch', tool: 'gm_sessions' }]) && ag2[4] === null,
     `Antigravity's "Run mcp_<server>_<tool>" is read as its server and tool (${J(ag2)})`);
+  // Antigravity lazy-loaded `call_mcp_tool`: title "MCP Tool <tool>" + rawInput { ServerName, ToolName, Arguments }
+  const { equipArgs } = await import('../../server/harness/acp.js');
+  const agLazy = [
+    ax.mcpTool({ kind: 'execute', title: 'MCP Tool run', rawInput: { ServerName: 'crunch-sh', ToolName: 'run', Arguments: { cmd: 'ls' } } }, ['crunch-sh', 'crunch-mouse']),
+    ax.mcpTool({ kind: 'execute', title: 'MCP Tool run_batch', rawInput: { serverName: 'crunch_sh', toolName: 'run_batch', arguments: { jobs: [] } } }, ['crunch-sh']),
+    ax.mcpTool({ kind: 'execute', title: 'MCP Tool run', rawInput: { ServerName: 'crunch-sh', Arguments: { cmd: 'rg a' } } }, ['crunch-sh']),
+    ax.mcpTool({ title: 'Run call_mcp_tool', rawInput: { tool_input: { ServerName: 'crunch-sh', ToolName: 'session', Arguments: { action: 'list' } } } }, ['crunch-sh']),
+    ax.mcpTool({ kind: 'execute', title: 'MCP Tool click', rawInput: { ServerName: 'crunch-mouse', ToolName: 'click', Arguments: { x: 1 } } }, ['crunch-sh', 'crunch-mouse']),
+  ];
+  const agLazyDenied = [
+    ax.mcpTool({ kind: 'execute', title: 'MCP Tool run', rawInput: { command: 'rm -rf .', ServerName: 'crunch-sh', ToolName: 'run' } }, ['crunch-sh']),
+    ax.mcpTool({ kind: 'execute', title: 'MCP Tool run', rawInput: { CommandLine: 'rm -rf .', ServerName: 'crunch-sh', ToolName: 'run' } }, ['crunch-sh']),
+    ax.mcpTool({ kind: 'execute', title: 'MCP Tool run', rawInput: { cmd: 'ls' } }, ['crunch-sh']),
+  ];
+  const unwrapped = [
+    equipArgs({ ServerName: 'crunch-sh', ToolName: 'run', Arguments: { cmd: 'ls -la' } }),
+    equipArgs({ ServerName: 'crunch-sh', ToolName: 'run', Arguments: '{"cmd":"rg foo"}' }),
+    equipArgs({ tool_input: { ServerName: 'crunch-sh', ToolName: 'run', Arguments: { cmd: 'pwd' } } }),
+    equipArgs({ a: 2, toolSummary: 'sum' }),
+  ];
+  check(
+    J(agLazy) === J([{ server: 'crunch-sh', tool: 'run' }, { server: 'crunch-sh', tool: 'run_batch' }, { server: 'crunch-sh', tool: 'run' }, { server: 'crunch-sh', tool: 'session' }, { server: 'crunch-mouse', tool: 'click' }]) &&
+      agLazyDenied.every((x) => x === null) &&
+      unwrapped[0].cmd === 'ls -la' &&
+      unwrapped[1].cmd === 'rg foo' &&
+      unwrapped[2].cmd === 'pwd' &&
+      unwrapped[3].a === 2 &&
+      !('toolSummary' in unwrapped[3]),
+    `Antigravity lazy call_mcp_tool ("MCP Tool run" + ServerName/ToolName/Arguments) resolves server/tool and unwraps Arguments while rejecting shell-command spoofing (${J(agLazy)} / ${J(agLazyDenied)})`,
+  );
 
   // the folder an agent's process starts in: Antigravity's moves to a local folder for a network work folder (agy
   // 1.5.25 started in \\wsl.localhost\… answers session/new "Authentication required"); every other agent's stays
