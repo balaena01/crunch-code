@@ -380,6 +380,53 @@ export async function gmUnitChecks({ check }) {
     ];
     const not = [CI.pushOf(call('run_command', 'git push --dry-run')), CI.pushOf(call('run_command', 'git pull')), CI.pushOf(call('run_command', 'git commit -m "push it"')), CI.pushOf(call('run_command', 'git push origin --delete old')), CI.pushOf(call('read_file', 'git push')), CI.pushOf({ type: 'tool.result', id: 'x' })];
     c(seen.every(Boolean) && seen[2].dir === 'my app' && seen[3].cwd === 'C:/work/app' && not.every((x) => x === null), `a push is seen in a command tool's command (git push, git -C dir push, after &&); not a dry run, a delete, a pull, a commit that says "push", another tool (${J(seen)})`);
+    const shCall = (name, args) => ({ type: 'tool.call', id: 'sh1', name, args: J(args) });
+    const shSeen = [
+      CI.pushOf(shCall('crunch-sh/run', { cmd: 'git push origin dev', cwd: 'sub' })),
+      CI.pushOf(shCall('mcp__crunch-sh__run', { cmd: 'git -C "repo dir" push' })),
+      CI.pushOf(shCall('crunch_sh:run', { cmd: 'git push' })),
+      CI.pushOf(shCall('call_mcp_tool', { ServerName: 'crunch-sh', ToolName: 'run', Arguments: { cmd: 'git push origin main', cwd: 'C:/work/ag' } })),
+      CI.pushOf(shCall('crunch-sh/run_batch', { cwd: 'C:/work/b', jobs: [{ cmd: 'git status' }, { cmd: 'git push origin dev' }] })),
+      CI.pushOf(shCall('mcp__crunch-sh__run_batch', { jobs: [{ cmd: 'git push --dry-run' }, { cmd: 'git push', cwd: 'nested' }] })),
+      CI.pushOf(shCall('call_mcp_tool', { ServerName: 'crunch-sh', ToolName: 'run_batch', Arguments: { jobs: [{ cmd: 'git -C pkg push' }] } })),
+      CI.pushOf(shCall('run_batch', { jobs: [{ cmd: 'git push' }] })),
+    ];
+    const shNot = [
+      CI.pushOf(shCall('crunch-sh/run', { cmd: 'git push --dry-run' })),
+      CI.pushOf(shCall('crunch-sh/run', { cmd: 'git push origin --delete old' })),
+      CI.pushOf(shCall('crunch-sh/session', { action: 'start', cmd: 'git push' })),
+      CI.pushOf(shCall('call_mcp_tool', { ServerName: 'other-mcp', ToolName: 'run', Arguments: { cmd: 'git push' } })),
+      CI.pushOf(shCall('crunch-sh/run_batch', { jobs: [{ cmd: 'git status' }, { cmd: 'git push --dry-run' }] })),
+    ];
+    c(
+      shSeen.every(Boolean) &&
+        shSeen[0].cwd === 'sub' &&
+        shSeen[1].dir === 'repo dir' &&
+        shSeen[3].cwd === 'C:/work/ag' &&
+        shSeen[4].cwd === 'C:/work/b' &&
+        shSeen[5].cwd === 'nested' &&
+        shSeen[6].dir === 'pkg' &&
+        shNot.every((x) => x === null),
+      `a push via crunch-sh run / run_batch (Claude, Codex, ACP, Antigravity call_mcp_tool, own run_batch) is detected; dry-run, delete, session, and other MCP servers are ignored (${J(shSeen)})`,
+    );
+    const { GmHost } = await import('../../server/gm/host.js');
+    const startedCi = [];
+    const fakeHost = {
+      data: { ci: { on: true }, shown: true },
+      session: { id: 'gm1', seq: 1, title: 'GM', workspace: path.resolve('C:/work/root') },
+      watching: () => true,
+      ci: { start: async (o) => { startedCi.push(o); return { watch: null }; } },
+    };
+    const fakeRun = {};
+    const fakeSess = { id: 's9', seq: 9, title: 'worker', workspace: path.resolve('C:/work/root') };
+    GmHost.prototype.seePush.call(fakeHost, fakeSess, fakeRun, { type: 'tool.call', id: 'sh-ok', name: 'crunch-sh/run', args: J({ cmd: 'git -C sub push origin dev', cwd: 'pkg' }) });
+    GmHost.prototype.seePush.call(fakeHost, fakeSess, fakeRun, { type: 'tool.result', id: 'sh-ok', ok: true });
+    GmHost.prototype.seePush.call(fakeHost, fakeSess, fakeRun, { type: 'tool.call', id: 'sh-fail', name: 'call_mcp_tool', args: J({ ServerName: 'crunch-sh', ToolName: 'run_batch', Arguments: { jobs: [{ cmd: 'git push' }] } }) });
+    GmHost.prototype.seePush.call(fakeHost, fakeSess, fakeRun, { type: 'tool.result', id: 'sh-fail', ok: false });
+    c(
+      startedCi.length === 1 && startedCi[0].folder === path.resolve(fakeSess.workspace, 'pkg', 'sub') && startedCi[0].sessionId === 's9',
+      `seePush starts ci.start on ok crunch-sh push result with resolved cwd+dir and skips failed tool.result (${J(startedCi)})`,
+    );
     const gh = [CI.githubOf('https://github.com/acme/app.git'), CI.githubOf('git@github.com:acme/app.git'), CI.githubOf('ssh://git@github.com/acme/app'), CI.githubOf('https://gitlab.com/acme/app.git'), CI.githubOf('')];
     c(gh[0].slug === 'acme/app' && gh[0].name === 'app' && gh[1].slug === 'acme/app' && gh[2].name === 'app' && gh[3] === null && gh[4] === null, `GitHub remotes only (https, ssh); GitLab is not watched (${J(gh)})`);
     const dirty = 'not ok 3 - login\ntoken=ghp_ABCDEFGHIJKLMNOPQRSTUVWX1234 by me@example.com\nAuthorization: Bearer abc.def.ghi\nhttps://user:pass@github.com/acme/app\nkey sk-ant-api03-ABCDEFGHIJKLMNOP\nmy own secret-value-123'; // secret-scan: allow (a made-up log the check must clean)
