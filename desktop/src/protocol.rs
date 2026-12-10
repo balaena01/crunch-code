@@ -30,6 +30,12 @@ pub enum SupervisorEvent {
         pid: u32,
         boot_id: String,
     },
+    /// Request from the supervised Node server to launch a SHA-256-verified desktop installer.
+    InstallUpdate {
+        version: String,
+        path: String,
+        sha256: String,
+    },
     /// Synthetic supervisor event emitted when the supervised Node process exits unexpectedly.
     Exited {
         pid: u32,
@@ -53,6 +59,9 @@ struct RawEnvelope {
     reason: Option<String>,
     #[serde(rename = "dataDir")]
     data_dir: Option<String>,
+    version: Option<String>,
+    path: Option<String>,
+    sha256: Option<String>,
 }
 
 /// Parses one stdout line from the Node server. Returns `None` for normal log lines.
@@ -97,6 +106,21 @@ pub fn parse_supervisor_line(line: &str) -> Option<SupervisorEvent> {
             pid: env.pid.unwrap_or(0),
             boot_id: env.boot_id.unwrap_or_default(),
         }),
+        "install_update" => {
+            let path = env.path?.trim().to_string();
+            let sha256 = env.sha256?.trim().to_ascii_lowercase();
+            if path.is_empty()
+                || sha256.len() != 64
+                || !sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            Some(SupervisorEvent::InstallUpdate {
+                version: env.version.unwrap_or_default(),
+                path,
+                sha256,
+            })
+        }
         _ => None,
     }
 }
@@ -173,6 +197,26 @@ mod tests {
                 port: Some(3939),
                 data_dir: "C:/data".to_string(),
             })
+        );
+
+        let hash = "a".repeat(64);
+        let install = parse_supervisor_line(&format!(
+            r#"{{"crunch":"supervisor","type":"install_update","version":"0.4.0","path":"C:/data/updates/setup.exe","sha256":"{hash}"}}"#
+        ));
+        assert_eq!(
+            install,
+            Some(SupervisorEvent::InstallUpdate {
+                version: "0.4.0".to_string(),
+                path: "C:/data/updates/setup.exe".to_string(),
+                sha256: hash,
+            })
+        );
+        // Reject malformed SHA-256
+        assert_eq!(
+            parse_supervisor_line(
+                r#"{"crunch":"supervisor","type":"install_update","version":"0.4.0","path":"C:/data/updates/setup.exe","sha256":"not-a-hash"}"#
+            ),
+            None
         );
     }
 

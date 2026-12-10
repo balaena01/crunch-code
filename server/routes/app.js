@@ -83,15 +83,36 @@ export async function appRoute(req, res, url, p, m, { store, settings, harnesses
   if (p === '/api/health' && m === 'GET') return sendJson(res, 200, { ok: true, pid: process.pid, bootId: restarter.view().bootId });
   if (p === '/api/config' && m === 'GET') return sendJson(res, 200, publicConfig(req));
   // ── a new version of Crunch Code (server/update.js) ──
-  //   GET  /api/update                    { on, locked, current, latest, newer, skipped, show, checkedAt, failed, root }
-  //   PUT  /api/update {on?, skip?}       OPTIONS → DATA's switch; the bar's "don't tell me about this version"
-  //   POST /api/update/check              read latest.json now (nothing while off)
-  if (p === '/api/update' && m === 'GET') return sendJson(res, 200, updates.view());
+  //   GET    /api/update                  { on, locked, current, latest, newer, skipped, show, checkedAt, failed, root, mode, local, canInstall, installer, install }
+  //   PUT    /api/update {on?, skip?}     OPTIONS → DATA's switch; the bar's "don't tell me about this version"
+  //   POST   /api/update/check            read latest.json now (nothing while off)
+  //   POST   /api/update/install {when?}  local PC only (403 remote): download + SHA-256 verify + launch desktop installer
+  //   DELETE /api/update/install          local PC only (403 remote): cancel a waiting/downloading desktop update
+  if (p === '/api/update' && m === 'GET') return sendJson(res, 200, { ...updates.view(), local: isLocalRequest(req) });
   if (p === '/api/update' && m === 'PUT') {
     const b = await readJson(req, 4096);
-    return sendJson(res, 200, wrap(() => updates.set({ on: b.on === undefined ? undefined : b.on === true, skip: b.skip })));
+    return sendJson(res, 200, { ...wrap(() => updates.set({ on: b.on === undefined ? undefined : b.on === true, skip: b.skip })), local: isLocalRequest(req) });
   }
-  if (p === '/api/update/check' && m === 'POST') return sendJson(res, 200, await updates.check());
+  if (p === '/api/update/check' && m === 'POST') return sendJson(res, 200, { ...(await updates.check()), local: isLocalRequest(req) });
+  if (p === '/api/update/install' && m === 'POST') {
+    if (!isLocalRequest(req)) throw httpError(403, 'update.localOnly');
+    const b = await readJson(req, 4096);
+    try {
+      const view = updates.install({
+        when: b.when || 'idle',
+        runningCount: () => (store && store.runs ? store.runs.size : 0),
+        runningList: () => restarter.running(),
+      });
+      return sendJson(res, 200, { ...view, local: true });
+    } catch (err) {
+      throw new HttpError(err.status || 400, err.message, err.key || null);
+    }
+  }
+  if (p === '/api/update/install' && m === 'DELETE') {
+    if (!isLocalRequest(req)) throw httpError(403, 'update.localOnly');
+    const out = updates.cancelInstall();
+    return sendJson(res, 200, { cancelled: out.cancelled, ...out.view, local: true });
+  }
   // ── this server: its boot id, its running turns, its restart (server/restart.js) ──
   //   GET    /api/server                   { bootId, pid, startedAt, port, running: [{ id, seq, title }], restart }
   //   POST   /api/server/restart {when}    idle (after every running turn) | now; 409 while one runs

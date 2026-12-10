@@ -128,6 +128,7 @@ The model used for small jobs (GUILD → SETTINGS; `server/backstage.js`). It se
 - What is sent: only the GET request for that file. The User-Agent is `crunch-code` (the same for every version and every person). The current version, IDs, settings and cookies are not sent.
 - What Cloudflare keeps: as with any website, Cloudflare gets the request's IP address and time (under Cloudflare's own rules). The author of Crunch Code has set up nothing that counts who read it.
 - When a new version is out, a banner shows at the top of the screen. It compares with the version in `package.json` on this PC. The result is kept in `update.json` in the data folder (the version read, and any version marked "Don't tell me about this version").
+- Only when you press "Update" on this PC (`127.0.0.1`) in the Windows desktop app (`.exe`), the server downloads the installer (`.exe`) from `https://github.com/balaena01/crunch-code/releases/download/…` (trying Node HTTPS, then OS `curl.exe`, then `gh release download`; only the file request is sent). Both the server and the Tauri shell verify its SHA-256 against `latest.json` before saving it under `updates/` in the data folder and launching it. Any mismatched file or URL outside the allowlisted host is refused.
 - When it cannot read it (no network, the site does not answer): one line in the server log, then it waits for the next time (24 hours later).
 - How to stop it: turn "Check for new versions" in OPTIONS → DATA to OFF. `CRUNCH_UPDATE_CHECK=off` turns it off and fixes it there. A test server (`CRUNCH_PROVIDER=mock`) does not read it (it reads only when `CRUNCH_UPDATE_URL` points somewhere else).
 
@@ -208,6 +209,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `progress.json`, `battle.json` | Cr, LV, SHOP, STREAK, STATS, TOOL DEX, GOALS, the shared battle |
 | `usage/` | The USAGE history (8 days) and the record of used-up windows (`holds.json`) |
 | `update.json` | The new version check: the last `latest.json` read, its time, the versions marked "Don't tell me about this version", ON / OFF |
+| `updates/` | Verified Windows desktop installer (`.exe`) saved during an in-app update after SHA-256 verification (older files are replaced on the next update) |
 | `push.json` | The Web Push keys (including the private key) and the list of devices to notify (0600) |
 | `equipments/` | Equipment settings, the values you entered (`env.json`, 0600), pictures returned by tools (`.images/`, the newest 300) |
 | `run/` | The equipment config given to a Claude Code turn (with the values you entered, 0600), and the words added to its system prompt when they are long (GameMaster's rules and the like, 0600). Removed when the turn ends |

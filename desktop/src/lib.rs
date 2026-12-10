@@ -9,8 +9,10 @@ pub mod paths;
 pub mod protocol;
 pub mod supervisor;
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -20,7 +22,9 @@ use tauri::{AppHandle, Manager, RunEvent, Url, Webview, WindowEvent};
 
 use crate::paths::RuntimePaths;
 use crate::protocol::SupervisorEvent;
-use crate::supervisor::{open_url_in_browser, SidecarSupervisor};
+use crate::supervisor::{
+    launch_detached_installer, open_url_in_browser, validate_update_installer, SidecarSupervisor,
+};
 
 #[derive(Debug, Clone)]
 struct SplashStatus {
@@ -155,6 +159,8 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
 
             let app_handle = app.handle().clone();
+            let data_dir_cb = runtime_paths.data_dir.clone();
+            let install_once = Arc::new(AtomicBool::new(false));
             let sup = SidecarSupervisor::start(runtime_paths, move |ev| match ev {
                 SupervisorEvent::Ready { url, .. } => {
                     if let Some(store) = app_handle.try_state::<SplashStore>() {
@@ -199,6 +205,55 @@ pub fn run() {
                         }
                         app_handle.exit(0);
                     }
+                }
+                SupervisorEvent::InstallUpdate {
+                    version,
+                    path,
+                    sha256,
+                } => {
+                    // Defense-in-depth: re-verify installer path and SHA-256 on disk before stopping server.
+                    let verified = match validate_update_installer(
+                        &data_dir_cb,
+                        Path::new(&path),
+                        &sha256,
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("desktop update rejected before launch: {e}");
+                            return;
+                        }
+                    };
+                    if install_once
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let app_c = app_handle.clone();
+                    thread::spawn(move || {
+                        if let Some(st) = app_c.try_state::<AppState>() {
+                            st.quitting.store(true, Ordering::Release);
+                            st.supervisor.shutdown_graceful(Duration::from_secs(5));
+                        }
+                        match launch_detached_installer(&verified) {
+                            Ok(_) => {
+                                app_c.exit(0);
+                            }
+                            Err(e) => {
+                                let detail = format!(
+                                    "Could not start the installer for v{version}: {e}\n\nFile: {}",
+                                    verified.display()
+                                );
+                                set_splash_status(
+                                    &app_c,
+                                    "Failed to start installer",
+                                    &detail,
+                                    true,
+                                );
+                                show_main_window(&app_c);
+                            }
+                        }
+                    });
                 }
                 SupervisorEvent::Restarted { .. } | SupervisorEvent::Pong { .. } => {}
             })
@@ -307,7 +362,39 @@ pub fn run_headless_check() -> i32 {
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned());
 
-    let sup = match SidecarSupervisor::start(paths, |_| {}) {
+    let dry_install = std::env::var("CRUNCH_TEST_INSTALL_DRY_RUN").as_deref() == Ok("1");
+    let data_dir_cb = paths.data_dir.clone();
+    let sup = match SidecarSupervisor::start(paths, move |ev| {
+        if dry_install {
+            if let SupervisorEvent::InstallUpdate {
+                version,
+                path,
+                sha256,
+            } = ev
+            {
+                let res = validate_update_installer(&data_dir_cb, Path::new(&path), &sha256);
+                let line = match res {
+                    Ok(p) => serde_json::json!({
+                        "crunch": "desktop",
+                        "type": "install_verified",
+                        "ok": true,
+                        "version": version,
+                        "path": p.to_string_lossy(),
+                        "sha256": sha256,
+                    }),
+                    Err(e) => serde_json::json!({
+                        "crunch": "desktop",
+                        "type": "install_verified",
+                        "ok": false,
+                        "version": version,
+                        "error": e,
+                    }),
+                };
+                println!("{line}");
+                let _ = std::io::stdout().flush();
+            }
+        }
+    }) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("headless-check start error: {e}");
