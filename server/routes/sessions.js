@@ -11,7 +11,7 @@ import { HttpError, httpError, acceptsGzip } from '../sessions.js';
 import { reqLang } from '../i18n.js';
 import { WORKTREES_DIR } from '../orchestrator/worktree.js';
 import { resolveMedia, sendMedia, codexImageDir, harnessPictureDirs, resolveText, readText } from '../media.js';
-import { scratchDirOf, OFF_LIMITS } from '../tools.js';
+import { scratchDirOf, SCRATCH_ROOT, OFF_LIMITS } from '../tools.js';
 import { TOOL_IMAGE_DIR } from '../tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from '../harness/grok.js';
 import { EQUIP_IMAGE_DIR } from '../equipments/index.js';
@@ -47,12 +47,13 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
   const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
   if (fm && (m === 'GET' || m === 'HEAD')) {
     const s = store.get(fm[1]);
-    // (GameMaster also shows the studio's pictures and the user's folders: server/gm/host.js mediaRoots)
+    // (GameMaster also shows the studio's pictures, the user's folders and any session's scratch folder:
+    // server/gm/host.js mediaRoots, SCRATCH_ROOT)
     // the session's own scratch folder too (a picture the AI made there and names in its reply); inside the data
     // folder only through these roots, never a key file (server/media.js guard). Antigravity: only the folders of
     // this session's own conversations (harnessPictureDirs), never its whole brain folder
     const scratch = scratchDirOf(s.id);
-    const hit = resolveMedia(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])], guard: { dataDirs: OFF_LIMITS } });
+    const hit = resolveMedia(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? [SCRATCH_ROOT, ...gm.mediaRoots(studio.root)] : [])], guard: { dataDirs: OFF_LIMITS } });
     // (a file over the size limit: its limit too, the LOG says it: web/js/media.js)
     if (hit.status) return sendJson(res, hit.status, { error: hit.error, ...(hit.maxBytes ? { maxBytes: hit.maxBytes } : {}) });
     return sendMedia(req, res, hit);

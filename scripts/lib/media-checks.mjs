@@ -10,6 +10,7 @@
 //   - videos: their types, a part of one (Range), the same folders, their own size limit (videoChecks, below)
 //   - Antigravity's pictures: only its own conversations' folders (antigravityMediaChecks, below)
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +72,8 @@ export async function mediaChecks({ check, request, rawGet, tmp, dataDir, sid })
 
     // text files for the LOG's file view (textChecks, below), with the same two sessions
     await textChecks({ check, rawGet, tmp, dataDir, sid, wide, made });
+    // GameMaster's access to any session's scratch folder, and its security boundaries (gmMediaChecks, below)
+    await gmMediaChecks({ check, tmp, dataDir, sid, wide, made });
   } finally {
     if (link) {
       try {
@@ -412,5 +415,168 @@ export async function antigravityMediaChecks({ check, request, rawGet, sessionTu
     }
     if (S && S.id) await request('DELETE', `/api/sessions/${S.id}`);
     if (other && other.id) await request('DELETE', `/api/sessions/${other.id}`);
+  }
+}
+
+// GameMaster's LOG media (server/routes/sessions.js sessionRoute, server/media.js): GameMaster (kind 'gm') may show
+// image and video files from any session's scratch folder (<dataDir>/scratch/<id>/...), while normal sessions stay
+// limited to their own scratch folder. Runs sessionRoute over a local loopback HTTP server so it does not create a
+// GameMaster record on the shared test server (gmServerChecks expects none at first) and never imports server/index.js.
+export async function gmMediaChecks({ check, tmp, dataDir, sid, wide, made }) {
+  const { sessionRoute } = await import('../../server/routes/sessions.js');
+  const gmId = 'a1b2c3d4e5f6';
+  const gmWideId = 'f6e5d4c3b2a1';
+  const gmDir = path.join(dataDir, 'gamemaster');
+  const hadGmDir = fs.existsSync(gmDir);
+  if (!hadGmDir) fs.mkdirSync(gmDir, { recursive: true });
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-media-out-'));
+  const links = [];
+  const put = (file, bytes = PNG1) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+    made.push(file);
+    return file;
+  };
+  const sessions = new Map([
+    [gmId, { id: gmId, kind: 'gm', workspace: gmDir }],
+    [gmWideId, { id: gmWideId, kind: 'gm', workspace: gmDir }],
+    [sid, { id: sid, workspace: tmp }],
+    [wide, { id: wide, workspace: path.dirname(dataDir) }],
+  ]);
+  const sendJson = (res, status, body) => {
+    const buf = Buffer.from(JSON.stringify(body));
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': buf.length });
+    res.end(buf);
+  };
+  const srv = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const id = (url.pathname.match(/^\/api\/sessions\/([a-f0-9]{6,32})\//) || [])[1];
+      const gm = { mediaRoots: () => (id === gmWideId ? [path.dirname(dataDir)] : [tmp]) };
+      await sessionRoute(req, res, url, url.pathname, req.method, { store: { get: (k) => sessions.get(k) }, gm, studio: { root: null }, sendJson });
+    } catch (err) {
+      if (!res.headersSent) sendJson(res, err.status || 500, { error: err.message });
+    }
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  const fetchFile = (id, p, method = 'GET') =>
+    new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, method, path: `/api/sessions/${id}/file?path=${encodeURIComponent(p)}` }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  try {
+    const otherShot = path.join(dataDir, 'scratch', sid, 'out', 'release-v0.1.0-ja.png');
+    const otherJpg = put(path.join(dataDir, 'scratch', wide, 'nested', 'shot.jpg'));
+    const gmOwn = put(path.join(dataDir, 'scratch', gmId, 'own.png'));
+    const outsidePic = put(path.join(outsideDir, 'outside.png'));
+    const keyPlace = path.join(dataDir, 'browser-profiles', 'chrome', '1', 'icon.png');
+    const elsewhere = path.join(dataDir, 'sessions', 'stray.png');
+
+    // 1. GameMaster can read media from any session's scratch folder (GET and HEAD)
+    const [g1, g2, gHead] = await Promise.all([fetchFile(gmId, otherShot), fetchFile(gmId, otherJpg), fetchFile(gmId, otherShot, 'HEAD')]);
+    check(g1.status === 200 && g1.headers['content-type'] === 'image/png' && g1.body.equals(PNG1) && g2.status === 200 && g2.headers['content-type'] === 'image/jpeg' && gHead.status === 200 && gHead.body.length === 0,
+      `GM media: another session's scratch images are served (200) for GET and HEAD (got ${g1.status} ${g1.headers['content-type']}, ${g2.status} ${g2.headers['content-type']}, HEAD ${gHead.status})`);
+
+    // 2. Normal sessions stay isolated to their own scratch folder
+    const [n1, n2, n3] = await Promise.all([fetchFile(sid, otherJpg), fetchFile(sid, gmOwn), fetchFile(wide, otherShot)]);
+    check(n1.status === 403 && n2.status === 403 && n3.status === 403,
+      `GM media: normal sessions are still refused another session's or GM's scratch (got ${n1.status}, ${n2.status}, ${n3.status})`);
+
+    // 3. GameMaster cannot escape <dataDir>/scratch via ".." traversal
+    const travData = path.join(dataDir, 'scratch', sid, '..', '..', 'sessions', 'stray.png');
+    const travKey = path.join(dataDir, 'scratch', sid, '..', '..', 'browser-profiles', 'chrome', '1', 'icon.png');
+    const travOut = path.join(dataDir, 'scratch', sid, '..', '..', '..', path.basename(outsideDir), 'outside.png');
+    const travCfg = path.join(dataDir, 'scratch', sid, '..', '..', 'config.json');
+    const [t1, t2, t3, t4] = await Promise.all([fetchFile(gmId, travData), fetchFile(gmId, travKey), fetchFile(gmId, travOut), fetchFile(gmId, travCfg)]);
+    check(t1.status === 403 && t2.status === 403 && t3.status === 403 && t4.status === 415,
+      `GM media: ".." traversal out of scratch is refused (sessions ${t1.status}, browser-profiles ${t2.status}, outside ${t3.status}, config.json ${t4.status})`);
+
+    // 4. GameMaster cannot escape <dataDir>/scratch via symlinks or junctions (realpath check)
+    const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const escData = path.join(dataDir, 'scratch', sid, `esc-data-${process.pid}`);
+    const escOut = path.join(dataDir, 'scratch', sid, `esc-out-${process.pid}`);
+    fs.symlinkSync(dataDir, escData, dirLinkType);
+    links.push(escData);
+    fs.symlinkSync(outsideDir, escOut, dirLinkType);
+    links.push(escOut);
+    const [s1, s2, s3, s4] = await Promise.all([
+      fetchFile(gmId, path.join(escData, 'sessions', 'stray.png')),
+      fetchFile(gmId, path.join(escData, 'browser-profiles', 'chrome', '1', 'icon.png')),
+      fetchFile(gmId, path.join(escData, 'config.json')),
+      fetchFile(gmId, path.join(escOut, 'outside.png')),
+    ]);
+    check(s1.status === 403 && s2.status === 403 && s3.status === 415 && s4.status === 403,
+      `GM media: symlinks/junctions out of scratch are refused by realpath (sessions ${s1.status}, browser-profiles ${s2.status}, config.json ${s3.status}, outside ${s4.status})`);
+    const fileLinkOut = path.join(dataDir, 'scratch', sid, `esc-file-${process.pid}.png`);
+    let madeFileLink = false;
+    try {
+      fs.symlinkSync(outsidePic, fileLinkOut, 'file');
+      links.push(fileLinkOut);
+      madeFileLink = true;
+    } catch {
+      /* file symlinks may need elevated rights on Windows; junctions above cover realpath escape */
+    }
+    if (madeFileLink) {
+      const sf = await fetchFile(gmId, fileLinkOut);
+      check(sf.status === 403, `GM media: a file symlink out of scratch is refused (got ${sf.status})`);
+    }
+
+    // 5. Key files and files outside scratch in <dataDir> are refused, even when a GM user folder holds <dataDir>
+    const [k1, k2, k3, k4, k5] = await Promise.all([
+      fetchFile(gmId, path.join(dataDir, 'config.json')),
+      fetchFile(gmId, path.join(dataDir, 'signin.json')),
+      fetchFile(gmId, path.join(dataDir, 'page-pass.json')),
+      fetchFile(gmId, keyPlace),
+      fetchFile(gmId, elsewhere),
+    ]);
+    check(k1.status === 415 && k2.status === 415 && k3.status === 415 && k4.status === 403 && k5.status === 403,
+      `GM media: key files and files outside scratch in dataDir are refused (config ${k1.status}, signin ${k2.status}, page-pass ${k3.status}, browser-profiles ${k4.status}, sessions ${k5.status})`);
+    const [w1, w2, w3, w4] = await Promise.all([
+      fetchFile(gmWideId, otherShot),
+      fetchFile(gmWideId, elsewhere),
+      fetchFile(gmWideId, keyPlace),
+      fetchFile(gmWideId, path.join(dataDir, 'config.json')),
+    ]);
+    check(w1.status === 200 && w2.status === 403 && w3.status === 403 && w4.status === 415,
+      `GM media: a wide GM user folder still allows other scratch (200) and refuses the rest of dataDir and key files (got ${w1.status}, ${w2.status}, ${w3.status}, ${w4.status})`);
+
+    // 6. Existing extension/MIME limits stay enforced for GM inside another session's scratch
+    const badSvg = put(path.join(dataDir, 'scratch', sid, 'out', 'bad.svg'), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'));
+    const badTxt = put(path.join(dataDir, 'scratch', sid, 'out', 'bad.txt'), Buffer.from('not media'));
+    const [e1, e2] = await Promise.all([fetchFile(gmId, badSvg), fetchFile(gmId, badTxt)]);
+    check(e1.status === 415 && e2.status === 415,
+      `GM media: non-media and SVG files in another session's scratch are refused (got ${e1.status}, ${e2.status})`);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    for (const ln of links) {
+      try {
+        fs.unlinkSync(ln);
+      } catch {
+        try {
+          fs.rmdirSync(ln);
+        } catch {
+          /* gone */
+        }
+      }
+    }
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(path.join(dataDir, 'scratch', gmId), { recursive: true, force: true });
+    } catch {
+      /* gone */
+    }
+    if (!hadGmDir) {
+      try {
+        fs.rmdirSync(gmDir);
+      } catch {
+        /* not empty, or gone */
+      }
+    }
   }
 }
