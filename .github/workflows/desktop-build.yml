@@ -99,7 +99,10 @@ jobs:
 
       - name: Build Windows NSIS installer
         working-directory: desktop
-        run: cargo tauri build --bundles nsis -- --locked
+        shell: pwsh
+        run: |
+          Remove-Item -Force -ErrorAction SilentlyContinue "target/release/bundle/nsis/*-setup.exe"
+          cargo tauri build --bundles nsis -- --locked
 
       - name: Collect installer and SHA256SUMS
         shell: pwsh
