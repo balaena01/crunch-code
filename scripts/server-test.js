@@ -4305,7 +4305,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const id = (evs.find((e) => e.type === 'swarm.start') || {}).id;
     const want = (a) => path.join(dataDir, 'scratch', sid, `${id}-${a}`);
     const end = evs.find((e) => e.type === 'swarm.end') || {};
-    check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && g.tools && g.inbox && g.steps === 40 && g.cmd && g.ports && /outside your working folder/.test(g.outside || '')) && end.status === 'empty',
+    check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && g.tools && g.inbox && g.steps === 80 && g.cmd && g.ports && /outside your working folder/.test(g.outside || '')) && end.status === 'empty',
       `an agent of our own loop gets the Swarm's tools and rules (run_command with background, its ports), its inbox and its own scratch folder; it writes there without swarm_acquire, and nowhere else outside its folder (${JSON.stringify({ got, end: end.status })})`);
     fs.rmSync(path.join(dataDir, 'scratch', sid), { recursive: true, force: true });
   }
