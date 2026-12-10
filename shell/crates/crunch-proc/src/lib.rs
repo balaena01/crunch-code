@@ -12,6 +12,14 @@ pub mod runner_win;
 #[cfg(unix)]
 pub mod runner_unix;
 
+/// Signals supported by `SessionProcess::send_signal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProcessSignal {
+    SigInt,
+    SigTerm,
+    SigKill,
+}
+
 /// Result returned by `run_external`.
 #[derive(Debug, Clone)]
 pub struct ExternalResult {
@@ -89,6 +97,57 @@ pub fn resolve_executable(
     #[cfg(unix)]
     {
         runner_unix::resolve_executable(cmd_name, cwd, env)
+    }
+}
+
+/// Runs an external executable with isolated handles, process-tree containment,
+/// and the 150 ms anti-hang orphan-pipe watchdog, forwarding stdout/stderr chunks
+/// to optional streaming callbacks as they arrive so partial output is never lost on timeout.
+#[allow(clippy::too_many_arguments)]
+pub fn run_external_streaming<R, FOut, FErr>(
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+    stdin_reader: Option<R>,
+    deadline: Option<Instant>,
+    abort: &AbortHandle,
+    on_stdout: FOut,
+    on_stderr: FErr,
+) -> Result<ExternalResult, String>
+where
+    R: Read + Send + 'static,
+    FOut: FnMut(&[u8]) + Send + 'static,
+    FErr: FnMut(&[u8]) + Send + 'static,
+{
+    #[cfg(windows)]
+    {
+        runner_win::run_external_streaming(
+            program,
+            args,
+            cwd,
+            env,
+            stdin_reader,
+            deadline,
+            abort.flag(),
+            abort.win_event(),
+            on_stdout,
+            on_stderr,
+        )
+    }
+    #[cfg(unix)]
+    {
+        runner_unix::run_external_streaming(
+            program,
+            args,
+            cwd,
+            env,
+            stdin_reader,
+            deadline,
+            abort,
+            on_stdout,
+            on_stderr,
+        )
     }
 }
 
@@ -187,6 +246,10 @@ impl SessionProcess {
         self.inner.take_io()
     }
 
+    pub fn send_signal(&self, sig: ProcessSignal) -> Result<String, String> {
+        self.inner.send_signal(sig)
+    }
+
     pub fn terminate(&self) {
         self.inner.terminate();
     }
@@ -262,6 +325,11 @@ impl SessionWaiter {
             }
         }
     }
+}
+
+#[cfg(windows)]
+pub fn deliver_ctrl_break_to_pid(target_pid: u32) -> i32 {
+    runner_win::deliver_ctrl_break_to_pid(target_pid)
 }
 
 /// Launches a child process inside a Job Object (Windows) or process group (Unix),

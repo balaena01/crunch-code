@@ -7,13 +7,112 @@ use std::time::UNIX_EPOCH;
 use deno_task_shell::{ExecuteResult, ShellCommand, ShellCommandContext};
 use futures::future::LocalBoxFuture;
 use futures::FutureExt;
+use grep_matcher::Matcher;
 use grep_regex::RegexMatcherBuilder;
-use grep_searcher::sinks::UTF8;
-use grep_searcher::{BinaryDetection, SearcherBuilder};
+use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::WalkBuilder;
 
 use crate::builtins::{arg_strings, read_pipe_all, regex_escape, write_pipes_async, ExecCtx};
 use crate::policy::PathAccess;
+
+pub(crate) struct SearchFormat<'a> {
+    pub display_name: Option<&'a str>,
+    pub show_line_num: bool,
+    pub count_only: bool,
+    pub files_with_matches: bool,
+    pub max_count: Option<u64>,
+    pub emit_context_break: bool,
+}
+
+struct FormatSink<'a> {
+    fmt: SearchFormat<'a>,
+    out: &'a mut String,
+    count: u64,
+    emitted_any: bool,
+}
+
+impl Sink for FormatSink<'_> {
+    type Error = std::io::Error;
+
+    fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+        self.count += 1;
+        if self.fmt.files_with_matches {
+            return Ok(false);
+        }
+        if !self.fmt.count_only {
+            let line = String::from_utf8_lossy(mat.bytes());
+            let lnum = mat.line_number().unwrap_or(0);
+            match (self.fmt.display_name, self.fmt.show_line_num) {
+                (Some(name), true) => self.out.push_str(&format!("{name}:{lnum}:{line}")),
+                (Some(name), false) => self.out.push_str(&format!("{name}:{line}")),
+                (None, true) => self.out.push_str(&format!("{lnum}:{line}")),
+                (None, false) => self.out.push_str(&line),
+            }
+            if !line.ends_with('\n') {
+                self.out.push('\n');
+            }
+            self.emitted_any = true;
+        }
+        Ok(self.fmt.max_count.is_none_or(|m| self.count < m))
+    }
+
+    fn context(
+        &mut self,
+        _searcher: &Searcher,
+        ctx: &SinkContext<'_>,
+    ) -> Result<bool, Self::Error> {
+        if self.fmt.count_only || self.fmt.files_with_matches {
+            return Ok(true);
+        }
+        let line = String::from_utf8_lossy(ctx.bytes());
+        let lnum = ctx.line_number().unwrap_or(0);
+        match (self.fmt.display_name, self.fmt.show_line_num) {
+            (Some(name), true) => self.out.push_str(&format!("{name}-{lnum}-{line}")),
+            (Some(name), false) => self.out.push_str(&format!("{name}-{line}")),
+            (None, true) => self.out.push_str(&format!("{lnum}-{line}")),
+            (None, false) => self.out.push_str(&line),
+        }
+        if !line.ends_with('\n') {
+            self.out.push('\n');
+        }
+        self.emitted_any = true;
+        Ok(true)
+    }
+
+    fn context_break(&mut self, _searcher: &Searcher) -> Result<bool, Self::Error> {
+        if self.fmt.emit_context_break
+            && self.emitted_any
+            && !self.fmt.count_only
+            && !self.fmt.files_with_matches
+        {
+            self.out.push_str("--\n");
+        }
+        Ok(true)
+    }
+}
+
+pub(crate) fn search_bytes_with_context<M: Matcher>(
+    searcher: &mut Searcher,
+    matcher: &M,
+    bytes: &[u8],
+    fmt: SearchFormat<'_>,
+    out: &mut String,
+) -> u64 {
+    let mut sink = FormatSink {
+        fmt,
+        out,
+        count: 0,
+        emitted_any: false,
+    };
+    let _ = searcher.search_slice(matcher, bytes, &mut sink);
+    sink.count
+}
+
+pub(crate) fn parse_context_num(tool: &str, flag: &str, raw: Option<&str>) -> Result<usize, String> {
+    let val = raw.ok_or_else(|| format!("{tool}: option '{flag}' requires a numeric argument"))?;
+    val.parse::<usize>()
+        .map_err(|_| format!("{tool}: invalid context length argument '{val}' for '{flag}'"))
+}
 
 // ── grep ─────────────────────────────────────────────────────────────────────
 
@@ -44,6 +143,8 @@ impl ShellCommand for GrepCommand {
                 let mut force_filename = false;
                 let mut no_filename = false;
                 let mut max_count: Option<u64> = None;
+                let mut before_ctx: usize = 0;
+                let mut after_ctx: usize = 0;
                 let mut patterns: Vec<String> = Vec::new();
                 let mut paths: Vec<String> = Vec::new();
 
@@ -64,14 +165,73 @@ impl ShellCommand for GrepCommand {
                         "-h" | "--no-filename" => no_filename = true,
                         "-e" | "--regexp" => {
                             i += 1;
-                            if let Some(p) = args.get(i) {
-                                patterns.push(p.clone());
-                            }
+                            let Some(p) = args.get(i) else {
+                                return (2, Vec::new(), b"grep: option '-e' requires an argument\n".to_vec());
+                            };
+                            patterns.push(p.clone());
                         }
                         "-m" | "--max-count" => {
                             i += 1;
                             if let Some(v) = args.get(i) {
                                 max_count = v.parse().ok();
+                            }
+                        }
+                        "-A" | "--after-context" => {
+                            i += 1;
+                            match parse_context_num("grep", a, args.get(i).map(String::as_str)) {
+                                Ok(n) => after_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        "-B" | "--before-context" => {
+                            i += 1;
+                            match parse_context_num("grep", a, args.get(i).map(String::as_str)) {
+                                Ok(n) => before_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        "-C" | "--context" => {
+                            i += 1;
+                            match parse_context_num("grep", a, args.get(i).map(String::as_str)) {
+                                Ok(n) => {
+                                    before_ctx = n;
+                                    after_ctx = n;
+                                }
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--after-context=") => {
+                            let val = s.strip_prefix("--after-context=");
+                            match parse_context_num("grep", "--after-context", val) {
+                                Ok(n) => after_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--before-context=") => {
+                            let val = s.strip_prefix("--before-context=");
+                            match parse_context_num("grep", "--before-context", val) {
+                                Ok(n) => before_ctx = n,
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--context=") => {
+                            let val = s.strip_prefix("--context=");
+                            match parse_context_num("grep", "--context", val) {
+                                Ok(n) => {
+                                    before_ctx = n;
+                                    after_ctx = n;
+                                }
+                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                            }
+                        }
+                        s if s.starts_with("--max-count=") => {
+                            if let Some(v) = s.strip_prefix("--max-count=") {
+                                max_count = v.parse().ok();
+                            }
+                        }
+                        s if s.starts_with("--regexp=") => {
+                            if let Some(p) = s.strip_prefix("--regexp=") {
+                                patterns.push(p.to_string());
                             }
                         }
                         "--" => {
@@ -84,8 +244,10 @@ impl ShellCommand for GrepCommand {
                             }
                             break;
                         }
-                        s if s.starts_with('-') && s.len() > 1 => {
-                            for ch in s[1..].chars() {
+                        s if s.starts_with('-') && !s.starts_with("--") && s.len() > 1 => {
+                            let flags = &s[1..];
+                            for (idx, ch) in flags.char_indices() {
+                                let tail = &flags[idx + ch.len_utf8()..];
                                 match ch {
                                     'i' => ignore_case = true,
                                     'F' => fixed_strings = true,
@@ -98,10 +260,55 @@ impl ShellCommand for GrepCommand {
                                     'r' | 'R' => recursive = true,
                                     'H' => force_filename = true,
                                     'h' => no_filename = true,
+                                    'e' => {
+                                        if !tail.is_empty() {
+                                            patterns.push(tail.to_string());
+                                        } else {
+                                            i += 1;
+                                            let Some(p) = args.get(i) else {
+                                                return (2, Vec::new(), b"grep: option '-e' requires an argument\n".to_vec());
+                                            };
+                                            patterns.push(p.clone());
+                                        }
+                                        break;
+                                    }
+                                    'm' => {
+                                        let v = if !tail.is_empty() {
+                                            Some(tail)
+                                        } else {
+                                            i += 1;
+                                            args.get(i).map(String::as_str)
+                                        };
+                                        if let Some(raw) = v {
+                                            max_count = raw.parse().ok();
+                                        }
+                                        break;
+                                    }
+                                    'A' | 'B' | 'C' => {
+                                        let v = if !tail.is_empty() {
+                                            Some(tail)
+                                        } else {
+                                            i += 1;
+                                            args.get(i).map(String::as_str)
+                                        };
+                                        match parse_context_num("grep", &format!("-{ch}"), v) {
+                                            Ok(n) => match ch {
+                                                'A' => after_ctx = n,
+                                                'B' => before_ctx = n,
+                                                _ => {
+                                                    before_ctx = n;
+                                                    after_ctx = n;
+                                                }
+                                            },
+                                            Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
+                                        }
+                                        break;
+                                    }
                                     _ => {}
                                 }
                             }
                         }
+                        s if s.starts_with("--") => {}
                         _ => {
                             if patterns.is_empty() {
                                 patterns.push(a.clone());
@@ -148,40 +355,39 @@ impl ShellCommand for GrepCommand {
                     }
                 };
 
+                let use_ctx = !count_only && !files_with_matches;
                 let mut sb = SearcherBuilder::new();
                 sb.binary_detection(BinaryDetection::quit(b'\x00'))
                     .invert_match(invert_match)
-                    .line_number(show_line_num);
+                    .line_number(true)
+                    .before_context(if use_ctx { before_ctx } else { 0 })
+                    .after_context(if use_ctx { after_ctx } else { 0 });
                 let mut searcher = sb.build();
 
                 let mut out = String::new();
                 let mut err = String::new();
                 let mut any_match = false;
                 let mut had_error = false;
+                let emit_break = use_ctx && (before_ctx > 0 || after_ctx > 0);
 
                 if paths.is_empty() || (paths.len() == 1 && paths[0] == "-") {
                     if !recursive {
                         let buf = read_pipe_all(&mut stdin);
-                        let mut count = 0u64;
-                        let _ = searcher.search_slice(
+                        let count = search_bytes_with_context(
+                            &mut searcher,
                             &matcher,
                             &buf,
-                            UTF8(|lnum, line| {
-                                any_match = true;
-                                count += 1;
-                                if !count_only && !files_with_matches {
-                                    if show_line_num {
-                                        out.push_str(&format!("{lnum}:{line}"));
-                                    } else {
-                                        out.push_str(line);
-                                    }
-                                    if !line.ends_with('\n') {
-                                        out.push('\n');
-                                    }
-                                }
-                                Ok(max_count.is_none_or(|m| count < m))
-                            }),
+                            SearchFormat {
+                                display_name: None,
+                                show_line_num,
+                                count_only,
+                                files_with_matches,
+                                max_count,
+                                emit_context_break: emit_break,
+                            },
+                            &mut out,
                         );
+                        any_match = count > 0;
                         if count_only {
                             out.push_str(&format!("{count}\n"));
                         }
@@ -253,33 +459,23 @@ impl ShellCommand for GrepCommand {
                     let Ok(bytes) = ctx.cache.read_file(&fp, &ctx.policy) else {
                         continue;
                     };
-                    let mut count = 0u64;
-                    let _ = searcher.search_slice(
+                    let count = search_bytes_with_context(
+                        &mut searcher,
                         &matcher,
                         &bytes,
-                        UTF8(|lnum, line| {
-                            any_match = true;
-                            count += 1;
-                            if files_with_matches {
-                                return Ok(false);
-                            }
-                            if !count_only {
-                                if show_name && show_line_num {
-                                    out.push_str(&format!("{disp}:{lnum}:{line}"));
-                                } else if show_name {
-                                    out.push_str(&format!("{disp}:{line}"));
-                                } else if show_line_num {
-                                    out.push_str(&format!("{lnum}:{line}"));
-                                } else {
-                                    out.push_str(line);
-                                }
-                                if !line.ends_with('\n') {
-                                    out.push('\n');
-                                }
-                            }
-                            Ok(max_count.is_none_or(|m| count < m))
-                        }),
+                        SearchFormat {
+                            display_name: if show_name { Some(&disp) } else { None },
+                            show_line_num,
+                            count_only,
+                            files_with_matches,
+                            max_count,
+                            emit_context_break: emit_break,
+                        },
+                        &mut out,
                     );
+                    if count > 0 {
+                        any_match = true;
+                    }
                     if files_with_matches && count > 0 {
                         out.push_str(&format!("{disp}\n"));
                     } else if count_only {
@@ -1064,6 +1260,20 @@ fn parse_slice_spec(args: &[String]) -> Result<(String, usize, usize), String> {
     Ok((file, start, end))
 }
 
+const SLICE_HELP: &str = "\
+Usage: slice <file>:<start>-<end>
+       slice <file> <start> [end]
+
+Print a numbered 1-based line range from a file (omitting <end> in colon form prints to EOF).
+
+Examples:
+  slice src/main.rs:10-40
+  slice src/main.rs 10 40
+
+Options:
+  -h, --help  Show this help
+";
+
 impl ShellCommand for SliceCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
         self.ctx.stats.used_builtin.store(true, Ordering::Relaxed);
@@ -1075,7 +1285,19 @@ impl ShellCommand for SliceCommand {
             let stderr = context.stderr;
 
             let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let (file, start, end) = match parse_slice_spec(&args) {
+                let mut positional = Vec::new();
+                let mut after_dd = false;
+                for a in &args {
+                    if !after_dd && a == "--" {
+                        after_dd = true;
+                        continue;
+                    }
+                    if !after_dd && (a == "-h" || a == "--help") {
+                        return (0, SLICE_HELP.as_bytes().to_vec(), Vec::new());
+                    }
+                    positional.push(a.clone());
+                }
+                let (file, start, end) = match parse_slice_spec(&positional) {
                     Ok(v) => v,
                     Err(e) => return (2, Vec::new(), format!("{e}\n").into_bytes()),
                 };

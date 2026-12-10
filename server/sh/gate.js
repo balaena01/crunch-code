@@ -27,16 +27,25 @@ export function formatRunOutput(res, timeoutMs = 60000, outcomeNote = '', aborte
   if (spillPath && !body.includes(spillPath)) {
     body += `\n… [output spilled to ${spillPath}]`;
   }
+  const detachedId = res.detached_session_id || null;
   let killed = '';
   if (aborted || res.cancelled) killed = 'aborted';
+  else if (detachedId) killed = `timed out after ${timeoutMs} ms; detached to session ${detachedId} (use session({ action: "read"|"write"|"signal"|"kill", session_id: "${detachedId}" }))`;
   else if (res.timed_out) killed = `killed after ${timeoutMs} ms`;
   if (killed) body += `\n… ${killed}`;
   body = clipText(body);
   const code = res.exit_code == null ? (res.timed_out ? 124 : aborted ? 130 : 1) : res.exit_code;
   const output = `${body}\n[exit ${code}]${outcomeNote || ''}`;
   const ok = code === 0 && !res.timed_out && !aborted && !res.cancelled;
-  const summary = killed || `exit ${code}`;
-  return { ok, output, summary, exit_code: code, spill_path: spillPath };
+  const summary = detachedId ? `detached ${detachedId}` : killed || `exit ${code}`;
+  return {
+    ok,
+    output,
+    summary,
+    exit_code: code,
+    spill_path: spillPath,
+    ...(detachedId ? { detached_session_id: detachedId, detached_pid: res.detached_pid ?? null } : {}),
+  };
 }
 
 // the session is in READ now (its approve function tells the live mode: server/sessions.js approve.mode): the
@@ -66,10 +75,20 @@ function resolveWriteFence(ctx) {
   return null;
 }
 
+function stripWinVerbatim(p) {
+  const s = String(p || '');
+  if (process.platform !== 'win32') return s;
+  if (/^\\\\\?\\unc\\/i.test(s)) return `\\\\${s.slice(8)}`;
+  if (/^\/\/\?\/unc\//i.test(s)) return `//${s.slice(8)}`;
+  if (s.startsWith('\\\\?\\')) return s.slice(4);
+  if (s.startsWith('//?/')) return s.slice(4);
+  return s;
+}
+
 function resolveCwd(workspace, sub) {
-  const base = path.resolve(String(workspace || '.'));
+  const base = path.resolve(stripWinVerbatim(workspace || '.'));
   if (!sub) return base;
-  return path.resolve(base, String(sub));
+  return path.resolve(base, stripWinVerbatim(sub));
 }
 
 async function safeInspect(client, cmd, cwd, env, signal) {
@@ -155,6 +174,7 @@ export async function runGuarded(ctx, args = {}) {
     }
   }
 
+  const detachOnTimeout = !!args.detach_on_timeout;
   let res;
   try {
     res = await ctx.client.run(
@@ -164,6 +184,7 @@ export async function runGuarded(ctx, args = {}) {
         env,
         policy,
         timeout_ms: timeout,
+        ...(detachOnTimeout ? { detach_on_timeout: true } : {}),
         ...(maxOutputBytes ? { max_output_bytes: maxOutputBytes } : {}),
         ...(ctx.scratch ? { spill_dir: path.resolve(String(ctx.scratch)) } : {}),
         ...(ctx.turnId ? { turn_id: ctx.turnId } : {}),
@@ -181,6 +202,10 @@ export async function runGuarded(ctx, args = {}) {
     const aborted = (ctx.signal && ctx.signal.aborted) || (err && err.code === 'ABORT_ERR');
     if (aborted) return { ok: false, output: '(no output)\n… aborted\n[exit 130]', summary: 'aborted' };
     return { ok: false, output: `error: ${(err && err.message) || err}`, summary: String((err && err.message) || err).slice(0, 80) };
+  }
+
+  if (res && res.detached_session_id && ctx.ownedSessions) {
+    ctx.ownedSessions.set(res.detached_session_id, { scope: ctx.scope || '', turnId: ctx.turnId || null });
   }
 
   let outcomeNote = '';
@@ -394,11 +419,58 @@ export async function runBatchGuarded(ctx, args = {}) {
 
 export async function sessionGuarded(ctx, args = {}) {
   const action = String(args.action || '').trim().toLowerCase();
-  if (!['start', 'read', 'write', 'kill'].includes(action)) {
-    return { ok: false, output: 'error: session action must be one of start, read, write, kill', summary: 'bad action' };
+  if (!['start', 'list', 'read', 'write', 'signal', 'kill'].includes(action)) {
+    return { ok: false, output: 'error: session action must be one of start, list, read, write, signal, kill', summary: 'bad action' };
   }
   const owned = ctx.ownedSessions || null;
   const scope = ctx.scope || '';
+  const clampWaitTimeout = (v) => Math.max(100, Math.min(120000, Number(v)));
+
+  if (action === 'list') {
+    let allowedIds = null;
+    if (owned) {
+      allowedIds = [];
+      for (const [sid, owner] of owned.entries()) {
+        if (owner && owner.scope === scope) allowedIds.push(sid);
+      }
+      if (!allowedIds.length) {
+        return {
+          ok: true,
+          sessions: [],
+          output: 'no active sessions',
+          summary: '0 sessions',
+          raw: { sessions: [] },
+        };
+      }
+    }
+    let res;
+    try {
+      res = await ctx.client.session(
+        {
+          action: 'list',
+          ...(allowedIds ? { ids: allowedIds } : {}),
+          ...(args.timeout_ms ? { timeout_ms: Number(args.timeout_ms) } : {}),
+        },
+        { signal: ctx.signal },
+      );
+    } catch (err) {
+      return { ok: false, output: `error: ${(err && err.message) || err}`, summary: 'session list error' };
+    }
+    const rawList = Array.isArray(res && res.sessions) ? res.sessions : [];
+    const allowedSet = allowedIds ? new Set(allowedIds) : null;
+    const sessions = allowedSet ? rawList.filter((s) => s && allowedSet.has(s.id)) : rawList;
+    const lines = sessions.map((s) => {
+      const state = s.exited ? `exit ${s.exit_code ?? 0}` : 'running';
+      return `${s.id} pid=${s.pid} (${state}) buf=${s.buf_bytes}B cwd=${s.cwd} cmd=${s.cmd}`;
+    });
+    return {
+      ok: true,
+      sessions,
+      output: lines.length ? lines.join('\n') : 'no active sessions',
+      summary: `${sessions.length} session${sessions.length === 1 ? '' : 's'}`,
+      raw: { ...res, sessions },
+    };
+  }
 
   if (action === 'start') {
     const cmd = String(args.cmd ?? args.command ?? '').trim();
@@ -462,7 +534,7 @@ export async function sessionGuarded(ctx, args = {}) {
         env,
         policy,
         ...(args.wait_for ? { wait_for: String(args.wait_for) } : {}),
-        ...(args.timeout_ms ? { timeout_ms: Number(args.timeout_ms) } : {}),
+        ...(args.timeout_ms ? { timeout_ms: clampWaitTimeout(args.timeout_ms) } : {}),
         ...(ctx.turnId ? { turn_id: ctx.turnId } : {}),
       },
       { signal: ctx.signal },
@@ -498,32 +570,63 @@ export async function sessionGuarded(ctx, args = {}) {
   if (!sessionId) return { ok: false, output: `error: session ${action} requires session_id`, summary: 'missing session_id' };
   if (owned) {
     const owner = owned.get(sessionId);
-    if (!owner || (scope && owner.scope !== scope)) {
+    if (!owner || owner.scope !== scope) {
       return { ok: false, output: `error: unknown session_id "${sessionId}"`, summary: 'unknown session' };
     }
   }
 
-  const res = await ctx.client.session(
-    {
-      action,
-      id: sessionId,
-      ...(args.input != null ? { input: String(args.input) } : {}),
-      ...(args.wait_for ? { wait_for: String(args.wait_for) } : {}),
-      ...(args.timeout_ms ? { timeout_ms: Number(args.timeout_ms) } : {}),
-    },
-    { signal: ctx.signal },
-  );
+  let tailLines;
+  if (action === 'read' && args.tail_lines !== undefined && args.tail_lines !== null) {
+    const n = Number(args.tail_lines);
+    if (!Number.isInteger(n) || n < 0) {
+      return { ok: false, output: 'error: tail_lines must be a non-negative integer', summary: 'bad tail_lines' };
+    }
+    tailLines = n;
+  }
+  const grepPattern =
+    action === 'read' && args.grep !== undefined && args.grep !== null && String(args.grep) !== ''
+      ? String(args.grep)
+      : undefined;
+
+  let sigName;
+  if (action === 'signal') {
+    sigName = args.signal != null && String(args.signal).trim() ? String(args.signal).trim().toUpperCase() : 'SIGINT';
+    if (!['SIGINT', 'SIGTERM', 'SIGKILL'].includes(sigName)) {
+      return { ok: false, output: 'error: signal must be one of SIGINT, SIGTERM, SIGKILL', summary: 'bad signal' };
+    }
+  }
+
+  let res;
+  try {
+    res = await ctx.client.session(
+      {
+        action,
+        id: sessionId,
+        ...(args.input != null ? { input: String(args.input) } : {}),
+        ...(action === 'write' && args.eof ? { eof: true } : {}),
+        ...(sigName ? { signal: sigName } : {}),
+        ...(args.wait_for ? { wait_for: String(args.wait_for) } : {}),
+        ...(args.timeout_ms ? { timeout_ms: clampWaitTimeout(args.timeout_ms) } : {}),
+        ...(tailLines !== undefined ? { tail_lines: tailLines } : {}),
+        ...(grepPattern !== undefined ? { grep: grepPattern } : {}),
+      },
+      { signal: ctx.signal },
+    );
+  } catch (err) {
+    return { ok: false, output: `error: ${(err && err.message) || err}`, summary: `session ${action} error` };
+  }
   const running = !res.exited;
   if (owned && (action === 'kill' || !running)) owned.delete(sessionId);
 
   const state = running ? 'running' : `exit ${res.exit_code ?? 0}`;
+  const noteLine = res.signal_note ? `\n[${res.signal_note}]` : '';
   return {
     ok: true,
     session_id: res.id || sessionId,
     running,
     matched: !!res.matched,
     exit_code: res.exit_code ?? null,
-    output: `session ${res.id || sessionId} (${state})${res.text ? `\n${res.text}` : ''}`,
+    output: `session ${res.id || sessionId} (${state})${noteLine}${res.text ? `\n${res.text}` : ''}`,
     summary: `session ${action}`,
     raw: res,
   };

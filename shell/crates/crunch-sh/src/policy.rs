@@ -45,36 +45,80 @@ fn default_key_files() -> Vec<String> {
     DEFAULT_KEY_FILES.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// Strips Windows `\\?\` extended-length prefixes into normal paths.
-pub fn strip_verbatim_prefix(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{unc}"));
+/// Strips Windows `\\?\` / `\\?\UNC\` extended-length prefixes (case-insensitive, `/` or `\`).
+pub fn strip_verbatim_prefix_str(s: &str) -> String {
+    if s.len() >= 8 {
+        let head = &s[..8];
+        if head.eq_ignore_ascii_case(r"\\?\UNC\") || head.eq_ignore_ascii_case("//?/UNC/") {
+            let rest = s[8..].trim_start_matches(['\\', '/']);
+            return format!(r"\\{rest}");
+        }
     }
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
+    if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
+        return rest.to_string();
     }
-    p.to_path_buf()
+    s.to_string()
 }
 
-/// Normalizes MSYS/Git-Bash paths (`/c/foo`) and slashes on Windows.
+/// Strips Windows `\\?\` extended-length prefixes into normal paths.
+pub fn strip_verbatim_prefix(p: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(strip_verbatim_prefix_str(&p.to_string_lossy()))
+    }
+    #[cfg(not(windows))]
+    {
+        p.to_path_buf()
+    }
+}
+
+/// Normalizes a Windows path string: preserves UNC prefixes (`\\wsl.localhost\...`, `\\wsl$\...`,
+/// `//wsl.localhost/...`, `\\?\UNC\...`), converts MSYS `/c/foo` drive paths, and converts `/`.
+pub fn normalize_windows_path_str(raw: &str) -> String {
+    let stripped = strip_verbatim_prefix_str(raw.trim());
+    let bytes = stripped.as_bytes();
+
+    // Preserve UNC prefix (`\\server\share\...` or `//server/share/...`, including WSL UNC paths).
+    if stripped.starts_with(r"\\") || stripped.starts_with("//") {
+        let rest = stripped[2..].trim_start_matches(['\\', '/']);
+        let mut out = String::with_capacity(rest.len() + 2);
+        out.push_str(r"\\");
+        let mut prev_sep = false;
+        for ch in rest.chars() {
+            if ch == '/' || ch == '\\' {
+                if !prev_sep {
+                    out.push('\\');
+                    prev_sep = true;
+                }
+            } else {
+                out.push(ch);
+                prev_sep = false;
+            }
+        }
+        return out;
+    }
+
+    if bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
+        if bytes.len() == 2 {
+            let drive = (bytes[1] as char).to_ascii_uppercase();
+            return format!("{drive}:\\");
+        }
+        if bytes[2] == b'/' {
+            let drive = (bytes[1] as char).to_ascii_uppercase();
+            let rest = stripped[3..].replace('/', "\\");
+            return format!("{drive}:\\{rest}");
+        }
+    }
+
+    stripped.replace('/', "\\")
+}
+
+/// Normalizes MSYS/Git-Bash paths (`/c/foo`), WSL UNC paths, and slashes on Windows.
+/// Leaves POSIX paths untouched on Unix/macOS.
 pub fn normalize_platform_path(raw: &str) -> PathBuf {
     #[cfg(windows)]
     {
-        let trimmed = raw.trim();
-        let bytes = trimmed.as_bytes();
-        if bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
-            if bytes.len() == 2 {
-                let drive = (bytes[1] as char).to_ascii_uppercase();
-                return PathBuf::from(format!("{drive}:\\"));
-            }
-            if bytes[2] == b'/' {
-                let drive = (bytes[1] as char).to_ascii_uppercase();
-                let rest = trimmed[3..].replace('/', "\\");
-                return PathBuf::from(format!("{drive}:\\{rest}"));
-            }
-        }
-        PathBuf::from(trimmed.replace('/', "\\"))
+        PathBuf::from(normalize_windows_path_str(raw))
     }
     #[cfg(not(windows))]
     {
@@ -171,10 +215,24 @@ fn pattern_seg_eq(pat: &str, seg: &str) -> bool {
     }
 }
 
+fn is_unc_prefix(s: &str) -> bool {
+    s.starts_with(r"\\") || s.starts_with("//")
+}
+
 /// Returns the relative segments of `abs` strictly inside or equal to `root`, or `None`.
 fn segments_below(root: &Path, abs: &Path) -> Option<Vec<String>> {
-    let r_segs = segs_of_str(&strip_verbatim_prefix(&lexical_clean(root)).to_string_lossy());
-    let a_segs = segs_of_str(&strip_verbatim_prefix(&lexical_clean(abs)).to_string_lossy());
+    let r_str = strip_verbatim_prefix(&lexical_clean(root))
+        .to_string_lossy()
+        .into_owned();
+    let a_str = strip_verbatim_prefix(&lexical_clean(abs))
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(windows)]
+    if is_unc_prefix(&r_str) != is_unc_prefix(&a_str) {
+        return None;
+    }
+    let r_segs = segs_of_str(&r_str);
+    let a_segs = segs_of_str(&a_str);
     if a_segs.len() < r_segs.len() {
         return None;
     }
@@ -465,5 +523,71 @@ mod tests {
             .args(["/d", "/c", "rmdir", &link.to_string_lossy()])
             .status();
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn windows_unc_and_wsl_path_normalization_preserves_prefix() {
+        // Cross-platform unit tests for Windows UNC / WSL normalization helpers.
+        assert_eq!(
+            normalize_windows_path_str(r"\\wsl.localhost\Ubuntu\home\user"),
+            r"\\wsl.localhost\Ubuntu\home\user"
+        );
+        assert_eq!(
+            normalize_windows_path_str("//wsl.localhost/Ubuntu/home/user"),
+            r"\\wsl.localhost\Ubuntu\home\user"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\wsl$\Ubuntu-22.04\workspace\app"),
+            r"\\wsl$\Ubuntu-22.04\workspace\app"
+        );
+        assert_eq!(
+            normalize_windows_path_str("//wsl$/Ubuntu-22.04/workspace/app"),
+            r"\\wsl$\Ubuntu-22.04\workspace\app"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\UNC\wsl.localhost\Ubuntu\home"),
+            r"\\wsl.localhost\Ubuntu\home"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\unc\wsl$\Ubuntu\etc"),
+            r"\\wsl$\Ubuntu\etc"
+        );
+        assert_eq!(
+            normalize_windows_path_str("//?/UNC/wsl.localhost/Ubuntu//home///src"),
+            r"\\wsl.localhost\Ubuntu\home\src"
+        );
+        assert_eq!(
+            strip_verbatim_prefix_str(r"\\?\C:\Users\demo"),
+            r"C:\Users\demo"
+        );
+        assert_eq!(normalize_windows_path_str("/c/Users/demo"), r"C:\Users\demo");
+
+        #[cfg(not(windows))]
+        {
+            // POSIX paths must remain completely unchanged on Unix/macOS.
+            assert_eq!(normalize_platform_path("/usr/local/bin"), PathBuf::from("/usr/local/bin"));
+            assert_eq!(normalize_platform_path("//keep/posix"), PathBuf::from("//keep/posix"));
+        }
+
+        #[cfg(windows)]
+        {
+            let cwd = Path::new(r"\\wsl.localhost\Ubuntu\home\user");
+            assert_eq!(
+                lexical_clean(&resolve_arg_path(cwd, "../other/file.rs")),
+                PathBuf::from(r"\\wsl.localhost\Ubuntu\home\other\file.rs")
+            );
+            assert_eq!(
+                lexical_clean(&resolve_arg_path(Path::new(r"C:\repo"), "//wsl.localhost/Ubuntu/etc/hosts")),
+                PathBuf::from(r"\\wsl.localhost\Ubuntu\etc\hosts")
+            );
+            assert!(is_within(
+                Path::new(r"\\wsl.localhost\Ubuntu\home"),
+                Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\home\app\main.rs")
+            ));
+            assert!(!is_within(
+                Path::new(r"\wsl.localhost\Ubuntu\home"),
+                Path::new(r"\\wsl.localhost\Ubuntu\home\app")
+            ));
+        }
     }
 }

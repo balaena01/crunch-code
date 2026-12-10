@@ -315,5 +315,345 @@ fn sed_jq_awk_outline_and_smart_digest_builtins_work_and_inspect_accurately() {
     let d_log = srv.call("run", json!({ "cmd": "smart_digest build.log", "cwd": ws }));
     assert!(d_log["result"]["stdout"].as_str().unwrap().contains("[digest:log") && d_log["result"]["stdout"].as_str().unwrap().contains("E0308"));
 
+    // --help / -h self-discovery on custom built-ins
+    for (cmd, needle) in [
+        ("outline --help", "Usage: outline"),
+        ("outline -h", "--max-lines"),
+        ("slice --help", "Usage: slice"),
+        ("slice -h", "<file>:<start>-<end>"),
+        ("smart_digest --help", "Usage: smart_digest"),
+        ("smart_digest -h", "--format"),
+    ] {
+        let r = srv.call("run", json!({ "cmd": cmd, "cwd": ws }));
+        assert_eq!(r["result"]["exit_code"], 0, "help failed for {cmd}: {r}");
+        assert!(
+            r["result"]["stdout"].as_str().unwrap().contains(needle),
+            "expected '{needle}' in {cmd} output: {r}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn grep_and_rg_context_flags_no_line_num_and_external_pipes_work() {
+    let dir = scratch_dir("grep_rg");
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    let lines: String = (1..=15).map(|i| format!("line_{i:02}\n")).collect();
+    fs::write(ws.join("lines.txt"), &lines).unwrap();
+
+    let mut srv = ServeClient::spawn();
+
+    // grep without -n works on a file
+    let g_plain = srv.call("run", json!({ "cmd": "grep line_10 lines.txt", "cwd": ws }));
+    assert_eq!(g_plain["result"]["exit_code"], 0, "grep plain: {g_plain}");
+    assert_eq!(g_plain["result"]["stdout"].as_str().unwrap(), "line_10\n");
+
+    // grep -B 8 -A 2 "line_10" lines.txt (spaced context args)
+    let g_ctx = srv.call("run", json!({ "cmd": "grep -B 8 -A 2 \"line_10\" lines.txt", "cwd": ws }));
+    assert_eq!(g_ctx["result"]["exit_code"], 0, "grep -B 8 -A 2: {g_ctx}");
+    let g_ctx_out = g_ctx["result"]["stdout"].as_str().unwrap();
+    assert!(g_ctx_out.contains("line_02\n") && !g_ctx_out.contains("line_01\n"), "before context: {g_ctx_out}");
+    assert!(g_ctx_out.contains("line_10\n") && g_ctx_out.contains("line_12\n") && !g_ctx_out.contains("line_13\n"), "after context: {g_ctx_out}");
+
+    // grep -n -C 1 (attached & spaced)
+    let g_c = srv.call("run", json!({ "cmd": "grep -nC1 line_05 lines.txt", "cwd": ws }));
+    assert_eq!(g_c["result"]["exit_code"], 0, "grep -nC1: {g_c}");
+    assert_eq!(
+        g_c["result"]["stdout"].as_str().unwrap(),
+        "4-line_04\n5:line_05\n6-line_06\n"
+    );
+
+    // grep invalid context length fails cleanly with exit 2
+    let g_bad = srv.call("run", json!({ "cmd": "grep -A notanum line_05 lines.txt", "cwd": ws }));
+    assert_eq!(g_bad["result"]["exit_code"], 2);
+
+    // rg -B 2 -A 1 and rg -N (no line number)
+    let r_ctx = srv.call("run", json!({ "cmd": "rg -B 2 -A 1 line_05 lines.txt", "cwd": ws }));
+    assert_eq!(r_ctx["result"]["exit_code"], 0, "rg -B 2 -A 1: {r_ctx}");
+    assert_eq!(
+        r_ctx["result"]["stdout"].as_str().unwrap(),
+        "lines.txt-3-line_03\nlines.txt-4-line_04\nlines.txt:5:line_05\nlines.txt-6-line_06\n"
+    );
+
+    let r_nonum = srv.call("run", json!({ "cmd": "rg -N line_05 lines.txt", "cwd": ws }));
+    assert_eq!(r_nonum["result"]["exit_code"], 0, "rg -N: {r_nonum}");
+    assert_eq!(r_nonum["result"]["stdout"].as_str().unwrap(), "lines.txt:line_05\n");
+
+    // External command piped into built-in grep (without -n) and rg (without explicit "-")
+    let p_grep = srv.call(
+        "run",
+        json!({ "cmd": "node -e \"console.log('alpha\\nbeta\\ngamma')\" | grep \"beta\"", "cwd": ws }),
+    );
+    assert_eq!(p_grep["result"]["exit_code"], 0, "node | grep: {p_grep}");
+    assert_eq!(p_grep["result"]["stdout"].as_str().unwrap().trim(), "beta");
+
+    let p_rg = srv.call(
+        "run",
+        json!({ "cmd": "node -e \"console.log('alpha\\nbeta\\ngamma')\" | rg -N \"beta\"", "cwd": ws }),
+    );
+    assert_eq!(p_rg["result"]["exit_code"], 0, "node | rg -N: {p_rg}");
+    assert_eq!(p_rg["result"]["stdout"].as_str().unwrap().trim(), "beta");
+
+    // Large piped output (> 64 KB) from external command into built-in grep
+    let p_big = srv.call(
+        "run",
+        json!({ "cmd": "node -e \"for (let i = 0; i < 4000; i++) console.log('row_' + i + '_payload_1234567890');\" | grep \"row_3999\"", "cwd": ws }),
+    );
+    assert_eq!(p_big["result"]["exit_code"], 0, "large node | grep: {p_big}");
+    assert!(p_big["result"]["stdout"].as_str().unwrap().contains("row_3999_payload"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_list_and_read_filters_work_safely() {
+    let dir = scratch_dir("sess_list");
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    let script = ws.join("emit.js");
+    fs::write(
+        &script,
+        "console.log('READY');\nprocess.stdin.setEncoding('utf8');\nprocess.stdin.on('data', (d) => {\n  const lines = d.trim().split(/\\r?\\n/);\n  for (const l of lines) if (l) console.log(l);\n});\n",
+    )
+    .unwrap();
+    let cmd = format!("node \"{}\"", script.display().to_string().replace('\\', "/"));
+
+    let mut srv = ServeClient::spawn();
+    let s1 = srv.call(
+        "session",
+        json!({ "action": "start", "cmd": cmd, "cwd": ws, "wait_for": "READY", "timeout_ms": 8000 }),
+    );
+    assert_eq!(s1["ok"], true, "start s1: {s1}");
+    let id1 = s1["result"]["id"].as_str().unwrap().to_string();
+
+    let s2 = srv.call(
+        "session",
+        json!({ "action": "start", "cmd": cmd, "cwd": ws, "wait_for": "READY", "timeout_ms": 8000 }),
+    );
+    assert_eq!(s2["ok"], true, "start s2: {s2}");
+    let id2 = s2["result"]["id"].as_str().unwrap().to_string();
+
+    // list all vs filtered by ids
+    let list_all = srv.call("session", json!({ "action": "list" }));
+    assert_eq!(list_all["ok"], true, "list all: {list_all}");
+    let arr_all = list_all["result"]["sessions"].as_array().unwrap();
+    assert_eq!(arr_all.len(), 2);
+    assert!(arr_all[0]["pid"].as_u64().unwrap() > 0);
+    assert_eq!(arr_all[0]["exited"], false);
+
+    let list_one = srv.call("session", json!({ "action": "list", "ids": [id1] }));
+    let arr_one = list_one["result"]["sessions"].as_array().unwrap();
+    assert_eq!(arr_one.len(), 1);
+    assert_eq!(arr_one[0]["id"], id1);
+
+    // write multiple lines, verify invalid grep does NOT consume buffer, then filter with grep + tail_lines
+    let w = srv.call(
+        "session",
+        json!({
+            "action": "write",
+            "id": id1,
+            "input": "INFO one\nWARN two\nERR first\nERR second\nERR third\nDONE\n",
+            "wait_for": "DONE",
+            "timeout_ms": 5000
+        }),
+    );
+    assert_eq!(w["ok"], true, "write: {w}");
+
+    // Emit another batch so it stays buffered for read tests
+    let w2 = srv.call(
+        "session",
+        json!({
+            "action": "write",
+            "id": id1,
+            "input": "INFO a\nERR e1\nERR e2\nERR e3\nEND_MARK\n",
+        }),
+    );
+    assert_eq!(w2["ok"], true, "write2: {w2}");
+
+    // Wait briefly by reading? No, send an invalid grep first while waiting or after short sleep
+    thread::sleep(Duration::from_millis(120));
+    let bad_grep = srv.call(
+        "session",
+        json!({ "action": "read", "id": id1, "grep": "[invalid(" }),
+    );
+    assert_eq!(bad_grep["ok"], false, "invalid regex must return error: {bad_grep}");
+    assert!(bad_grep["error"].as_str().unwrap().contains("invalid grep regex"));
+
+    // Buffer should still be intact after invalid grep error
+    let filtered = srv.call(
+        "session",
+        json!({ "action": "read", "id": id1, "wait_for": "END_MARK", "timeout_ms": 5000, "grep": "^ERR ", "tail_lines": 2 }),
+    );
+    assert_eq!(filtered["ok"], true, "filtered read: {filtered}");
+    assert_eq!(filtered["result"]["text"].as_str().unwrap(), "ERR e2\nERR e3\n");
+
+    let _ = srv.call("session", json!({ "action": "kill", "id": id1 }));
+    let _ = srv.call("session", json!({ "action": "kill", "id": id2 }));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_timeout_preserves_partial_output_and_detach_promotes_to_session() {
+    let dir = scratch_dir("timeout_detach");
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    // Script 1: emits stdout + stderr immediately then sleeps long
+    let slow_script = ws.join("slow.js");
+    fs::write(
+        &slow_script,
+        "console.log('PARTIAL_OUT_1');\nconsole.error('PARTIAL_ERR_1');\nsetTimeout(() => {}, 20000);\n",
+    )
+    .unwrap();
+    let slow_cmd = format!(
+        "node \"{}\"",
+        slow_script.display().to_string().replace('\\', "/")
+    );
+
+    // Script 2: emits BEFORE_DETACH, then emits AFTER_DETACH at 600ms, handles graceful stop
+    let detach_script = ws.join("detach.js");
+    fs::write(
+        &detach_script,
+        "const onSig = () => { console.log('GRACEFUL_STOP'); process.exit(0); };\nprocess.on('SIGINT', onSig);\nprocess.on('SIGBREAK', onSig);\nconsole.log('BEFORE_DETACH');\nsetTimeout(() => console.log('AFTER_DETACH'), 600);\nsetInterval(() => {}, 1000);\n",
+    )
+    .unwrap();
+    let detach_cmd = format!(
+        "node \"{}\"",
+        detach_script.display().to_string().replace('\\', "/")
+    );
+
+    let mut srv = ServeClient::spawn();
+
+    // (a) Default run timeout kills process AND preserves partial stdout/stderr
+    let r_to = srv.call(
+        "run",
+        json!({ "cmd": slow_cmd, "cwd": ws, "timeout_ms": 400 }),
+    );
+    assert_eq!(r_to["ok"], true, "timeout run: {r_to}");
+    assert_eq!(r_to["result"]["timed_out"], true);
+    assert_eq!(r_to["result"]["exit_code"], 124);
+    assert!(r_to["result"]["detached_session_id"].is_null());
+    let to_text = r_to["result"]["text"].as_str().unwrap();
+    assert!(
+        to_text.contains("PARTIAL_OUT_1") && to_text.contains("PARTIAL_ERR_1"),
+        "partial stdout/stderr must be preserved on timeout, got: {to_text:?}"
+    );
+
+    // (b) detach_on_timeout=true promotes still-running external command into session
+    let r_det = srv.call(
+        "run",
+        json!({ "cmd": detach_cmd, "cwd": ws, "timeout_ms": 350, "detach_on_timeout": true }),
+    );
+    assert_eq!(r_det["ok"], true, "detach run: {r_det}");
+    assert_eq!(r_det["result"]["timed_out"], true);
+    let sid = r_det["result"]["detached_session_id"]
+        .as_str()
+        .expect("expected detached_session_id")
+        .to_string();
+    assert!(
+        r_det["result"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("BEFORE_DETACH"),
+        "detached run must return partial output before timeout: {r_det}"
+    );
+
+    // Continue reading from promoted session
+    let r_read = srv.call(
+        "session",
+        json!({ "action": "read", "id": sid, "wait_for": "AFTER_DETACH", "timeout_ms": 5000 }),
+    );
+    assert_eq!(r_read["ok"], true, "read detached session: {r_read}");
+    assert_eq!(r_read["result"]["matched"], true);
+    assert!(r_read["result"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("AFTER_DETACH"));
+
+    // Send SIGINT to promoted session safely (must not disturb test runner process)
+    let r_sig = srv.call(
+        "session",
+        json!({ "action": "signal", "id": sid, "signal": "SIGINT", "timeout_ms": 2000 }),
+    );
+    assert_eq!(r_sig["ok"], true, "signal detached session: {r_sig}");
+    assert_eq!(r_sig["result"]["exited"], true, "signal resp: {r_sig}");
+    // Verify graceful handler actually ran when console/signal delivery succeeded
+    let sig_note = r_sig["result"]["signal_note"].as_str().unwrap_or("");
+    let sig_text = r_sig["result"]["text"].as_str().unwrap_or("");
+    assert!(
+        sig_text.contains("GRACEFUL_STOP") || sig_note.contains("terminated child job"),
+        "expected graceful handler output or explicit fallback termination: {r_sig}"
+    );
+
+    // (c) detach_on_timeout=true on a fast command completes normally without detaching
+    let r_fast = srv.call(
+        "run",
+        json!({ "cmd": "node -e \"console.log('FAST_OK')\"", "cwd": ws, "timeout_ms": 5000, "detach_on_timeout": true }),
+    );
+    assert_eq!(r_fast["ok"], true, "fast detach run: {r_fast}");
+    assert_eq!(r_fast["result"]["exit_code"], 0);
+    assert_eq!(r_fast["result"]["timed_out"], false);
+    assert!(r_fast["result"]["detached_session_id"].is_null());
+    assert!(r_fast["result"]["text"].as_str().unwrap().contains("FAST_OK"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn session_write_eof_and_signal_validation_work() {
+    let dir = scratch_dir("sess_eof");
+    let ws = dir.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    let eof_script = ws.join("eof_reader.js");
+    fs::write(
+        &eof_script,
+        "console.log('EOF_READY');\nlet acc = '';\nprocess.stdin.setEncoding('utf8');\nprocess.stdin.on('data', (c) => acc += c);\nprocess.stdin.on('end', () => { console.log('EOF_GOT:' + acc.trim()); });\n",
+    )
+    .unwrap();
+    let cmd = format!(
+        "node \"{}\"",
+        eof_script.display().to_string().replace('\\', "/")
+    );
+
+    let mut srv = ServeClient::spawn();
+    let s = srv.call(
+        "session",
+        json!({ "action": "start", "cmd": cmd, "cwd": ws, "wait_for": "EOF_READY", "timeout_ms": 8000 }),
+    );
+    assert_eq!(s["ok"], true, "start eof reader: {s}");
+    let sid = s["result"]["id"].as_str().unwrap().to_string();
+
+    // Invalid signal is rejected cleanly
+    let bad_sig = srv.call(
+        "session",
+        json!({ "action": "signal", "id": sid, "signal": "SIGFOO" }),
+    );
+    assert_eq!(bad_sig["ok"], false);
+
+    // write with eof=true closes stdin so the process emits EOF_GOT and exits
+    let w = srv.call(
+        "session",
+        json!({
+            "action": "write",
+            "id": sid,
+            "input": "hello-eof\n",
+            "eof": true,
+            "wait_for": "EOF_GOT:hello-eof",
+            "timeout_ms": 5000
+        }),
+    );
+    assert_eq!(w["ok"], true, "write eof: {w}");
+    assert_eq!(w["result"]["matched"], true);
+    assert!(w["result"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("EOF_GOT:hello-eof"));
+
+    let _ = srv.call("session", json!({ "action": "kill", "id": sid }));
     let _ = fs::remove_dir_all(&dir);
 }

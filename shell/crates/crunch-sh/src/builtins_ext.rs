@@ -1909,6 +1909,16 @@ fn outline_file(display_path: &str, text: &str, max_lines: usize) -> Vec<String>
     hits
 }
 
+const OUTLINE_HELP: &str = "\
+Usage: outline [-n|--max-lines <N>] <file|dir>...
+
+Extract top-level symbols (fn/class/struct/def/func), Markdown headings, or top-level JSON keys.
+
+Options:
+  -n, --max-lines <N>  Maximum output lines (default: 120, max: 2000)
+  -h, --help           Show this help
+";
+
 impl ShellCommand for OutlineCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
         self.ctx.stats.used_builtin.store(true, Ordering::Relaxed);
@@ -1923,19 +1933,36 @@ impl ShellCommand for OutlineCommand {
                 let mut max_lines = 120usize;
                 let mut paths = Vec::new();
                 let mut i = 0;
+                let mut after_dd = false;
                 while i < args.len() {
-                    if args[i] == "--max-lines" || args[i] == "-n" {
+                    if !after_dd && args[i] == "--" {
+                        after_dd = true;
+                        i += 1;
+                        continue;
+                    }
+                    if !after_dd && (args[i] == "-h" || args[i] == "--help") {
+                        return (0, OUTLINE_HELP.as_bytes().to_vec(), Vec::new());
+                    }
+                    if !after_dd && (args[i] == "--max-lines" || args[i] == "-n") {
                         i += 1;
                         if let Some(v) = args.get(i) {
                             max_lines = v.parse().unwrap_or(120).clamp(1, 2000);
                         }
-                    } else if !args[i].starts_with('-') {
+                    } else if !after_dd && args[i].starts_with("--max-lines=") {
+                        if let Some(v) = args[i].strip_prefix("--max-lines=") {
+                            max_lines = v.parse().unwrap_or(120).clamp(1, 2000);
+                        }
+                    } else if after_dd || !args[i].starts_with('-') {
                         paths.push(args[i].clone());
                     }
                     i += 1;
                 }
                 if paths.is_empty() {
-                    return (2, Vec::new(), b"outline: missing file or directory path\n".to_vec());
+                    return (
+                        2,
+                        Vec::new(),
+                        b"outline: missing file or directory path (try `outline --help`)\n".to_vec(),
+                    );
                 }
 
                 let mut out_lines = Vec::new();
@@ -2184,6 +2211,16 @@ fn digest_text(text: &str, format_hint: &str) -> String {
     }
 }
 
+const SMART_DIGEST_HELP: &str = "\
+Usage: smart_digest [-f|--format auto|json|md|diff|log] [file...]
+
+Summarize large JSON, Markdown, unified diff, or build/test logs (reads stdin if no file is given).
+
+Options:
+  -f, --format <kind>  Force format: auto, json, md, diff, or log (default: auto)
+  -h, --help           Show this help
+";
+
 impl ShellCommand for SmartDigestCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
         self.ctx.stats.used_builtin.store(true, Ordering::Relaxed);
@@ -2199,13 +2236,26 @@ impl ShellCommand for SmartDigestCommand {
                 let mut format_hint = "auto".to_string();
                 let mut files = Vec::new();
                 let mut i = 0;
+                let mut after_dd = false;
                 while i < args.len() {
-                    if args[i] == "--format" || args[i] == "-f" {
+                    if !after_dd && args[i] == "--" {
+                        after_dd = true;
+                        i += 1;
+                        continue;
+                    }
+                    if !after_dd && (args[i] == "-h" || args[i] == "--help") {
+                        return (0, SMART_DIGEST_HELP.as_bytes().to_vec(), Vec::new());
+                    }
+                    if !after_dd && (args[i] == "--format" || args[i] == "-f") {
                         i += 1;
                         if let Some(v) = args.get(i) {
                             format_hint = v.to_ascii_lowercase();
                         }
-                    } else if !args[i].starts_with('-') {
+                    } else if !after_dd && args[i].starts_with("--format=") {
+                        if let Some(v) = args[i].strip_prefix("--format=") {
+                            format_hint = v.to_ascii_lowercase();
+                        }
+                    } else if after_dd || !args[i].starts_with('-') {
                         files.push(args[i].clone());
                     }
                     i += 1;

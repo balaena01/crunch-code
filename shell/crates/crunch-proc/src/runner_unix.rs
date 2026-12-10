@@ -10,7 +10,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{AbortHandle, ExternalResult, SessionPipeReader, SessionStdin, SessionWaiter};
+use crate::{
+    AbortHandle, ExternalResult, ProcessSignal, SessionPipeReader, SessionStdin, SessionWaiter,
+};
 
 const ORPHAN_DRAIN_MS: u64 = 150;
 const KILL_GRACE_MS: u64 = 200;
@@ -56,6 +58,36 @@ pub fn run_external<R: Read + Send + 'static>(
     deadline: Option<Instant>,
     abort: &AbortHandle,
 ) -> Result<ExternalResult, String> {
+    run_external_streaming(
+        program,
+        args,
+        cwd,
+        env,
+        stdin_reader,
+        deadline,
+        abort,
+        |_| {},
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_external_streaming<R, FOut, FErr>(
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+    stdin_reader: Option<R>,
+    deadline: Option<Instant>,
+    abort: &AbortHandle,
+    mut on_stdout: FOut,
+    mut on_stderr: FErr,
+) -> Result<ExternalResult, String>
+where
+    R: Read + Send + 'static,
+    FOut: FnMut(&[u8]) + Send + 'static,
+    FErr: FnMut(&[u8]) + Send + 'static,
+{
     if abort.is_aborted() || deadline.is_some_and(|dl| Instant::now() >= dl) {
         return Ok(ExternalResult {
             stdout: Vec::new(),
@@ -108,8 +140,10 @@ pub fn run_external<R: Read + Send + 'static>(
             match stdout_pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    let slice = &chunk[..n];
+                    on_stdout(slice);
                     if let Ok(mut buf) = out_sink.lock() {
-                        buf.extend_from_slice(&chunk[..n]);
+                        buf.extend_from_slice(slice);
                     }
                 }
             }
@@ -129,8 +163,10 @@ pub fn run_external<R: Read + Send + 'static>(
             match stderr_pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    let slice = &chunk[..n];
+                    on_stderr(slice);
                     if let Ok(mut buf) = err_sink.lock() {
-                        buf.extend_from_slice(&chunk[..n]);
+                        buf.extend_from_slice(slice);
                     }
                 }
             }
@@ -344,6 +380,29 @@ impl UnixSessionProcess {
         };
         let waiter = SessionWaiter { child };
         Some((stdin, stdout, stderr, waiter))
+    }
+
+    pub fn send_signal(&self, sig: ProcessSignal) -> Result<String, String> {
+        let (signum, label) = match sig {
+            ProcessSignal::SigInt => (libc::SIGINT, "SIGINT"),
+            ProcessSignal::SigTerm => (libc::SIGTERM, "SIGTERM"),
+            ProcessSignal::SigKill => (libc::SIGKILL, "SIGKILL"),
+        };
+        if self.pgid > 0 {
+            let rc = unsafe { libc::kill(-self.pgid, signum) };
+            if rc == 0 {
+                return Ok(format!("sent {label} to process group {}", self.pgid));
+            }
+        }
+        let rc = unsafe { libc::kill(self.pid as i32, signum) };
+        if rc == 0 {
+            return Ok(format!("sent {label} to pid {}", self.pid));
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(format!("process {} already exited", self.pid));
+        }
+        Err(format!("failed to send {label} to pid {}: {err}", self.pid))
     }
 
     pub fn terminate(&self) {

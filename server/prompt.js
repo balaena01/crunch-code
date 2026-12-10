@@ -124,8 +124,11 @@ export function systemPrompt({ workspace, replyLang, permission = 'ask', scratch
 export function crunchShRules() {
   return [
     '# Dedicated shell (crunch-sh MCP)',
-    '- Prefer the `crunch-sh` MCP tools (`run`, `run_batch`, `session`) for running POSIX commands, fast workspace search (`rg`, `fd`, `cat`, `slice`), parallel read/check batches (`run_batch`), and background dev servers (`session`).',
-    '- Tool shapes (callable directly even when schemas are lazy-loaded): `run({ cmd, cwd? })`, `run_batch({ cwd?, jobs: [{ cmd, id?, after? }] })`, `session({ action: "start"|"read"|"write"|"kill", cmd?, session_id?, wait_for? })`.',
+    '- Prefer the `crunch-sh` MCP tools (`run`, `run_batch`, `session`) for running POSIX commands, fast search (`rg`, `fd`, `grep`), parallel/DAG batches (`run_batch`), and background processes (`session`).',
+    '- Token-saving built-ins (pass `--help` for options): `outline <file|dir>` lists symbols/headings before reading, `slice <file:start-end>` prints exact numbered lines, `smart_digest [file|stdin]` summarizes large JSON/Markdown/diff/build logs.',
+    '- `run_batch` DAG: give jobs `id` and `after` (or `after_any`) to chain steps; downstream jobs receive `$OUT_<id>` (inline stdout, up to 32 KB) and `$FILE_<id>` (full stdout file path).',
+    '- Long commands & graceful stop: pass `detach_on_timeout: true` to `run` to promote a timed-out command to a background `session` with partial output; `session` supports `wait_for` up to 120s, `write(..., eof: true)`, and `signal` (`SIGINT`/`SIGTERM`/`SIGKILL`).',
+    '- Tool shapes (callable directly even when schemas are lazy-loaded): `run({ cmd, cwd?, timeout_ms?, detach_on_timeout? })`, `run_batch({ cwd?, jobs: [{ cmd, id?, after?, after_any? }] })`, `session({ action: "start"|"list"|"read"|"write"|"signal"|"kill", cmd?, session_id?, wait_for?, timeout_ms?, tail_lines?, grep?, signal?, eof? })`.',
     '- Your built-in shell tools remain available if needed. Crunch Code checks prohibitions, approvals, and modified files inside `crunch-sh` automatically.',
   ];
 }

@@ -280,7 +280,12 @@ export class CrunchShClient {
 
   async run(payload, { signal = null } = {}) {
     const timeout = Math.max(1000, Math.min(300000, Number(payload.timeout_ms) || 60000));
-    return this.request('run', { ...payload, timeout_ms: timeout }, { signal, timeoutMs: timeout + 15000, cancellable: true });
+    const res = await this.request('run', { ...payload, timeout_ms: timeout }, { signal, timeoutMs: timeout + 15000, cancellable: true });
+    if (res && res.detached_session_id) {
+      this._activeSessions.add(res.detached_session_id);
+      this._updateRef();
+    }
+    return res;
   }
 
   async runBatch(payload, { signal = null } = {}) {
@@ -289,7 +294,9 @@ export class CrunchShClient {
   }
 
   async session(payload, { signal = null } = {}) {
-    const timeout = Math.max(1000, Math.min(300000, Number(payload.timeout_ms) || 15000));
+    const defaultTimeout = payload.wait_for ? 30000 : 15000;
+    const requested = Number(payload.timeout_ms) || Number(payload.wait_ms) || defaultTimeout;
+    const timeout = Math.max(1000, Math.min(120000, requested));
     const params = { ...payload };
     if (params.session_id && !params.id) {
       params.id = params.session_id;

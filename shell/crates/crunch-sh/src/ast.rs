@@ -370,6 +370,71 @@ pub fn preprocess_windows_command(cmd: &str) -> String {
             continue;
         }
 
+        let at_boundary = i == 0
+            || matches!(
+                bytes[i - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'=' | b'>' | b'<' | b'(' | b'"' | b';' | b',' | b'|' | b'&'
+            );
+
+        // Normalize Windows UNC paths (`\\wsl.localhost\...`, `\\wsl$\...`, `\\?\UNC\...`, `\\host\share\...`)
+        // to `//host/share/...` BEFORE double-quote backslash handling so POSIX parsing never collapses `\\`.
+        if at_boundary && ch == '\\' && i + 2 < bytes.len() && bytes[i + 1] == b'\\' {
+            let mut body_start = i + 2;
+            let mut is_unc = false;
+            if bytes[i..].len() >= 8
+                && cmd[i..i + 8].eq_ignore_ascii_case(r"\\?\UNC\")
+            {
+                body_start = i + 8;
+                is_unc = true;
+            } else if bytes[body_start].is_ascii_alphanumeric() {
+                // Confirm there is a host segment followed by a `\` or `/` share separator.
+                let mut scan = body_start;
+                while scan < bytes.len()
+                    && !matches!(
+                        bytes[scan],
+                        b'\\' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'|' | b'&' | b';' | b'>' | b'<' | b')'
+                    )
+                {
+                    scan += 1;
+                }
+                if scan > body_start
+                    && scan + 1 < bytes.len()
+                    && matches!(bytes[scan], b'\\' | b'/')
+                {
+                    is_unc = true;
+                }
+            }
+
+            if is_unc {
+                out.push_str("//");
+                i = body_start;
+                while i < bytes.len() {
+                    let next = cmd[i..].chars().next().unwrap();
+                    let stop = if in_double_quote {
+                        if next == '\\' && i + 1 < bytes.len() && bytes[i + 1] == b'"' {
+                            break;
+                        }
+                        matches!(next, '"' | '\n' | '\r')
+                    } else {
+                        matches!(
+                            next,
+                            ' ' | '\t' | '\n' | '\r' | '|' | '&' | ';' | '>' | '<' | ')' | '"' | '\''
+                        )
+                    };
+                    if stop {
+                        break;
+                    }
+                    if next == '\\' {
+                        out.push('/');
+                    } else {
+                        out.push(next);
+                    }
+                    i += next.len_utf8();
+                }
+                continue;
+            }
+        }
+
         if in_double_quote
             && ch == '\\'
             && i + 1 < bytes.len()
@@ -387,12 +452,6 @@ pub fn preprocess_windows_command(cmd: &str) -> String {
             i += ch_len;
             continue;
         }
-
-        let at_boundary = i == 0
-            || matches!(
-                bytes[i - 1],
-                b' ' | b'\t' | b'\n' | b'\r' | b'=' | b'>' | b'<' | b'(' | b'"' | b';' | b',' | b'|' | b'&'
-            );
 
         if at_boundary && !in_double_quote && bytes[i..].starts_with(b"/dev/null") {
             let after = bytes.get(i + 9).copied();
@@ -699,11 +758,26 @@ fn collect_builtin_path_candidates(
         if !after_dashdash && a.starts_with('-') && a.len() > 1 {
             if matches!(
                 (prog_lower, a.as_str()),
-                ("rg" | "grep", "-e" | "--regexp" | "-g" | "--glob" | "-m" | "--max-count" | "-A" | "-B" | "-C")
+                (
+                    "rg" | "grep",
+                    "-e" | "--regexp"
+                        | "-g"
+                        | "--glob"
+                        | "-m"
+                        | "--max-count"
+                        | "-A"
+                        | "-B"
+                        | "-C"
+                        | "--after-context"
+                        | "--before-context"
+                        | "--context"
+                )
                     | ("fd", "-t" | "--type" | "-e" | "--extension" | "-d" | "--max-depth")
                     | ("find", "-name" | "-iname" | "-type" | "-maxdepth" | "-mindepth")
                     | ("head" | "tail", "-n" | "--lines" | "-c" | "--bytes")
                     | ("du", "-d" | "--max-depth")
+                    | ("outline", "-n" | "--max-lines")
+                    | ("smart_digest", "-f" | "--format")
                     | ("sort", "-t" | "-k")
                     | ("cut", "-d" | "-f" | "-c" | "-b")
                     | ("nl", "-b" | "-w" | "-s" | "-v")
@@ -1040,6 +1114,34 @@ mod tests {
     fn windows_path_preprocessing_preserves_single_quotes() {
         let out = preprocess_windows_command(r#"rg 'C:\foo\bar' src"#);
         assert_eq!(out, r#"rg 'C:\foo\bar' src"#);
+    }
+
+    #[test]
+    fn windows_path_preprocessing_handles_wsl_unc_paths() {
+        assert_eq!(
+            preprocess_windows_command(r#"ls \\wsl.localhost\Ubuntu\home\user"#),
+            "ls //wsl.localhost/Ubuntu/home/user"
+        );
+        assert_eq!(
+            preprocess_windows_command(r#"cat "\\wsl.localhost\Ubuntu\my dir\a.txt""#),
+            r#"cat "//wsl.localhost/Ubuntu/my dir/a.txt""#
+        );
+        assert_eq!(
+            preprocess_windows_command(r#"rg foo \\wsl$\Ubuntu-22.04\workspace"#),
+            "rg foo //wsl$/Ubuntu-22.04/workspace"
+        );
+        assert_eq!(
+            preprocess_windows_command("ls //wsl.localhost/Ubuntu/home/user"),
+            "ls //wsl.localhost/Ubuntu/home/user"
+        );
+        assert_eq!(
+            preprocess_windows_command(r#"cat "\\?\UNC\wsl.localhost\Ubuntu\etc\hosts""#),
+            r#"cat "//wsl.localhost/Ubuntu/etc/hosts""#
+        );
+        assert_eq!(
+            preprocess_windows_command(r#"echo '\\wsl.localhost\Ubuntu\keep'"#),
+            r#"echo '\\wsl.localhost\Ubuntu\keep'"#
+        );
     }
 
     #[test]

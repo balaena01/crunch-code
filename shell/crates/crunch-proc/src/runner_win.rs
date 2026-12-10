@@ -21,7 +21,8 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{
-    GetStdHandle, SetConsoleCtrlHandler, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, GetStdHandle, SetConsoleCtrlHandler,
+    CTRL_BREAK_EVENT, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
@@ -34,13 +35,13 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, OpenProcess, QueryFullProcessImageNameW, ResumeThread,
     SetEvent, TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects,
-    WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, STARTUPINFOW,
+    WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
 };
 
-use crate::{ExternalResult, SessionPipeReader, SessionStdin, SessionWaiter};
+use crate::{ExternalResult, ProcessSignal, SessionPipeReader, SessionStdin, SessionWaiter};
 
 const WAIT_TIMEOUT_WIN32: u32 = 0x0000_0102;
 const ORPHAN_DRAIN_MS: u64 = 150;
@@ -527,6 +528,16 @@ pub fn spawn_isolated(
     cwd: &Path,
     env: &HashMap<OsString, OsString>,
 ) -> Result<SpawnedProcess, String> {
+    spawn_isolated_inner(program, args, cwd, env, 0)
+}
+
+fn spawn_isolated_inner(
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+    extra_creation_flags: u32,
+) -> Result<SpawnedProcess, String> {
     let (actual_prog, mut cmdline_w) = prepare_program_and_cmdline(program, args, env)?;
 
     let (stdin_read, stdin_write) = create_pipe_pair()?;
@@ -596,7 +607,8 @@ pub fn spawn_isolated(
             EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_SUSPENDED
                 | CREATE_NO_WINDOW
-                | CREATE_UNICODE_ENVIRONMENT,
+                | CREATE_UNICODE_ENVIRONMENT
+                | extra_creation_flags,
             env_w.as_ptr() as *const c_void,
             cwd_w.as_ptr(),
             (&raw const si_ex) as *const STARTUPINFOW,
@@ -651,7 +663,7 @@ pub fn spawn_isolated(
     })
 }
 
-fn read_pipe_to_end(handle: OwnedHandle) -> Vec<u8> {
+fn read_pipe_streaming<F: FnMut(&[u8])>(handle: OwnedHandle, mut on_chunk: F) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -668,7 +680,9 @@ fn read_pipe_to_end(handle: OwnedHandle) -> Vec<u8> {
         if ok == 0 || read_bytes == 0 {
             break;
         }
-        out.extend_from_slice(&buf[..read_bytes as usize]);
+        let slice = &buf[..read_bytes as usize];
+        on_chunk(slice);
+        out.extend_from_slice(slice);
     }
     out
 }
@@ -798,6 +812,38 @@ pub fn run_external<R: Read + Send + 'static>(
     abort_flag: &AtomicBool,
     abort_event: Option<&OwnedHandle>,
 ) -> Result<ExternalResult, String> {
+    run_external_streaming(
+        program,
+        args,
+        cwd,
+        env,
+        stdin_reader,
+        deadline,
+        abort_flag,
+        abort_event,
+        |_| {},
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_external_streaming<R, FOut, FErr>(
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+    stdin_reader: Option<R>,
+    deadline: Option<Instant>,
+    abort_flag: &AtomicBool,
+    abort_event: Option<&OwnedHandle>,
+    on_stdout: FOut,
+    on_stderr: FErr,
+) -> Result<ExternalResult, String>
+where
+    R: Read + Send + 'static,
+    FOut: FnMut(&[u8]) + Send + 'static,
+    FErr: FnMut(&[u8]) + Send + 'static,
+{
     if abort_flag.load(Ordering::Acquire) || deadline.is_some_and(|dl| Instant::now() >= dl) {
         return Ok(ExternalResult {
             stdout: Vec::new(),
@@ -817,7 +863,7 @@ pub fn run_external<R: Read + Send + 'static>(
 
     let eof_out = eof_state.clone();
     let stdout_thread = thread::spawn(move || {
-        let data = read_pipe_to_end(stdout_handle);
+        let data = read_pipe_streaming(stdout_handle, on_stdout);
         let (lock, cvar) = &*eof_out;
         if let Ok(mut guard) = lock.lock() {
             guard.0 = true;
@@ -828,7 +874,7 @@ pub fn run_external<R: Read + Send + 'static>(
 
     let eof_err = eof_state.clone();
     let stderr_thread = thread::spawn(move || {
-        let data = read_pipe_to_end(stderr_handle);
+        let data = read_pipe_streaming(stderr_handle, on_stderr);
         let (lock, cvar) = &*eof_err;
         if let Ok(mut guard) = lock.lock() {
             guard.1 = true;
@@ -1164,7 +1210,8 @@ fn spawn_win32_raw(
             EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_SUSPENDED
                 | CREATE_NO_WINDOW
-                | CREATE_UNICODE_ENVIRONMENT,
+                | CREATE_UNICODE_ENVIRONMENT
+                | CREATE_NEW_PROCESS_GROUP,
             env_w.as_ptr() as *const c_void,
             cwd_w.as_ptr(),
             (&raw const si_ex) as *const STARTUPINFOW,
@@ -1217,6 +1264,69 @@ fn spawn_win32_raw(
     })
 }
 
+/// Delivers `CTRL_BREAK_EVENT` strictly to `target_pid`'s isolated console group from a
+/// short-lived detached helper process so the parent server's console is never touched.
+pub fn deliver_ctrl_break_to_pid(target_pid: u32) -> i32 {
+    if target_pid == 0 {
+        return 2;
+    }
+    unsafe {
+        FreeConsole();
+        if AttachConsole(target_pid) == 0 {
+            return 1;
+        }
+        // Ignore ctrl events in this helper while generating CTRL_BREAK_EVENT for the target group.
+        SetConsoleCtrlHandler(None, 1);
+        let ok = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, target_pid);
+        FreeConsole();
+        if ok != 0 { 0 } else { 1 }
+    }
+}
+
+fn send_ctrl_break_via_detached_helper(target_pid: u32) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    if target_pid == 0 {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let is_crunch_sh = exe
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("crunch-sh"));
+    if !is_crunch_sh {
+        return false;
+    }
+    let Ok(mut child) = Command::new(&exe)
+        .args(["__send-break", &target_pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_millis(1000);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 pub struct WinSessionProcess {
     pub pid: u32,
     job: OwnedHandle,
@@ -1233,7 +1343,7 @@ impl WinSessionProcess {
         cwd: &Path,
         env: &HashMap<OsString, OsString>,
     ) -> Result<Self, String> {
-        let s = spawn_isolated(program, args, cwd, env)?;
+        let s = spawn_isolated_inner(program, args, cwd, env, CREATE_NEW_PROCESS_GROUP)?;
         Ok(Self {
             pid: s.pid,
             job: s.job,
@@ -1276,6 +1386,46 @@ impl WinSessionProcess {
             process: self.process.take()?,
         };
         Some((stdin, stdout, stderr, waiter))
+    }
+
+    /// Sends a signal safely to this session's child process tree only.
+    /// NEVER sends `CTRL_C_EVENT` or group id `0`, which could interrupt the parent server.
+    pub fn send_signal(&self, sig: ProcessSignal) -> Result<String, String> {
+        match sig {
+            ProcessSignal::SigKill => {
+                if self.job.is_valid() {
+                    unsafe {
+                        TerminateJobObject(self.job.raw(), 137);
+                    }
+                }
+                Ok("terminated child job (SIGKILL)".to_string())
+            }
+            ProcessSignal::SigInt | ProcessSignal::SigTerm => {
+                if self.pid == 0 {
+                    return Err("cannot signal session with pid 0".to_string());
+                }
+                if send_ctrl_break_via_detached_helper(self.pid) {
+                    Ok(format!(
+                        "sent CTRL_BREAK_EVENT to isolated child process group {} ({:?})",
+                        self.pid, sig
+                    ))
+                } else {
+                    let code = if matches!(sig, ProcessSignal::SigInt) {
+                        130
+                    } else {
+                        143
+                    };
+                    if self.job.is_valid() {
+                        unsafe {
+                            TerminateJobObject(self.job.raw(), code);
+                        }
+                    }
+                    Ok(format!(
+                        "CTRL_BREAK_EVENT unavailable under isolated console; terminated child job (exit {code})"
+                    ))
+                }
+            }
+        }
     }
 
     pub fn terminate(&self) {
