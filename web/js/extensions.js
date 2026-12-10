@@ -127,8 +127,8 @@ export function extensionsSection(parent, { tick = () => {}, flash = () => {} } 
     const meta = detailLine(ext);
     if (meta) lab.appendChild(el('small', 'opt-dim', meta));
 
-    const actions = el('div', 'opt-chips');
-    actions.appendChild(el('b', st.cls, st.text));
+    const actions = el('div', 'opt-inline ext-actions');
+    actions.appendChild(el('b', `ext-status ${st.cls}`, st.text));
 
     if (ext.supported && !ext.installed && ext.source !== 'disabled') {
       const btn = el('button', 'chip mini', installing ? t('ext.installing') : t('ext.install'));
@@ -202,7 +202,7 @@ export function extensionsSection(parent, { tick = () => {}, flash = () => {} } 
         }
         cLab.appendChild(listWrap);
       }
-      const cActs = el('div', 'opt-chips');
+      const cActs = el('div', 'opt-inline ext-actions');
       const refBtn = el('button', 'chip mini', t('ext.refresh'));
       refBtn.type = 'button';
       refBtn.disabled = stopping;
@@ -280,7 +280,7 @@ export function setupExtensionsStep(body, { toast = () => {} } = {}) {
         nameEl.appendChild(tag);
       }
       const st = statusMeta(ext);
-      const badge = el('span', `su-hx-badge ${ext.installed ? 'ok' : ''}`, st.text);
+      const badge = el('span', `su-hx-state ${ext.installed ? 'ok' : ''}`, st.text);
       head.append(nameEl, badge);
       card.appendChild(head);
       card.appendChild(el('p', 'su-help', t(ext.id === 'crunch-sh' ? 'ext.sh.desc' : 'ext.mouse.desc')));
