@@ -25,5 +25,12 @@
       "Added an ARENA OFF toggle, 3 SETUP effect presets, and updated mini-game bets to 25%–200% (up to 2x current balance)"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.0"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.0",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.4.0/CrunchCode_0.4.0_x64-setup.exe",
+      "sha256": "4489794d77622d995045593c5dcf6a82e38fef4cc4069d35c401ca750bf79abf",
+      "size": 35906526
+    }
+  }
 }
