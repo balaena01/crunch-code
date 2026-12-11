@@ -110,8 +110,10 @@ export function compactEvents(events) {
       else out.push({ ...ev });
       continue;
     }
-    if (delta && last && last.type === ev.type) last.text += ev.text;
-    else out.push(delta ? { ...ev } : ev);
+    if (delta && last && last.type === ev.type) {
+      last.text += ev.text;
+      if (Number.isFinite(ev.t)) last.tEnd = ev.t;
+    } else out.push(delta ? { ...ev } : ev);
   }
   return out;
 }

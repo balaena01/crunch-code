@@ -29,7 +29,7 @@ function makeHttpError(status, message, extra = null) {
 }
 
 function disallowSpecial(s) {
-  if (s.kind === 'gm' || s.kind === 'skill' || s.kind === 'character') {
+  if (s.kind === 'gm' || s.kind === 'skill' || s.kind === 'character' || s.kind === 'review') {
     throw makeHttpError(400, 'Rewind is not available for this session kind');
   }
 }

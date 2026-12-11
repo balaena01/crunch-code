@@ -1,0 +1,67 @@
+{
+  "v": 1,
+  "kind": "pipeline",
+  "id": "dev-ship",
+  "title": "Dev check & ship",
+  "description": "Run check, i18n, and secrets checks in parallel via crunch-sh, summarize changes, get explicit approval, push to dev, and wait for GitHub Actions CI.",
+  "inputs": [
+    {
+      "key": "branch",
+      "label": "Target branch",
+      "default": "dev"
+    }
+  ],
+  "steps": [
+    {
+      "id": "checks",
+      "title": "Parallel static checks",
+      "kind": "sh_batch",
+      "jobs": [
+        {
+          "id": "syntax",
+          "cmd": "node scripts/check.js"
+        },
+        {
+          "id": "i18n",
+          "cmd": "node scripts/i18n-check.js"
+        },
+        {
+          "id": "secrets",
+          "cmd": "node scripts/secrets-check.js"
+        }
+      ],
+      "timeoutSec": 180
+    },
+    {
+      "id": "summary",
+      "title": "Summarize changes & draft commit",
+      "kind": "agent",
+      "prompt": "Inspect `git status -s` and `git diff --stat`. Summarize what changed and draft a concise English commit message for branch {{input.branch}}.\n\nObjective: {{objective}}\n\nParallel checks output:\n{{steps.checks.out}}"
+    },
+    {
+      "id": "approve_push",
+      "title": "Approve commit & push",
+      "kind": "gate",
+      "mode": "confirm",
+      "always": true,
+      "prompt": "Confirm pushing to origin/{{input.branch}}.\n\nProposed summary:\n{{steps.summary.out}}"
+    },
+    {
+      "id": "push",
+      "title": "Push branch",
+      "kind": "cmd",
+      "cmd": "git push origin {{input.branch}}",
+      "timeoutSec": 120
+    },
+    {
+      "id": "ci",
+      "title": "Wait for GitHub Actions CI",
+      "kind": "wait",
+      "waitKind": "ci",
+      "timeoutMin": 30
+    }
+  ],
+  "requires": [
+    "crunch-sh"
+  ]
+}

@@ -7,7 +7,7 @@ import { msg, reqLang } from '../i18n.js';
 import { RUN_ID } from '../orchestrator/runlog.js';
 
 // ── orchestrator settings / stats / runs ────────────────────────────────
-export async function orchRoute(req, res, url, p, m, { store, settings, orchestrator, readJson, sendJson, wrap, backstageView }) {
+export async function orchRoute(req, res, url, p, m, { store, settings, orchestrator, shHost, readJson, sendJson, wrap, backstageView }) {
   const o = orchestrator;
   const lang = reqLang(req);
   const sub = p.slice('/api/orchestrator/'.length);
@@ -36,7 +36,13 @@ export async function orchRoute(req, res, url, p, m, { store, settings, orchestr
   }
   if (sub === 'workflows' && m === 'GET') {
     const ws = url.searchParams.get('workspace');
-    return sendJson(res, 200, { workflows: o.store.workflows(ws ? path.resolve(ws) : null) });
+    const list = o.store.workflows(ws ? path.resolve(ws) : null).map((w) => ({
+      kind: w.kind || 'raid',
+      requires: Array.isArray(w.requires) ? w.requires : [],
+      ...w,
+    }));
+    const shAvailable = !!(settings && settings.crunchSh !== false && shHost && typeof shHost.isAvailable === 'function' && shHost.isAvailable());
+    return sendJson(res, 200, { workflows: list, shAvailable });
   }
   // POST workflows/preview {workflow, objective} → { tasks, total, maxTasks }: what a RAID makes of it (GUILD → WORKFLOWS)
   if (sub === 'workflows/preview' && m === 'POST') {

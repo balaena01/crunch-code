@@ -17,12 +17,13 @@ export class SlashMenu {
   // input: the textarea. host: the box it sits in (the menu goes above it). session(): the session on screen (its
   // work folder and model decide commands and skills), or null. model(): the session's current model ref (invalidates
   // the cache when switched). touch(): a phone (the hint says "tap")
-  constructor({ input, host, session, model = () => '', touch = () => false, onAction = null }) {
+  constructor({ input, host, session, model = () => '', touch = () => false, canWorkflow = () => false, onAction = null }) {
     this.input = input;
     this.host = host;
     this.session = session;
     this.model = model;
     this.touch = touch;
+    this.canWorkflow = canWorkflow;
     this.onAction = onAction;
     this.cache = new Map(); // "<session id>|<model ref>" → { at, items }
     this.items = [];
@@ -47,6 +48,7 @@ export class SlashMenu {
 
   // the name typed so far, when the caret is in "/<name>" at the very start of the input; else null
   query() {
+    if (this.input.readOnly) return null;
     const v = this.input.value;
     const caret = this.input.selectionStart == null ? v.length : this.input.selectionStart;
     const m = TOKEN.exec(v.slice(0, caret));
@@ -82,6 +84,18 @@ export class SlashMenu {
         descKey: cmd.descKey || '',
         hintKey: cmd.hintKey || '',
         harnessLabel: cmd.harnessLabel || '',
+      });
+    }
+    if (!seen.has('workflow') && this.canWorkflow()) {
+      seen.add('workflow');
+      items.push({
+        kind: 'common',
+        group: 0,
+        name: 'workflow',
+        icon: '⚡',
+        descKey: 'skills.slash.cmd.workflow',
+        hintKey: 'skills.slash.hint.workflow',
+        harnessLabel: '',
       });
     }
     for (const s of (deck && deck.skills) || []) {
@@ -207,12 +221,12 @@ export class SlashMenu {
       this.render(n, grouped);
     } else if ((e.key === 'Tab' || (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey)) && n) {
       stop();
-      this.pick(this.sel);
+      this.pick(this.sel, e.key === 'Tab' ? 'tab' : 'enter');
     }
   }
 
   // "/<name> " in place of what was typed, the caret after it; the rest of the input stays
-  pick(i) {
+  pick(i, trigger = 'click') {
     const s = this.items[i];
     if (!s) return;
     const v = this.input.value;
@@ -220,6 +234,12 @@ export class SlashMenu {
     const after = v.slice(caret).replace(/^\s+/, '');
     if (s.name === 'rewind' && this.onAction && this.onAction('rewind')) {
       this.input.value = after;
+      this.close();
+      this.input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    if (s.name === 'workflow' && !after && trigger !== 'tab' && this.onAction && this.onAction('workflow')) {
+      this.input.value = '';
       this.close();
       this.input.dispatchEvent(new Event('input', { bubbles: true }));
       return;

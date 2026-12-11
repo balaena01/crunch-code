@@ -219,7 +219,7 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
   // lean=1 (the session, its older turns, the running turn's replay): without what the LOG shows only when a row is
   // opened (sessions.js leanEvents); a left-out output: GET …/output?turn=<turn id>&tool=<tool call id> → {output}
   // GET …/diff?turn=<turn id>&tool=<tool call id> → the file change that call made, as lines (server/diffs.js)
-  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|turns|stream|abort|context|output|diff))?$/);
+  const sm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})(?:\/(turn|message|turns|stream|abort|stop|context|output|diff))?$/);
   if (sm) {
     const [, id, sub] = sm;
     const lean = url.searchParams.get('lean') === '1';
@@ -235,14 +235,16 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
       store.remove(id);
       return sendJson(res, 200, { ok: true });
     }
-    if (sub === 'turn' && m === 'POST') {
+    if ((sub === 'turn' || sub === 'message') && m === 'POST') {
+      const s = store.get(id);
+      if (s.kind === 'review') throw httpError(409, 'err.review.readOnly');
       const body = await readJson(req);
       await store.ensureModelReady(id);
       return sendJson(res, 202, store.startTurn(id, body, { uiLang: reqLang(req) }));
     }
     if (sub === 'stream' && m === 'GET') return store.stream(id, Number(url.searchParams.get('from')) || 0, res, { gzip: acceptsGzip(req), lean, device: url.searchParams.get('device') });
     if (sub === 'context' && m === 'GET') return sendJson(res, 200, store.context(id, { uiLang: reqLang(req) }));
-    if (sub === 'abort' && m === 'POST') return sendJson(res, 200, { aborted: store.abort(id) });
+    if ((sub === 'abort' || sub === 'stop') && m === 'POST') return sendJson(res, 200, { aborted: store.abort(id) });
   }
   return NEXT;
 }

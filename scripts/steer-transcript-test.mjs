@@ -76,7 +76,7 @@ try {
 
   // Run browser-side Transcript / AssistantView tests with real computed CSS inside the loaded app
   const suiteRes = await page.eval(`(async () => {
-    const { Transcript } = await import('/js/transcript.js');
+    const { Transcript, isUserReplyText } = await import('/js/transcript.js');
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const waitMd = () => new Promise((r) => setTimeout(r, 120));
 
@@ -100,9 +100,9 @@ try {
     const applyEv = (v, ev) => {
       switch (ev.type) {
         case 'thinking.start': v.thinkingStart(ev.t); break;
-        case 'thinking.delta': v.thinking(ev.text); break;
+        case 'thinking.delta': v.thinking(ev.text, ev.t); break;
         case 'thinking.end': v.thinkingEnd(ev.t); break;
-        case 'text.delta': v.text(ev.text); break;
+        case 'text.delta': v.text(ev.text, ev.t, ev.tEnd); break;
         case 'tool.call': v.tool(ev); break;
         case 'tool.result': v.toolResult(ev); break;
         case 'steer': v.steer(ev); break;
@@ -137,12 +137,17 @@ try {
       const topBar = v.root.querySelector(':scope > .turn-work');
       const segBars = v.root.querySelectorAll('.blocks > .turn-work');
       const visFolded = visibleChildren(v.root);
+      const bottomBeforeOpen = v.root.querySelectorAll('.turn-work-bottom').length;
       topBar.click();
       await raf();
       const visOpened = visibleChildren(v.root);
+      const bottomWhileOpen = v.root.querySelectorAll('.turn-work-bottom').length;
+      const bottomEl = v.root.querySelector('.turn-work-bottom');
+      const bottomBeforeFinal = !!bottomEl && !!bottomEl.nextElementSibling && bottomEl.nextElementSibling.classList.contains('final');
       topBar.click();
       await raf();
       const visRefolded = visibleChildren(v.root);
+      const bottomAfterClose = v.root.querySelectorAll('.turn-work-bottom').length;
       results.normal = {
         hasTopBar: !!topBar,
         segBarCount: segBars.length,
@@ -150,6 +155,10 @@ try {
         visOpenedCount: visOpened.length,
         visOpenedHasMid: visOpened.some((x) => x.text.includes('途中のつぶやき')),
         visRefoldedCount: visRefolded.length,
+        bottomBeforeOpen,
+        bottomWhileOpen,
+        bottomBeforeFinal,
+        bottomAfterClose,
       };
     }
 
@@ -479,6 +488,201 @@ try {
       };
     }
 
+    // ── 6. Mid-turn user-facing replies (structured markdown & reactive-wakeup time gap) + bottom close bars ──
+    {
+      // Unit checks on isUserReplyText
+      const unitReply = {
+        short1: isUserReplyText('確認します。'),
+        short2: isUserReplyText('\`transcript.js\` を読んでみます。'),
+        shortTwoBullets: isUserReplyText('方針:\\n- Aを確認\\n- Bを修正'),
+        heading: isUserReplyText('### X 投稿文案\\n確認してください。'),
+        quote: isUserReplyText('> 引用テキストです'),
+        hr: isUserReplyText('前段\\n---\\n後段'),
+        table: isUserReplyText('| 項目 | 状態 |\\n|---|---|\\n| テスト | OK |'),
+        threeBullets: isUserReplyText('見出し案:\\n- 案1\\n- 案2\\n- 案3'),
+        longMultiPara: isUserReplyText('あ'.repeat(140) + '\\n\\n' + 'い'.repeat(140)),
+      };
+
+      // 6a. Structured mid-turn reply (e.g. subagent launch -> X post draft -> wakeup -> tools -> final)
+      const midEvs = [
+        { type: 'tool.call', id: 'm1', name: 'invoke_subagent', args: { role: 'image-generator' }, t: 1000 },
+        { type: 'tool.result', id: 'm1', ok: true, output: 'started', t: 1200 },
+        { type: 'text.delta', text: '### X 投稿文案\\n\\n> Crunch Code の新機能紹介です。\\n\\n- 案1: 爆速\\n- 案2: 並列\\n- 案3: 安心', t: 1300, tEnd: 1800 },
+        { type: 'tool.call', id: 'm2', name: 'read_file', args: { path: 'out.png' }, t: 2000 },
+        { type: 'tool.result', id: 'm2', ok: true, output: 'ok', t: 2100 },
+        { type: 'text.delta', text: '確認します。', t: 2200, tEnd: 2300 },
+        { type: 'tool.call', id: 'm3', name: 'edit_file', args: { path: 'post.md' }, t: 2400 },
+        { type: 'tool.result', id: 'm3', ok: true, output: 'ok', t: 2500 },
+        { type: 'text.delta', text: '画像も完成しました！', t: 2600, tEnd: 2700 },
+      ];
+      const midBox = document.createElement('div');
+      midBox.id = 'mid-reply-host';
+      midBox.className = 'transcript';
+      midBox.style.cssText = 'position:fixed;inset:48px 16px 16px 16px;z-index:9996;background:var(--bg);border:1px solid var(--line);overflow:auto;padding:16px;';
+      midBox.style.display = 'none';
+      document.body.appendChild(midBox);
+      const trMid = new Transcript(midBox);
+      trMid.addUser('X 投稿文と画像を作ってください', { power: 0, mult: 1, lines: 1 });
+      const vMidLive = trMid.startAssistant('Antigravity');
+      for (const ev of midEvs) applyEv(vMidLive, ev);
+      vMidLive.finish(stats);
+      await waitMd();
+      await raf();
+      midBox.style.display = '';
+      const visMidLive = visibleChildren(vMidLive.root);
+      const midHasTopBar = !!vMidLive.root.querySelector(':scope > .turn-work');
+      const midSegBars = vMidLive.root.querySelectorAll('.blocks > .turn-work').length;
+      midBox.style.display = 'none';
+
+      // drawStored of midEvs + long > 40 block turn with early structured mid-reply
+      const tmp2 = document.createElement('div');
+      tmp2.className = 'transcript';
+      tmp2.style.cssText = 'position:fixed;left:-9999px;width:800px;height:600px;';
+      document.body.appendChild(tmp2);
+      const trTmp2 = new Transcript(tmp2);
+      const vMidStored = trTmp2.startAssistant('Antigravity');
+      vMidStored.drawStored(midEvs, applyEv);
+      vMidStored.finish(stats);
+      await waitMd();
+      await raf();
+      const visMidStored = visibleChildren(vMidStored.root);
+
+      // 6b. Reactive-wakeup time-gap (>= 15s) keeps short intermediate reply, folds fast narration
+      const gapEvs = [
+        { type: 'tool.call', id: 'g1', name: 'invoke_subagent', args: { role: 'worker' }, t: 1000 },
+        { type: 'tool.result', id: 'g1', ok: true, output: 'ok', t: 1200 },
+        { type: 'text.delta', text: '画像生成を開始しました！出来上がったらお知らせします。', t: 2000, tEnd: 2500 },
+        { type: 'thinking.start', t: 25000 },
+        { type: 'thinking.delta', text: 'subagent done', t: 25050 },
+        { type: 'thinking.end', t: 25100 },
+        { type: 'tool.call', id: 'g2', name: 'read_file', args: { path: 'img.png' }, t: 25200 },
+        { type: 'tool.result', id: 'g2', ok: true, output: 'ok', t: 25300 },
+        { type: 'text.delta', text: 'すぐ確認します。', t: 25400, tEnd: 25500 },
+        { type: 'tool.call', id: 'g3', name: 'edit_file', args: { path: 'done.md' }, t: 25700 },
+        { type: 'tool.result', id: 'g3', ok: true, output: 'ok', t: 25800 },
+        { type: 'text.delta', text: '完了報告です！', t: 26000, tEnd: 26100 },
+      ];
+      const vGapLive = trTmp2.startAssistant('Antigravity');
+      for (const ev of gapEvs) applyEv(vGapLive, ev);
+      vGapLive.finish(stats);
+      await waitMd();
+      await raf();
+      const visGapLive = visibleChildren(vGapLive.root);
+
+      const vGapStored = trTmp2.startAssistant('Antigravity');
+      vGapStored.drawStored(gapEvs, applyEv);
+      vGapStored.finish(stats);
+      await waitMd();
+      await raf();
+      const visGapStored = visibleChildren(vGapStored.root);
+
+      // Long > 40 block turn with early mid-reply at block 5
+      const longMidEvs = [];
+      for (let k = 0; k < 5; k++) {
+        longMidEvs.push({ type: 'tool.call', id: 'lm-pre' + k, name: 'read_file', args: { path: 'a' + k }, t: 1000 + k * 10 });
+        longMidEvs.push({ type: 'tool.result', id: 'lm-pre' + k, ok: true, output: 'ok', t: 1005 + k * 10 });
+      }
+      longMidEvs.push({ type: 'text.delta', text: '### 序盤の中間報告\\n確認お願いします。', t: 2000, tEnd: 2100 });
+      for (let k = 0; k < 45; k++) {
+        longMidEvs.push({ type: 'tool.call', id: 'lm-post' + k, name: 'read_file', args: { path: 'b' + k }, t: 3000 + k * 10 });
+        longMidEvs.push({ type: 'tool.result', id: 'lm-post' + k, ok: true, output: 'ok', t: 3005 + k * 10 });
+      }
+      longMidEvs.push({ type: 'text.delta', text: '長大中間返答ターンの最終回答', t: 5000, tEnd: 5100 });
+      const vLongMid = trTmp2.startAssistant('Antigravity');
+      vLongMid.drawStored(longMidEvs, applyEv);
+      vLongMid.finish(stats);
+      await waitMd();
+      await raf();
+      const visLongMid = visibleChildren(vLongMid.root);
+      tmp2.remove();
+
+      // 6c. Bottom close bar & scroll stability in BOTH single-bar and segmented-bar modes
+      const scrollHost = document.createElement('div');
+      scrollHost.id = 'bottom-bar-host';
+      scrollHost.className = 'transcript';
+      scrollHost.style.cssText = 'position:fixed;left:16px;top:48px;width:900px;height:360px;z-index:9995;background:var(--bg);border:1px solid var(--line);overflow:auto;padding:16px;';
+      document.body.appendChild(scrollHost);
+      const trSc = new Transcript(scrollHost);
+      // Add an older spacer message above so scrollTop > 0 is exercisable
+      trSc.addUser('前の質問', { power: 0, mult: 1, lines: 1 });
+      const vPrev = trSc.startAssistant('Mock');
+      applyEv(vPrev, { type: 'text.delta', text: '前の返答\\n\\n' + '行\\n\\n'.repeat(12) });
+      vPrev.finish(stats);
+
+      // Single-bar long turn (16 tools)
+      trSc.addUser('長い作業をしてください', { power: 0, mult: 1, lines: 1 });
+      const vSingle = trSc.startAssistant('Mock');
+      for (let k = 0; k < 16; k++) {
+        applyEv(vSingle, { type: 'tool.call', id: 'sb' + k, name: 'read_file', args: { path: 'file-' + k + '.js' } });
+        applyEv(vSingle, { type: 'tool.result', id: 'sb' + k, ok: true, output: 'ok' });
+      }
+      applyEv(vSingle, { type: 'text.delta', text: '単一バーの最終回答です。' });
+      vSingle.finish(stats);
+      await waitMd();
+      await raf();
+      const singleTop = vSingle.root.querySelector(':scope > .turn-work');
+      singleTop.click();
+      await raf();
+      const singleBottom = vSingle.root.querySelector('.turn-work-bottom');
+      // Scroll so bottom close bar is visible near the middle of the scroll viewport (top bar is above viewport)
+      const rootRect = scrollHost.getBoundingClientRect();
+      scrollHost.scrollTop += singleBottom.getBoundingClientRect().top - (rootRect.top + 200);
+      await raf();
+      const singleTopAboveBefore = singleTop.getBoundingClientRect().top < rootRect.top;
+      const singleBottomTextMatches = singleBottom.textContent === singleTop.textContent;
+      singleBottom.click();
+      await raf();
+      await raf();
+      const singleBottomGone = !vSingle.root.querySelector('.turn-work-bottom');
+      const singleClosed = vSingle.root.classList.contains('work-folded');
+      const singleTopTopAfter = singleTop.getBoundingClientRect().top;
+      const singleTopInView = singleTopTopAfter >= rootRect.top - 2 && singleTopTopAfter <= rootRect.bottom - 20;
+
+      // Segmented-bar long turn (mid-reply + 16 tools in seg 1)
+      trSc.addUser('区間別バーの長い作業', { power: 0, mult: 1, lines: 1 });
+      const vSeg = trSc.startAssistant('Mock');
+      applyEv(vSeg, { type: 'tool.call', id: 'sg-a', name: 'read_file', args: { path: 'a.js' } });
+      applyEv(vSeg, { type: 'tool.result', id: 'sg-a', ok: true, output: 'ok' });
+      applyEv(vSeg, { type: 'text.delta', text: '### 中間確認\\nこの案で進めます。' });
+      for (let k = 0; k < 16; k++) {
+        applyEv(vSeg, { type: 'tool.call', id: 'sg-b' + k, name: 'edit_file', args: { path: 'seg-' + k + '.js' } });
+        applyEv(vSeg, { type: 'tool.result', id: 'sg-b' + k, ok: true, output: 'ok' });
+      }
+      applyEv(vSeg, { type: 'text.delta', text: '区間別バーの最終回答です。' });
+      vSeg.finish(stats);
+      await waitMd();
+      await raf();
+      const segTops = [...vSeg.root.querySelectorAll('.blocks > .turn-work.seg-work:not(.turn-work-bottom)')];
+      const segBottomsBefore = vSeg.root.querySelectorAll('.turn-work-bottom').length;
+      const seg2Top = segTops[1];
+      seg2Top.click();
+      await raf();
+      const segBottomsOpen = vSeg.root.querySelectorAll('.turn-work-bottom').length;
+      const seg2Bottom = vSeg.root.querySelector('.turn-work-bottom');
+      const seg2BottomMatches = !!seg2Bottom && seg2Bottom.textContent === seg2Top.textContent;
+      scrollHost.scrollTop += seg2Bottom.getBoundingClientRect().top - (rootRect.top + 200);
+      await raf();
+      const seg2TopAboveBefore = seg2Top.getBoundingClientRect().top < rootRect.top;
+      // Leave scrollHost open for screenshot right before closing seg2Bottom, then close in next eval
+      window.__seg2Top = seg2Top;
+      window.__seg2Bottom = seg2Bottom;
+      window.__vSegRoot = vSeg.root;
+      window.__scrollHost = scrollHost;
+
+      results.midAndBottom = {
+        unitReply,
+        visMidLive,
+        visMidStored,
+        midHasTopBar,
+        midSegBars,
+        visGapLive,
+        visGapStored,
+        visLongMid,
+        single: { singleTopAboveBefore, singleBottomTextMatches, singleBottomGone, singleClosed, singleTopInView },
+        segOpenState: { segBottomsBefore, segBottomsOpen, seg2BottomMatches, seg2TopAboveBefore },
+      };
+    }
+
     return results;
   })()`);
 
@@ -487,6 +691,7 @@ try {
   check(n.hasTopBar && n.segBarCount === 0, 'Normal turn has 1 top .turn-work bar and 0 inline bars');
   check(n.visFolded.length === 1 && n.visFolded[0].text.includes('最終の返事です'), `Normal turn folded shows only final answer (${JSON.stringify(n.visFolded.map((x) => x.text))})`);
   check(n.visOpenedHasMid && n.visOpenedCount >= 5, `Normal turn expanded reveals intermediate text & tools (count=${n.visOpenedCount})`);
+  check(n.bottomBeforeOpen === 0 && n.bottomWhileOpen === 1 && n.bottomBeforeFinal && n.bottomAfterClose === 0, 'Normal turn shows 1 bottom close bar right before final answer only while expanded');
   check(n.visRefoldedCount === 1, 'Normal turn re-folds cleanly');
 
   // Assertions for Test 2: Live 4-steer turn
@@ -637,6 +842,86 @@ try {
     await page.eval(`document.getElementById('mixed-test-host').remove(); true`);
   } else {
     await page.eval(`document.getElementById('ask-test-host')?.remove(); document.getElementById('mixed-test-host')?.remove(); true`);
+  }
+
+  // Assertions for Test 6: Mid-turn user replies + bottom close bars
+  const mb = suiteRes.midAndBottom;
+  const ur = mb.unitReply;
+  check(
+    !ur.short1 && !ur.short2 && !ur.shortTwoBullets && ur.heading && ur.quote && ur.hr && ur.table && ur.threeBullets && ur.longMultiPara,
+    `isUserReplyText distinguishes short narration from structured/substantial replies (${JSON.stringify(ur)})`,
+  );
+
+  const midLiveTexts = mb.visMidLive.map((x) => x.text);
+  check(
+    !mb.midHasTopBar &&
+      mb.midSegBars === 2 &&
+      midLiveTexts.some((t) => t.includes('X 投稿文案')) &&
+      midLiveTexts.some((t) => t.includes('画像も完成しました！')) &&
+      !midLiveTexts.some((t) => t.includes('確認します。')),
+    `Structured mid-turn reply stays visible with 2 segment bars while short narration stays folded (${JSON.stringify(midLiveTexts)})`,
+  );
+  check(
+    JSON.stringify(mb.visMidStored.map((x) => x.text)) === JSON.stringify(midLiveTexts),
+    'drawStored (reload) of structured mid-turn reply matches live timeline',
+  );
+
+  const gapLiveTexts = mb.visGapLive.map((x) => x.text);
+  check(
+    gapLiveTexts.some((t) => t.includes('画像生成を開始しました！')) &&
+      gapLiveTexts.some((t) => t.includes('完了報告です！')) &&
+      !gapLiveTexts.some((t) => t.includes('すぐ確認します。')),
+    `Time-gapped (>= 15s) short mid-turn reply stays visible while fast narration stays folded (${JSON.stringify(gapLiveTexts)})`,
+  );
+  check(
+    JSON.stringify(mb.visGapStored.map((x) => x.text)) === JSON.stringify(gapLiveTexts),
+    'drawStored (reload) of time-gapped mid-turn reply matches live timeline',
+  );
+
+  const longMidTexts = mb.visLongMid.map((x) => x.text);
+  check(
+    longMidTexts.some((t) => t.includes('序盤の中間報告')) && longMidTexts.some((t) => t.includes('長大中間返答ターンの最終回答')),
+    `Long turn (> 40 blocks) preserves early structured mid-turn reply on reload (${JSON.stringify(longMidTexts)})`,
+  );
+
+  const sg = mb.single;
+  check(
+    sg.singleTopAboveBefore && sg.singleBottomTextMatches && sg.singleBottomGone && sg.singleClosed && sg.singleTopInView,
+    `Single-bar bottom close button closes work and aligns top bar inside viewport (${JSON.stringify(sg)})`,
+  );
+
+  const so = mb.segOpenState;
+  check(
+    so.segBottomsBefore === 0 && so.segBottomsOpen === 1 && so.seg2BottomMatches && so.seg2TopAboveBefore,
+    `Segmented-bar mode shows bottom close bar only on expanded segment (${JSON.stringify(so)})`,
+  );
+
+  if (outDir) {
+    await page.shot(path.join(outDir, 'bottom-close-bar-open.png'));
+  }
+
+  // Click seg2Bottom and verify it closes cleanly & brings seg2Top into viewport
+  const segCloseRes = await page.eval(`(async () => {
+    const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const rootRect = window.__scrollHost.getBoundingClientRect();
+    window.__seg2Bottom.click();
+    await raf();
+    await raf();
+    const bottomGone = !window.__vSegRoot.querySelector('.turn-work-bottom');
+    const topY = window.__seg2Top.getBoundingClientRect().top;
+    const topInView = topY >= rootRect.top - 2 && topY <= rootRect.bottom - 20;
+    window.__scrollHost.remove();
+    return { bottomGone, topInView };
+  })()`);
+  check(segCloseRes.bottomGone && segCloseRes.topInView, `Segmented-bar bottom close button closes segment and keeps top bar in viewport (${JSON.stringify(segCloseRes)})`);
+
+  if (outDir) {
+    await page.eval(`document.getElementById('mid-reply-host').style.display = ''; true`);
+    await sleep(100);
+    await page.shot(path.join(outDir, 'mid-reply-folded.png'));
+    await page.eval(`document.getElementById('mid-reply-host').remove(); true`);
+  } else {
+    await page.eval(`document.getElementById('mid-reply-host')?.remove(); true`);
   }
 
   // ── 6. Real server E2E with mock/mock-agent ("steer-wait" + POST /steer + reload) ──

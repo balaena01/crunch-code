@@ -42,6 +42,8 @@ import { pushRoute } from './routes/push.js';
 import { equipRoute } from './routes/equip.js';
 import { characterRoute } from './routes/characters.js';
 import { orchRoute } from './routes/orch.js';
+import { workflowRoute } from './routes/workflow.js';
+import { WorkflowRunner } from './workflow/index.js';
 import { swarmRoute } from './routes/swarm.js';
 import { sessionRoute } from './routes/sessions.js';
 import { groupRoute } from './routes/groups.js';
@@ -664,6 +666,17 @@ store.scout = scout;
 // the skill sessions: a candidate made into a skill, a skill changed, "install?" (server/skills/smith.js)
 const smith = new SkillSmith({ store, scout, settings });
 store.smith = smith;
+// persistent pipeline workflow runner (server/workflow/): cmd / sh_batch / sh_probe / agent / gate / wait
+const workflows = new WorkflowRunner({
+  runsDir: path.join(DATA_DIR, 'workflow-runs'),
+  orchStore: orchestrator.store,
+  sessionStore: store,
+  shHost,
+  settings,
+  secrets: () => [...settings.providers().map((p) => p.apiKey), ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {}))].filter(Boolean),
+});
+store.workflows = workflows;
+workflows.restore();
 // the shared battle of every session: one multiplier, combo, POWER and colour stage for the PC and the phone alike
 // (server/battle.js; its arithmetic is web/js/battle-core.js). Saved in DATA_DIR/battle.json
 const battle = new Battle({ file: path.join(DATA_DIR, 'battle.json'), tell: (ev) => store.tell(ev), runs: () => store.battleRuns() });
@@ -1180,6 +1193,9 @@ async function route(req, res, url) {
   // turn-boundary rewind (server/routes/rewind.js); NEXT: none of its paths matched
   const rwr = await rewindRoute(req, res, url, p, m, deps);
   if (rwr !== NEXT) return rwr;
+  // persistent pipeline workflow runs (server/routes/workflow.js); NEXT: none of its paths matched
+  const wfr = await workflowRoute(req, res, url, p, m, deps);
+  if (wfr !== NEXT) return wfr;
   // the storage: sizes, free space, "clean now" (server/routes/storage.js); NEXT: none of its paths matched
   const stor = await storageRoute(req, res, url, p, m, deps);
   if (stor !== NEXT) return stor;
@@ -1272,6 +1288,7 @@ const restarter = new Restarter({
     battle.write();
     progress.write();
     equipments.pool.stopAll(); // the MCP servers end with this process (the new one starts its own)
+    workflows.stopAll();
     shHost.stop();
     computerUseHost.stop();
     crunchServer.doors.close({ keepServe: true }); // the new server opens the partner doors again (the same entry)
@@ -1286,7 +1303,7 @@ const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), vers
 
 // what the route files (server/routes/, Issue #8) take from here, made once; each route takes the names it uses
 // (made here, after restarter and updates, and before server.listen: route() runs only after that)
-const deps = { store, settings, harnesses, orchestrator, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, crunchServer, tailnetDoor, computerUse, extensions, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
+const deps = { store, settings, harnesses, orchestrator, shHost, workflows, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, crunchServer, tailnetDoor, computerUse, extensions, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
 
 server.on('error', (err) => {
   // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port

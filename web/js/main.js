@@ -41,6 +41,8 @@ import { refusalText } from './relics.js';
 import { SwarmBoard, swarmRecoveryCard } from './swarm.js';
 import { onLogClick as onSavePointClick } from './savepoint.js';
 import { openRewindModal, onRewindClick, rewindBanner } from './rewind.js';
+import { openWorkflowPicker, parseWorkflowCommand } from './workflow-ui.js';
+import { ReviewLockBar } from './review-lock.js';
 import { lightbox } from './media.js';
 import { Studio } from './studio.js';
 import { castFor } from './faces.js';
@@ -111,6 +113,14 @@ const guild = new Guild($('guild'), {
     guild.close();
     await pickOrch({ enabled: true, kind: 'raid', workflowId: id });
     $('input').focus();
+  },
+  onRunPipelineWorkflow: (wf) => {
+    guild.close();
+    if (wf && wf.id) launchWorkflowUi({ workflowId: wf.id, forceModal: true });
+  },
+  onOpenExtensions: () => {
+    guild.close();
+    options.open('extensions');
   },
   sfx,
   toast: (msg, color) => toast(msg, color || C.lemon),
@@ -314,6 +324,19 @@ function kujiraSay(text, ms = 2200) {
 }
 
 // the character studio at the top of a character session's LOG (studio.js)
+const isReviewSession = (s) => !!(s && s.kind === 'review');
+const reviewLock = new ReviewLockBar({
+  input: $('input'),
+  onStop: (id) => stopReviewTurn(id),
+});
+async function stopReviewTurn(id) {
+  if (!id || REPLAY) return;
+  try {
+    await api('POST', `/api/sessions/${encodeURIComponent(id)}/stop`, {});
+  } catch (err) {
+    toast(t('main.toast.stopFailed', { error: err.message }), C.red);
+  }
+}
 const studio = new Studio($('studio'), {
   input: $('input'),
   toast: (m) => toast(m, C.orange),
@@ -723,13 +746,13 @@ function viewEvent(v, ev) {
       v.thinkingStart(ev.t);
       break;
     case 'thinking.delta':
-      v.thinking(ev.text);
+      v.thinking(ev.text, ev.t);
       break;
     case 'thinking.end':
       v.thinkingEnd(ev.t);
       break;
     case 'text.delta':
-      v.text(ev.text);
+      v.text(ev.text, ev.t, ev.tEnd);
       break;
     case 'tool.call':
       if (ev.card) registerCard(ev.name, ev.card); // an equipment's tool: the look it brings (theme.js)
@@ -749,6 +772,11 @@ function viewEvent(v, ev) {
       break;
     case 'workflow.end':
       v.workflowEnd(ev);
+      break;
+    case 'workflow.run.start':
+    case 'workflow.run.update':
+    case 'workflow.run.end':
+      v.workflowRun(ev);
       break;
     case 'approval.request':
       v.approval(ev, bossOf(ev).name);
@@ -1220,7 +1248,7 @@ function swarmEvent(T, ev) {
 
 // a SAVE POINT in the LOG (a Swarm's or a RAID's): the SAVE POINT check's buttons, "Undo the write-back" (savepoint.js)
 // and /rewind turn buttons / 1-click Undo banners (rewind.js)
-const canRewindSession = (meta) => !!meta && meta.kind !== 'gm' && meta.kind !== 'skill' && meta.kind !== 'character';
+const canRewindSession = (meta) => !!meta && meta.kind !== 'gm' && meta.kind !== 'skill' && meta.kind !== 'character' && meta.kind !== 'review';
 const afterRewind = (id) => {
   if (focusId === id) focusSession(id, { force: true, keepFocus: true, silent: true });
 };
@@ -1296,6 +1324,11 @@ async function runTurn(text, info) {
     if (focusId && canRewindSession(hub.get(focusId))) {
       openRewindModal({ sessionId: focusId, onDone: () => afterRewind(focusId) });
     }
+    return;
+  }
+  const wfCmd = !REPLAY && !attachments.items.length ? parseWorkflowCommand(text) : null;
+  if (wfCmd) {
+    launchWorkflowUi({ workflowId: wfCmd.workflowId, objective: wfCmd.objective });
     return;
   }
   sfx.send();
@@ -2097,7 +2130,10 @@ function stopTurn() {
     if (abortCtl) abortCtl.abort();
     return;
   }
-  if (focusId && busy) api('POST', `/api/sessions/${focusId}/abort`, {}).catch((err) => toast(t('main.toast.stopFailed', { error: err.message }), C.red));
+  if (focusId && busy) {
+    const endpoint = isReviewSession(hub.get(focusId)) ? 'stop' : 'abort';
+    api('POST', `/api/sessions/${focusId}/${endpoint}`, {}).catch((err) => toast(t('main.toast.stopFailed', { error: err.message }), C.red));
+  }
 }
 
 function finishTurn(end = {}) {
@@ -2412,6 +2448,8 @@ function setCast(key, id) {
 let identityId = null; // the session the phone ticker speaks about
 function applySessionIdentity(s) {
   studio.sync(s);
+  reviewLock.sync(s);
+  if (isReviewSession(s) && openPopover()) openPopover().close();
   if ((s && s.id) !== identityId) {
     identityId = s && s.id;
     mobile.ticker(null); // another session: its own line comes with its next turn
@@ -2506,6 +2544,7 @@ function checkSendable() {
   if (REPLAY) return true;
   const s = hub.get(focusId);
   if (!s) return true; // a session is created with the defaults on send
+  if (isReviewSession(s)) return false;
   if (s.wsMissing) {
     toast(t('main.toast.wsMissing'), C.red);
     setupSession();
@@ -2673,10 +2712,13 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   }
   recordLoadedState(d.session, d.turns);
   hub.upsert(d.session);
-  if (d.session.archived) api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
+  if (d.session.archived && !(d.session.kind === 'review' && d.session.review && d.session.review.state === 'closed')) {
+    api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
+  }
   renderHistory(d);
   paintCrewSoon(); // its newest turn a RAID or a Swarm: the line of its crew
   focusLoading = null;
+  restoreWorkflowRuns(id, my);
   gmCards.sync({ quiet: true }); // GameMaster's chat: the cards of what its sessions wait for, under its LOG
   gmTodo.sync(); // its page: the TODO | LOG tabs; another session's: the QUEST LOG alone
   if (d.run) attachRun(id, d.run);
@@ -2960,6 +3002,7 @@ function countWeight(from, to) {
 
 $('btn-equip').addEventListener('click', () => {
   const s = hub.get(focusId);
+  if (isReviewSession(s)) return;
   equipMenu.toggle(s, { harness: !!(s && s.equipWorks === false) });
 });
 equipStore.onChange(() => {
@@ -2976,7 +3019,10 @@ const permMenu = new PermissionMenu($('perm-menu'), {
 });
 // ── the permission knob and the PARTY lever: knobs.js ────────────────────
 // (the knob, the lever and their dial are there; the dial is put on the knob here, when the page loads)
-dial($('btn-perm'), turnKnob, () => permMenu.toggle(hub.get(focusId)));
+dial($('btn-perm'), turnKnob, () => {
+  const s = hub.get(focusId);
+  if (!isReviewSession(s)) permMenu.toggle(s);
+});
 
 const newDialog = new NewSessionDialog($('newsession'), { onManageModels: () => options.open('models'), tick: () => sfx.tick() });
 const modelMenu = new ModelMenu($('model-menu'), {
@@ -2994,8 +3040,10 @@ const modelMenu = new ModelMenu($('model-menu'), {
   onManage: () => options.open('models'),
 });
 $('btn-model').addEventListener('click', () => {
+  const s = hub.get(focusId);
+  if (isReviewSession(s)) return;
   sfx.init();
-  modelMenu.toggle(hub.get(focusId));
+  modelMenu.toggle(s);
 });
 
 // 📁 chip: before the first message it opens the folder setup; after that the folder is fixed,
@@ -3069,6 +3117,7 @@ document.body.appendChild(folderMenuEl);
 const folderMenu = new FolderMenu(folderMenuEl, $('btn-ws'));
 $('btn-ws').addEventListener('click', () => {
   const s = hub.get(focusId);
+  if (isReviewSession(s)) return;
   if (!s || s.wsMissing || (!s.turns && !isRunning(s))) setupSession();
   else folderMenu.toggle(s);
 });
@@ -3140,7 +3189,7 @@ function paintSendBtn() {
 // every session change (a character session's studio puts its own back on leaving) and when the layout changes.
 // While the AI works it says that a prompt written now is queued (or told now, where the agent can take it)
 function paintInputHint() {
-  if (root.classList.contains('studio-mode')) return; // studio.js shows its own
+  if (root.classList.contains('studio-mode') || root.classList.contains('review-mode')) return; // studio.js / review-lock.js show their own
   const raid = Number($('btn-send').dataset.raid || 0) > 0;
   const phone = mobile.touch;
   // the composer at rest on a phone has one line: a short hint (composerRest)
@@ -3184,7 +3233,9 @@ const orchMenu = new OrchMenu(orchMenuEl, {
   },
   loadModels: () => api('GET', '/api/models').then((d) => d.models || []),
 });
-dial($('btn-orch'), turnLever, toggleOrchMenu);
+dial($('btn-orch'), turnLever, () => {
+  if (!isReviewSession(hub.get(focusId))) toggleOrchMenu();
+});
 
 async function closeSession(id) {
   const s = hub.get(id);
@@ -3617,6 +3668,11 @@ const hub = new SessionHub({
       if (ev.sessionId === focusId && !focusLoading) transcript.addGmNotice(ev);
       return;
     }
+    // pipeline workflow live run events when no turn is streaming (idle or empty session)
+    if (ev.type === 'workflow.run.start' || ev.type === 'workflow.run.update' || ev.type === 'workflow.run.end') {
+      if (ev.sessionId === focusId && !focusLoading) transcript.upsertWorkflowRun(ev);
+      return;
+    }
     if (ev.type !== 'skill.candidate' || ev.sessionId !== focusId || !m || m.state === 'working' || m.state === 'blocked' || !m.lastTurn || m.lastTurn.id !== ev.turnId) return;
     transcript.addSkillCandidate(ev);
   },
@@ -3798,6 +3854,10 @@ initComposerExtras({
       openRewindModal({ sessionId: focusId, onDone: () => afterRewind(focusId) });
       return true;
     }
+    if (cmd === 'workflow' && focusId && canWorkflowSession(hub.get(focusId))) {
+      launchWorkflowUi();
+      return true;
+    }
     return false;
   },
 });
@@ -3850,11 +3910,13 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && sfx.ctx && sfx.ctx.state !== 'running') sfx.ctx.resume().catch(() => {});
 });
 $('btn-send').addEventListener('click', () => {
+  if (isReviewSession(hub.get(focusId))) return;
   sfx.init();
   composer.send();
 });
 // TELL NOW: shown only while the AI works and its agent can take a message in the middle of a turn (paintSendBtn)
 $('btn-steer').addEventListener('click', () => {
+  if (isReviewSession(hub.get(focusId))) return;
   sfx.init();
   composer.send({ steer: true });
 });
@@ -4016,6 +4078,45 @@ transcript.onSkills = () => {
 };
 // a candidate's card: "make skill" opens the new 🃏 session, "open" goes to the one that makes it
 transcript.onOpenSession = (id) => focusSession(id);
+transcript.onWorkflowOpenExtensions = () => options.open('extensions');
+transcript.sfx = sfx;
+
+function canWorkflowSession(s) {
+  return !!(s && s.kind !== 'gm' && s.kind !== 'skill' && s.kind !== 'character' && s.kind !== 'review');
+}
+
+function launchWorkflowUi({ workflowId = '', objective = '', forceModal = false } = {}) {
+  const s = hub.get(focusId);
+  if (!s || !canWorkflowSession(s)) {
+    toast(t('wf.err.noSession'), C.red);
+    return;
+  }
+  openWorkflowPicker({
+    sessionId: s.id,
+    workspace: s.workspace || '',
+    workflowId,
+    objective,
+    forceModal,
+    onOpenExtensions: () => options.open('extensions'),
+    onStarted: (run) => {
+      if (focusId === s.id) transcript.upsertWorkflowRun(run);
+    },
+    toast: (msg) => toast(msg, C.red),
+    sfx,
+  });
+}
+
+async function restoreWorkflowRuns(id, seq) {
+  if (REPLAY || !id) return;
+  try {
+    const res = await api('GET', `/api/workflow-runs?sessionId=${encodeURIComponent(id)}&limit=20`);
+    if (seq !== focusSeq || focusId !== id) return;
+    const runs = Array.isArray(res && res.runs) ? res.runs.slice().reverse() : [];
+    for (const run of runs) transcript.upsertWorkflowRun(run);
+  } catch {
+    /* non-fatal */
+  }
+}
 // …and the model that makes it (a session's meta: its model, effort)
 transcript.metaOf = (id) => hub.get(id);
 // the waiting card's stop button: only the prohibition suggestions stop, the turn goes on
@@ -4090,13 +4191,15 @@ window.addEventListener('keydown', (e) => {
     else openGrimoire();
   } else if (code === 'KeyP') {
     e.preventDefault();
-    permMenu.toggle(hub.get(focusId));
+    const s = hub.get(focusId);
+    if (!isReviewSession(s)) permMenu.toggle(s);
   } else if (code === 'KeyM') {
     e.preventDefault();
-    modelMenu.toggle(hub.get(focusId));
+    const s = hub.get(focusId);
+    if (!isReviewSession(s)) modelMenu.toggle(s);
   } else if (code === 'KeyO') {
     e.preventDefault();
-    toggleOrchMenu();
+    if (!isReviewSession(hub.get(focusId))) toggleOrchMenu();
   } else if (code === 'KeyG') {
     e.preventDefault();
     if (guild.isOpen) guild.close();

@@ -23,6 +23,7 @@ import { swarmLimits } from '../swarm/limits.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
 import { COMPUTER_USE_DEFS, computerUseHandlers } from './computer-use.js';
 import { partyRead, partyEnd, partyProgress } from './party.js';
+import { pickReviewModel, buildReviewPrompt, REVIEW_DEFAULT_MAX_ROUNDS, REVIEW_MIN_ROUNDS, REVIEW_MAX_ROUNDS, REVIEW_EXTEND_STEP, REVIEW_EXTEND_CAP, REVIEW_VERDICTS } from './review-session.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
 // the AIs a Swarm agent can be (server/swarm/run.js SWARM_HARNESSES, which refuses the others when it starts): Claude
@@ -96,12 +97,15 @@ export const DEFS = [
   // through, with its line in the LOG); no count limit (the user's D7); never in the quiet time
   { name: 'notify_user', level: 'normal', description: "Send one short message to the user's phone (OPTIONS → ALERTS). Only when the user's answer or decision is needed and they are likely away from the screen. Never for what the phone gets by itself: a session's BOSS, choice card or PARTY SELECT, and your deferred cards. In the user's quiet time nothing is sent (the tool says so): say it in the chat instead. text: what the user should know or do, one or two lines in the user's language (200 characters at most); why: why it cannot wait for the user to look (for your record).", properties: { text: { type: 'string', description: 'The message, one or two lines, in the user\'s language.' }, why: { type: 'string', description: 'Why it cannot wait (kept in your record, not sent).' } }, required: ['text'] },
   { name: 'deferred_cancel', level: 'read', description: "Take back one of your deferred approvals that still waits (its id from deferred_list or the tool's answer): its card goes down and nothing is done. The user is not asked. Use it when it is no longer needed (the user changed their mind, you asked the wrong thing).", properties: { id: { type: 'string', description: 'The deferred approval\'s id ("d…").' } }, required: ['id'] },
-  { name: 'workflows_list', level: 'read', description: "The saved workflows a PARTY can follow in one of the user's folders: fixed phases of tasks, with {{objective}} replaced by your task. Each: id (for session_send's party.workflow), title, description, where it is kept (global: for every folder, in the user's data folder; project: in that folder's repository, .crunch-code/workflows/*.json), its phases with the type and title of each task. A project workflow works only for a session in that folder's repository. Without folder: the user's default folder. workflow_read reads one in full; workflow_save and workflow_delete change them.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
+  { name: 'workflows_list', level: 'read', description: "The saved workflows in one of the user's folders: RAID workflows (fixed phases of tasks for session_send's party.workflow) and pipeline workflows (kind: 'pipeline', run with workflow_run). Each lists id, kind, title, description, where it is kept (global or project: .crunch-code/workflows/*.json), requires, and its phases or steps. Without folder: the user's default folder. workflow_read reads one in full; workflow_save and workflow_delete change them.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name)." } } },
   // the workflows themselves (server/orchestrator/store.js: the same saving and checks as GUILD → WORKFLOWS). Reading
   // asks nothing; saving is asked as GameMaster's permission mode says (as session_create); deleting every time
-  { name: 'workflow_read', level: 'read', description: "One saved workflow in full: id, title, description, where it is kept (global: the user's data folder, for every folder; project: a file in a folder's repository) and its file, its phases (id, title) and each task: key, type, title, count (how many AIs do it), spec (its words; {{objective}} is replaced by the task the session is sent; null: the session's AI writes them), profile, dependsOn (keys of earlier tasks it waits for). Also the task types a workflow can use (types). Read it before you change a workflow with workflow_save.", properties: { id: { type: 'string', description: 'A workflow id from workflows_list ("release-check"; "project:release-check" for a folder\'s repository one).' }, folder: { type: 'string', description: "For a project workflow: one of the user's folders (path or name; default: the user's default folder)." } }, required: ['id'] },
-  { name: 'workflow_save', level: 'normal', description: "Save a workflow: a new one, or one that replaces the workflow with the same id (to change one, read it with workflow_read, then save it whole). The same check as GUILD → WORKFLOWS: a workflow that is not valid is refused with why, and nothing is written. scope: global (kept in the user's data folder, for every folder) or project (a file in a folder's repository, .crunch-code/workflows/<id>.json; folder: one of the user's folders, default: the user's default folder; a folder not registered is refused). id: lowercase letters, numbers and hyphens, up to 40 characters (\"project:<id>\" means scope project). phases: 1 to 8, each { title (up to 24 characters), tasks: 1 to 8 }; 12 tasks at most in all. A task: { key (unique; lowercase letters, numbers, _ or -, up to 16), type (one of the types workflow_read lists), title, count (1 to 4 AIs), spec (its words; {{objective}} is the task sent; leave it out to let the session's AI write them), profile, dependsOn: [keys of earlier tasks] }. It is asked as your permission mode says.", properties: { id: { type: 'string', description: 'The workflow id: lowercase letters, numbers and hyphens (up to 40).' }, scope: { type: 'string', enum: ['global', 'project'] }, folder: { type: 'string', description: "scope project: one of the user's folders (path or name; default: the user's default folder)." }, title: { type: 'string', description: 'Up to 60 characters (default: the id).' }, description: { type: 'string', description: 'Up to 300 characters.' }, phases: { type: 'array', items: { type: 'object', properties: { title: str, tasks: { type: 'array', items: { type: 'object', properties: { key: str, type: str, title: str, count: { type: 'integer', minimum: 1, maximum: 4 }, spec: str, profile: str, dependsOn: { type: 'array', items: str } }, required: ['type'] } } }, required: ['tasks'] } } }, required: ['id', 'scope', 'phases'] },
+  { name: 'workflow_read', level: 'read', description: "One saved workflow in full: id, kind ('raid' or 'pipeline'), title, description, where it is kept (global or project) and its file, plus phases (RAID) or inputs/steps/requires (pipeline). Also lists task types (types). Read it before you change a workflow with workflow_save.", properties: { id: { type: 'string', description: 'A workflow id from workflows_list ("release-check"; "project:release-check" for a folder\'s repository one).' }, folder: { type: 'string', description: "For a project workflow: one of the user's folders (path or name; default: the user's default folder)." } }, required: ['id'] },
+  { name: 'workflow_save', level: 'normal', description: "Save a workflow (RAID with phases[] or pipeline with kind:'pipeline' and steps[]): a new one, or one that replaces the workflow with the same id (to change one, read it with workflow_read, then save it whole). The same check as GUILD → WORKFLOWS: a workflow that is not valid is refused with why, and nothing is written. scope: global or project (.crunch-code/workflows/<id>.json). id: lowercase letters, numbers and hyphens, up to 40 characters (\"project:<id>\" means scope project). For RAID give phases[]; for pipeline give kind:'pipeline' and steps[] (1–20 steps of kind cmd, sh_batch, sh_probe, agent, gate, wait). It is asked as your permission mode says.", properties: { id: { type: 'string', description: 'The workflow id: lowercase letters, numbers and hyphens (up to 40).' }, scope: { type: 'string', enum: ['global', 'project'] }, folder: { type: 'string', description: "scope project: one of the user's folders (path or name; default: the user's default folder)." }, kind: { type: 'string', enum: ['raid', 'pipeline'], description: 'Workflow kind: raid (default, uses phases) or pipeline (uses steps).' }, title: { type: 'string', description: 'Up to 60 characters (default: the id).' }, description: { type: 'string', description: 'Up to 300 characters.' }, inputs: { type: 'array', items: { type: 'object', properties: { key: str, label: str, default: str, required: { type: 'boolean' } }, required: ['key'] } }, steps: { type: 'array', items: { type: 'object', properties: { id: str, title: str, kind: { type: 'string', enum: ['cmd', 'sh_batch', 'sh_probe', 'agent', 'gate', 'wait'] }, cmd: str, cwd: str, timeoutSec: { type: 'integer' }, digest: { type: 'boolean' }, continueOnFail: { type: 'boolean' }, jobs: { type: 'array', items: { type: 'object', properties: { id: str, cmd: str, after: { type: 'array', items: str }, after_any: { type: 'array', items: str } }, required: ['cmd'] } }, target: str, wait: { type: 'integer' }, tcp: { type: 'boolean' }, method: str, prompt: str, modelRef: str, permission: str, titlePrefix: str, mode: str, options: { type: 'array', items: str }, always: { type: 'boolean' }, waitKind: str, ref: str, workflow: str, seconds: { type: 'integer' }, timeoutMin: { type: 'integer' } }, required: ['id', 'kind'] } }, phases: { type: 'array', items: { type: 'object', properties: { title: str, tasks: { type: 'array', items: { type: 'object', properties: { key: str, type: str, title: str, count: { type: 'integer', minimum: 1, maximum: 4 }, spec: str, profile: str, dependsOn: { type: 'array', items: str } }, required: ['type'] } } }, required: ['tasks'] } } }, required: ['id', 'scope'] },
   { name: 'workflow_delete', level: 'danger', description: "Delete a saved workflow for good (an id from workflows_list; \"project:<id>\" deletes that file in the folder's repository; folder: as for workflow_read). A session whose PARTY lever names it can no longer follow it (the card says which). The user is asked first, every time. " + DEFER, properties: { id: { type: 'string', description: 'A workflow id from workflows_list.' }, folder: { type: 'string', description: "For a project workflow: one of the user's folders (path or name; default: the user's default folder)." } }, required: ['id'] },
+  { name: 'workflow_run', level: 'normal', description: "Start a saved pipeline workflow (kind: 'pipeline') on a session (or pick/create a session in folder). Runs steps in order (cmd, sh_batch, sh_probe, agent, gate, wait) with persistent state and resume support. With dryRun: true, returns a step-by-step preview (resolved commands/prompts, warnings, FULL ACCESS gate skips) without asking or running anything.", properties: { workflowId: { type: 'string', description: 'A pipeline workflow id from workflows_list.' }, session: { type: 'string', description: 'Target session id or "#<n>".' }, folder: { type: 'string', description: "If session is omitted, run in an idle session for this folder (path or name; default: user's default folder)." }, objective: { type: 'string', description: 'Objective text for {{objective}}.' }, inputs: { type: 'object', description: 'Key-value input strings for {{input.<key>}}.' }, dryRun: { type: 'boolean', description: 'Preview resolved steps, warnings, and gate behavior without executing or saving a run.' } }, required: ['workflowId'] },
+  { name: 'workflow_run_status', level: 'read', description: 'Read the status of one pipeline workflow run (by runId) or list recent workflow runs (optionally filtered by session).', properties: { runId: { type: 'string', description: 'A workflow run id ("wr-...").' }, session: { type: 'string', description: 'Optional session id or "#<n>" to filter recent runs.' } } },
+  { name: 'gm_review', level: 'normal', description: 'Manage a temporary READ ONLY Audit / Review session with another provider model (kind: review). action: start (create review session and start Round 1; auto-picks a different provider model if model is omitted), reply (send follow-up up to maxRounds), extend (request +4 more rounds up to 24; asked of the user every time, deferred), close (stop if running, record verdict/summary, and auto-archive while keeping the LOG).', properties: { action: { type: 'string', enum: ['start', 'reply', 'extend', 'close'] }, id: { type: 'string', description: 'For reply/extend/close: review session id or "#<n>".' }, folder: { type: 'string', description: "For start: one of the user's folders (path or name; default: user's default folder)." }, title: { type: 'string', description: 'For start: short title (default: "Audit Review").' }, model: { type: 'string', description: 'For start: optional model ref from models_list (default: auto-pick a ready model from a different provider).' }, prompt: { type: 'string', description: 'For start: what to audit or review.' }, maxRounds: { type: 'integer', minimum: 1, maximum: 6, description: 'For start: max rounds (1–6, default 4).' }, text: { type: 'string', description: 'For reply: follow-up message for the next review round.' }, reason: { type: 'string', description: 'For extend: why +4 more rounds are needed.' }, verdict: { type: 'string', enum: ['lgtm', 'fixed', 'aborted'], description: 'For close: final review verdict.' }, summary: { type: 'string', description: 'For close: short summary of findings/resolution (up to 300 characters).' } }, required: ['action'] },
   // CI after a push (server/gm/ci.js): only while the user has it on (GameMaster's menu)
   { name: 'ci_watch', level: 'read', description: "Watch one commit's CI (GitHub Actions) in one of the user's folders, through the user's gh: you get a notice when its runs end (success; failure with the failed jobs and the end of their log; cancelled). Pushes by you and your sessions are watched by themselves: use it for a commit pushed another way. Only while the user has \"CI after a push\" on in your menu; GitHub only. sha: the commit (default: the folder's HEAD).", properties: { folder: { type: 'string', description: "One of the user's folders (path or name; default: the user's default folder)." }, sha: str } },
   // a running PARTY (server/gm/party.js: the same counts as the "running" line of its TODO)
@@ -289,11 +293,12 @@ export function handlers(deps) {
     if (s.id === gm.id) return { err: 'That is you (GameMaster). Your tools work on the other sessions.' };
     if (forWork && s.kind === 'character') return { err: `#${s.seq} is a character session (GUILD → CHARACTERS): its turns are studio actions, not tasks. Use character_run (character ${s.character || ''}).` };
     if (forWork && s.kind === 'skill') return { err: `#${s.seq} is a skill session: it is run by the skill flow. Read it only.` };
+    if (forWork && s.kind === 'review') return { err: `#${s.seq} is a review session (kind: review): use gm_review (reply / close) instead of session_send, session_tell or session_set. Reading with session_read is allowed.` };
     return { s };
   };
   const brief = (s) => {
     const m = store.meta(s);
-    return { n: m.seq, id: m.id, title: m.title, group: m.group ? store.groups.nameOf(m.group) : null, folder: m.workspace, branch: m.branch || '', model: m.modelLabel, modelRef: m.modelRef, permission: m.permission, state: m.state, now: m.activity || '', lastTurn: m.lastTurn ? { outcome: m.lastTurn.outcome, endedAt: m.lastTurn.endedAt } : null, waiting: m.pendingCount || 0, archived: m.archived, byYou: !!s.gmBy, watched: host.watching(s.id), kind: m.kind, party: leverOf(s) };
+    return { n: m.seq, id: m.id, title: m.title, group: m.group ? store.groups.nameOf(m.group) : null, folder: m.workspace, branch: m.branch || '', model: m.modelLabel, modelRef: m.modelRef, permission: m.permission, state: m.state, now: m.activity || '', lastTurn: m.lastTurn ? { outcome: m.lastTurn.outcome, endedAt: m.lastTurn.endedAt } : null, waiting: m.pendingCount || 0, archived: m.archived, byYou: !!s.gmBy, watched: host.watching(s.id), kind: m.kind, ...(m.review ? { review: m.review } : {}), party: leverOf(s) };
   };
   const ask = (level, name, details) => permit(level, name, details);
   // ref: a path or a folder's name; empty: the user's default folder
@@ -385,20 +390,39 @@ export function handlers(deps) {
     return { mode: a === 1 ? 'auto' : a === 3 ? 'manual' : 'draft', ...(o.workflowId ? { workflow: o.workflowId } : {}) };
   };
   const workflowsIn = (workspace) => (orch() && orch().store && typeof orch().store.workflows === 'function' ? orch().store.workflows(workspace) : []);
-  // a workflow, short: its phases with the type and title of each task
+  // a workflow, short: supports both legacy RAID (phases) and pipeline (steps)
   const wfBrief = (w) => {
+    if (w.kind === 'pipeline') {
+      const steps = (w.steps || []).map((st) => ({ id: st.id, kind: st.kind, title: short(st.title || st.id, 80) }));
+      return { id: w.id, kind: 'pipeline', title: w.title || w.id, description: short(w.description || '', 300), source: w.source, requires: w.requires || [], stepCount: steps.length, steps };
+    }
     const phases = (w.phases || []).map((p) => ({ title: p.title || p.id || '', tasks: (p.tasks || []).map((x) => `${x.type || '?'}: ${short(x.title || x.key || '', 80)}`) }));
     return { id: w.id, title: w.title || w.id, description: short(w.description || '', 300), source: w.source, phases: phases.length, tasks: phases.reduce((k, p) => k + p.tasks.length, 0), steps: phases };
   };
-  // a workflow in full (workflow_read, workflow_save's answer): every field a task has, as store.js keeps it
-  const wfFull = (w) => ({
-    id: w.id,
-    title: w.title || w.id,
-    description: w.description || '',
-    source: w.source,
-    ...(w.file ? { file: w.file } : {}),
-    phases: (w.phases || []).map((p) => ({ id: p.id, title: p.title, tasks: (p.tasks || []).map((x) => ({ key: x.key, type: x.type, ...(x.title ? { title: x.title } : {}), count: x.count || 1, spec: x.spec == null ? null : x.spec, ...(x.profile ? { profile: x.profile } : {}), ...(x.dependsOn ? { dependsOn: x.dependsOn } : {}) })) })),
-  });
+  // a workflow in full (workflow_read, workflow_save's answer): every field as store.js keeps it
+  const wfFull = (w) => {
+    if (w.kind === 'pipeline') {
+      return {
+        id: w.id,
+        kind: 'pipeline',
+        title: w.title || w.id,
+        description: w.description || '',
+        source: w.source,
+        ...(w.file ? { file: w.file } : {}),
+        requires: w.requires || [],
+        inputs: w.inputs || [],
+        steps: w.steps || [],
+      };
+    }
+    return {
+      id: w.id,
+      title: w.title || w.id,
+      description: w.description || '',
+      source: w.source,
+      ...(w.file ? { file: w.file } : {}),
+      phases: (w.phases || []).map((p) => ({ id: p.id, title: p.title, tasks: (p.tasks || []).map((x) => ({ key: x.key, type: x.type, ...(x.title ? { title: x.title } : {}), count: x.count || 1, spec: x.spec == null ? null : x.spec, ...(x.profile ? { profile: x.profile } : {}), ...(x.dependsOn ? { dependsOn: x.dependsOn } : {}) })) })),
+    };
+  };
   // the task types a workflow can use (GUILD → TYPES: the built-in ones and the user's); integrate is the server's own
   const taskTypes = () => (orch() && orch().store ? orch().store.catalog.filter((t) => t.id !== 'integrate').map((t) => t.id) : []);
   // a refusal of store.js (keyed: err.orch.*) in the model's words
@@ -428,6 +452,7 @@ export function handlers(deps) {
       const list = workflowsIn(workspace);
       wf = list.find((w) => w.id === want) || list.find((w) => w.id === `project:${want}`) || null;
       if (!wf) return { err: `No workflow "${short(want, 60)}" for the folder ${workspace}. Its workflows: ${list.map((w) => w.id).join(', ') || '(none)'} (workflows_list).` };
+      if (wf.kind === 'pipeline') return { err: `"${wf.id}" is a pipeline workflow, not a RAID workflow. Start it with workflow_run instead.` };
     }
     if (p.swarm != null && mode !== 'swarm') return { err: 'party.swarm goes with mode swarm.' };
     // a Swarm: how many AIs (2 to 5; none given: GUILD → SETTINGS's number) and each one's model (A first: A leads)
@@ -786,6 +811,7 @@ export function handlers(deps) {
       const f = find(a.id, { forWork });
       if (f.err) return fail(f.err);
       const s = f.s;
+      if (s.kind === 'review') return fail(`#${s.seq} is a review session (kind: review): use gm_review instead of session_set.`);
       const body = {};
       if (a.model) {
         if (!settings.resolve(String(a.model))) return fail(`No model "${short(a.model, 80)}". Read models_list.`);
@@ -1278,7 +1304,9 @@ export function handlers(deps) {
           return fail(`The folder ${dir} is not there.`);
         }
       }
-      const body = { title: a.title, description: a.description, phases: a.phases };
+      const body = a.kind === 'pipeline' || (Array.isArray(a.steps) && !Array.isArray(a.phases))
+        ? { kind: 'pipeline', title: a.title, description: a.description, inputs: a.inputs, steps: a.steps }
+        : { title: a.title, description: a.description, phases: a.phases };
       let clean;
       try {
         o.store.workflowPlace(listId, dir); // (the id's rule: lowercase letters, numbers and hyphens)
@@ -1287,9 +1315,11 @@ export function handlers(deps) {
         return fail(`Not saved: ${orchErr(err)}`, 'not valid');
       }
       const before = o.store.workflow(listId, dir);
-      const tasks = clean.phases.reduce((k, p) => k + p.tasks.length, 0);
+      const summaryTarget = clean.kind === 'pipeline'
+        ? `${listId} · ${clean.title} · ${clean.steps.length} steps (pipeline)`
+        : `${listId} · ${clean.title} · ${clean.phases.length} phases · ${clean.phases.reduce((k, p) => k + p.tasks.length, 0)} tasks`;
       const where = scope === 'project' ? path.join(o.store.projectWorkflowDir(dir), `${bare}.json`) : say('gmAsk.workflowGlobal');
-      const d = await ask('normal', 'workflow_save', { target: `${listId} · ${clean.title} · ${clean.phases.length} phases · ${tasks} tasks`, note: say(before ? 'gmAsk.workflowReplace' : 'gmAsk.workflowNew', { where }) });
+      const d = await ask('normal', 'workflow_save', { target: summaryTarget, note: say(before ? 'gmAsk.workflowReplace' : 'gmAsk.workflowNew', { where }) });
       if (d === 'deny') return fail('The user refused to save this workflow.', 'refused');
       let saved;
       try {
@@ -1323,6 +1353,260 @@ export function handlers(deps) {
       }
       if (!gone) return fail(`The workflow "${w.id}" is not there any more: nothing was deleted.`, 'not found');
       return ok({ id: w.id, deleted: true, ...(users.length ? { leverOf: users } : {}) }, `${w.id} deleted`);
+    },
+
+    // start a saved pipeline workflow on a session (or an idle session in the given folder); dryRun:true previews without asking
+    workflow_run: async (a = {}) => {
+      const wfRunner = store && store.workflows;
+      if (!wfRunner || typeof wfRunner.start !== 'function') return fail('Pipeline workflow runner is not available here.');
+      const wid = String(a.workflowId == null ? '' : a.workflowId).trim();
+      if (!wid) return fail('workflowId is required: a pipeline workflow id from workflows_list.');
+      const inputs = a.inputs && typeof a.inputs === 'object' && !Array.isArray(a.inputs) ? a.inputs : {};
+      const objective = String(a.objective == null ? '' : a.objective);
+      let target = null;
+      let folderDir = null;
+      if (a.session != null && String(a.session).trim()) {
+        const hit = pick(a.session);
+        if (hit.err) return fail(hit.err);
+        target = hit.s;
+      } else {
+        const fo = folderOf(a.folder);
+        if (fo.err) return fail(fo.err);
+        folderDir = fo.dir;
+        target = [...store.sessions.values()].find((s) => !s.archived && s.kind === 'normal' && norm(s.workspace) === norm(fo.dir) && !store.runs.has(s.id)) || null;
+      }
+      if (a.dryRun === true) {
+        try {
+          const preview = await wfRunner.previewRun({
+            sessionId: target ? target.id : null,
+            folder: target ? target.workspace : folderDir,
+            workflowId: wid,
+            objective,
+            inputs,
+          });
+          return ok(data({ dryRun: true, preview }), `${wid} preview (${preview.steps.length} steps)`);
+        } catch (err) {
+          return fail(`Could not preview workflow: ${orchErr(err)}`);
+        }
+      }
+      if (!target) return fail(`No idle session found for folder ${folderDir}. Pass session or create one with session_create.`);
+      const d = await ask('normal', 'workflow_run', {
+        target: `${wid} → #${target.seq} ${short(target.title || target.id, 60)}`,
+        note: say('gmAsk.workflowRun', { id: wid, session: `#${target.seq}` }),
+      });
+      if (d === 'deny') return fail('The user refused to run this workflow.', 'refused');
+      try {
+        const run = await wfRunner.start({
+          sessionId: target.id,
+          workflowId: wid,
+          objective,
+          inputs,
+        });
+        return ok({ runId: run.id, workflowId: run.workflowId, sessionId: target.id, status: run.status, currentStepId: run.currentStepId, steps: run.steps.map((st) => ({ id: st.id, kind: st.kind, status: st.status })) }, `${run.id} (${run.status})`);
+      } catch (err) {
+        return fail(`Could not start workflow: ${orchErr(err)}`);
+      }
+    },
+
+    // read one pipeline workflow run or list recent runs
+    workflow_run_status: async (a = {}) => {
+      const wfRunner = store && store.workflows;
+      if (!wfRunner || typeof wfRunner.get !== 'function') return fail('Pipeline workflow runner is not available here.');
+      const rid = String(a.runId == null ? '' : a.runId).trim();
+      if (rid) {
+        const run = wfRunner.get(rid);
+        if (!run) return fail(`No workflow run "${short(rid, 60)}".`, 'not found');
+        return ok(data({ run }), `${run.id} (${run.status})`);
+      }
+      let sessionId = null;
+      if (a.session != null && String(a.session).trim()) {
+        const hit = pick(a.session);
+        if (hit.err) return fail(hit.err);
+        sessionId = hit.s.id;
+      }
+      const runs = wfRunner.list({ sessionId, limit: 20 }).map((r) => ({
+        id: r.id,
+        workflowId: r.workflowId,
+        workflowTitle: r.workflowTitle,
+        sessionId: r.sessionId,
+        status: r.status,
+        currentStepId: r.currentStepId,
+        startedAt: r.startedAt,
+        endedAt: r.endedAt,
+        error: r.error,
+        errorCode: r.errorCode,
+      }));
+      return ok(data({ runs }), `${runs.length} runs`);
+    },
+
+    // GM temporary Audit / Review session (kind: 'review', permission: 'read' fixed)
+    gm_review: async (a = {}) => {
+      const action = String(a.action == null ? '' : a.action).trim().toLowerCase();
+      if (!['start', 'reply', 'extend', 'close'].includes(action)) return fail('action must be start, reply, extend, or close.');
+
+      if (action === 'start') {
+        const prompt = String(a.prompt == null ? '' : a.prompt).trim();
+        if (!prompt) return fail('prompt is required for gm_review start.');
+        const fo = folderOf(a.folder);
+        if (fo.err) return fail(fo.err);
+        const folder = fo.dir;
+        try {
+          if (!fs.statSync(folder).isDirectory()) return fail(`${folder} is not a folder.`);
+        } catch {
+          return fail(`The folder ${folder} is not there.`);
+        }
+        const maxRounds = a.maxRounds == null ? REVIEW_DEFAULT_MAX_ROUNDS : Number(a.maxRounds);
+        if (!Number.isInteger(maxRounds) || maxRounds < REVIEW_MIN_ROUNDS || maxRounds > REVIEW_MAX_ROUNDS) {
+          return fail(`maxRounds must be an integer between ${REVIEW_MIN_ROUNDS} and ${REVIEW_MAX_ROUNDS}.`);
+        }
+        const requested = a.model != null && String(a.model).trim() ? String(a.model).trim() : null;
+        const picked = pickReviewModel({
+          models: settings.models(),
+          gmModelRef: gm.modelRef,
+          requestedRef: requested,
+          usage: usageFor(),
+        });
+        if (picked.error === 'notFound') return fail(`No model "${short(picked.ref, 80)}". Read models_list.`);
+        if (picked.error === 'partner') return fail(`Model "${short(picked.ref, 80)}" is a CrunchServer partner and cannot be used for gm_review.`);
+        if (picked.error === 'notReady') return fail(`Model "${short(picked.label || picked.ref, 80)}" is not ready.`);
+        if (picked.error) return fail('No ready model is available for gm_review.');
+
+        const title = titleOf(a.title) || 'Audit Review';
+        const d = await ask('normal', 'gm_review', {
+          target: `start · ${title} · ${picked.model.ref} · read`,
+          preview: short(prompt, 1200),
+          note: say('gmAsk.reviewStart', { model: picked.model.label || picked.model.ref, rounds: maxRounds }),
+        });
+        if (d === 'deny') return fail('The user refused to start this review session.', 'refused');
+
+        const s = store.createReviewSession({
+          title,
+          workspace: folder,
+          modelRef: picked.model.ref,
+          gmModelRef: gm.modelRef,
+          maxRounds,
+        });
+        host.adopt(s);
+        host.watch(s.id, true);
+        store.startTurn(
+          s.id,
+          { content: buildReviewPrompt(prompt), display: { text: prompt, from: 'gm', info: { power: 0, mult: 1, lines: 0 } }, mode: 'normal' },
+          { uiLang: deps.uiLang || 'ja', origin: 'gm-review' },
+        );
+        return ok(
+          {
+            id: s.id,
+            n: s.seq,
+            title: s.title,
+            model: picked.model.ref,
+            provider: picked.provider,
+            sameProvider: picked.sameProvider,
+            round: 1,
+            maxRounds,
+            state: 'active',
+          },
+          `#${s.seq} review started (1/${maxRounds})`,
+        );
+      }
+
+      const f = find(a.id);
+      if (f.err) return fail(f.err);
+      const s = f.s;
+      if (s.kind !== 'review' || !s.review) return fail(`#${s.seq} is not a review session (kind: ${s.kind || 'chat'}).`);
+
+      if (action === 'reply') {
+        const text = String(a.text == null ? '' : a.text).trim();
+        if (!text) return fail('text is required for gm_review reply.');
+        if (s.review.state === 'closed') return fail(`#${s.seq} review is already closed.`);
+        if (s.review.round >= s.review.maxRounds) {
+          return fail(
+            `#${s.seq} reached maxRounds (${s.review.round}/${s.review.maxRounds}). If unresolved, ask the user for +${REVIEW_EXTEND_STEP} rounds via gm_review({ action: "extend", id: "#${s.seq}", reason: "..." }), or close it with gm_review({ action: "close", id: "#${s.seq}" }).`,
+            'max rounds',
+          );
+        }
+        if (store.runs.has(s.id)) return fail(`#${s.seq} is currently running. Wait for its reply before sending the next round.`);
+        const nextRound = s.review.round + 1;
+        const d = await ask('normal', 'gm_review', {
+          target: `reply · #${s.seq} ${s.title} (${nextRound}/${s.review.maxRounds})`,
+          preview: short(text, 1200),
+          note: say('gmAsk.reviewReply', { round: nextRound, max: s.review.maxRounds }),
+        });
+        if (d === 'deny') return fail('The user refused to send this review reply.', 'refused');
+        if (store.runs.has(s.id)) return fail(`#${s.seq} started running meanwhile.`);
+        s.review.round = nextRound;
+        s.updatedAt = Date.now();
+        store.save(s, true);
+        store.broadcast(s);
+        host.watch(s.id, true);
+        store.startTurn(
+          s.id,
+          { content: text, display: { text, from: 'gm', info: { power: 0, mult: 1, lines: 0 } }, mode: 'normal' },
+          { uiLang: deps.uiLang || 'ja', origin: 'gm-review' },
+        );
+        return ok({ id: s.id, n: s.seq, round: s.review.round, maxRounds: s.review.maxRounds, mode: 'started' }, `#${s.seq} round ${s.review.round}/${s.review.maxRounds}`);
+      }
+
+      if (action === 'extend') {
+        if (s.review.state === 'closed') return fail(`#${s.seq} review is already closed.`);
+        const prevMax = Number(s.review.maxRounds) || REVIEW_DEFAULT_MAX_ROUNDS;
+        if (prevMax >= REVIEW_EXTEND_CAP) {
+          return fail(`#${s.seq} already reached the hard cap of ${REVIEW_EXTEND_CAP} rounds. Close it with gm_review(action: "close").`, 'cap reached');
+        }
+        const nextMax = Math.min(REVIEW_EXTEND_CAP, prevMax + REVIEW_EXTEND_STEP);
+        const add = nextMax - prevMax;
+        const reason = short(a.reason == null ? '' : a.reason, 400);
+        // Always deferred (level: 'danger', never in FULL_PASS): asks the user even in FULL ACCESS.
+        const d = await ask('danger', 'gm_review', {
+          target: `extend · #${s.seq} ${s.title} (${prevMax} → ${nextMax} rounds)`,
+          ...(reason ? { preview: reason } : {}),
+          note: say('gmAsk.reviewExtend', { from: prevMax, to: nextMax, add }),
+        });
+        if (d === 'deny') return fail('The user refused to extend this review session.', 'refused');
+        s.review.maxRounds = nextMax;
+        s.updatedAt = Date.now();
+        store.save(s, true);
+        store.broadcast(s);
+        return ok(
+          { id: s.id, n: s.seq, round: s.review.round, maxRounds: s.review.maxRounds, added: add, state: s.review.state },
+          `#${s.seq} extended to ${s.review.maxRounds} rounds`,
+        );
+      }
+
+      // action === 'close'
+      const rawVerdict = a.verdict == null || a.verdict === '' ? null : String(a.verdict).trim().toLowerCase();
+      if (rawVerdict && !REVIEW_VERDICTS.includes(rawVerdict)) {
+        return fail(`verdict must be one of: ${REVIEW_VERDICTS.join(', ')}.`);
+      }
+      const summary = short(a.summary == null ? '' : a.summary, 300);
+      const d = await ask('normal', 'gm_review', {
+        target: `close · #${s.seq} ${s.title}${rawVerdict ? ` (${rawVerdict})` : ''}`,
+        note: say('gmAsk.reviewClose', { verdict: rawVerdict || 'closed' }),
+      });
+      if (d === 'deny') return fail('The user refused to close this review session.', 'refused');
+      if (store.runs.has(s.id)) {
+        host.stoppedByMe(s.id);
+        store.abort(s.id);
+      }
+      const now = Date.now();
+      s.review.state = 'closed';
+      s.review.closedAt = now;
+      if (rawVerdict) s.review.verdict = rawVerdict;
+      if (summary) s.review.summary = summary;
+      s.archived = true;
+      s.updatedAt = now;
+      store.save(s, true);
+      store.broadcast(s);
+      return ok(
+        {
+          id: s.id,
+          n: s.seq,
+          state: 'closed',
+          verdict: s.review.verdict,
+          summary: s.review.summary,
+          archived: true,
+        },
+        `#${s.seq} closed & archived`,
+      );
     },
 
     // reading a project without changing it: GameMaster writes only in its own folder (approvals.js fence), so what it

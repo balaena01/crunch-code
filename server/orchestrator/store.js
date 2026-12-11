@@ -18,6 +18,7 @@ import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
 import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js';
 import { expandWorkflow, normalizePlan } from './planner.js';
 import { SWARM_LIMIT_DEFAULTS } from '../swarm/limits.js';
+import { isPipelineWorkflow, cleanPipelineWorkflow } from '../workflow/schema.js';
 
 export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
 const WF_DIR = path.join(ORCH_DIR, 'workflows');
@@ -447,14 +448,23 @@ export class OrchStore {
   // writes it), dependencies and levels. Throws the same keyed errors as a PUT
   previewWorkflow(body, objective, maxTasks = (this.config && this.config.maxTasks) || 6) {
     const wf = this.cleanWorkflow(body, WORKFLOW_ID.test(String(body && body.id)) ? body.id : 'preview');
+    if (wf.kind === 'pipeline') {
+      return {
+        kind: 'pipeline',
+        steps: wf.steps.map((s) => ({ id: s.id, title: s.title, kind: s.kind })),
+        requires: wf.requires || [],
+        total: wf.steps.length,
+      };
+    }
     const raw = expandWorkflow(wf, String(objective == null ? '' : objective).slice(0, 2000));
     const tasks = normalizePlan(raw, { catalog: this.catalog, maxTasks, readOnly: false });
     return { tasks: tasks.map((t) => ({ id: t.id, type: t.type, title: t.title, spec: t.spec, dependsOn: t.dependsOn, level: t.level, writes: t.writes, ...(t.profile ? { profile: t.profile } : {}) })), total: raw.length, maxTasks };
   }
 
-  // phases → tasks; keys are unique; dependsOn names keys of earlier tasks
+  // phases → tasks (legacy RAID) OR kind:'pipeline' steps[] (persistent pipeline runbook)
   cleanWorkflow(wf, id) {
     if (!wf || typeof wf !== 'object') throw keyed('err.orch.workflowBad', { reason: 'not an object' });
+    if (isPipelineWorkflow(wf)) return cleanPipelineWorkflow(wf, id);
     const title = text(wf.title, 60).trim() || id;
     const phasesIn = wf.phases;
     if (!Array.isArray(phasesIn) || !phasesIn.length || phasesIn.length > 8) throw keyed('err.orch.workflowBad', { reason: 'phases: 1–8' });

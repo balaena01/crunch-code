@@ -15,6 +15,7 @@ import { api } from './api.js';
 import { renderMarkdown } from './markdown.js';
 import { look, lookStage } from './look.js';
 import { sizeText } from './savepoint.js';
+import { createWorkflowRunCard, updateWorkflowRunCard } from './workflow-ui.js';
 
 // a LOG turn's colours (data-pal) for the stage it ended at, as it looks (look.js). At least stage 1 (4 colours), so a
 // turn that ended in black and white still reads; a stage fixed in OPTIONS → VISUAL is shown as it is (MONO too)
@@ -143,12 +144,47 @@ const NOT_STEPS = new Set(['text', 'steer', 'ask', 'desk', 'err']);
 const PAST_ANSWER = '.err, .steer-line, .desk';
 const ANSWER_MEDIA = '.log-media, .log-img-ext';
 // blocks that stay visible when the turn's work is folded (matches style.css .msg.ai.work-folded)
-const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card, .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named';
+const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card, .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named, .wf-run-card';
 // a mid-turn TELL NOW / notice line that divides the turn into chronological work segments (gm-carry, gm-notice and
 // moved-to-next-turn lines do not expect a mid-turn reply)
 const isSteerEl = (n) => !!n && n.classList.contains('steer-line') && !n.classList.contains('gm-carry') && !n.classList.contains('gm-notice') && !n.classList.contains('moved');
 // a choice card (.ask-card): stays visible in every state (waiting, answered, skipped, aborted) and divides work
 const isAskEl = (n) => !!n && n.classList.contains('ask-card');
+// user-facing mid-turn reply detection (structured markdown, substantial multi-paragraph body, or >= 15 s idle gap
+// before the next work step, e.g. reactive subagent wakeup)
+const REPLY_MIN_PARA_LEN = 260;
+const REPLY_MIN_PLAIN_LEN = 360;
+const REPLY_GAP_MS = 15000;
+const GHOST_TEXT_MAX = 4000;
+
+export function isUserReplyText(raw) {
+  const s = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!s) return false;
+  let inFence = false;
+  let listItems = 0;
+  let tableRows = 0;
+  for (const line of s.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (/^#{1,6}\s+\S/.test(line)) return true;
+    if (/^>\s+\S/.test(line)) return true;
+    if (/^(?:---+|\*\*\*+|___+)\s*$/.test(line)) return true;
+    if (/^\|.+\|\s*$/.test(line)) {
+      tableRows++;
+      if (tableRows >= 2) return true;
+    }
+    if (/^\s*(?:[-*+]\s+\S|\d+[.)]\s+\S)/.test(line)) {
+      listItems++;
+      if (listItems >= 3) return true;
+    }
+  }
+  if (s.length >= REPLY_MIN_PLAIN_LEN) return true;
+  if (s.length >= REPLY_MIN_PARA_LEN && /\n\s*\n/.test(s)) return true;
+  return false;
+}
 const countBlock = (c, x) => {
   const kind = isGhost(x) ? x.kind : x._wk;
   if (kind === 'tool') c.tool++;
@@ -478,6 +514,21 @@ export class Transcript {
     requestAnimationFrame(keep);
   }
 
+  // close an expanded work section from its bottom bar: align `topBtn` to where `fromBtn` sat on screen
+  // (clamped inside this scroll container) so closing a long section keeps the view anchored cleanly
+  keepClosedAt(topBtn, fromBtn, closeFn) {
+    const rootRect = this.root && this.root.getBoundingClientRect ? this.root.getBoundingClientRect() : null;
+    const yRaw = fromBtn && fromBtn.isConnected && fromBtn.getBoundingClientRect ? fromBtn.getBoundingClientRect().top : null;
+    const targetY = yRaw != null && rootRect ? Math.max(rootRect.top + 12, Math.min(rootRect.bottom - 60, yRaw)) : yRaw;
+    closeFn();
+    if (targetY == null || !topBtn) return;
+    const align = () => {
+      if (topBtn.isConnected) this.setTop(this.root.scrollTop + topBtn.getBoundingClientRect().top - targetY);
+    };
+    align();
+    requestAnimationFrame(align);
+  }
+
   // older turns go on top: drawn off-screen by build() (with the usual add… calls), then put in before the
   // first message, and the scroll position moved by their height so what you were reading stays put
   prepend(build) {
@@ -662,6 +713,26 @@ export class Transcript {
     for (const card of this.root.querySelectorAll('.sk-cand[data-cand]')) if (card.dataset.cand === cand.id && card._paint) card._paint(cand);
   }
 
+  // pipeline workflow run card: one live card per runId (reused across SSE events and GET /api/workflow-runs restore)
+  upsertWorkflowRun(data) {
+    const runId = data && (data.id || data.runId);
+    if (!runId) return null;
+    const existing = this.root.querySelector(`.wf-run-card[data-run-id="${CSS.escape(String(runId))}"]`);
+    if (existing) {
+      updateWorkflowRunCard(existing, data);
+      this.scroll();
+      return existing;
+    }
+    this.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
+    const card = createWorkflowRunCard(data, {
+      onOpenExtensions: () => this.onWorkflowOpenExtensions && this.onWorkflowOpenExtensions(),
+      sfx: this.sfx || null,
+    });
+    this.el.appendChild(card);
+    this.scroll();
+    return card;
+  }
+
   // OPTIONS → VISUAL changed how the colour stages look (look.js): the finished turns' colours again
   relook() {
     for (const m of this.root.querySelectorAll('.msg.ai[data-pal-stage]')) m.dataset.pal = palOf(m.dataset.palStage);
@@ -815,10 +886,13 @@ class AssistantView {
     this.counts = { steps: 0, tool: 0, think: 0, appr: 0, fail: 0 };
     this.workOpen = false;
     this.workRow = null;
+    this.workRowBottom = null;
     this.workQueued = false;
-    this.segMap = new Map(); // segmented mode (steer / ask-card): segment anchor element → inline .turn-work button
+    this.segMap = new Map(); // segmented mode (steer / ask-card / mid-reply): segment anchor element → top .turn-work button
+    this.segBottomMap = new Map(); // segmented mode: segment anchor element → bottom .turn-work button (while expanded)
     this.segOpen = new Set(); // segmented mode: segment anchor elements currently expanded
     this.firstDividerBlock = null;
+    this.hasMidFinal = false;
     this.lastStepIdx = -1; // probe helper: index of newest non-text/non-think work step before a choice card
     this.finals = [];
     this.lastWork = null;
@@ -870,8 +944,9 @@ class AssistantView {
     if (!NOT_STEPS.has(kind)) c.steps++;
   }
 
-  // whether this turn currently has any mid-turn steer line or choice card in its DOM blocks
+  // whether this turn needs chronological per-segment work bars (steer line, choice card, or kept mid-turn user reply)
   hasDivider() {
+    if (this.hasMidFinal) return true;
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
       if (isSteerEl(n) || isAskEl(n)) return true;
     }
@@ -879,14 +954,17 @@ class AssistantView {
   }
 
   // the answer: the text blocks at the end of the turn, past nothing but its pictures, an error or your own lines
-  // (.final; style.css shows them while the work is folded). In a turn with mid-turn steer lines, the AI's reply
-  // right after each steer stays .final; in a turn with choice cards (.ask-card), the AI's explanation right before
-  // each card stays .final, so everything stays readable in chronological order.
+  // (.final; style.css shows them while the work is folded). In addition, keeps:
+  //   - the AI's reply right after each mid-turn steer line
+  //   - the AI's explanation right before each choice card (.ask-card)
+  //   - substantial user-facing mid-turn replies (structured markdown, long multi-paragraph body, or >= 15 s idle gap
+  //     before the next work step, e.g. reactive subagent wakeup)
   // The block before the trailing answer is the newest step (lastWork).
   markFinal() {
     if (!this.folds()) return;
     for (const n of this.finals) n.classList.remove('final');
     this.finals = [];
+    this.hasMidFinal = false;
     const finalSet = new Set();
     const addFinal = (x) => {
       if (finalSet.has(x)) return;
@@ -910,9 +988,7 @@ class AssistantView {
         break;
       }
     }
-    if (!this.hasDivider()) return;
-    // Pass 2: keep the AI's first text reply (and its contiguous text/media) after each steer line,
-    // and keep the AI's explanation text/media right before each choice card (.ask-card).
+    // Pass 2: steer replies, choice-card preambles, and substantial/time-gapped mid-turn user replies
     let awaiting = null;
     let collecting = false;
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
@@ -943,6 +1019,27 @@ class AssistantView {
           addFinal(n);
           collecting = true;
           awaiting = null;
+        }
+      }
+      // Mid-turn user-facing reply (before further work steps)
+      if (n.classList.contains('md') && !finalSet.has(n) && /\S/.test(n.src || '')) {
+        const afterMedia = [];
+        let nextStep = null;
+        for (let q = n.nextElementSibling; q; q = q.nextElementSibling) {
+          if (q.classList.contains('turn-work')) continue;
+          if (q.matches(ANSWER_MEDIA)) {
+            afterMedia.push(q);
+            continue;
+          }
+          if (q.matches(PAST_ANSWER)) continue;
+          nextStep = q;
+          break;
+        }
+        const byGap = nextStep && Number.isFinite(n._tEnd) && Number.isFinite(nextStep._tStart) && nextStep._tStart - n._tEnd >= REPLY_GAP_MS;
+        if (nextStep && (isUserReplyText(n.src) || byGap)) {
+          addFinal(n);
+          for (const m of afterMedia) addFinal(m);
+          this.hasMidFinal = true;
         }
       }
     }
@@ -995,16 +1092,19 @@ class AssistantView {
   }
 
   clearSegWork() {
-    if (!this.segMap.size) return;
+    if (!this.segMap.size && !this.segBottomMap.size) return;
     for (const b of this.segMap.values()) b.remove();
+    for (const b of this.segBottomMap.values()) b.remove();
     this.segMap.clear();
+    this.segBottomMap.clear();
     this.segOpen.clear();
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) n.classList.remove('seg-open');
   }
 
   // the line: ▸ WORK · its numbers (· now: its newest step, while it runs) · show / hide. No line for a turn without
-  // a step (an answer alone). In a turn with mid-turn steer lines or choice cards, each contiguous run of folded work
-  // gets its own inline line in chronological order.
+  // a step (an answer alone). In a turn with mid-turn steer lines, choice cards or kept mid-turn replies, each
+  // contiguous run of folded work gets its own inline line in chronological order. While expanded, a matching bottom
+  // close bar sits at the end of the work blocks so long logs can be folded without scrolling back up.
   paintWork() {
     if (!this.folds() || !this.counts.steps) return;
     const live = this.root.classList.contains('live');
@@ -1017,11 +1117,42 @@ class AssistantView {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'turn-work';
-      b.addEventListener('click', () => this.toggleWork());
+      b.addEventListener('click', () => this.toggleWork(false));
       this.root.insertBefore(b, this.blocks);
       this.workRow = b;
     }
-    this.renderWorkBtn(this.workRow, this.counts, { live, open: this.workOpen, now: live ? this.nowText() : '' });
+    const now = live ? this.nowText() : '';
+    this.renderWorkBtn(this.workRow, this.counts, { live, open: this.workOpen, now });
+    if (this.workOpen) {
+      if (!this.workRowBottom) {
+        const bb = document.createElement('button');
+        bb.type = 'button';
+        bb.className = 'turn-work turn-work-bottom';
+        bb.addEventListener('click', () => this.toggleWork(true));
+        this.workRowBottom = bb;
+      }
+      // Place bottom bar right after the last work block (just before the trailing .final answer, or at end of .blocks)
+      let beforeEl = null;
+      if (this.lastWork && this.lastWork.parentNode === this.blocks) {
+        let next = this.lastWork.nextElementSibling;
+        while (next && next.classList.contains('turn-work')) next = next.nextElementSibling;
+        beforeEl = next;
+      } else {
+        for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
+          if (n.classList.contains('final')) {
+            beforeEl = n;
+            break;
+          }
+        }
+      }
+      if (this.workRowBottom.parentNode !== this.blocks || this.workRowBottom.nextElementSibling !== beforeEl) {
+        this.blocks.insertBefore(this.workRowBottom, beforeEl);
+      }
+      this.renderWorkBtn(this.workRowBottom, this.counts, { live, open: true, now });
+    } else if (this.workRowBottom) {
+      this.workRowBottom.remove();
+      this.workRowBottom = null;
+    }
   }
 
   paintSegWork(live) {
@@ -1030,6 +1161,10 @@ class AssistantView {
     if (this.workRow) {
       this.workRow.remove();
       this.workRow = null;
+    }
+    if (this.workRowBottom) {
+      this.workRowBottom.remove();
+      this.workRowBottom = null;
     }
     this.workOpen = false;
     this.root.classList.add('work-folded');
@@ -1080,14 +1215,35 @@ class AssistantView {
       const open = this.segOpen.has(anchor);
       const isLast = idx === segs.length - 1;
       const segLive = live && isLast && (!seg.followedByDivider || (!this.writing && seg.items.includes(this.lastWork)));
-      this.renderWorkBtn(b, seg.counts, { live: segLive, open, now: segLive ? this.nowText() : '' });
-      if (open) for (const el of seg.items) openEls.add(el);
+      const now = segLive ? this.nowText() : '';
+      this.renderWorkBtn(b, seg.counts, { live: segLive, open, now });
+      if (open) {
+        for (const el of seg.items) openEls.add(el);
+        let bb = this.segBottomMap.get(anchor);
+        if (!bb) {
+          bb = document.createElement('button');
+          bb.type = 'button';
+          bb.className = 'turn-work seg-work turn-work-bottom';
+          bb.addEventListener('click', () => this.toggleSeg(anchor, b, bb));
+          this.segBottomMap.set(anchor, bb);
+        }
+        const lastItem = seg.items[seg.items.length - 1];
+        if (lastItem.nextElementSibling !== bb) this.blocks.insertBefore(bb, lastItem.nextElementSibling);
+        this.renderWorkBtn(bb, seg.counts, { live: segLive, open: true, now });
+      } else if (this.segBottomMap.has(anchor)) {
+        this.segBottomMap.get(anchor).remove();
+        this.segBottomMap.delete(anchor);
+      }
     });
     for (const [anchor, b] of this.segMap) {
       if (!used.has(anchor)) {
         b.remove();
         this.segMap.delete(anchor);
         this.segOpen.delete(anchor);
+        if (this.segBottomMap.has(anchor)) {
+          this.segBottomMap.get(anchor).remove();
+          this.segBottomMap.delete(anchor);
+        }
       }
     }
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
@@ -1095,19 +1251,27 @@ class AssistantView {
     }
   }
 
-  toggleSeg(anchor, btn) {
-    if (this.segOpen.has(anchor)) this.segOpen.delete(anchor);
-    else this.segOpen.add(anchor);
-    this.tr.keepPlace(btn, () => this.paintWork());
+  toggleSeg(anchor, topBtn, bottomBtn = null) {
+    const closing = this.segOpen.has(anchor);
+    const apply = () => {
+      if (closing) this.segOpen.delete(anchor);
+      else this.segOpen.add(anchor);
+      this.paintWork();
+    };
+    if (closing && bottomBtn) this.tr.keepClosedAt(topBtn, bottomBtn, apply);
+    else this.tr.keepPlace(topBtn, apply);
   }
 
   // a press on the line: the work shown or folded again, the line kept where it is on the screen
-  toggleWork() {
-    this.workOpen = !this.workOpen;
-    this.tr.keepPlace(this.workRow, () => {
+  toggleWork(fromBottom = false) {
+    const closing = this.workOpen;
+    const apply = () => {
+      this.workOpen = !this.workOpen;
       this.root.classList.toggle('work-folded', !this.workOpen);
       this.paintWork();
-    });
+    };
+    if (closing && fromBottom && this.workRowBottom) this.tr.keepClosedAt(this.workRow, this.workRowBottom, apply);
+    else this.tr.keepPlace(this.workRow, apply);
   }
 
   // A finished turn drawn at once (a session opened, an older page of it): only the blocks it shows are built.
@@ -1126,7 +1290,25 @@ class AssistantView {
       apply(probe, ev);
       for (let b = n; b < probe.nBlocks; b++) made.push(i);
     });
-    const divAt = probe.firstDividerBlock;
+    let divAt = probe.firstDividerBlock;
+    // Also prevent ghosting of substantial or time-gapped mid-turn user replies
+    for (let gi = 0; gi < probe.folded.length; gi++) {
+      const g = probe.folded[gi];
+      if (!g || g.kind !== 'text' || !/\S/.test(g.src || '')) continue;
+      let nextStep = null;
+      for (let gj = gi + 1; gj < probe.folded.length; gj++) {
+        const cand = probe.folded[gj];
+        if (!cand || NOT_STEPS.has(cand.kind)) continue;
+        nextStep = cand;
+        break;
+      }
+      if (!nextStep) continue;
+      const byGap = Number.isFinite(g._tEnd) && Number.isFinite(nextStep._tStart) && nextStep._tStart - g._tEnd >= REPLY_GAP_MS;
+      if (isUserReplyText(g.src) || byGap) {
+        if (divAt == null || g.index < divAt) divAt = g.index;
+        break;
+      }
+    }
     const keepFrom = divAt != null ? Math.min(made.length - TURN_SHOW, Math.max(made.length - TURN_STEER_SHOW, divAt)) : made.length - TURN_SHOW;
     const first = keepFrom > 0 ? made[keepFrom] : 0;
     events.forEach((ev, i) => {
@@ -1188,7 +1370,7 @@ class AssistantView {
   // cards so earlier steer lines, choice cards and their adjacent text stay visible). Not while you read this turn
   // further up (nothing is taken away from under you); once you follow the newest line again the extra ones fold away
   trim() {
-    const limit = this.firstDividerBlock != null ? TURN_STEER_SHOW : TURN_SHOW;
+    const limit = this.firstDividerBlock != null || this.hasMidFinal ? TURN_STEER_SHOW : TURN_SHOW;
     if (this.keepAll || this.shown <= limit) return;
     if (!this.tr.quiet && !this.tr.follow) return;
     let n = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
@@ -1284,15 +1466,18 @@ class AssistantView {
 
   thinkBlock(at = null) {
     if (!this.last || this.last.kind !== 'think') {
-      if (this.ghostNow) return this.ghost('think');
+      if (this.ghostNow) return this.ghost('think', Number.isFinite(at) ? { _tStart: at } : {});
       const d = document.createElement('details');
       d.className = 'think';
       d.open = true;
       d.innerHTML = '<summary><span class="think-dot"></span>THINKING <span class="n"></span></summary><div class="think-body"></div>';
       d.tokens = 0;
       d.startedAt = at;
+      if (Number.isFinite(at)) d._tStart = at;
       this.thinks.add(d);
       this.push(d, 'think');
+    } else if (Number.isFinite(at) && this.last.el && this.last.el._tStart == null) {
+      this.last.el._tStart = at;
     }
     return this.last.el;
   }
@@ -1302,8 +1487,8 @@ class AssistantView {
     this.thinkBlock(at);
   }
 
-  thinking(text) {
-    const d = this.thinkBlock();
+  thinking(text, at = null) {
+    const d = this.thinkBlock(at);
     if (isGhost(d)) return;
     d.querySelector('.think-body').textContent += text;
     d.tokens += text.length;
@@ -1329,19 +1514,28 @@ class AssistantView {
     if (this.last && this.last.kind === 'think') this.last = { el: this.last.el, kind: 'think-done' };
   }
 
-  text(text) {
+  text(text, at = null, endAt = null) {
+    const tEnd = Number.isFinite(endAt) ? endAt : Number.isFinite(at) ? at : null;
     if (!this.last || this.last.kind !== 'text') {
       if (this.ghostNow) {
-        this.ghost('text');
+        const g = this.ghost('text', { src: '', ...(Number.isFinite(at) ? { _tStart: at } : {}), ...(tEnd != null ? { _tEnd: tEnd } : {}) });
+        if (text && g.src.length < GHOST_TEXT_MAX) g.src += String(text).slice(0, GHOST_TEXT_MAX - g.src.length);
         return;
       }
       const div = document.createElement('div');
       div.className = 'md';
       div.src = '';
+      if (Number.isFinite(at)) div._tStart = at;
+      if (tEnd != null) div._tEnd = tEnd;
       this.push(div, 'text');
     }
     const el = this.last.el;
-    if (isGhost(el)) return;
+    if (Number.isFinite(at) && el._tStart == null) el._tStart = at;
+    if (tEnd != null) el._tEnd = tEnd;
+    if (isGhost(el)) {
+      if (text && (el.src || '').length < GHOST_TEXT_MAX) el.src = (el.src || '') + String(text).slice(0, GHOST_TEXT_MAX - (el.src || '').length);
+      return;
+    }
     el.src += text;
     // the text drawn at most TEXT_STEP apart (on the next frame after that, textLater): each draw builds the whole
     // answer's Markdown again and lays the LOG out, and a model sends 20–60 pieces a second
@@ -1353,12 +1547,13 @@ class AssistantView {
 
   tool(ev) {
     if (this.ghostNow) {
-      this.tools.set(ev.id, this.ghost('tool', { args: ev.args }));
+      this.tools.set(ev.id, this.ghost('tool', { args: ev.args, ...(Number.isFinite(ev.t) ? { _tStart: ev.t } : {}) }));
       return;
     }
     const r = rarityOf(ev.name);
     const d = document.createElement('details');
     d.className = 'tool casting';
+    if (Number.isFinite(ev.t)) d._tStart = ev.t;
     d.style.setProperty('--rar', toVar(r.color));
     // an equipment's tool: its emblem (icon + name, in its colour) and the tool's own name
     const eq = ev.equip ? `<span class="tequip" style="--eq:${esc(ev.equip.color || '')}" title="${esc(ev.equip.name || '')}">${esc(equipGlyph(ev.equip.icon))} ${esc(ev.equip.name || ev.equip.id || '')}</span>` : '';
@@ -1599,6 +1794,24 @@ class AssistantView {
     for (const [taskId, d] of Object.entries(this.dids)) this.linkMember(card, taskId, d);
   }
 
+  // pipeline workflow run event inside a turn (live stream or stored turn replay)
+  workflowRun(ev) {
+    const runId = ev && (ev.id || ev.runId);
+    if (!runId) return;
+    const existing = this.tr.root.querySelector(`.wf-run-card[data-run-id="${CSS.escape(String(runId))}"]`);
+    if (existing) {
+      updateWorkflowRunCard(existing, ev);
+      this.tr.scroll();
+      return;
+    }
+    if (this.ghostNow) return;
+    const card = createWorkflowRunCard(ev, {
+      onOpenExtensions: () => this.tr.onWorkflowOpenExtensions && this.tr.onWorkflowOpenExtensions(),
+      sfx: this.tr.sfx || null,
+    });
+    this.push(card, 'wf-run');
+  }
+
   // orchestrator: a task got a worker (dispatch) → its member row opens the worker log
   orchTask(ev) {
     const x = this.crew && this.crew.kind === 'raid' ? this.crewMember(ev.taskId) : null;
@@ -1663,12 +1876,13 @@ class AssistantView {
     this.counts.appr++; // (the turn's line: the BOSSes that asked you; the ones decided by the mode are not counted)
     if (this.ghostNow) {
       this.approvals = this.approvals || new Map();
-      this.approvals.set(ev.id, this.ghost('appr', { _wAppr: true }));
+      this.approvals.set(ev.id, this.ghost('appr', { _wAppr: true, ...(Number.isFinite(ev.t) ? { _tStart: ev.t } : {}) }));
       return;
     }
     const div = document.createElement('div');
     div.className = 'appr pending';
     div._wAppr = true;
+    if (Number.isFinite(ev.t)) div._tStart = ev.t;
     div.innerHTML = `<b>☠ ${esc(bossName)}</b><code></code><span class="appr-target"></span><span class="appr-state">${t('tr.appr.wait')}</span>`;
     apprTool(div.querySelector('code'), ev.tool);
     div.querySelector('.appr-target').textContent = ev.target || '';
@@ -1683,12 +1897,13 @@ class AssistantView {
   // decided by the permission mode or "always": one line, no waiting
   approvalAuto(ev, bossName) {
     if (this.ghostNow) {
-      this.ghost('appr');
+      this.ghost('appr', Number.isFinite(ev.t) ? { _tStart: ev.t } : {});
       return;
     }
     const div = document.createElement('div');
     const deny = ev.decision === 'deny';
     div.className = `appr auto ${deny ? 'deny' : 'allow'}`;
+    if (Number.isFinite(ev.t)) div._tStart = ev.t;
     div.innerHTML = `<b></b><code></code><span class="appr-target"></span><span class="appr-state"></span>`;
     div.querySelector('b').textContent = `${deny ? '↯' : '⚡'} ${bossName}`;
     apprTool(div.querySelector('code'), ev.tool);

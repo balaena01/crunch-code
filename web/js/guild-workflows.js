@@ -6,6 +6,7 @@
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { API, PROFILE_ID, clone, h, select, field, iconBtn, typeLabel } from './guild-common.js';
+import { isPipelineWorkflow, stepKindLabel, workflowRequiresSh, pipelineFlowText } from './workflow-ui.js';
 
 // the same rules as server/orchestrator/store.js + catalog.js, like the others in guild-common.js
 export const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -108,7 +109,12 @@ export class GuildWorkflows {
     return (this.cache.workflows && this.cache.workflows.workflows) || [];
   }
 
+  shAvailable() {
+    return !(this.cache.workflows && this.cache.workflows.shAvailable === false);
+  }
+
   flowIcons(wf) {
+    if (isPipelineWorkflow(wf)) return pipelineFlowText(wf);
     const phases = wf && Array.isArray(wf.phases) ? wf.phases : [];
     return phases
       .filter((ph) => ph && typeof ph === 'object')
@@ -117,9 +123,25 @@ export class GuildWorkflows {
   }
 
   flowStrip(wf) {
-    const phases = wf && Array.isArray(wf.phases) ? wf.phases : [];
     const out = [];
     const arrow = () => h('span.gd-flow-arrow', '➜');
+    if (isPipelineWorkflow(wf)) {
+      const steps = Array.isArray(wf.steps) ? wf.steps : [];
+      steps.forEach((st, i) => {
+        if (!st || typeof st !== 'object') return;
+        if (out.length) out.push(arrow());
+        out.push(
+          h(
+            'div.gd-flow-ph.pipe',
+            { style: { '--i': i } },
+            h('span.wfr-kind', { class: `k-${st.kind || 'cmd'}` }, stepKindLabel(st.kind)),
+            h('small.gd-pipe-flow-t', { title: st.title || st.id }, st.title || st.id || `#${i + 1}`),
+          ),
+        );
+      });
+      return out;
+    }
+    const phases = wf && Array.isArray(wf.phases) ? wf.phases : [];
     phases.forEach((ph, i) => {
       if (!ph || typeof ph !== 'object') return;
       if (out.length) out.push(arrow());
@@ -155,6 +177,12 @@ export class GuildWorkflows {
         return { errors: [t('guild.wf.err.json', { error: err.message })], warnings: [] };
       }
     }
+    if (isPipelineWorkflow(d.value)) {
+      const errors = [];
+      if (!String((d.value && d.value.title) || '').trim()) errors.push(t('guild.wf.err.title'));
+      if (!Array.isArray(d.value.steps) || !d.value.steps.length) errors.push(t('guild.wf.pipeline.err.steps'));
+      return { errors, warnings: [] };
+    }
     const server = this.serverWorkflows();
     const others = Object.keys(this.drafts).filter((k) => k !== key && k.startsWith('wf:new'));
     // a new one's full id: "project:<id>" when it goes into this repository
@@ -171,8 +199,12 @@ export class GuildWorkflows {
     });
   }
 
-  // "2 phases · 4 tasks" (a task with count 3 is 3 tasks)
+  // "2 phases · 4 tasks" (RAID) or "5 steps" (pipeline)
   wfCounts(wf) {
+    if (isPipelineWorkflow(wf)) {
+      const n = wf && Array.isArray(wf.steps) ? wf.steps.length : 0;
+      return t('guild.wf.stepCount', { n });
+    }
     const phases = wf && Array.isArray(wf.phases) ? wf.phases.length : 0;
     return t('guild.wf.counts', { p: phases, n: allTasks(wf).reduce((s, x) => s + countOf(x), 0) });
   }
@@ -198,12 +230,16 @@ export class GuildWorkflows {
       for (const it of group) {
         const shown = this.drafts[it.key] ? this.drafts[it.key].value : it.wf;
         const sel = it.key === this.ui.wfSel;
+        const pipe = isPipelineWorkflow(shown);
+        const needsSh = pipe && workflowRequiresSh(shown);
+        const shOk = this.shAvailable();
         list.append(
           h(
             'button.gd-li',
             {
               type: 'button',
-              class: `${sel ? 'on' : ''} ${it.ro ? 'ro' : ''}`,
+              class: `${sel ? 'on' : ''} ${it.ro ? 'ro' : ''} ${pipe ? 'is-pipe' : ''}`,
+              dataset: { wfId: (shown && shown.id) || '' },
               on: {
                 click: () => {
                   this.ui.wfSel = it.key;
@@ -212,10 +248,17 @@ export class GuildWorkflows {
                 },
               },
             },
-            h('span.gd-li-ico', it.ro ? '🔒' : it.isNew ? '✦' : '🗺'),
+            h('span.gd-li-ico', pipe ? '⚡' : it.ro ? '🔒' : it.isNew ? '✦' : '🗺'),
             h(
               'span.gd-li-text',
               h('b', { 'data-bind': sel ? 'wf-title' : null }, (shown && shown.title) || (shown && shown.id) || t('guild.wf.untitled')),
+              pipe
+                ? h(
+                    'span.gd-li-tags',
+                    h('span.gd-tag.pipe', t('wf.badge.pipeline')),
+                    needsSh ? h('span.gd-tag.sh', { class: shOk ? null : 'missing' }, t('wf.badge.sh')) : null,
+                  )
+                : null,
               h('small', { 'data-bind': sel ? 'wf-flow' : null }, this.flowIcons(shown)),
               h('small.gd-li-meta', { 'data-bind': sel ? 'wf-meta' : null }, this.wfCounts(shown)),
               shown && shown.description ? h('small.gd-li-desc', { title: shown.description }, shown.description) : null,
@@ -237,6 +280,7 @@ export class GuildWorkflows {
     const ro = it.ro;
     const d = ro ? { value: stripWf(it.wf) } : this.draft(key, () => stripWf(it.wf));
     if (!ro && !d.isNew && d.origId == null) d.origId = d.value.id;
+    if (isPipelineWorkflow(d.value)) return this.pipelineEditor(ed, it, d, key, ro);
     if (!isFormable(d.value)) this.ui.wfMode[key] = 'json';
     const mode = this.ui.wfMode[key] || 'form';
     if (mode === 'json' && this.ui.wfJson[key] == null) this.ui.wfJson[key] = JSON.stringify(d.value, null, 2);
@@ -448,6 +492,198 @@ export class GuildWorkflows {
 
     if (ro) this.foot.replaceChildren(h('span.gd-hint', `🔒 ${t('guild.wf.projectFoot')}`), h('span.gd-spacer'), h('button.chip', { type: 'button', on: { click: () => this.newWorkflow(d.value) } }, `⧉ ${t('guild.wf.duplicate')}`));
     else this.saveBar(key, () => this.saveWorkflow(key));
+  }
+
+  // Pipeline workflow (kind: 'pipeline') viewer + JSON editor in GUILD → WORKFLOWS
+  pipelineEditor(ed, it, d, key, ro) {
+    const wf = d.value;
+    const mode = this.ui.wfMode[key] === 'json' ? 'json' : 'form';
+    if (mode === 'json' && this.ui.wfJson[key] == null) this.ui.wfJson[key] = JSON.stringify(wf, null, 2);
+    const needsSh = workflowRequiresSh(wf);
+    const shOk = this.shAvailable();
+    const s = this.getSession() || {};
+    const canRun = !this.demo && !!this.onRunPipelineWorkflow && !!s.id && s.kind !== 'gm' && s.kind !== 'skill' && s.kind !== 'character';
+    const runWhy = this.demo || !this.onRunPipelineWorkflow ? t('guild.wf.useDemo') : !s.id || s.kind === 'gm' ? t('guild.wf.pipeline.runNoSession') : '';
+
+    const runBtn = h(
+      'button.chip.mini.gd-wf-use.gd-pipe-run',
+      {
+        type: 'button',
+        disabled: !canRun,
+        title: runWhy || t('guild.wf.pipeline.runHelp'),
+        on: { click: () => this.onRunPipelineWorkflow && this.onRunPipelineWorkflow(it.wf) },
+      },
+      `▶ ${t('guild.wf.pipeline.run')}`,
+    );
+
+    const head = h(
+      'div.gd-ed-head',
+      h('span.gd-ed-ico', '⚡'),
+      h('div.gd-ed-title', h('b', wf.title || t('guild.wf.untitled')), h('code', wf.id || '—')),
+      h('span.gd-tag.pipe', t('wf.badge.pipeline')),
+      needsSh ? h('span.gd-tag.sh', { class: shOk ? null : 'missing' }, t('wf.badge.sh')) : null,
+      h('span.gd-tag', { title: it.source === 'project' ? t('guild.wf.projectHelp') : t('guild.wf.globalHelp') }, it.source === 'project' ? t('guild.wf.project') : t('guild.wf.global')),
+      this.seg(
+        [
+          { value: 'form', label: `☰ ${t('guild.wf.pipeline.stepsTab')}` },
+          { value: 'json', label: `{ } ${t('guild.wf.json')}` },
+        ],
+        mode,
+        (m) => {
+          if (m === 'json') this.ui.wfJson[key] = JSON.stringify(d.value, null, 2);
+          else {
+            const txt = this.ui.wfJson[key];
+            if (!ro && txt != null) {
+              try {
+                const parsed = JSON.parse(txt);
+                if (parsed && typeof parsed === 'object' && Array.isArray(parsed.steps)) d.value = parsed;
+              } catch {
+                /* keep existing value */
+              }
+            }
+            delete this.ui.wfJson[key];
+          }
+          this.ui.wfMode[key] = m;
+          this.rerender();
+        },
+      ),
+      runBtn,
+      !ro && !it.isNew ? this.armButton(`🗑 ${t('guild.delete')}`, t('guild.deleteConfirm'), () => this.deleteWorkflow(key, d.origId || wf.id)) : null,
+    );
+
+    const where = h('div.gd-wf-where', { title: it.file || '' }, this.wfWhere(wf.id, it.source));
+    const flow = h('div.gd-flow', this.flowStrip(wf));
+    ed.append(head, where, flow);
+
+    if (needsSh && !shOk) {
+      ed.append(
+        h(
+          'div.gd-pipe-shwarn',
+          h('span', t('guild.wf.pipeline.shMissing')),
+          h(
+            'button.chip.mini.wfr-ext-btn',
+            { type: 'button', on: { click: () => this.onOpenExtensions && this.onOpenExtensions() } },
+            `📦 ${t('wf.act.installSh')}`,
+          ),
+        ),
+      );
+    }
+
+    if (mode === 'json') {
+      const valid = h('div.gd-valid', { role: 'status' });
+      const paintValid = () => {
+        const { errors } = this.wfCheck(key);
+        valid.className = `gd-valid${errors.length ? ' bad' : ' ok'}`;
+        valid.replaceChildren(...(errors.length ? errors.map((e) => h('div.e', `✗ ${e}`)) : [h('div', `✓ ${t('guild.wf.valid')}`)]));
+      };
+      const jsonTa = h('textarea.gd-json', { spellcheck: false, readOnly: ro, 'aria-label': t('guild.wf.json'), dataset: { fid: `${key}.json` } });
+      jsonTa.value = ro ? JSON.stringify(wf, null, 2) : this.ui.wfJson[key];
+      if (!ro) {
+        jsonTa.addEventListener('input', () => {
+          this.ui.wfJson[key] = jsonTa.value;
+          try {
+            const parsed = JSON.parse(jsonTa.value);
+            if (parsed && typeof parsed === 'object') d.value = parsed;
+          } catch {
+            /* check shows parse error */
+          }
+          this.touch(key);
+          paintValid();
+        });
+      }
+      paintValid();
+      ed.append(valid, h('div.gd-json-help', t('guild.wf.jsonHelp')), jsonTa);
+      if (!ro) this.saveBar(key, () => this.saveWorkflow(key));
+      else this.foot.replaceChildren(h('span.gd-hint', t('guild.wf.pipeline.foot')));
+      return;
+    }
+
+    if (wf.description) {
+      ed.append(h('div.gd-pipe-desc', wf.description));
+    }
+
+    if (Array.isArray(wf.inputs) && wf.inputs.length) {
+      const box = h('div.gd-pipe-sec', h('b.gd-pipe-sec-h', t('guild.wf.pipeline.inputs')));
+      const list = h('div.gd-pipe-inputs');
+      for (const inp of wf.inputs) {
+        list.append(
+          h(
+            'div.gd-pipe-inp',
+            h('code', inp.key),
+            inp.label ? h('span', inp.label) : null,
+            inp.default != null && inp.default !== '' ? h('small', t('guild.wf.pipeline.defaultVal', { val: inp.default })) : null,
+            inp.required ? h('span.gd-tag.ro', t('wf.picker.required')) : null,
+          ),
+        );
+      }
+      box.append(list);
+      ed.append(box);
+    }
+
+    const stepsBox = h('div.gd-pipe-sec', h('b.gd-pipe-sec-h', t('guild.wf.pipeline.steps')));
+    const stepsList = h('div.gd-pipe-steps');
+    (wf.steps || []).forEach((st, idx) => {
+      const detail = this.pipelineStepDetail(st);
+      stepsList.append(
+        h(
+          'div.gd-pipe-step',
+          h(
+            'div.gd-pipe-step-head',
+            h('span.gd-phase-n', String(idx + 1)),
+            h('span.wfr-kind', { class: `k-${st.kind || 'cmd'}` }, stepKindLabel(st.kind)),
+            h('b', st.title || st.id),
+            h('code.gd-pipe-sid', st.id),
+            st.always ? h('span.gd-tag.ro', t('wf.gate.always')) : null,
+          ),
+          detail ? h('div.gd-pipe-step-detail', detail) : null,
+        ),
+      );
+    });
+    stepsBox.append(stepsList);
+    ed.append(stepsBox);
+
+    if (this.isDirty(key) && !ro) {
+      this.saveBar(key, () => this.saveWorkflow(key));
+    } else {
+      this.foot.replaceChildren(
+        h('span.gd-hint', t('guild.wf.pipeline.foot')),
+        h('span.gd-spacer'),
+        h(
+          'button.chip.gd-wf-use',
+          {
+            type: 'button',
+            disabled: !canRun,
+            title: runWhy || t('guild.wf.pipeline.runHelp'),
+            on: { click: () => this.onRunPipelineWorkflow && this.onRunPipelineWorkflow(it.wf) },
+          },
+          `▶ ${t('guild.wf.pipeline.run')}`,
+        ),
+      );
+    }
+  }
+
+  pipelineStepDetail(st) {
+    if (!st || typeof st !== 'object') return '';
+    if (st.kind === 'cmd') return st.cmd || '';
+    if (st.kind === 'sh_batch') {
+      const jobs = Array.isArray(st.jobs) ? st.jobs : [];
+      const head = t('guild.wf.pipeline.jobsCount', { n: jobs.length });
+      const lines = jobs.map((j) => `${j.id ? `[${j.id}] ` : ''}${j.cmd || ''}`).join('\n');
+      return lines ? `${head}\n${lines}` : head;
+    }
+    if (st.kind === 'sh_probe') return `${st.method || (st.tcp ? 'TCP' : 'GET')} ${st.target || ''}`;
+    if (st.kind === 'agent') return String(st.prompt || '').slice(0, 220);
+    if (st.kind === 'gate') {
+      const mode = t('guild.wf.pipeline.gateMode', { mode: st.mode || 'confirm' });
+      const opts = Array.isArray(st.options) && st.options.length ? ` (${st.options.join(' / ')})` : '';
+      return `${mode}${opts}${st.prompt ? `\n${String(st.prompt).slice(0, 180)}` : ''}`;
+    }
+    if (st.kind === 'wait') {
+      return st.waitKind === 'timer'
+        ? t('guild.wf.pipeline.waitTimer', { sec: st.seconds || 0 })
+        : t('guild.wf.pipeline.waitCi', { min: st.timeoutMin || 30 });
+    }
+    return '';
   }
 
   // the preview: an example instruction, and the tasks t1… a RAID would make from it (POST workflows/preview, the
@@ -866,7 +1102,7 @@ export class GuildWorkflows {
     const id = project ? `project:${bare}` : bare;
     body.id = bare;
     const r = await this.put(`${API}/workflows/${encodeURIComponent(id)}${this.wfQuery(id)}`, body);
-    const saved = r && r.source ? r : { ...(r && Array.isArray(r.phases) ? r : body), id };
+    const saved = r && r.source ? r : { ...(r && (Array.isArray(r.phases) || Array.isArray(r.steps)) ? r : body), id };
     await this.refreshWorkflows((list) => {
       const entry = { ...saved, source: project ? 'project' : 'global', readOnly: false };
       const i = list.findIndex((w) => w.id === saved.id);
