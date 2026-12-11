@@ -25,5 +25,12 @@
       "Other: adjusted modal stacking so the CRT scanline overlay renders consistently over REWIND and SAVEPOINT dialogs"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.3"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.3",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.4.3/CrunchCode_0.4.3_x64-setup.exe",
+      "sha256": "d88996834fd4f976cc674b56c8ea049046701f123613e51eb241bb68eea3b747",
+      "size": 36058252
+    }
+  }
 }
