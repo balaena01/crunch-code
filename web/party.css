@@ -130,8 +130,8 @@
 .sp-gate-state { font-style: normal; font-size: 11px; color: var(--dim); }
 .sp-gate.done { opacity: 0.8; }
 .sp-gate.done-start .sp-gate-state { color: var(--mint); }
-/* the confirmation before an undo */
-.sp-modal { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.65); }
+/* the confirmation before an undo (under the CRT scanline overlay body::after z-index 50) */
+.sp-modal { position: fixed; inset: 0; z-index: 48; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.65); }
 .sp-box { display: flex; flex-direction: column; gap: 10px; width: min(560px, 100%); max-height: calc(100vh - 32px); padding: 14px 16px; border: 2px solid var(--cyan); border-radius: 10px; background: var(--panel); color: var(--ink); font: 13px/1.6 var(--body); min-width: 0; }
 .sp-box-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .sp-box-head b { font: 400 15px var(--display); color: var(--cyan); }
