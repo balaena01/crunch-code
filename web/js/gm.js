@@ -241,10 +241,10 @@ export function noticeLine(x) {
 export const noticeLines = (items) => (Array.isArray(items) ? items.map(noticeLine).filter(Boolean) : []);
 
 // a GameMaster tool's LOG line: what it did, in a few words ("指示を送った · #3")
-export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'workflow_read', 'workflow_save', 'workflow_delete', 'party_read', 'party_cancel_task', 'ci_watch', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'deferred_list', 'deferred_cancel', 'notify_user', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
+export const GM_TOOLS = new Set(['sessions_list', 'session_read', 'session_create', 'session_send', 'session_tell', 'session_stop', 'session_rename', 'session_archive', 'session_delete', 'session_set', 'session_watch', 'boss_list', 'boss_detail', 'boss_note', 'files_changed', 'commit_plan', 'workflows_list', 'workflow_read', 'workflow_save', 'workflow_delete', 'workflow_run', 'workflow_run_status', 'gm_review', 'party_read', 'party_cancel_task', 'ci_watch', 'folder_add', 'todo_list', 'todo_add', 'todo_update', 'timer_add', 'timer_list', 'timer_remove', 'deferred_list', 'deferred_cancel', 'notify_user', 'server_restart', 'always_list', 'always_revoke', 'usage_read', 'models_list', 'folder_read', 'characters_list', 'character_read', 'character_image', 'character_create', 'character_set', 'character_run']);
 // the tools that can be deferred (they ask every time: server/gm/host.js defer): what they ask, for the LOG row of a
 // deferred call ("カードで聞いた: セッションの削除 · #14")
-const DEFERRABLE = new Set(['session_delete', 'server_restart', 'folder_add', 'party_cancel_task', 'session_send', 'session_create', 'session_set', 'character_run', 'workflow_delete']);
+const DEFERRABLE = new Set(['session_delete', 'server_restart', 'folder_add', 'party_cancel_task', 'session_send', 'session_create', 'session_set', 'character_run', 'workflow_delete', 'gm_review']);
 // deferred: the call answered "Deferred" (its card waits for the user; nothing was done yet)
 export function gmToolLabel(name, args, { deferred = false } = {}) {
   if (!GM_TOOLS.has(name)) return null;
@@ -265,6 +265,26 @@ export function gmToolLabel(name, args, { deferred = false } = {}) {
     const wid = a.id != null ? String(a.id).trim().slice(0, 48) : '';
     const scoped = name === 'workflow_save' && wid && !wid.startsWith('project:') && a.scope === 'project' ? `project:${wid}` : wid;
     return `${verb}${scoped ? ` · ${scoped}` : ''}`;
+  }
+  if (name === 'workflow_run') {
+    const wid = a.workflowId != null ? String(a.workflowId).trim().slice(0, 48) : '';
+    const extra = [wid, a.dryRun ? 'DRY RUN' : ''].filter(Boolean).join(' · ');
+    return `${verb}${extra ? ` · ${extra}` : ''}`;
+  }
+  if (name === 'workflow_run_status') {
+    const rid = a.runId != null ? String(a.runId).trim().slice(0, 32) : '';
+    const rawS = a.session != null ? String(a.session).trim() : '';
+    const ses = rawS ? (/^#?\d+$/.test(rawS) ? `#${rawS.replace('#', '')}` : rawS.slice(0, 8)) : '';
+    const extra = [rid, ses].filter(Boolean).join(' · ');
+    return `${verb}${extra ? ` · ${extra}` : ''}`;
+  }
+  if (name === 'gm_review') {
+    const act = a.action ? String(a.action).trim().toUpperCase() : '';
+    const rawId = a.id != null ? String(a.id).trim() : '';
+    const idStr = rawId ? (/^#?\d+$/.test(rawId) ? `#${rawId.replace('#', '')}` : rawId.slice(0, 8)) : '';
+    const titleStr = !idStr && a.title ? String(a.title).trim().slice(0, 40) : '';
+    const extra = [act, idStr || titleStr].filter(Boolean).join(' · ');
+    return `${verb}${extra ? ` · ${extra}` : ''}`;
   }
   // "#3" or "3" as the number; a session id by its first characters (the row's args say the rest)
   const raw = a.id != null ? String(a.id).trim() : '';

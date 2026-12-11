@@ -543,6 +543,11 @@ try {
 
   // Select step 1 ("first") in fromStepId dropdown, create marker, and click Resume
   fs.writeFileSync(markerFile, 'ok\n');
+  await waitUntil(
+    page,
+    `!!document.querySelector('.wf-run-card[data-run-id=${JSON.stringify(failRun.runId)}] .wfr-resume-select')`,
+    6000,
+  );
   await page.eval(`(() => {
     const c = document.querySelector('.wf-run-card[data-run-id=${JSON.stringify(failRun.runId)}]');
     const sel = c.querySelector('.wfr-resume-select');
@@ -1019,6 +1024,136 @@ try {
   check(!!raidView, 'selecting RAID workflow still renders phases editor and RAID preview cleanly');
   await sleep(400);
   await shot(page, '10-guild-workflows-raid.png');
+
+  // ── 9. GUILD -> WORKFLOWS folder switcher + GameMaster tab default folder resolution ──
+  const ws2 = path.join(path.dirname(server.ws), 'project-two');
+  const ws2WfDir = path.join(ws2, '.crunch-code', 'workflows');
+  fs.mkdirSync(ws2WfDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(ws2WfDir, 'ws2-only.json'),
+    JSON.stringify(
+      {
+        v: 1,
+        kind: 'pipeline',
+        id: 'ws2-only',
+        title: 'Project Two Pipeline',
+        description: 'Only exists in project-two workspace.',
+        steps: [{ id: 'ping', title: 'Ping project two', kind: 'cmd', cmd: 'node -e "console.log(2)"' }],
+      },
+      null,
+      2,
+    ),
+  );
+  await request(port, 'POST', '/api/workspaces', { path: ws2 });
+
+  // Close and reopen GUILD -> WORKFLOWS so fresh workspace list is loaded
+  await page.eval(`document.querySelector('#guild .gd-close')?.click(); true`);
+  await sleep(150);
+  await page.eval(`document.getElementById('btn-guild').click(); true`);
+  await waitUntil(page, `!document.getElementById('guild').hidden`, 4000);
+  await page.eval(`document.querySelector('.gd-tab[data-id="workflows"]')?.click(); true`);
+  const folderSelReady = await waitUntil(
+    page,
+    `(() => {
+      const sel = document.querySelector('.gd-wf-folder-sel');
+      if (!sel || sel.options.length < 2) return null;
+      return {
+        value: sel.value,
+        options: [...sel.options].map((o) => o.value),
+        hasDevShip: !!document.querySelector('.gd-li[data-wf-id="project:dev-ship"]'),
+      };
+    })()`,
+    6000,
+  );
+  check(
+    !!(folderSelReady && folderSelReady.options.length >= 2 && folderSelReady.hasDevShip),
+    `GUILD -> WORKFLOWS renders folder switcher (${folderSelReady?.options?.length || 0} folders) defaulting to session workspace`,
+  );
+
+  // Switch folder dropdown to project-two -> project:ws2-only appears and project:dev-ship disappears
+  await page.eval(`(() => {
+    const sel = document.querySelector('.gd-wf-folder-sel');
+    sel.value = ${JSON.stringify(ws2)};
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  const switchedToWs2 = await waitUntil(
+    page,
+    `(() => {
+      const hasWs2 = !!document.querySelector('.gd-li[data-wf-id="project:ws2-only"]');
+      const hasDevShip = !!document.querySelector('.gd-li[data-wf-id="project:dev-ship"]');
+      return hasWs2 && !hasDevShip;
+    })()`,
+    6000,
+  );
+  check(!!switchedToWs2, 'switching folder dropdown loads project:ws2-only from project-two');
+
+  // Switch to GameMaster tab and open GUILD -> WORKFLOWS: must NOT pick ~/.crunch-code/gamemaster; must show project workflows
+  const gmRes = await request(port, 'POST', '/api/gm/start', { modelRef: 'mock/mock-agent', permission: 'edit' });
+  const gmSessionId = gmRes && (gmRes.session?.id || gmRes.id);
+  check(!!gmSessionId, `started GameMaster session (${gmSessionId})`);
+  await page.eval(`document.querySelector('#guild .gd-close')?.click(); true`);
+  await page.go('about:blank');
+  await page.go(`${base}/#${gmSessionId}`);
+  const gmFocused = await waitUntil(
+    page,
+    `!!document.querySelector('#guild .gd-tab[data-id="workflows"]') && (document.getElementById('input')?.placeholder || '').includes('GameMaster')`,
+    10000,
+  );
+  check(!!gmFocused, 'switched browser tab to GameMaster session');
+  await page.eval(`document.getElementById('btn-guild').click(); true`);
+  await waitUntil(page, `!document.getElementById('guild').hidden`, 4000);
+  await page.eval(`document.querySelector('.gd-tab[data-id="workflows"]')?.click(); true`);
+  const gmWfView = await waitUntil(
+    page,
+    `(() => {
+      const sel = document.querySelector('.gd-wf-folder-sel');
+      const items = [...document.querySelectorAll('.gd-li[data-wf-id^="project:"]')].map((x) => x.dataset.wfId);
+      if (!sel || !items.length) return null;
+      return { folder: sel.value, items };
+    })()`,
+    8000,
+  );
+  check(
+    !!(gmWfView && gmWfView.folder && !/gamemaster/i.test(gmWfView.folder) && gmWfView.items.length >= 1),
+    `from GameMaster tab, GUILD -> WORKFLOWS resolves non-GM folder (${path.basename(gmWfView?.folder || '')}) and shows project pipelines (${gmWfView?.items?.join(', ')})`,
+  );
+
+  // Switch folder from GM tab to server.ws and verify project:dev-ship appears
+  await page.eval(`(() => {
+    const sel = document.querySelector('.gd-wf-folder-sel');
+    sel.value = ${JSON.stringify(server.ws)};
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  const gmSwitched = await waitUntil(page, `!!document.querySelector('.gd-li[data-wf-id="project:dev-ship"]')`, 6000);
+  check(!!gmSwitched, 'from GameMaster tab, switching folder dropdown to primary repo loads project:dev-ship');
+  await shot(page, '11-guild-workflows-gm-folder.png');
+
+  // ── 10. GM new tool labels (workflow_run, workflow_run_status, gm_review) ──
+  const gmLabels = await page.eval(`(async () => {
+    const { gmToolLabel } = await import('/js/gm.js');
+    return {
+      run: gmToolLabel('workflow_run', { workflowId: 'project:dev-ship' }),
+      dry: gmToolLabel('workflow_run', { workflowId: 'project:dev-ship', dryRun: true }),
+      status: gmToolLabel('workflow_run_status', { runId: 'wr-abc123' }),
+      reviewStart: gmToolLabel('gm_review', { action: 'start', title: 'Audit Phase 2' }),
+      reviewExtendDeferred: gmToolLabel('gm_review', { action: 'extend', id: '#12' }, { deferred: true }),
+    };
+  })()`);
+  check(
+    !!(
+      gmLabels &&
+      gmLabels.run?.includes('project:dev-ship') &&
+      gmLabels.dry?.includes('DRY RUN') &&
+      gmLabels.status?.includes('wr-abc123') &&
+      gmLabels.reviewStart?.includes('START') &&
+      gmLabels.reviewStart?.includes('Audit Phase 2') &&
+      gmLabels.reviewExtendDeferred?.includes('EXTEND') &&
+      gmLabels.reviewExtendDeferred?.includes('#12')
+    ),
+    `gmToolLabel formats workflow_run, workflow_run_status, and gm_review (including deferred extend)`,
+  );
 
   check(page.errors.length === 0, `zero uncaught page errors (${page.errors.length}${page.errors.length ? ': ' + page.errors[0] : ''})`);
   await page.close();
