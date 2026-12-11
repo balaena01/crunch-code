@@ -1454,6 +1454,35 @@ export async function gmUnitChecks({ check }) {
     c(J(kit.resolve('crunch/session_send')) === J({ id: 'crunch', tool: 'session_send', full: 'session_send', readOnly: false }) && kit.resolve('crunch/nope') === null && kit.resolve('other/x') === null, 'its tools show under their own names; others are not its');
   });
 
+  const GM_STATE_FILES = ['gm.json', 'gm-inbox.json', 'gm-todo.json', 'gm-timers.json', 'gm-deferred.json', 'gm-outbox.json'];
+  const snapshotGmFiles = async () => {
+    const { DATA_DIR } = await import('../../server/settings.js');
+    return GM_STATE_FILES.map((name) => {
+      const f = testPath(path.join(DATA_DIR, name));
+      return [f, fs.existsSync(f) ? fs.readFileSync(f) : null];
+    });
+  };
+  const restoreGmFiles = (saved) => {
+    for (const [f, prev] of saved) {
+      const p = testPath(f);
+      if (prev === null) fs.rmSync(p, { force: true });
+      else fs.writeFileSync(p, prev);
+    }
+  };
+  const disarmGmHost = (host) => {
+    clearTimeout(host.timer);
+    clearInterval(host.timerTick);
+    host.data.sessionId = null;
+    host.data.shown = false;
+    host.syncMorning = host.syncDream = host.fireTimers = host.restoreDeferred = host.reviewTick = () => {};
+    for (const sub of [host.inbox, host.timers, host.deferred, host.outbox]) {
+      if (sub && typeof sub.flush === 'function') sub.flush();
+    }
+    for (const fn of [host.flushInbox, host.flushTimers, host.flushDeferred, host.flushOutbox]) {
+      if (fn) process.off('exit', fn);
+    }
+  };
+
   await part(c, 'its fixed folder', async () => {
     const X = await import('../../server/tools.js');
     const root = X.GM_ROOT;
@@ -1464,12 +1493,18 @@ export async function gmUnitChecks({ check }) {
     const saved = [];
     const s = { id: 'gm-unit', kind: 'gm', workspace: path.join(dataDir, '..'), wsOk: true, branch: 'main', harnessSessions: { claude: 'abc' }, messages: [{ role: 'user', content: 'hi' }], turns: [{ id: 't1' }] };
     const store = { sessions: new Map([[s.id, s]]), runs: new Map(), save: (x) => saved.push(x.id) };
+    const savedFiles = await snapshotGmFiles();
     const host = new H.GmHost({ store, settings: {}, mcpUrl: 'http://127.0.0.1:1/api/gm/mcp' });
-    host.data.sessionId = s.id;
-    host.moveToFolder();
-    const once = saved.length;
-    host.moveToFolder();
-    c(s.workspace === root && fs.statSync(root).isDirectory() && s.branch === null && !Object.keys(s.harnessSessions).length && s.messages.length === 1 && s.turns.length === 1 && once === 1 && saved.length === 1, `an older GameMaster moves to the fixed folder when the server starts (its LOG and messages stay, the harness conversation starts again; once) (${J({ ws: s.workspace, saved })})`);
+    try {
+      host.data.sessionId = s.id;
+      host.moveToFolder();
+      const once = saved.length;
+      host.moveToFolder();
+      c(s.workspace === root && fs.statSync(root).isDirectory() && s.branch === null && !Object.keys(s.harnessSessions).length && s.messages.length === 1 && s.turns.length === 1 && once === 1 && saved.length === 1, `an older GameMaster moves to the fixed folder when the server starts (its LOG and messages stay, the harness conversation starts again; once) (${J({ ws: s.workspace, saved })})`);
+    } finally {
+      disarmGmHost(host);
+      restoreGmFiles(savedFiles);
+    }
   });
 
   await part(c, "our loop writes in the folders it is given (GameMaster: the user's folders)", async () => {
@@ -1523,6 +1558,7 @@ export async function gmUnitChecks({ check }) {
       tellNotice: () => {},
     };
     const fakeSettings = { lastWorkspace: '', workspaces: [] };
+    const savedFiles = await snapshotGmFiles();
     const host = new GmHost({ store: fakeStore, settings: fakeSettings, mcpUrl: 'http://127.0.0.1:0/api/gm/mcp' });
     try {
       host.data.sessionId = gmSession.id;
@@ -1613,10 +1649,10 @@ export async function gmUnitChecks({ check }) {
       host.testNear = null;
       c(wn1.woke && wakesAfterWn === 1 && secondWoke && usageHeld1 && wnUsage.woke && usageHeld2, `wakeNow() resets wakes (allowing next wake under max) without breaking usage hold (${J({ wn1, wakesAfterWn, secondWoke, usageHeld1, usageHeld2 })})`);
     } finally {
-      clearTimeout(host.timer);
-      clearInterval(host.timerTick);
       host.inbox.take();
       host.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
+      disarmGmHost(host);
+      restoreGmFiles(savedFiles);
     }
   });
 }
@@ -3330,7 +3366,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       await partyWatched();
     } finally {
       await request('PUT', '/api/orchestrator/policy', { bench: Array.isArray(policy.bench) ? policy.bench : [] });
-      await request('PATCH', '/api/gm', { wake: { max: 10 } }); // (the default: the checks after this expect it)
+      await request('PATCH', '/api/gm', { wake: { max: 0 } }); // (the default: the checks after this expect it)
     }
   });
   async function partyWatched() {
@@ -3569,7 +3605,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       if (kid) await stopTurn(kid.id);
       await quiet();
     } finally {
-      await request('PATCH', '/api/gm', { ci: { on: false }, wake: { max: 10 } });
+      await request('PATCH', '/api/gm', { ci: { on: false }, wake: { max: 0 } });
       try {
         fs.rmSync(repo, { recursive: true, force: true });
       } catch {
