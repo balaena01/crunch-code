@@ -1045,8 +1045,9 @@ async function route(req, res, url) {
       if (no) return sendJson(res, no.status, { error: no.error });
     }
     const ok = answerApproval(String(id), String(decision));
-    // (answered on its card in GameMaster's chat: GameMaster's review counts an answer of the user's)
-    if (ok && from === 'gm') gm.userActed('card');
+    // (answered on its card in GameMaster's chat or GameMaster's own BOSS card: counts as user activity & resets wakes)
+    const gmSession = gm.session;
+    if (ok && (from === 'gm' || (gmSession && String(id || '').startsWith(`${gmSession.id}:`)))) gm.userActed('card');
     return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'no pending approval with that id' });
   }
   if (p === '/api/turn' && m === 'POST') return handleTurn(req, res);

@@ -111,7 +111,7 @@ html:is(.is-mobile, .is-duo) .gmaster-ask-acts button { min-height: 36px; paddin
 .gms-ctl { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .gms-row.wide .gms-seg { flex-wrap: wrap; }
 /* (how often it reports: its three choices on their own line, under the words) */
-.gms-row[data-key="level"] .gms-ctl { grid-column: 1 / -1; justify-content: flex-start; }
+.gms-row[data-key="level"] .gms-ctl, .gms-row[data-key="wakeMax"] .gms-ctl { grid-column: 1 / -1; justify-content: flex-start; }
 .gms-help { grid-column: 1 / -1; margin: 0; font: 11px/1.5 var(--body); color: var(--ink2); overflow-wrap: anywhere; }
 .gms-help[hidden] { display: none; }
 .gms-times { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

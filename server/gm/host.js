@@ -53,7 +53,7 @@ const FILE = () => path.join(DATA_DIR, 'gm.json');
 // card's answer, or its menu's list). review: the weekly look at what it told (docs/internal/gm-always-on.md 6): since
 // (when the counting started: the first card comes a week after), lastAt (the last weekly look), card (the proposal
 // waiting for the user's answer: { id, at, rows }), answered ({ id, at, how: applied | kept, kinds })
-const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 10, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null, digest: [] }, dream: { on: false, at: '03:00', last: null }, review: { since: null, lastAt: null, card: null, answered: null }, watch: [], unwatch: [] };
+const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 0, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null, digest: [] }, dream: { on: false, at: '03:00', last: null }, review: { since: null, lastAt: null, card: null, answered: null }, watch: [], unwatch: [] };
 const DREAM_SKIP_PCT = 70; // D9: the nightly tidy only under this much of its model's plan
 const DREAM_MATERIAL = 6000; // characters of what happened since the last tidy, at most
 const NOTES_LOOK_MS = 5000; // the notes' shape in its view: looked at again after this long
@@ -813,8 +813,22 @@ export class GmHost {
   // The user wrote to it (prompt: a prompt sent or queued, tell: words told to its running turn) or answered a card in
   // its chat (card: a choice card of its own, a waiting item's card of a session it watches, a deferred approval): what
   // it told within 30 minutes before counts as answered (the outbox keeps it)
+  // Reset consecutive auto-wake counter when the user interacts with GameMaster (chat prompt, choice card,
+  // approval/BOSS card, deferred card, or "Read now"). Clears a 'max' hold and delivers waiting notices,
+  // while leaving 'usage' / 'off' / 'fails' holds untouched.
+  noteUserActivity({ deliver = true } = {}) {
+    const wasMaxHeld = this.held === 'max';
+    if (this.wakes !== 0 || wasMaxHeld) {
+      this.inbox.setState({ wakes: 0, ...(wasMaxHeld ? { held: null, heldPct: null } : {}) });
+      const gm = this.session;
+      if (gm && wasMaxHeld) this.store.broadcast(gm);
+      if (deliver && wasMaxHeld && this.queue.length) this.deliver();
+    }
+  }
+
   userActed(by) {
     if (this.outbox) this.outbox.react(by);
+    this.noteUserActivity();
   }
 
   // the review's clock (a test moves it with testClock, as the timers')
@@ -1249,7 +1263,7 @@ export class GmHost {
       if (body.wake.overUsage !== undefined) this.data.wake.overUsage = body.wake.overUsage === true;
       if (body.wake.max !== undefined) {
         const n = Number(body.wake.max);
-        if (!Number.isInteger(n) || n < 1 || n > 50) throw Object.assign(new Error('1–50'), { status: 400, key: 'err.gm.wakeMax' });
+        if (!Number.isInteger(n) || n < 0 || n > 50) throw Object.assign(new Error('0–50'), { status: 400, key: 'err.gm.wakeMax' });
         this.data.wake.max = n;
       }
     }
@@ -1268,7 +1282,9 @@ export class GmHost {
       this.expireDeferred();
     }
     if (this.data.wake.on) {
-      this.held = null;
+      if (this.held !== 'max' || this.data.wake.max === 0 || this.wakes < this.data.wake.max) {
+        this.held = null;
+      }
       this.deliver();
     }
     const s = this.session;
@@ -1623,7 +1639,7 @@ export class GmHost {
     }
     if (!force) {
       if (!this.data.wake.on) return this.hold('off');
-      if (this.wakes >= this.data.wake.max) return this.hold('max');
+      if (this.data.wake.max > 0 && this.wakes >= this.data.wake.max) return this.hold('max');
       if (this.fails >= 2) return this.hold('fails');
       // (isNear: { pct } or null; the test hook: true, or a %)
       const near = this.data.wake.overUsage ? null : this.testNear ? { pct: typeof this.testNear === 'number' ? this.testNear : null } : this.isNear(gm.modelRef);
@@ -1742,13 +1758,13 @@ export class GmHost {
     });
   }
 
-  // POST /api/gm/wake: the user pressed "Read now" on the line of held notices. One turn reads them now, whatever
-  // held it; the counts stay, so the next notice is held again for the same reason. While its turn runs the notices
-  // go into it as usual. → { woke }
+  // POST /api/gm/wake: the user pressed "Read now" on the line of held notices. Resets consecutive auto-wakes
+  // (clearing any 'max' hold) and runs one turn now; other holds ('usage', 'off', 'fails') still apply afterwards.
   wakeNow() {
     const gm = this.session;
     if (!gm) throw Object.assign(new Error('no GameMaster'), { status: 404, key: 'err.gm.none' });
     clearTimeout(this.timer);
+    this.noteUserActivity({ deliver: false });
     if (this.store.runs.has(gm.id)) {
       this.deliver();
       return { woke: false };

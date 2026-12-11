@@ -13,6 +13,7 @@ import { t } from './i18n.js';
 import { menuLine, weekPanel, kindName } from './gm-review.js';
 
 const LEVELS = ['quiet', 'normal', 'all'];
+const WAKE_MAX_CHOICES = [0, 10, 25, 50];
 const QUIET_FIRST = { from: '23:00', to: '07:00' }; // the hours offered when the switch is turned on the first time
 const SAVED_MS = 1600;
 
@@ -105,6 +106,34 @@ export class GmSettings {
     this.part('wake');
     this.c.wake = this.switchRow('wake', (on) => this.send({ wake: { on } }));
     this.c.over = this.switchRow('over', (on) => this.send({ wake: { overUsage: on } }));
+    // consecutive auto-wake cap (0 = unlimited, or 10 / 25 / 50; preserves other 1..50 values in gm.json)
+    const wm = this.row('wakeMax', { wide: true });
+    const wmSeg = el('div', 'seg gms-seg');
+    wmSeg.setAttribute('role', 'radiogroup');
+    wmSeg.setAttribute('aria-labelledby', wm.nameId);
+    const wmBtns = WAKE_MAX_CHOICES.map((n) => {
+      const label = n === 0 ? t('gmaster.set.wakeMax.unlimited') : t('gmaster.set.wakeMax.count', { n });
+      const x = el('button', '', label);
+      x.type = 'button';
+      x.dataset.wakeMax = String(n);
+      x.setAttribute('role', 'radio');
+      x.addEventListener('click', () => {
+        if (x.classList.contains('on')) return;
+        this.paintWakeMax(n);
+        this.send({ wake: { max: n } });
+      });
+      wmSeg.appendChild(x);
+      return x;
+    });
+    const wmCustom = el('button', '', '');
+    wmCustom.type = 'button';
+    wmCustom.setAttribute('role', 'radio');
+    wmCustom.hidden = true;
+    wmSeg.appendChild(wmCustom);
+    wm.ctl.appendChild(wmSeg);
+    const wmHelp = el('p', 'gms-help');
+    wm.root.appendChild(wmHelp);
+    this.c.wakeMax = { btns: wmBtns, custom: wmCustom, help: wmHelp };
     // 2. how it tells you
     this.part('tell');
     const lv = this.row('level', { wide: true });
@@ -238,6 +267,8 @@ export class GmSettings {
     if (!c.wake) return; // (the week page is open: painted when it comes back)
     paintSwitch(c.wake.sw, v.wake ? v.wake.on !== false : true);
     paintSwitch(c.over.sw, !!(v.wake && v.wake.overUsage));
+    const maxVal = v.wake && Number.isInteger(v.wake.max) ? v.wake.max : 0;
+    this.paintWakeMax(maxVal);
     const nv = v.notify || { level: 'normal', quiet: null };
     this.paintLevel(LEVELS.includes(nv.level) ? nv.level : 'normal');
     const q = nv.quiet;
@@ -267,6 +298,28 @@ export class GmSettings {
     paintSwitch(c.ci.sw, !!ci.on);
     c.ci.note.hidden = ci.on || !ci.reason;
     c.ci.note.textContent = !ci.on && ci.reason ? t(`gmaster.set.ci.why.${ci.reason === 'notLoggedIn' ? 'notLoggedIn' : 'notInstalled'}`) : '';
+  }
+
+  paintWakeMax(n) {
+    const val = Number.isInteger(n) && n >= 0 ? n : 0;
+    const isPreset = WAKE_MAX_CHOICES.includes(val);
+    for (const x of this.c.wakeMax.btns) {
+      const on = Number(x.dataset.wakeMax) === val;
+      x.classList.toggle('on', on);
+      x.setAttribute('aria-checked', on ? 'true' : 'false');
+    }
+    const custom = this.c.wakeMax.custom;
+    custom.hidden = isPreset;
+    if (!isPreset) {
+      custom.textContent = t('gmaster.set.wakeMax.count', { n: val });
+      custom.dataset.wakeMax = String(val);
+      custom.classList.add('on');
+      custom.setAttribute('aria-checked', 'true');
+    } else {
+      custom.classList.remove('on');
+      custom.setAttribute('aria-checked', 'false');
+    }
+    this.c.wakeMax.help.textContent = val === 0 ? t('gmaster.set.wakeMax.helpUnlimited') : t('gmaster.set.wakeMax.helpLimit', { n: val });
   }
 
   paintLevel(level) {
