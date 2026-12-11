@@ -1,11 +1,12 @@
 // Unit + API integration tests for server/security.js, server/tailnet-door.js, and /api/tailnet.
 // Never invokes real `tailscale`; uses stubbed runners and isolated test servers on non-3939 ports.
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { RequestGuard, isLocalRequest } from '../server/security.js';
+import { RequestGuard, isLocalRequest, isLoopbackBindHost, lanStartupWarnings } from '../server/security.js';
 import { SignIn } from '../server/signin.js';
 import { TailnetDoor } from '../server/tailnet-door.js';
 import { keeper, startServer } from './lib/testserver.mjs';
@@ -111,8 +112,11 @@ function findFreePort(host = '127.0.0.1') {
       'http://192.168.1.31/',
       'http://192.168.1.32:8080/',
       'http://[fd00::2]:3946/',
+      '',
+      '   ',
       // Invalid / unsafe entries that MUST be ignored:
       '*',
+      '192.168.1.0/24',
       '*.example.com',
       '192.168.1.*',
       'http://*.example.com/',
@@ -193,7 +197,64 @@ function findFreePort(host = '127.0.0.1') {
   const badLeaked = expectedBad.filter((h) => gn.allowedHosts.has(h) || gn.check(mkReq('192.168.1.99', { host: h })) === null);
   check(badLeaked.length === 0, `RequestGuard rejects wildcards, credentials, paths, whitespace, control chars, bad ports/schemes (${badLeaked.join(', ') || 'all blocked'})`);
   const deny421 = gn.check(mkReq('192.168.1.99', { host: 'unknown.example:3946' }));
-  check(deny421 && deny421[0] === 421 && deny421[1] === 'unexpected Host "unknown.example:3946" (set CRUNCH_ALLOWED_HOSTS to allow it)', 'RequestGuard keeps exact 421 message for disallowed host');
+  check(
+    deny421 &&
+      deny421[0] === 421 &&
+      deny421[1] === 'unexpected Host "unknown.example:3946" (set CRUNCH_ALLOWED_HOSTS=unknown.example:3946 — use the server\'s own address opened in the browser, not the client IP)',
+    'RequestGuard returns clear 421 message with copyable CRUNCH_ALLOWED_HOSTS=<host> and server-not-client hint',
+  );
+  const deny421Empty = gn.check(mkReq('192.168.1.99', {}));
+  check(
+    deny421Empty &&
+      deny421Empty[0] === 421 &&
+      deny421Empty[1].includes('unexpected Host ""') &&
+      deny421Empty[1].includes('CRUNCH_ALLOWED_HOSTS=<server-ip-or-host>'),
+    'RequestGuard 421 message handles missing Host header cleanly',
+  );
+
+  // invalidHosts records non-empty rejected entries and skips empty/whitespace entries
+  check(
+    Array.isArray(gn.invalidHosts) &&
+      gn.invalidHosts.includes('*') &&
+      gn.invalidHosts.includes('192.168.1.0/24') &&
+      gn.invalidHosts.includes('bad$host.local') &&
+      !gn.invalidHosts.includes('') &&
+      !gn.invalidHosts.includes('   ') &&
+      !gn.invalidHosts.includes('192.168.1.10'),
+    `RequestGuard records invalid extraHosts entries (${gn.invalidHosts.length} invalid recorded)`,
+  );
+
+  // isLoopbackBindHost + lanStartupWarnings
+  check(
+    isLoopbackBindHost('127.0.0.1') === true &&
+      isLoopbackBindHost('localhost') === true &&
+      isLoopbackBindHost('::1') === true &&
+      isLoopbackBindHost('0.0.0.0') === false &&
+      isLoopbackBindHost('192.168.1.10') === false,
+    'isLoopbackBindHost distinguishes loopback bind addresses from LAN bind addresses',
+  );
+  const wAll = lanStartupWarnings({
+    host: '127.0.0.1',
+    port: 3946,
+    allowedHostsEnv: '192.168.1.10,*,192.168.1.0/24,http://alice:supersecret@192.168.1.9/',
+    invalidHosts: ['*', '192.168.1.0/24', 'http://alice:supersecret@192.168.1.9/'],
+    env: { CRUNCH_ALLOED_HOSTS: '192.168.1.10', CRUNCH_ALLOWED_HOSTS: '192.168.1.10', CRUNCH_HOST: '0.0.0.0', CRUNCH_PORT: '3946' },
+  });
+  check(
+    wAll.length === 3 &&
+      wAll.some((w) => w.includes('ignored invalid entry') && w.includes('*') && w.includes('192.168.1.0/24') && !w.includes('supersecret') && w.includes('<redacted>@')) &&
+      wAll.some((w) => w.includes('HOST=0.0.0.0') && w.includes('CRUNCH_HOST=0.0.0.0')) &&
+      wAll.some((w) => w.includes('CRUNCH_ALLOED_HOSTS') && w.includes('CRUNCH_ALLOWED_HOSTS')),
+    'lanStartupWarnings reports invalid entries (redacting credentials), loopback HOST mismatch, and env var typos',
+  );
+  const wClean = lanStartupWarnings({
+    host: '0.0.0.0',
+    port: 3946,
+    allowedHostsEnv: '192.168.1.10:3946',
+    invalidHosts: [],
+    env: { CRUNCH_ALLOWED_HOSTS: '192.168.1.10:3946', CRUNCH_HOST: '0.0.0.0', CRUNCH_PORT: '3946', CRUNCH_DATA_DIR: '/tmp/x' },
+  });
+  check(wClean.length === 0, 'lanStartupWarnings emits no warnings for clean LAN config');
 
   // setDynamic also normalizes URLs and rejects unsafe inputs
   gn.setDynamic(['https://dyn.tail1234.ts.net/', '*', 'http://user:pass@evil.example/', 'http://evil.example/path', 'dyn.bad$host']);
@@ -614,6 +675,68 @@ try {
   }
   check(disC.status === 200 && disC.json && disC.json.open === false && closedC, 'API: IP fallback disable closes secondary listener');
   await keep.stopAndWait(srvC.pid);
+
+  // 3d. CRUNCH_HOST / CRUNCH_PORT env vars + startup warnings & headless hint (never prints token)
+  const portD = await findFreePort('127.0.0.2');
+  const worldD = path.join(workBase, 'crunch-host-env');
+  const wsD = path.join(worldD, 'project');
+  const dataD = path.join(worldD, 'data');
+  fs.mkdirSync(wsD, { recursive: true });
+  const envD = {
+    ...process.env,
+    HOST: '',
+    PORT: '',
+    CRUNCH_HOST: '127.0.0.2',
+    CRUNCH_PORT: String(portD),
+    CRUNCH_ALLOWED_HOSTS: '127.0.0.2,*,192.168.1.0/24',
+    CRUNCH_ALLOED_HOSTS: '127.0.0.2',
+    CRUNCH_PROVIDER: 'mock',
+    CRUNCH_WORKSPACE: wsD,
+    CRUNCH_DATA_DIR: dataD,
+    CRUNCH_TEST_TEMP_ROOT: path.join(worldD, 'temp'),
+    CRUNCH_SUPERVISOR: '',
+    CRUNCH_SUPERVISOR_PID: '',
+    CRUNCH_TEST_HARNESSES: 'off',
+    CRUNCH_KERNEL_FETCH: 'off',
+    CRUNCH_UPDATE_CHECK: 'off',
+    CRUNCH_USAGE_AUTO: 'off',
+    CRUNCH_SERVER_TAILSCALE: 'off',
+  };
+  let outD = '';
+  const groupD = process.platform !== 'win32';
+  const srvD = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env: envD, stdio: ['ignore', 'pipe', 'pipe'], detached: groupD, windowsHide: true });
+  keep.track(srvD.pid, 'server-crunch-host', groupD);
+  srvD.stdout.on('data', (c) => (outD += c.toString('utf8')));
+  srvD.stderr.on('data', (c) => (outD += c.toString('utf8')));
+  let readyD = false;
+  for (let i = 0; i < 80; i++) {
+    try {
+      const r = await reqJson({ host: '127.0.0.2', port: portD, reqPath: '/api/health' });
+      if (r.status === 200) {
+        readyD = true;
+        break;
+      }
+    } catch {
+      /* waiting for startup */
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const bad421D = readyD ? await reqJson({ host: '127.0.0.2', port: portD, reqPath: '/api/health', headers: { Host: `wrong.example:${portD}` } }) : null;
+  check(
+    readyD &&
+      outD.includes(`http://127.0.0.2:${portD}`) &&
+      outD.includes('CRUNCH_ALLOWED_HOSTS ignored invalid entry') &&
+      outD.includes('192.168.1.0/24') &&
+      outD.includes('CRUNCH_ALLOED_HOSTS') &&
+      outD.includes(`ssh -L ${portD}:127.0.0.1:${portD}`) &&
+      outD.includes('signin.json') &&
+      bad421D &&
+      bad421D.status === 421 &&
+      bad421D.text.includes(`CRUNCH_ALLOWED_HOSTS=wrong.example:${portD}`) &&
+      bad421D.text.includes('not the client IP'),
+    `API: CRUNCH_HOST/CRUNCH_PORT bind 127.0.0.2:${portD}, log startup warnings & headless hint, return improved 421`,
+  );
+  await keep.stopAndWait(srvD.pid);
 } finally {
   keep.stopAll();
   await keep.removeDir(workBase);

@@ -31,7 +31,7 @@ import { listFiles, readTextFile } from './scratch-files.js';
 import { CharacterStudio } from './characters/studio.js';
 import { Push } from './push.js';
 import { TailnetGate } from './tailnet.js';
-import { RequestGuard, isLocalRequest } from './security.js';
+import { RequestGuard, isLocalRequest, isLoopbackBindHost, lanStartupWarnings } from './security.js';
 import { TailnetDoor, createStubTailscaleRunner } from './tailnet-door.js';
 import { SignIn, whereFrom } from './signin.js';
 import { PagePass, needsPass } from './pass.js';
@@ -137,8 +137,8 @@ async function kernelInfo() {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WEB_ROOT = path.join(ROOT, 'web');
-const PORT = Number(process.env.PORT || 3939);
-const HOST = process.env.HOST || '127.0.0.1';
+const PORT = Number(envOf('PORT') || process.env.PORT || 3939);
+const HOST = String(envOf('HOST') || process.env.HOST || '127.0.0.1').trim() || '127.0.0.1';
 
 // ── diagnostics (OPTIONS → DATA; server/diagnostics.js): GET /api/diagnostics → { text }. Only the facts a person
 // would paste into an issue: no key, token, e-mail, account, plan or base URL; nothing is sent anywhere ──
@@ -1423,7 +1423,13 @@ server.listen(PORT, HOST, () => {
   if (CONFIG_NOTE) console.log(`  ⚠ settings : ${CONFIG_NOTE}`);
   console.log(`  ▶ ${url}`);
   // opened past this PC: another computer or phone on the LAN signs in with the token (never printed here)
-  if (!['127.0.0.1', 'localhost', '::1'].includes(String(HOST).toLowerCase())) console.log('  ▶ LAN      : another computer or phone signs in with the token in OPTIONS → DATA → LAN sign-in (open it on this PC)');
+  for (const w of lanStartupWarnings({ host: HOST, port: PORT, allowedHostsEnv: envOf('ALLOWED_HOSTS') || '', invalidHosts: hostGuard.invalidHosts, env: process.env })) {
+    console.warn(`  ⚠ ${w}`);
+  }
+  if (!isLoopbackBindHost(HOST)) {
+    console.log('  ▶ LAN      : another computer or phone signs in with the token in OPTIONS → DATA → LAN sign-in (open it on this PC)');
+    console.log(`  ▶ headless : no browser on this machine? Use "ssh -L ${PORT}:127.0.0.1:${PORT} <this-host>" to open locally, or check ${path.join(DATA_DIR, 'signin.json')}`);
+  }
   console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS' : ''}`);
   console.log(`  ▶ workspace: ${DEFAULT_WORKSPACE} (default for new sessions)`);
   console.log(`  ▶ sessions : ${store.sessions.size} saved · ${SESSIONS_DIR}`);
