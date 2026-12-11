@@ -1,6 +1,6 @@
 [package]
 name = "crunch-desktop"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 license = "MIT"
 description = "Tauri v2 desktop shell for Crunch Code"
