@@ -6,7 +6,158 @@
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { API, PROFILE_ID, clone, h, select, field, iconBtn, typeLabel } from './guild-common.js';
-import { isPipelineWorkflow, stepKindLabel, workflowRequiresSh, pipelineFlowText } from './workflow-ui.js';
+import { isPipelineWorkflow, stepKindLabel, workflowRequiresSh, pipelineFlowText, renderDryRunPreview } from './workflow-ui.js';
+
+const PIPE_STEP_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+const PIPE_KINDS = ['cmd', 'sh_batch', 'sh_probe', 'agent', 'review', 'gate', 'wait'];
+
+function computePipelineRequires(steps) {
+  const req = [];
+  if ((steps || []).some((s) => s && (s.kind === 'sh_batch' || s.kind === 'sh_probe'))) req.push('crunch-sh');
+  return req;
+}
+
+function defaultPipelineStep(kind, id) {
+  if (kind === 'sh_batch') return { id, title: 'Parallel batch', kind: 'sh_batch', mode: 'allSettled', jobs: [{ id: 'j1', cmd: 'echo ok' }] };
+  if (kind === 'sh_probe') return { id, title: 'Probe endpoint', kind: 'sh_probe', target: 'http://127.0.0.1:3000', method: 'GET' };
+  if (kind === 'agent') return { id, title: 'AI step', kind: 'agent', prompt: 'Summarize changes for {{objective}}', permission: 'inherit' };
+  if (kind === 'review') return { id, title: 'Code review', kind: 'review', prompt: 'Audit the diff and verify edge cases.', onBlocker: 'gate', timeoutSec: 300 };
+  if (kind === 'gate') return { id, title: 'Approval gate', kind: 'gate', mode: 'confirm', always: false, prompt: 'Confirm continuing?' };
+  if (kind === 'wait') return { id, title: 'Wait', kind: 'wait', waitKind: 'timer', seconds: 10 };
+  return { id, title: 'Run command', kind: 'cmd', cmd: 'echo ok' };
+}
+
+function cleanPipelineForApi(raw) {
+  const c = stripWf(raw);
+  const steps = (Array.isArray(c.steps) ? c.steps : []).map((st) => {
+    if (!st || typeof st !== 'object') return st;
+    const base = { id: String(st.id || '').trim(), title: String(st.title || '').trim() || String(st.id || '').trim(), kind: st.kind || 'cmd' };
+    if (st.continueOnFail === true) base.continueOnFail = true;
+    const optNum = (v) => {
+      if (v == null || v === '') return null;
+      const n = Number(v);
+      return Number.isInteger(n) ? n : null;
+    };
+    if (base.kind === 'cmd') {
+      base.cmd = String(st.cmd || '').trim();
+      if (String(st.cwd || '').trim()) base.cwd = String(st.cwd).trim();
+      const ts = optNum(st.timeoutSec);
+      if (ts != null) base.timeoutSec = ts;
+      if (st.digest === true) base.digest = true;
+    } else if (base.kind === 'sh_batch') {
+      if (st.mode === 'failFast' || st.mode === 'allSettled') base.mode = st.mode;
+      if (String(st.cwd || '').trim()) base.cwd = String(st.cwd).trim();
+      const ts = optNum(st.timeoutSec);
+      if (ts != null) base.timeoutSec = ts;
+      base.jobs = (Array.isArray(st.jobs) ? st.jobs : []).map((j) => {
+        const out = { cmd: String((j && j.cmd) || '').trim() };
+        if (j && String(j.id || '').trim()) out.id = String(j.id).trim();
+        if (j && Array.isArray(j.after) && j.after.length) out.after = j.after.map((x) => String(x || '').trim()).filter(Boolean);
+        if (j && Array.isArray(j.after_any) && j.after_any.length) out.after_any = j.after_any.map((x) => String(x || '').trim()).filter(Boolean);
+        return out;
+      });
+    } else if (base.kind === 'sh_probe') {
+      base.target = String(st.target || '').trim();
+      if (st.tcp === true) base.tcp = true;
+      else if (st.method === 'HEAD' || st.method === 'GET') base.method = st.method;
+      if (st.wait === true) base.wait = true;
+      else {
+        const wn = optNum(st.wait);
+        if (wn != null && wn > 0) base.wait = wn;
+      }
+      const ts = optNum(st.timeoutSec);
+      if (ts != null) base.timeoutSec = ts;
+    } else if (base.kind === 'agent') {
+      base.prompt = String(st.prompt || '').trim();
+      if (String(st.modelRef || '').trim()) base.modelRef = String(st.modelRef).trim();
+      if (st.permission && st.permission !== 'inherit') base.permission = st.permission;
+      if (String(st.titlePrefix || '').trim()) base.titlePrefix = String(st.titlePrefix).trim();
+    } else if (base.kind === 'review') {
+      base.prompt = String(st.prompt || '').trim();
+      if (String(st.modelRef || '').trim()) base.modelRef = String(st.modelRef).trim();
+      const ts = optNum(st.timeoutSec);
+      if (ts != null) base.timeoutSec = ts;
+      if (st.onBlocker === 'fail' || st.onBlocker === 'gate') base.onBlocker = st.onBlocker;
+    } else if (base.kind === 'gate') {
+      base.mode = st.mode === 'choice' ? 'choice' : 'confirm';
+      if (String(st.prompt || '').trim()) base.prompt = String(st.prompt).trim();
+      if (st.always === true) base.always = true;
+      if (base.mode === 'choice' && Array.isArray(st.options)) {
+        base.options = st.options.map((o) => String(o || '').trim()).filter(Boolean);
+      }
+    } else if (base.kind === 'wait') {
+      base.waitKind = st.waitKind === 'ci' ? 'ci' : 'timer';
+      if (base.waitKind === 'timer') {
+        const sec = optNum(st.seconds);
+        if (sec != null) base.seconds = sec;
+      } else {
+        if (String(st.ref || '').trim()) base.ref = String(st.ref).trim();
+        if (String(st.workflow || '').trim()) base.workflow = String(st.workflow).trim();
+        const tm = optNum(st.timeoutMin);
+        if (tm != null) base.timeoutMin = tm;
+      }
+    }
+    return base;
+  });
+  const inputs = (Array.isArray(c.inputs) ? c.inputs : []).map((inp) => {
+    const out = { key: String((inp && inp.key) || '').trim() };
+    if (inp && String(inp.label || '').trim()) out.label = String(inp.label).trim();
+    if (inp && inp.default != null && String(inp.default) !== '') out.default = String(inp.default);
+    if (inp && inp.required === true) out.required = true;
+    return out;
+  });
+  return {
+    v: 1,
+    kind: 'pipeline',
+    id: String(c.id || '').trim(),
+    title: String(c.title || '').trim(),
+    description: String(c.description || ''),
+    inputs,
+    steps,
+    requires: computePipelineRequires(steps),
+  };
+}
+
+function checkPipelineWorkflow(wf, { idProblem }) {
+  const errors = [];
+  if (!wf || typeof wf !== 'object' || Array.isArray(wf)) return { errors: [t('guild.wf.err.shape')], warnings: [] };
+  const idp = idProblem && idProblem(wf.id);
+  if (idp) errors.push(idp);
+  if (!String(wf.title || '').trim()) errors.push(t('guild.wf.err.title'));
+  const seenInputs = new Set();
+  (Array.isArray(wf.inputs) ? wf.inputs : []).forEach((inp, idx) => {
+    const k = String((inp && inp.key) || '').trim();
+    if (!PIPE_STEP_ID.test(k) || seenInputs.has(k)) errors.push(t('guild.wf.pipeline.err.inputKey', { n: idx + 1 }));
+    else seenInputs.add(k);
+  });
+  if (!Array.isArray(wf.steps) || !wf.steps.length) {
+    errors.push(t('guild.wf.pipeline.err.steps'));
+    return { errors, warnings: [] };
+  }
+  const seenSteps = new Set();
+  wf.steps.forEach((st, idx) => {
+    const sid = String((st && st.id) || '').trim();
+    if (!PIPE_STEP_ID.test(sid) || seenSteps.has(sid)) errors.push(t('guild.wf.pipeline.err.stepId', { n: idx + 1 }));
+    else seenSteps.add(sid);
+    const label = sid || `#${idx + 1}`;
+    if (!st || typeof st !== 'object') return;
+    if (st.kind === 'cmd' && !String(st.cmd || '').trim()) errors.push(t('guild.wf.pipeline.err.cmd', { id: label }));
+    if (st.kind === 'sh_batch' && (!Array.isArray(st.jobs) || !st.jobs.length || st.jobs.some((j) => !j || !String(j.cmd || '').trim()))) {
+      errors.push(t('guild.wf.pipeline.err.jobs', { id: label }));
+    }
+    if (st.kind === 'sh_probe' && !String(st.target || '').trim()) errors.push(t('guild.wf.pipeline.err.target', { id: label }));
+    if ((st.kind === 'agent' || st.kind === 'review') && !String(st.prompt || '').trim()) errors.push(t('guild.wf.pipeline.err.prompt', { id: label }));
+    if (st.kind === 'gate' && st.mode === 'choice') {
+      const opts = (Array.isArray(st.options) ? st.options : []).map((o) => String(o || '').trim()).filter(Boolean);
+      if (new Set(opts).size < 2) errors.push(t('guild.wf.pipeline.err.choiceOpts', { id: label }));
+    }
+    if (st.kind === 'wait' && st.waitKind === 'timer') {
+      const sec = Number(st.seconds);
+      if (!Number.isInteger(sec) || sec < 1) errors.push(t('guild.wf.pipeline.err.timerSec', { id: label }));
+    }
+  });
+  return { errors: [...new Set(errors)], warnings: [] };
+}
 
 // the same rules as server/orchestrator/store.js + catalog.js, like the others in guild-common.js
 export const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -177,25 +328,27 @@ export class GuildWorkflows {
         return { errors: [t('guild.wf.err.json', { error: err.message })], warnings: [] };
       }
     }
-    if (isPipelineWorkflow(d.value)) {
-      const errors = [];
-      if (!String((d.value && d.value.title) || '').trim()) errors.push(t('guild.wf.err.title'));
-      if (!Array.isArray(d.value.steps) || !d.value.steps.length) errors.push(t('guild.wf.pipeline.err.steps'));
-      return { errors, warnings: [] };
-    }
     const server = this.serverWorkflows();
     const others = Object.keys(this.drafts).filter((k) => k !== key && k.startsWith('wf:new'));
     // a new one's full id: "project:<id>" when it goes into this repository
     const full = (dr) => `${dr.dest === 'project' ? 'project:' : ''}${dr.value && dr.value.id}`;
+    const idProblem = (id) => {
+      if (!d.isNew) {
+        const orig = String(d.origId || '');
+        const bareOrig = orig.startsWith('project:') ? orig.slice('project:'.length) : orig;
+        return id !== orig && id !== bareOrig ? t('guild.wf.err.idChanged', { id: d.origId }) : null;
+      }
+      if (!WORKFLOW_ID.test(String(id || ''))) return t('guild.wf.err.id');
+      if (server.some((w) => w.id === full(d)) || others.some((k) => full(this.drafts[k]) === full(d))) return t('guild.wf.err.idTaken', { id });
+      return null;
+    };
+    if (isPipelineWorkflow(d.value)) {
+      return checkPipelineWorkflow(d.value, { idProblem });
+    }
     return checkWorkflow(d.value, {
       typeIds: new Set(this.types().map((x) => x.id)),
       profileIds: this.savedProfiles().length ? new Set(this.savedProfiles().map((p) => p.id)) : null,
-      idProblem: (id) => {
-        if (!d.isNew) return id !== d.origId ? t('guild.wf.err.idChanged', { id: d.origId }) : null;
-        if (!WORKFLOW_ID.test(String(id || ''))) return t('guild.wf.err.id');
-        if (server.some((w) => w.id === full(d)) || others.some((k) => full(this.drafts[k]) === full(d))) return t('guild.wf.err.idTaken', { id });
-        return null;
-      },
+      idProblem,
     });
   }
 
@@ -221,7 +374,13 @@ export class GuildWorkflows {
     if (!items.some((x) => x.key === this.ui.wfSel)) this.ui.wfSel = items[0] ? items[0].key : null;
 
     const list = h('div.gd-list', { 'data-keep-scroll': 'wf' });
-    list.append(h('button.gd-add', { type: 'button', on: { click: () => this.newWorkflow() } }, `+ ${t('guild.wf.add')}`));
+    list.append(
+      h(
+        'div.gd-wf-add-row',
+        h('button.gd-add.gd-add-pipe', { type: 'button', on: { click: () => this.newPipelineWorkflow() } }, `+ ${t('guild.wf.pipeline.addNew')}`),
+        h('button.gd-add', { type: 'button', on: { click: () => this.newWorkflow() } }, `+ ${t('guild.wf.add')}`),
+      ),
+    );
     for (const src of ['global', 'project']) {
       const group = items.filter((x) => x.source === src);
       if (!group.length && src === 'project') continue;
@@ -248,7 +407,7 @@ export class GuildWorkflows {
                 },
               },
             },
-            h('span.gd-li-ico', pipe ? '⚡' : it.ro ? '🔒' : it.isNew ? '✦' : '🗺'),
+            h('span.gd-li-ico', pipe ? '▸' : it.ro ? '🔒' : it.isNew ? '✦' : '🗺'),
             h(
               'span.gd-li-text',
               h('b', { 'data-bind': sel ? 'wf-title' : null }, (shown && shown.title) || (shown && shown.id) || t('guild.wf.untitled')),
@@ -494,68 +653,194 @@ export class GuildWorkflows {
     else this.saveBar(key, () => this.saveWorkflow(key));
   }
 
-  // Pipeline workflow (kind: 'pipeline') viewer + JSON editor in GUILD → WORKFLOWS
+  // Visual Pipeline Editor (kind: 'pipeline') with Form + JSON tabs, A15/A16 guards, and Draft Dry Run preview
   pipelineEditor(ed, it, d, key, ro) {
+    if (!this.ui.pipeSyncErr) this.ui.pipeSyncErr = {};
+    if (!this.ui.pipeAddKind) this.ui.pipeAddKind = {};
     const wf = d.value;
+    if (!Array.isArray(wf.steps)) wf.steps = [];
+    if (!Array.isArray(wf.inputs)) wf.inputs = [];
     const mode = this.ui.wfMode[key] === 'json' ? 'json' : 'form';
-    if (mode === 'json' && this.ui.wfJson[key] == null) this.ui.wfJson[key] = JSON.stringify(wf, null, 2);
-    const needsSh = workflowRequiresSh(wf);
+    if (mode === 'json' && this.ui.wfJson[key] == null) this.ui.wfJson[key] = JSON.stringify(cleanPipelineForApi(wf), null, 2);
+
     const shOk = this.shAvailable();
     const s = this.getSession() || {};
-    const canRun = !this.demo && !!this.onRunPipelineWorkflow && !!s.id && s.kind !== 'gm' && s.kind !== 'skill' && s.kind !== 'character';
-    const runWhy = this.demo || !this.onRunPipelineWorkflow ? t('guild.wf.useDemo') : !s.id || s.kind === 'gm' ? t('guild.wf.pipeline.runNoSession') : '';
+    const canRunSession = !this.demo && !!this.onRunPipelineWorkflow && !!s.id && s.kind !== 'gm' && s.kind !== 'skill' && s.kind !== 'character' && s.kind !== 'review';
+    const runWhy = this.demo || !this.onRunPipelineWorkflow ? t('guild.wf.useDemo') : !canRunSession ? t('guild.wf.pipeline.runNoSession') : '';
 
-    const runBtn = h(
-      'button.chip.mini.gd-wf-use.gd-pipe-run',
-      {
-        type: 'button',
-        disabled: !canRun,
-        title: runWhy || t('guild.wf.pipeline.runHelp'),
-        on: { click: () => this.onRunPipelineWorkflow && this.onRunPipelineWorkflow(it.wf) },
+    const titleOut = h('b', wf.title || t('guild.wf.untitled'));
+    const idOut = h('code', wf.id || '—');
+    const flow = h('div.gd-flow', this.flowStrip(wf));
+    const valid = h('div.gd-valid', { role: 'status' });
+    const where = h('div.gd-wf-where', { title: it.file || '' }, this.wfWhere(wf.id, it.isNew ? (d.dest === 'project' ? 'project' : 'global') : it.source));
+    const dirtyBanner = h('div.gd-pipe-dirty', { hidden: true }, t('guild.wf.pipeline.dirtyBanner'));
+    const reqTag = h('span.gd-tag.sh', { class: shOk ? null : 'missing', hidden: !workflowRequiresSh(wf) }, t('wf.badge.sh'));
+    const runBtn = h('button.chip.mini.gd-wf-use.gd-pipe-run', { type: 'button' }, `▶ ${t('guild.wf.pipeline.run')}`);
+
+    // A15 guard: never silently run stale saved version while draft is dirty or unsaved
+    runBtn.addEventListener('click', async () => {
+      if (!canRunSession) return;
+      const dirty = this.isDirty(key) || it.isNew;
+      if (dirty) {
+        if (this.wfCheck(key).errors.length) return;
+        runBtn.disabled = true;
+        try {
+          const nk = await this.saveWorkflow(key);
+          const savedId = String(nk || '').replace(/^wf:/, '');
+          const savedWf = this.serverWorkflows().find((w) => w.id === savedId) || cleanPipelineForApi(d.value);
+          this.sound('equip');
+          if (this.onRunPipelineWorkflow) this.onRunPipelineWorkflow(savedWf);
+        } catch (err) {
+          this.status[key] = { cls: 'bad', text: `✗ ${err.message}` };
+          this.sound('deny');
+          this.syncFoot();
+          syncRunBtn();
+        }
+        return;
+      }
+      if (this.onRunPipelineWorkflow) this.onRunPipelineWorkflow(it.wf);
+    });
+
+    const syncRunBtn = () => {
+      const cur = ro ? d.value : this.drafts[key] ? this.drafts[key].value : d.value;
+      const dirty = !ro && (this.isDirty(key) || !!it.isNew);
+      const errs = ro ? [] : this.wfCheck(key).errors;
+      dirtyBanner.hidden = !dirty;
+      runBtn.classList.toggle('gd-pipe-save-run', dirty);
+      runBtn.textContent = dirty ? `▶ ${t('guild.wf.pipeline.saveAndRun')}` : `▶ ${t('guild.wf.pipeline.run')}`;
+      runBtn.disabled = !canRunSession || (dirty && errs.length > 0);
+      runBtn.title = runWhy || (dirty ? t('guild.wf.pipeline.runUnsaved') : t('guild.wf.pipeline.runHelp'));
+      reqTag.hidden = !workflowRequiresSh(cur);
+    };
+
+    let jsonTa = null;
+    const paint = () => {
+      const cur = ro ? d.value : this.drafts[key] ? this.drafts[key].value : d.value;
+      cur.requires = computePipelineRequires(cur.steps);
+      flow.replaceChildren(...this.flowStrip(cur));
+      const title = (cur && cur.title) || t('guild.wf.untitled');
+      titleOut.textContent = title;
+      idOut.textContent = (cur && cur.id) || '—';
+      const bound = this.body.querySelector('[data-bind="wf-title"]');
+      if (bound) bound.textContent = title;
+      const boundFlow = this.body.querySelector('[data-bind="wf-flow"]');
+      if (boundFlow) boundFlow.textContent = this.flowIcons(cur);
+      const boundMeta = this.body.querySelector('[data-bind="wf-meta"]');
+      if (boundMeta) boundMeta.textContent = this.wfCounts(cur);
+      where.textContent = this.wfWhere(cur && cur.id, it.isNew ? (d.dest === 'project' ? 'project' : 'global') : it.source);
+      syncRunBtn();
+      if (ro) return;
+      const { errors } = this.wfCheck(key);
+      valid.className = `gd-valid${errors.length ? ' bad' : ' ok'}`;
+      valid.replaceChildren(...(errors.length ? errors.map((e) => h('div.e', `✗ ${e}`)) : [h('div', `✓ ${t('guild.wf.valid')}`)]));
+      if (jsonTa) jsonTa.classList.toggle('bad', errors.length > 0);
+    };
+
+    const live = () => {
+      if (!ro) this.touch(key);
+      paint();
+    };
+    const restruct = () => {
+      live();
+      this.tick();
+      this.rerender();
+    };
+
+    // A16 guard: JSON -> Form switch validates & parses JSON; blocks switch on syntax/shape error without losing edits
+    const modeSeg = this.seg(
+      [
+        { value: 'form', label: `☰ ${t('guild.wf.pipeline.stepsTab')}` },
+        { value: 'json', label: `{ } ${t('guild.wf.json')}` },
+      ],
+      mode,
+      (m) => {
+        if (m === mode) return;
+        if (m === 'json') {
+          delete this.ui.pipeSyncErr[key];
+          this.ui.wfJson[key] = JSON.stringify(cleanPipelineForApi(d.value), null, 2);
+          this.ui.wfMode[key] = 'json';
+          this.rerender();
+          return;
+        }
+        const txt = this.ui.wfJson[key];
+        if (!ro && txt != null) {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(txt);
+          } catch (err) {
+            this.ui.pipeSyncErr[key] = t('guild.wf.pipeline.jsonSyncErr', { error: err.message });
+            this.sound('deny');
+            this.rerender();
+            return;
+          }
+          const isPlainObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+          const badShape =
+            !isPlainObj(parsed) ||
+            !Array.isArray(parsed.steps) ||
+            !parsed.steps.every(
+              (s) =>
+                isPlainObj(s) &&
+                (s.jobs === undefined || (Array.isArray(s.jobs) && s.jobs.every((j) => isPlainObj(j)))),
+            ) ||
+            (parsed.inputs !== undefined && (!Array.isArray(parsed.inputs) || !parsed.inputs.every((inp) => isPlainObj(inp))));
+          if (badShape) {
+            this.ui.pipeSyncErr[key] = t('guild.wf.pipeline.jsonShapeErr');
+            this.sound('deny');
+            this.rerender();
+            return;
+          }
+          parsed.kind = 'pipeline';
+          if (!d.isNew && d.origId && String(d.origId).startsWith('project:') && parsed.id === String(d.origId).slice('project:'.length)) {
+            parsed.id = d.origId;
+          }
+          if (!Array.isArray(parsed.inputs)) parsed.inputs = [];
+          parsed.requires = computePipelineRequires(parsed.steps);
+          d.value = parsed;
+          this.touch(key);
+        }
+        delete this.ui.pipeSyncErr[key];
+        delete this.ui.wfJson[key];
+        this.ui.wfMode[key] = 'form';
+        this.rerender();
       },
-      `▶ ${t('guild.wf.pipeline.run')}`,
     );
 
     const head = h(
       'div.gd-ed-head',
-      h('span.gd-ed-ico', '⚡'),
-      h('div.gd-ed-title', h('b', wf.title || t('guild.wf.untitled')), h('code', wf.id || '—')),
+      h('span.gd-ed-ico', '▸'),
+      h('div.gd-ed-title', titleOut, idOut),
       h('span.gd-tag.pipe', t('wf.badge.pipeline')),
-      needsSh ? h('span.gd-tag.sh', { class: shOk ? null : 'missing' }, t('wf.badge.sh')) : null,
-      h('span.gd-tag', { title: it.source === 'project' ? t('guild.wf.projectHelp') : t('guild.wf.globalHelp') }, it.source === 'project' ? t('guild.wf.project') : t('guild.wf.global')),
-      this.seg(
-        [
-          { value: 'form', label: `☰ ${t('guild.wf.pipeline.stepsTab')}` },
-          { value: 'json', label: `{ } ${t('guild.wf.json')}` },
-        ],
-        mode,
-        (m) => {
-          if (m === 'json') this.ui.wfJson[key] = JSON.stringify(d.value, null, 2);
-          else {
-            const txt = this.ui.wfJson[key];
-            if (!ro && txt != null) {
-              try {
-                const parsed = JSON.parse(txt);
-                if (parsed && typeof parsed === 'object' && Array.isArray(parsed.steps)) d.value = parsed;
-              } catch {
-                /* keep existing value */
-              }
-            }
-            delete this.ui.wfJson[key];
-          }
-          this.ui.wfMode[key] = m;
-          this.rerender();
-        },
-      ),
+      reqTag,
+      it.isNew
+        ? h('span.gd-tag', t('guild.wf.newTag'))
+        : h('span.gd-tag', { title: it.source === 'project' ? t('guild.wf.projectHelp') : t('guild.wf.globalHelp') }, it.source === 'project' ? t('guild.wf.project') : t('guild.wf.global')),
+      modeSeg,
       runBtn,
-      !ro && !it.isNew ? this.armButton(`🗑 ${t('guild.delete')}`, t('guild.deleteConfirm'), () => this.deleteWorkflow(key, d.origId || wf.id)) : null,
+      !ro && !it.isNew ? this.armButton(t('guild.delete'), t('guild.deleteConfirm'), () => this.deleteWorkflow(key, d.origId || wf.id)) : null,
+      it.isNew
+        ? h(
+            'button.chip.mini.danger',
+            {
+              type: 'button',
+              on: {
+                click: () => {
+                  delete this.drafts[key];
+                  delete this.ui.wfJson[key];
+                  delete this.ui.pipeSyncErr[key];
+                  this.ui.wfSel = null;
+                  this.tick();
+                  this.rerender();
+                },
+              },
+            },
+            `✕ ${t('guild.wf.discard')}`,
+          )
+        : null,
     );
 
-    const where = h('div.gd-wf-where', { title: it.file || '' }, this.wfWhere(wf.id, it.source));
-    const flow = h('div.gd-flow', this.flowStrip(wf));
-    ed.append(head, where, flow);
+    ed.append(head, where, flow, dirtyBanner);
 
-    if (needsSh && !shOk) {
+    if (workflowRequiresSh(wf) && !shOk) {
       ed.append(
         h(
           'div.gd-pipe-shwarn',
@@ -563,127 +848,888 @@ export class GuildWorkflows {
           h(
             'button.chip.mini.wfr-ext-btn',
             { type: 'button', on: { click: () => this.onOpenExtensions && this.onOpenExtensions() } },
-            `📦 ${t('wf.act.installSh')}`,
+            t('wf.act.installSh'),
           ),
         ),
       );
     }
 
+    if (this.ui.pipeSyncErr[key]) {
+      ed.append(h('div.gd-pipe-sync-err', { role: 'alert' }, `✗ ${this.ui.pipeSyncErr[key]}`));
+    }
+    if (!ro) ed.append(valid);
+
     if (mode === 'json') {
-      const valid = h('div.gd-valid', { role: 'status' });
-      const paintValid = () => {
-        const { errors } = this.wfCheck(key);
-        valid.className = `gd-valid${errors.length ? ' bad' : ' ok'}`;
-        valid.replaceChildren(...(errors.length ? errors.map((e) => h('div.e', `✗ ${e}`)) : [h('div', `✓ ${t('guild.wf.valid')}`)]));
-      };
-      const jsonTa = h('textarea.gd-json', { spellcheck: false, readOnly: ro, 'aria-label': t('guild.wf.json'), dataset: { fid: `${key}.json` } });
-      jsonTa.value = ro ? JSON.stringify(wf, null, 2) : this.ui.wfJson[key];
+      jsonTa = h('textarea.gd-json', { spellcheck: false, readOnly: ro, 'aria-label': t('guild.wf.json'), dataset: { fid: `${key}.json` } });
+      jsonTa.value = ro ? JSON.stringify(cleanPipelineForApi(wf), null, 2) : this.ui.wfJson[key];
       if (!ro) {
         jsonTa.addEventListener('input', () => {
           this.ui.wfJson[key] = jsonTa.value;
+          delete this.ui.pipeSyncErr[key];
           try {
             const parsed = JSON.parse(jsonTa.value);
-            if (parsed && typeof parsed === 'object') d.value = parsed;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              d.value = parsed;
+            }
           } catch {
-            /* check shows parse error */
+            /* syntax error shown by valid box & guarded on tab switch */
           }
-          this.touch(key);
-          paintValid();
+          live();
         });
       }
-      paintValid();
-      ed.append(valid, h('div.gd-json-help', t('guild.wf.jsonHelp')), jsonTa);
-      if (!ro) this.saveBar(key, () => this.saveWorkflow(key));
-      else this.foot.replaceChildren(h('span.gd-hint', t('guild.wf.pipeline.foot')));
-      return;
-    }
+      ed.append(h('div.gd-json-help', t('guild.wf.jsonHelp')), jsonTa);
+    } else {
+      // Model datalist for agent / review steps (excludes partner crunchserver/* models)
+      const dlId = 'gd-pipe-models-list';
+      const dl = h('datalist', { id: dlId });
+      for (const m of this.models()) {
+        if (!m || !m.modelRef || String(m.modelRef).startsWith('crunchserver/')) continue;
+        const opt = document.createElement('option');
+        opt.value = m.modelRef;
+        if (m.label) opt.label = m.label;
+        dl.append(opt);
+      }
+      ed.append(dl);
 
-    if (wf.description) {
-      ed.append(h('div.gd-pipe-desc', wf.description));
-    }
-
-    if (Array.isArray(wf.inputs) && wf.inputs.length) {
-      const box = h('div.gd-pipe-sec', h('b.gd-pipe-sec-h', t('guild.wf.pipeline.inputs')));
-      const list = h('div.gd-pipe-inputs');
-      for (const inp of wf.inputs) {
-        list.append(
-          h(
-            'div.gd-pipe-inp',
-            h('code', inp.key),
-            inp.label ? h('span', inp.label) : null,
-            inp.default != null && inp.default !== '' ? h('small', t('guild.wf.pipeline.defaultVal', { val: inp.default })) : null,
-            inp.required ? h('span.gd-tag.ro', t('wf.picker.required')) : null,
+      // Basic fields
+      const form = h('div.gd-form');
+      if (it.isNew) {
+        const ws = (this.getSession() || {}).workspace;
+        const dest = this.seg(
+          [
+            { value: 'global', label: t('guild.wf.global') },
+            { value: 'project', label: t('guild.wf.project'), disabled: !ws },
+          ],
+          d.dest === 'project' ? 'project' : 'global',
+          (v) => {
+            d.dest = v;
+            restruct();
+          },
+        );
+        form.append(field(t('guild.wf.dest'), dest, ws ? t('guild.wf.destHelp') : t('guild.wf.destNoWs')));
+        form.append(
+          field(
+            t('guild.wf.id'),
+            this.input(
+              wf.id,
+              (val) => {
+                wf.id = val.trim();
+                live();
+              },
+              { fid: `${key}.id`, mono: true, maxLength: 40 },
+            ),
+            t('guild.wf.idHelp'),
           ),
         );
       }
-      box.append(list);
-      ed.append(box);
-    }
-
-    const stepsBox = h('div.gd-pipe-sec', h('b.gd-pipe-sec-h', t('guild.wf.pipeline.steps')));
-    const stepsList = h('div.gd-pipe-steps');
-    (wf.steps || []).forEach((st, idx) => {
-      const detail = this.pipelineStepDetail(st);
-      stepsList.append(
-        h(
-          'div.gd-pipe-step',
-          h(
-            'div.gd-pipe-step-head',
-            h('span.gd-phase-n', String(idx + 1)),
-            h('span.wfr-kind', { class: `k-${st.kind || 'cmd'}` }, stepKindLabel(st.kind)),
-            h('b', st.title || st.id),
-            h('code.gd-pipe-sid', st.id),
-            st.always ? h('span.gd-tag.ro', t('wf.gate.always')) : null,
+      form.append(
+        field(
+          t('guild.wf.title'),
+          this.input(
+            wf.title,
+            (val) => {
+              wf.title = val;
+              live();
+            },
+            { fid: `${key}.title`, placeholder: t('guild.wf.titlePh'), maxLength: 60, disabled: ro },
           ),
-          detail ? h('div.gd-pipe-step-detail', detail) : null,
+          null,
+          !it.isNew,
         ),
       );
-    });
-    stepsBox.append(stepsList);
-    ed.append(stepsBox);
+      form.append(
+        field(
+          t('guild.wf.desc'),
+          this.textarea(
+            wf.description,
+            (val) => {
+              wf.description = val;
+              live();
+            },
+            { fid: `${key}.desc`, rows: 2, placeholder: t('guild.wf.descPh'), maxLength: 300, disabled: ro },
+          ),
+          null,
+          true,
+        ),
+      );
+      const reqList = computePipelineRequires(wf.steps);
+      form.append(
+        field(
+          t('guild.wf.pipeline.requires'),
+          h('div.gd-pipe-reqs', ...(reqList.length ? reqList.map((r) => h('span.gd-tag.sh', r)) : [h('span.gd-dim', t('guild.wf.pipeline.requiresNone'))])),
+          null,
+          true,
+        ),
+      );
+      ed.append(form);
 
-    if (this.isDirty(key) && !ro) {
-      this.saveBar(key, () => this.saveWorkflow(key));
-    } else {
-      this.foot.replaceChildren(
-        h('span.gd-hint', t('guild.wf.pipeline.foot')),
-        h('span.gd-spacer'),
+      // Inputs[] editor
+      const inputsSec = h('div.gd-pipe-sec');
+      inputsSec.append(
         h(
-          'button.chip.gd-wf-use',
+          'div.gd-pipe-sec-bar',
+          h('b.gd-pipe-sec-h', t('guild.wf.pipeline.inputs')),
+          !ro
+            ? h(
+                'button.chip.mini.gd-pipe-add-inp',
+                {
+                  type: 'button',
+                  disabled: wf.inputs.length >= 8,
+                  on: {
+                    click: () => {
+                      let n = wf.inputs.length + 1;
+                      while (wf.inputs.some((x) => x.key === `arg${n}`)) n++;
+                      wf.inputs.push({ key: `arg${n}`, label: '', default: '', required: false });
+                      restruct();
+                    },
+                  },
+                },
+                `+ ${t('guild.wf.pipeline.addInput')}`,
+              )
+            : null,
+        ),
+      );
+      if (!wf.inputs.length) {
+        inputsSec.append(h('div.gd-dim', t('guild.wf.pipeline.noInputs')));
+      } else {
+        const inpList = h('div.gd-pipe-inputs');
+        wf.inputs.forEach((inp, ii) => {
+          const reqCb = h('input', { type: 'checkbox', disabled: ro });
+          reqCb.checked = !!inp.required;
+          reqCb.addEventListener('change', () => {
+            inp.required = reqCb.checked;
+            live();
+          });
+          inpList.append(
+            h(
+              'div.gd-pipe-inp-row',
+              this.input(
+                inp.key,
+                (v) => {
+                  inp.key = v.trim();
+                  live();
+                },
+                { fid: `${key}.in${ii}.key`, mono: true, placeholder: t('guild.wf.pipeline.inputKey'), maxLength: 24, disabled: ro, cls: 'gd-input.gd-pi-key' },
+              ),
+              this.input(
+                inp.label,
+                (v) => {
+                  inp.label = v;
+                  live();
+                },
+                { fid: `${key}.in${ii}.label`, placeholder: t('guild.wf.pipeline.inputLabel'), maxLength: 60, disabled: ro, cls: 'gd-input.gd-pi-lab' },
+              ),
+              this.input(
+                inp.default,
+                (v) => {
+                  inp.default = v;
+                  live();
+                },
+                { fid: `${key}.in${ii}.def`, placeholder: t('guild.wf.pipeline.inputDefault'), maxLength: 500, disabled: ro, cls: 'gd-input.gd-pi-def' },
+              ),
+              h('label.gd-pipe-cb', reqCb, h('span', t('guild.wf.pipeline.inputReq'))),
+              !ro
+                ? iconBtn(
+                    '✕',
+                    () => {
+                      wf.inputs.splice(ii, 1);
+                      restruct();
+                    },
+                    false,
+                    t('guild.delete'),
+                  )
+                : null,
+            ),
+          );
+        });
+        inputsSec.append(inpList);
+      }
+      ed.append(inputsSec);
+
+      // Steps[] editor
+      const stepsSec = h('div.gd-pipe-sec');
+      stepsSec.append(h('b.gd-pipe-sec-h', t('guild.wf.pipeline.steps')));
+      const stepsList = h('div.gd-pipe-steps');
+      wf.steps.forEach((st, si) => {
+        stepsList.append(this.pipelineStepEditorCard(wf, st, si, { ro, key, live, restruct, dlId }));
+      });
+      stepsSec.append(stepsList);
+
+      if (!ro) {
+        const addKind = this.ui.pipeAddKind[key] || 'cmd';
+        const kindSel = select(
+          PIPE_KINDS.map((k) => ({ value: k, label: stepKindLabel(k) })),
+          addKind,
+          (v) => {
+            this.ui.pipeAddKind[key] = v;
+          },
+          'gd-select gd-pipe-add-kind',
+          { 'aria-label': t('guild.wf.pipeline.stepKind') },
+        );
+        const addStepBtn = h(
+          'button.gd-add.gd-pipe-add-step',
           {
             type: 'button',
-            disabled: !canRun,
-            title: runWhy || t('guild.wf.pipeline.runHelp'),
-            on: { click: () => this.onRunPipelineWorkflow && this.onRunPipelineWorkflow(it.wf) },
+            disabled: wf.steps.length >= 20,
+            on: {
+              click: () => {
+                const chosen = this.ui.pipeAddKind[key] || 'cmd';
+                let n = wf.steps.length + 1;
+                while (wf.steps.some((x) => x && x.id === `step_${n}`)) n++;
+                wf.steps.push(defaultPipelineStep(chosen, `step_${n}`));
+                this.sound('equip');
+                restruct();
+              },
+            },
           },
-          `▶ ${t('guild.wf.pipeline.run')}`,
-        ),
-      );
+          `+ ${t('guild.wf.pipeline.addStep')}`,
+        );
+        stepsSec.append(h('div.gd-pipe-add-bar', kindSel, addStepBtn));
+      }
+      ed.append(stepsSec);
+    }
+
+    // Draft Dry Run Preview box (POST /api/workflow-runs/preview — works on unsaved drafts!)
+    ed.append(this.pipelineDryRunBox(key, () => (ro ? d.value : this.drafts[key] ? this.drafts[key].value : d.value)));
+
+    paint();
+
+    if (ro) {
+      this.foot.replaceChildren(h('span.gd-hint', t('guild.wf.pipeline.foot')));
+    } else {
+      this.saveBar(key, () => this.saveWorkflow(key));
     }
   }
 
-  pipelineStepDetail(st) {
-    if (!st || typeof st !== 'object') return '';
-    if (st.kind === 'cmd') return st.cmd || '';
-    if (st.kind === 'sh_batch') {
-      const jobs = Array.isArray(st.jobs) ? st.jobs : [];
-      const head = t('guild.wf.pipeline.jobsCount', { n: jobs.length });
-      const lines = jobs.map((j) => `${j.id ? `[${j.id}] ` : ''}${j.cmd || ''}`).join('\n');
-      return lines ? `${head}\n${lines}` : head;
+  pipelineStepEditorCard(wf, st, si, { ro, key, live, restruct, dlId }) {
+    const fidp = `${key}.st${si}`;
+    const card = h('div.gd-pipe-step.gd-pipe-step-ed', { dataset: { stepIdx: String(si), stepId: st.id || '' } });
+
+    const kindSel = select(
+      PIPE_KINDS.map((k) => ({ value: k, label: stepKindLabel(k) })),
+      st.kind || 'cmd',
+      (newKind) => {
+        if (newKind === st.kind) return;
+        const fresh = defaultPipelineStep(newKind, st.id || `step_${si + 1}`);
+        fresh.title = st.title || fresh.title;
+        wf.steps[si] = fresh;
+        restruct();
+      },
+      'gd-select gd-pipe-kind-sel',
+      { disabled: ro, 'aria-label': t('guild.wf.pipeline.stepKind') },
+    );
+
+    const head = h(
+      'div.gd-pipe-step-head',
+      h('span.gd-phase-n', String(si + 1)),
+      kindSel,
+      this.input(
+        st.id,
+        (v) => {
+          st.id = v.trim();
+          live();
+        },
+        { fid: `${fidp}.id`, mono: true, placeholder: t('guild.wf.pipeline.stepId'), maxLength: 24, disabled: ro, cls: 'gd-input.gd-ps-id' },
+      ),
+      this.input(
+        st.title,
+        (v) => {
+          st.title = v;
+          live();
+        },
+        { fid: `${fidp}.title`, placeholder: t('guild.wf.pipeline.stepTitle'), maxLength: 80, disabled: ro, cls: 'gd-input.gd-ps-title' },
+      ),
+      !ro
+        ? h(
+            'span.gd-phase-tools',
+            iconBtn(
+              '↑',
+              () => {
+                move(wf.steps, si, -1);
+                restruct();
+              },
+              si === 0,
+              t('guild.up'),
+            ),
+            iconBtn(
+              '↓',
+              () => {
+                move(wf.steps, si, 1);
+                restruct();
+              },
+              si === wf.steps.length - 1,
+              t('guild.down'),
+            ),
+            iconBtn(
+              '✕',
+              () => {
+                wf.steps.splice(si, 1);
+                restruct();
+              },
+              wf.steps.length <= 1,
+              t('guild.wf.pipeline.removeStep'),
+            ),
+          )
+        : null,
+    );
+    card.append(head);
+
+    const body = h('div.gd-pipe-step-body');
+    const kind = st.kind || 'cmd';
+
+    if (kind === 'cmd') {
+      body.append(
+        field(
+          t('guild.wf.pipeline.cmd'),
+          this.textarea(
+            st.cmd,
+            (v) => {
+              st.cmd = v;
+              live();
+            },
+            { fid: `${fidp}.cmd`, rows: 2, disabled: ro, maxLength: 4000 },
+          ),
+          null,
+          true,
+        ),
+      );
+      body.append(
+        h(
+          'div.gd-pipe-row2',
+          field(
+            t('guild.wf.pipeline.cwd'),
+            this.input(
+              st.cwd,
+              (v) => {
+                st.cwd = v;
+                live();
+              },
+              { fid: `${fidp}.cwd`, mono: true, disabled: ro, maxLength: 300 },
+            ),
+          ),
+          field(
+            t('guild.wf.pipeline.timeoutSec'),
+            this.input(
+              st.timeoutSec != null ? String(st.timeoutSec) : '',
+              (v) => {
+                st.timeoutSec = v.trim() === '' ? null : Number(v);
+                live();
+              },
+              { fid: `${fidp}.timeout`, mono: true, placeholder: '120', disabled: ro },
+            ),
+          ),
+        ),
+      );
+    } else if (kind === 'sh_batch') {
+      if (!Array.isArray(st.jobs)) st.jobs = [{ id: 'j1', cmd: '' }];
+      body.append(
+        h(
+          'div.gd-pipe-row2',
+          field(
+            t('guild.wf.pipeline.batchMode'),
+            select(
+              [
+                { value: 'allSettled', label: t('wf.batch.mode.allSettled') },
+                { value: 'failFast', label: t('wf.batch.mode.failFast') },
+              ],
+              st.mode || 'allSettled',
+              (v) => {
+                st.mode = v;
+                live();
+              },
+              'gd-select',
+              { disabled: ro, 'aria-label': t('guild.wf.pipeline.batchMode') },
+            ),
+          ),
+          field(
+            t('guild.wf.pipeline.timeoutSec'),
+            this.input(
+              st.timeoutSec != null ? String(st.timeoutSec) : '',
+              (v) => {
+                st.timeoutSec = v.trim() === '' ? null : Number(v);
+                live();
+              },
+              { fid: `${fidp}.timeout`, mono: true, placeholder: '180', disabled: ro },
+            ),
+          ),
+        ),
+      );
+      const jobsWrap = h('div.gd-pipe-jobs');
+      st.jobs.forEach((j, ji) => {
+        jobsWrap.append(
+          h(
+            'div.gd-pipe-job-row',
+            this.input(
+              j.id,
+              (v) => {
+                j.id = v.trim();
+                live();
+              },
+              { fid: `${fidp}.j${ji}.id`, mono: true, placeholder: t('guild.wf.pipeline.jobId'), maxLength: 24, disabled: ro, cls: 'gd-input.gd-pj-id' },
+            ),
+            this.input(
+              j.cmd,
+              (v) => {
+                j.cmd = v;
+                live();
+              },
+              { fid: `${fidp}.j${ji}.cmd`, mono: true, placeholder: t('guild.wf.pipeline.jobCmd'), maxLength: 4000, disabled: ro, cls: 'gd-input.gd-pj-cmd' },
+            ),
+            this.input(
+              Array.isArray(j.after) ? j.after.join(', ') : '',
+              (v) => {
+                const arr = v
+                  .split(',')
+                  .map((x) => x.trim())
+                  .filter(Boolean);
+                if (arr.length) j.after = arr;
+                else delete j.after;
+                live();
+              },
+              { fid: `${fidp}.j${ji}.after`, mono: true, placeholder: t('guild.wf.pipeline.jobAfter'), maxLength: 120, disabled: ro, cls: 'gd-input.gd-pj-after' },
+            ),
+            !ro
+              ? iconBtn(
+                  '✕',
+                  () => {
+                    st.jobs.splice(ji, 1);
+                    restruct();
+                  },
+                  st.jobs.length <= 1,
+                  t('guild.delete'),
+                )
+              : null,
+          ),
+        );
+      });
+      body.append(
+        h(
+          'div.gd-pipe-sec-bar',
+          h('small.gd-dim', t('guild.wf.pipeline.jobs')),
+          !ro
+            ? h(
+                'button.chip.mini.gd-pipe-add-job',
+                {
+                  type: 'button',
+                  disabled: st.jobs.length >= 32,
+                  on: {
+                    click: () => {
+                      let n = st.jobs.length + 1;
+                      while (st.jobs.some((x) => x && x.id === `j${n}`)) n++;
+                      st.jobs.push({ id: `j${n}`, cmd: '' });
+                      restruct();
+                    },
+                  },
+                },
+                `+ ${t('guild.wf.pipeline.addJob')}`,
+              )
+            : null,
+        ),
+        jobsWrap,
+      );
+    } else if (kind === 'sh_probe') {
+      const curMode = st.tcp ? 'TCP' : st.method === 'HEAD' ? 'HEAD' : 'GET';
+      body.append(
+        field(
+          t('guild.wf.pipeline.probeTarget'),
+          this.input(
+            st.target,
+            (v) => {
+              st.target = v;
+              live();
+            },
+            { fid: `${fidp}.target`, mono: true, placeholder: 'http://127.0.0.1:3000/health', disabled: ro },
+          ),
+          null,
+          true,
+        ),
+        h(
+          'div.gd-pipe-row3',
+          field(
+            t('guild.wf.pipeline.probeMode'),
+            select(
+              [
+                { value: 'GET', label: 'HTTP GET' },
+                { value: 'HEAD', label: 'HTTP HEAD' },
+                { value: 'TCP', label: 'TCP' },
+              ],
+              curMode,
+              (v) => {
+                if (v === 'TCP') {
+                  st.tcp = true;
+                  delete st.method;
+                } else {
+                  delete st.tcp;
+                  st.method = v;
+                }
+                live();
+              },
+              'gd-select',
+              { disabled: ro },
+            ),
+          ),
+          field(
+            t('guild.wf.pipeline.probeWait'),
+            this.input(
+              st.wait === true ? '1' : st.wait != null && st.wait !== false ? String(st.wait) : '',
+              (v) => {
+                const raw = v.trim();
+                if (!raw) delete st.wait;
+                else st.wait = Number(raw);
+                live();
+              },
+              { fid: `${fidp}.wait`, mono: true, placeholder: '30', disabled: ro },
+            ),
+          ),
+          field(
+            t('guild.wf.pipeline.timeoutSec'),
+            this.input(
+              st.timeoutSec != null ? String(st.timeoutSec) : '',
+              (v) => {
+                st.timeoutSec = v.trim() === '' ? null : Number(v);
+                live();
+              },
+              { fid: `${fidp}.timeout`, mono: true, placeholder: '60', disabled: ro },
+            ),
+          ),
+        ),
+      );
+    } else if (kind === 'agent') {
+      body.append(
+        field(
+          t('guild.wf.pipeline.prompt'),
+          this.textarea(
+            st.prompt,
+            (v) => {
+              st.prompt = v;
+              live();
+            },
+            { fid: `${fidp}.prompt`, rows: 3, disabled: ro, maxLength: 8000 },
+          ),
+          null,
+          true,
+        ),
+        h(
+          'div.gd-pipe-row2',
+          field(
+            t('guild.wf.pipeline.permission'),
+            select(
+              [
+                { value: 'inherit', label: t('guild.wf.pipeline.permInherit') },
+                { value: 'read', label: 'read' },
+                { value: 'ask', label: 'ask' },
+                { value: 'edit', label: 'edit' },
+                { value: 'full', label: 'full' },
+              ],
+              st.permission || 'inherit',
+              (v) => {
+                st.permission = v;
+                live();
+              },
+              'gd-select',
+              { disabled: ro },
+            ),
+          ),
+          field(
+            t('guild.wf.pipeline.modelRef'),
+            this.input(
+              st.modelRef,
+              (v) => {
+                st.modelRef = v.trim();
+                live();
+              },
+              { fid: `${fidp}.model`, mono: true, list: dlId, disabled: ro, maxLength: 120 },
+            ),
+          ),
+        ),
+      );
+    } else if (kind === 'review') {
+      body.append(
+        field(
+          t('guild.wf.pipeline.prompt'),
+          this.textarea(
+            st.prompt,
+            (v) => {
+              st.prompt = v;
+              live();
+            },
+            { fid: `${fidp}.prompt`, rows: 3, disabled: ro, maxLength: 8000 },
+          ),
+          null,
+          true,
+        ),
+        h(
+          'div.gd-pipe-row3',
+          field(
+            t('guild.wf.pipeline.modelRef'),
+            this.input(
+              st.modelRef,
+              (v) => {
+                st.modelRef = v.trim();
+                live();
+              },
+              { fid: `${fidp}.model`, mono: true, list: dlId, disabled: ro, maxLength: 120 },
+            ),
+          ),
+          field(
+            t('guild.wf.pipeline.onBlocker'),
+            select(
+              [
+                { value: 'gate', label: t('guild.wf.pipeline.onBlockerGate') },
+                { value: 'fail', label: t('guild.wf.pipeline.onBlockerFail') },
+              ],
+              st.onBlocker || 'gate',
+              (v) => {
+                st.onBlocker = v;
+                live();
+              },
+              'gd-select',
+              { disabled: ro },
+            ),
+          ),
+          field(
+            t('guild.wf.pipeline.timeoutSec'),
+            this.input(
+              st.timeoutSec != null ? String(st.timeoutSec) : '300',
+              (v) => {
+                st.timeoutSec = v.trim() === '' ? null : Number(v);
+                live();
+              },
+              { fid: `${fidp}.timeout`, mono: true, placeholder: '300', disabled: ro },
+            ),
+          ),
+        ),
+      );
+    } else if (kind === 'gate') {
+      const alwaysCb = h('input', { type: 'checkbox', disabled: ro });
+      alwaysCb.checked = !!st.always;
+      alwaysCb.addEventListener('change', () => {
+        st.always = alwaysCb.checked;
+        live();
+      });
+      body.append(
+        h(
+          'div.gd-pipe-row2',
+          field(
+            t('guild.wf.pipeline.gateModeField'),
+            select(
+              [
+                { value: 'confirm', label: 'confirm' },
+                { value: 'choice', label: 'choice' },
+              ],
+              st.mode || 'confirm',
+              (v) => {
+                st.mode = v;
+                if (v === 'choice' && (!Array.isArray(st.options) || st.options.length < 2)) {
+                  st.options = ['Option A', 'Option B'];
+                }
+                restruct();
+              },
+              'gd-select',
+              { disabled: ro },
+            ),
+          ),
+          h('label.gd-pipe-cb.align-end', alwaysCb, h('span', t('guild.wf.pipeline.gateAlways'))),
+        ),
+        field(
+          t('guild.wf.pipeline.prompt'),
+          this.textarea(
+            st.prompt,
+            (v) => {
+              st.prompt = v;
+              live();
+            },
+            { fid: `${fidp}.prompt`, rows: 2, disabled: ro, maxLength: 1000 },
+          ),
+          null,
+          true,
+        ),
+      );
+      if (st.mode === 'choice') {
+        body.append(
+          field(
+            t('guild.wf.pipeline.gateOptions'),
+            this.textarea(
+              Array.isArray(st.options) ? st.options.join('\n') : '',
+              (v) => {
+                st.options = v
+                  .split(/\r?\n/)
+                  .map((x) => x.trim())
+                  .filter(Boolean);
+                live();
+              },
+              { fid: `${fidp}.opts`, rows: 3, disabled: ro },
+            ),
+            null,
+            true,
+          ),
+        );
+      }
+    } else if (kind === 'wait') {
+      const wk = st.waitKind === 'ci' ? 'ci' : 'timer';
+      body.append(
+        field(
+          t('guild.wf.pipeline.waitKind'),
+          select(
+            [
+              { value: 'timer', label: 'timer' },
+              { value: 'ci', label: 'ci' },
+            ],
+            wk,
+            (v) => {
+              st.waitKind = v;
+              if (v === 'timer' && !st.seconds) st.seconds = 10;
+              restruct();
+            },
+            'gd-select',
+            { disabled: ro },
+          ),
+        ),
+      );
+      if (wk === 'timer') {
+        body.append(
+          field(
+            t('guild.wf.pipeline.waitSeconds'),
+            this.input(
+              st.seconds != null ? String(st.seconds) : '10',
+              (v) => {
+                st.seconds = v.trim() === '' ? null : Number(v);
+                live();
+              },
+              { fid: `${fidp}.sec`, mono: true, disabled: ro },
+            ),
+          ),
+        );
+      } else {
+        body.append(
+          h(
+            'div.gd-pipe-row2',
+            field(
+              t('guild.wf.pipeline.waitRef'),
+              this.input(
+                st.ref,
+                (v) => {
+                  st.ref = v.trim();
+                  live();
+                },
+                { fid: `${fidp}.ref`, mono: true, disabled: ro, maxLength: 120 },
+              ),
+            ),
+            field(
+              t('guild.wf.pipeline.waitTimeoutMin'),
+              this.input(
+                st.timeoutMin != null ? String(st.timeoutMin) : '30',
+                (v) => {
+                  st.timeoutMin = v.trim() === '' ? null : Number(v);
+                  live();
+                },
+                { fid: `${fidp}.tmin`, mono: true, placeholder: '30', disabled: ro },
+              ),
+            ),
+          ),
+        );
+      }
     }
-    if (st.kind === 'sh_probe') return `${st.method || (st.tcp ? 'TCP' : 'GET')} ${st.target || ''}`;
-    if (st.kind === 'agent') return String(st.prompt || '').slice(0, 220);
-    if (st.kind === 'gate') {
-      const mode = t('guild.wf.pipeline.gateMode', { mode: st.mode || 'confirm' });
-      const opts = Array.isArray(st.options) && st.options.length ? ` (${st.options.join(' / ')})` : '';
-      return `${mode}${opts}${st.prompt ? `\n${String(st.prompt).slice(0, 180)}` : ''}`;
+
+    card.append(body);
+    return card;
+  }
+
+  pipelineDryRunBox(key, getWf) {
+    if (this.ui.wfObjective == null) this.ui.wfObjective = '';
+    const out = h('div.gd-pipe-dryrun-out', { role: 'status', 'aria-live': 'polite' });
+    const objIn = this.input(
+      this.ui.wfObjective,
+      (v) => {
+        this.ui.wfObjective = v;
+      },
+      { fid: `${key}.dryObjective`, placeholder: t('guild.wf.pipeline.dryRunObj'), maxLength: 300 },
+    );
+    const btn = h(
+      'button.chip.mini.gd-pipe-dryrun-btn',
+      {
+        type: 'button',
+        on: {
+          click: async () => {
+            if (this.demo) {
+              out.replaceChildren(h('div.gd-dim', t('guild.wf.previewDemo')));
+              return;
+            }
+            btn.disabled = true;
+            out.replaceChildren(h('div.gd-dim', t('wf.preview.loading')));
+            const wf = cleanPipelineForApi(getWf());
+            const s = this.getSession() || {};
+            const inputs = {};
+            for (const inp of wf.inputs || []) {
+              if (inp.default != null && inp.default !== '') inputs[inp.key] = String(inp.default);
+            }
+            try {
+              const res = await api('POST', '/api/workflow-runs/preview', {
+                ...(s.id ? { sessionId: s.id } : {}),
+                ...(s.workspace ? { folder: s.workspace } : {}),
+                workflow: wf,
+                objective: this.ui.wfObjective || '',
+                inputs,
+              });
+              out.replaceChildren(
+                renderDryRunPreview(res && res.preview, {
+                  onOpenExtensions: () => this.onOpenExtensions && this.onOpenExtensions(),
+                  onClose: () => out.replaceChildren(),
+                }),
+              );
+              this.tick();
+            } catch (err) {
+              out.replaceChildren(h('div.gd-wfprev-err', `✗ ${err.message}`));
+              this.sound('deny');
+            } finally {
+              btn.disabled = false;
+            }
+          },
+        },
+      },
+      `▶ ${t('guild.wf.pipeline.dryRun')}`,
+    );
+    return h(
+      'div.gd-wfprev.gd-pipe-dryrun',
+      h('div.gd-wfprev-head', h('b', t('wf.preview.title')), btn),
+      objIn,
+      out,
+    );
+  }
+
+  newPipelineWorkflow() {
+    const n = ++this.ui.newSeq;
+    const key = `wf:new${n}`;
+    const server = this.serverWorkflows();
+    const ws = (this.getSession() || {}).workspace;
+    const dest = ws ? 'project' : 'global';
+    const full = (id) => `${dest === 'project' ? 'project:' : ''}${id}`;
+    const taken = (id) => server.some((w) => w.id === full(id)) || Object.keys(this.drafts).some((k) => k.startsWith('wf:') && this.drafts[k].value && this.drafts[k].value.id === id);
+    const base = 'my-pipeline';
+    let id = base;
+    let i = 2;
+    while (taken(id)) id = `${base}-${i++}`;
+    const value = {
+      v: 1,
+      kind: 'pipeline',
+      id,
+      title: t('guild.wf.pipeline.newTitle'),
+      description: '',
+      inputs: [],
+      steps: [defaultPipelineStep('cmd', 'step_1')],
+      requires: [],
+    };
+    this.drafts[key] = { value, base: '', isNew: true, dest };
+    this.ui.wfSel = key;
+    this.ui.wfMode[key] = 'form';
+    this.sound('equip');
+    this.syncTabs();
+    this.rerender();
+    const title = this.card.querySelector(`[data-fid="${CSS.escape(`${key}.title`)}"]`);
+    if (title) {
+      title.focus();
+      title.select();
     }
-    if (st.kind === 'wait') {
-      return st.waitKind === 'timer'
-        ? t('guild.wf.pipeline.waitTimer', { sec: st.seconds || 0 })
-        : t('guild.wf.pipeline.waitCi', { min: st.timeoutMin || 30 });
-    }
-    return '';
   }
 
   // the preview: an example instruction, and the tasks t1… a RAID would make from it (POST workflows/preview, the
@@ -1094,7 +2140,7 @@ export class GuildWorkflows {
 
   async saveWorkflow(key) {
     const d = this.drafts[key];
-    const body = stripWf(d.value);
+    const body = isPipelineWorkflow(d.value) ? cleanPipelineForApi(d.value) : stripWf(d.value);
     if (body.v == null) body.v = 1;
     // a new one goes where its save destination says; an existing one stays where it is
     const project = d.isNew ? d.dest === 'project' : String(d.origId || body.id).startsWith('project:');
@@ -1116,7 +2162,7 @@ export class GuildWorkflows {
     delete this.ui.wfMode[key];
     const nk = `wf:${saved.id}`;
     if (mode) this.ui.wfMode[nk] = mode;
-    if (mode === 'json') this.ui.wfJson[nk] = JSON.stringify(stripWf(saved), null, 2);
+    if (mode === 'json') this.ui.wfJson[nk] = JSON.stringify(isPipelineWorkflow(saved) ? cleanPipelineForApi(saved) : stripWf(saved), null, 2);
     this.ui.wfSel = nk;
     this.onChanged('workflows', saved);
     return nk;

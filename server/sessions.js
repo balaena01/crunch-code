@@ -1095,6 +1095,14 @@ export class SessionStore {
         /* the candidate stays as it was */
       }
     }
+    // cancel any active pipeline workflow runs tied to this session
+    if (this.workflows && typeof this.workflows.cancelForSession === 'function') {
+      try {
+        this.workflows.cancelForSession(s.id);
+      } catch {
+        /* best effort */
+      }
+    }
   }
 
   // ── turns ──────────────────────────────────────────────────────────────
@@ -1115,7 +1123,7 @@ export class SessionStore {
     }
   }
 
-  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null } = {}) {
+  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null, permission = null, modelRef = null } = {}) {
     const s = this.get(id);
     if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
@@ -1124,6 +1132,14 @@ export class SessionStore {
       if (origin !== 'gm-review') throw httpError(409, 'err.review.readOnly');
       s.permission = 'read';
     }
+    // Turn-level permission override can only narrow (never escalate) the session's live permission.
+    const PERM_RANK = { read: 0, ask: 1, edit: 2, full: 3 };
+    const permCap = permission && Object.prototype.hasOwnProperty.call(PERM_RANK, permission) ? permission : null;
+    const turnPerm = () => {
+      const live = Object.prototype.hasOwnProperty.call(PERM_RANK, s.permission) ? s.permission : 'ask';
+      if (!permCap) return live;
+      return PERM_RANK[permCap] < PERM_RANK[live] ? permCap : live;
+    };
     if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
     // GameMaster (server/gm/host.js): a prompt of the user's starts the wake count again and carries the held notices.
     // Notices are not the user's: a wake, or notices its last turn never read (they came back through the queue)
@@ -1144,10 +1160,24 @@ export class SessionStore {
     }
     s.wsOk = dirOk(s.workspace);
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
-    let model = this.settings.resolve(swarmResume ? swarmResume.record.models[0] : s.modelRef);
-    if (!model) {
-      s.modelRef = this.settings.defaultModel;
-      model = this.settings.resolve(s.modelRef);
+    let model;
+    if (modelRef) {
+      if (isPartnerRef(modelRef)) throw new HttpError(400, `Partner model "${modelRef}" cannot be used as a turn override`);
+      model = this.settings.resolve(modelRef);
+      if (!model) throw new HttpError(400, `Unknown modelRef "${modelRef}"`);
+      if (model.provider === 'crunchserver') throw new HttpError(400, `Partner model "${modelRef}" cannot be used as a turn override`);
+      const baseModel = this.settings.resolve(s.modelRef);
+      if (baseModel && (model.provider === 'harness' || baseModel.provider === 'harness')) {
+        if (model.provider !== baseModel.provider || model.harness !== baseModel.harness) {
+          throw new HttpError(400, `Turn modelRef "${modelRef}" uses a different harness than session model "${s.modelRef}"`);
+        }
+      }
+    } else {
+      model = this.settings.resolve(swarmResume ? swarmResume.record.models[0] : s.modelRef);
+      if (!model) {
+        s.modelRef = this.settings.defaultModel;
+        model = this.settings.resolve(s.modelRef);
+      }
     }
     if (!model.ready && model.provider === 'harness') throw httpError(400, model.reason === 'notInstalled' ? 'err.harnessNotInstalled' : model.reason === 'checking' ? 'err.harnessChecking' : 'err.harnessNotLoggedIn', { harness: model.providerLabel });
     // (a CrunchServer partner has no key: it is switched off, or no door is open)
@@ -1285,13 +1315,13 @@ export class SessionStore {
     // watched: the outcome guard looks at this turn's commands (approve.outcome, set below for our own loop, Claude
     // Code, Codex and the ACP CLIs): EDIT lets their commands through, and a write the text cannot place is left to the
     // guard (approvals.js O6)
-    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts), watched: !!approve.outcome });
-    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: s.permission || 'ask', onBlocked: blocked(opts), watched: !!approve.outcome });
+    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: turnPerm(), onBlocked: blocked(opts), watched: !!approve.outcome });
+    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: turnPerm(), onBlocked: blocked(opts), watched: !!approve.outcome });
     // our loop's file tools reach the app's data folder (except its key files) while the session is in FULL
     // (server/tools.js resolveInside); a RAID worker's or a Swarm agent's stay in their own folders
-    approve.full = () => s.permission === 'full';
+    approve.full = () => turnPerm() === 'full';
     // the live mode (server/sh/gate.js: in READ a crunch-sh command runs with no write allowed)
-    approve.mode = () => s.permission || 'ask';
+    approve.mode = () => turnPerm();
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
     // (a RAID's own agent hears the last RAID's result in its plan instead: Raid.takeNote)
@@ -1359,10 +1389,10 @@ export class SessionStore {
         } else if (swarmTurn) {
           // a Swarm: the agents post, take and finish tasks on a board, every operation through the kernel; it emits
           // the board's events into this turn and turn.end with its report (server/swarm/run.js)
-          await this.swarm.run({ s, run, content, display: disp, model, uiLang, replyLang, emit, resume: swarmResume, mode: () => s.permission || 'ask' });
+          await this.swarm.run({ s, run, content, display: disp, model, uiLang, replyLang, emit, resume: swarmResume, mode: () => turnPerm() });
         } else if (orchestrate) {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
-          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => s.permission || 'ask', equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
+          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => turnPerm(), equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
           // ask: the AI's choice cards wait for the user in this turn (a RAID, a Swarm and the desk get none)
           // GameMaster: its tools (MCP for a harness, direct for our loop and the mock), its rules, its approvals
@@ -1394,10 +1424,10 @@ export class SessionStore {
           // Codex and the ACP CLIs (Codex and the ACP CLIs stop their turn there: server/harness/turn-guard.js); not the
           // mock, and not GameMaster (its folder is in the data folder; its approvals are its own). A RAID's and a
           // Swarm's turns take another way (above)
-          const outcome = !gmSet && s.workspace && watchedSession(s, model) ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: s.permission || 'ask' }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
+          const outcome = !gmSet && s.workspace && watchedSession(s, model) ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: turnPerm() }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
           approve.outcome = outcome;
           try {
-            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: s.permission || 'ask', equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
+            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: turnPerm(), equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
           } finally {
             if (outcome) await outcome.end({ signal: run.ac.signal }).catch(() => {});
           }

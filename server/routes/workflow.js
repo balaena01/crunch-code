@@ -16,7 +16,7 @@ export async function workflowRoute(req, res, url, p, m, { workflows, readJson, 
     });
   };
 
-  // POST /api/sessions/:id/workflow-run { workflowId, objective?, inputs?, dryRun? }
+  // POST /api/sessions/:id/workflow-run { workflowId?, workflow?, objective?, inputs?, dryRun? }
   const startMatch = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/workflow-run$/);
   if (startMatch && m === 'POST') {
     try {
@@ -24,7 +24,8 @@ export async function workflowRoute(req, res, url, p, m, { workflows, readJson, 
       if (b && b.dryRun === true) {
         const preview = await workflows.previewRun({
           sessionId: startMatch[1],
-          workflowId: b.workflowId,
+          workflowId: b.workflowId || null,
+          workflow: b.workflow || null,
           objective: b.objective || '',
           inputs: b.inputs || {},
         });
@@ -42,6 +43,24 @@ export async function workflowRoute(req, res, url, p, m, { workflows, readJson, 
     }
   }
 
+  // POST /api/workflow-runs/preview { sessionId?, folder?, workflow, workflowId?, objective?, inputs? }
+  if (p === '/api/workflow-runs/preview' && m === 'POST') {
+    try {
+      const b = await readJson(req, 256 * 1024);
+      const preview = await workflows.previewRun({
+        sessionId: (b && b.sessionId) || null,
+        folder: (b && b.folder) || null,
+        workflow: (b && b.workflow) || null,
+        workflowId: (b && b.workflowId) || null,
+        objective: (b && b.objective) || '',
+        inputs: (b && b.inputs) || {},
+      });
+      return sendJson(res, 200, { dryRun: true, preview });
+    } catch (err) {
+      return replyErr(err);
+    }
+  }
+
   // GET /api/workflow-runs?sessionId=...
   if (p === '/api/workflow-runs' && m === 'GET') {
     const sessionId = url.searchParams.get('sessionId') || null;
@@ -49,8 +68,8 @@ export async function workflowRoute(req, res, url, p, m, { workflows, readJson, 
     return sendJson(res, 200, { runs: workflows.list({ sessionId, limit }) });
   }
 
-  // GET /api/workflow-runs/:runId | POST /api/workflow-runs/:runId/(gate|resume|cancel)
-  const runMatch = p.match(/^\/api\/workflow-runs\/(wr-[a-z0-9-]{4,40})(?:\/(gate|resume|cancel))?$/);
+  // GET /api/workflow-runs/:runId | POST /api/workflow-runs/:runId/(gate|resume|cancel|fix-with-ai)
+  const runMatch = p.match(/^\/api\/workflow-runs\/(wr-[a-z0-9-]{4,40})(?:\/(gate|resume|cancel|fix-with-ai))?$/);
   if (runMatch) {
     const [, runId, action] = runMatch;
     try {
@@ -70,12 +89,23 @@ export async function workflowRoute(req, res, url, p, m, { workflows, readJson, 
       }
       if (action === 'resume' && m === 'POST') {
         const b = await readJson(req, 64 * 1024);
-        const run = workflows.resume(runId, { fromStepId: (b && b.fromStepId) || null });
+        const run = workflows.resume(runId, {
+          fromStepId: (b && b.fromStepId) || null,
+          retryFailedJobsOnly: !!(b && b.retryFailedJobsOnly),
+        });
         return sendJson(res, 200, { run });
       }
       if (action === 'cancel' && m === 'POST') {
         const run = workflows.cancel(runId);
         return sendJson(res, 200, { run });
+      }
+      if (action === 'fix-with-ai' && m === 'POST') {
+        const b = await readJson(req, 64 * 1024);
+        const out = workflows.fixWithAi(runId, {
+          stepId: (b && b.stepId) || null,
+          note: (b && b.note) || '',
+        });
+        return sendJson(res, 200, out);
       }
     } catch (err) {
       return replyErr(err);

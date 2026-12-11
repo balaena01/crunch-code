@@ -1,16 +1,19 @@
-// Pipeline workflow UI (Phase 1B):
+// Pipeline workflow UI (Phase 1B + Phase 2B):
 //   - parseWorkflowCommand(): parses "/workflow" and "/workflow <id> [objective]"
-//   - openWorkflowPicker(): modal to list, configure, and launch kind:'pipeline' workflows
-//   - createWorkflowRunCard() / updateWorkflowRunCard(): live LOG progress card with gate,
-//     resume, cancel, output preview, and OPTIONS -> EXTENSIONS recovery for crunch-sh.
+//   - renderDryRunPreview(): shared inline Dry Run preview (used in /workflow picker & GUILD -> WORKFLOWS)
+//   - openWorkflowPicker(): modal to list, Dry Run preview, configure, and launch kind:'pipeline' workflows
+//   - createWorkflowRunCard() / updateWorkflowRunCard(): live LOG progress card with review BLOCKER gate,
+//     Fix with AI (manual resume only), fromStepId resume, sh_batch retry-failed-jobs-only,
+//     truncated output full-fetch, cancel, and OPTIONS -> EXTENSIONS recovery for crunch-sh.
 import { api } from './api.js';
 import { t } from './i18n.js';
 
 export const STEP_KINDS = {
-  cmd: { key: 'wf.kind.cmd', color: 'var(--cyan)', icon: '⌘' },
-  sh_batch: { key: 'wf.kind.sh_batch', color: 'var(--mint)', icon: '⚡' },
+  cmd: { key: 'wf.kind.cmd', color: 'var(--cyan)', icon: '>' },
+  sh_batch: { key: 'wf.kind.sh_batch', color: 'var(--mint)', icon: '∥' },
   sh_probe: { key: 'wf.kind.sh_probe', color: 'var(--mint)', icon: '◎' },
   agent: { key: 'wf.kind.agent', color: 'var(--pink)', icon: '✦' },
+  review: { key: 'wf.kind.review', color: 'var(--cyan)', icon: '◈' },
   gate: { key: 'wf.kind.gate', color: 'var(--lemon)', icon: '⏸' },
   wait: { key: 'wf.kind.wait', color: 'var(--orange)', icon: '⧗' },
 };
@@ -23,11 +26,14 @@ const STEP_STATUS_ICON = {
   done: '✓',
   skipped: '⏭',
   failed: '✗',
+  interrupted: '!',
   cancelled: '■',
 };
 
 const ACTIVE_STATUSES = new Set(['running', 'waiting_gate', 'waiting']);
 const RESUMABLE_STATUSES = new Set(['failed', 'interrupted', 'cancelled']);
+const FIXABLE_STATUSES = new Set(['failed', 'interrupted', 'waiting_gate']);
+const STEP_DONE_LIKE = new Set(['done', 'failed', 'skipped', 'interrupted']);
 
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -90,6 +96,114 @@ function fmtDuration(ms) {
   return `${min}m ${String(rem).padStart(2, '0')}s`;
 }
 
+// ── Shared inline Dry Run preview widget ───────────────────────────────
+export function renderDryRunPreview(preview, { onOpenExtensions = null, onClose = null } = {}) {
+  const box = el('div', 'wfp-preview-box');
+  if (!preview || typeof preview !== 'object') {
+    box.append(el('div', 'sp-note', t('wf.preview.empty')));
+    return box;
+  }
+
+  const head = el('div', 'wfp-prev-head');
+  const left = el('div', 'wfp-prev-head-l');
+  left.append(el('b', '', t('wf.preview.title')));
+  if (preview.workflow && preview.workflow.draft) {
+    left.append(el('span', 'wfp-prev-tag draft', t('wf.preview.draft')));
+  }
+  if (preview.permission) {
+    left.append(el('span', 'wfp-prev-tag', t('wf.preview.perm', { perm: preview.permission })));
+  }
+  head.append(left);
+  if (onClose) {
+    const closeBtn = el('button', 'chip mini', t('wf.preview.hide'));
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', onClose);
+    head.append(closeBtn);
+  }
+  box.append(head);
+
+  const warnings = Array.isArray(preview.warnings) ? preview.warnings : [];
+  if (warnings.length) {
+    const warnBox = el('div', 'wfp-prev-warns');
+    warnBox.append(el('b', '', t('wf.preview.warnings')));
+    for (const w of warnings) warnBox.append(el('div', 'wfp-prev-warn-line', `! ${w}`));
+    const needsSh = preview.workflow && Array.isArray(preview.workflow.requires) && preview.workflow.requires.includes('crunch-sh');
+    if (needsSh && preview.shAvailable === false && onOpenExtensions) {
+      const extBtn = el('button', 'chip mini wfr-ext-btn', t('wf.act.installSh'));
+      extBtn.type = 'button';
+      extBtn.addEventListener('click', onOpenExtensions);
+      warnBox.append(extBtn);
+    }
+    box.append(warnBox);
+  }
+
+  const steps = Array.isArray(preview.steps) ? preview.steps : [];
+  if (!steps.length) {
+    box.append(el('div', 'sp-note', t('wf.preview.empty')));
+    return box;
+  }
+
+  const list = el('div', 'wfp-prev-steps');
+  steps.forEach((st, idx) => {
+    const row = el('div', `wfp-prev-step${st.blockedReason ? ' blocked' : ''}`);
+    row.dataset.stepId = st.id || '';
+
+    const line = el('div', 'wfp-prev-line');
+    line.append(
+      el('span', 'wfp-prev-n', `${idx + 1}.`),
+      el('span', `wfr-kind k-${st.kind || 'cmd'}`, stepKindLabel(st.kind)),
+      el('b', '', st.title || st.id),
+      el('code', 'wfp-id', st.id || ''),
+    );
+
+    if (st.kind === 'sh_batch' && st.mode) {
+      const mk = `wf.batch.mode.${st.mode}`;
+      line.append(el('span', 'wfp-prev-tag', t(mk) === mk ? st.mode : t(mk)));
+    }
+    if (st.kind === 'agent') {
+      if (st.modelRef) line.append(el('span', 'wfp-prev-tag', t('wf.review.model', { model: st.modelRef })));
+      if (st.effectivePermission) line.append(el('span', 'wfp-prev-tag', t('wf.preview.perm', { perm: st.effectivePermission })));
+    }
+    if (st.kind === 'review') {
+      const modelTxt = st.modelRef
+        ? `${t('wf.review.model', { model: st.modelRef })}${st.autoModel ? ` (${t('wf.review.autoModel')})` : ''}`
+        : `${t('wf.review.model', { model: t('wf.review.autoModel') })}`;
+      line.append(el('span', 'wfp-prev-tag', modelTxt));
+      if (st.sameProvider) line.append(el('span', 'wfp-prev-tag warn', t('wf.review.sameProvider')));
+      if (st.onBlocker) line.append(el('span', 'wfp-prev-tag', t('wf.review.onBlocker', { mode: st.onBlocker })));
+    }
+    if (st.kind === 'gate' && st.willSkipInFull) {
+      line.append(el('span', 'wfp-prev-tag', t('wf.preview.fullSkip')));
+    }
+    if (st.blockedReason) {
+      line.append(el('span', 'wfp-prev-tag err', t('wf.preview.blocked', { reason: st.blockedReason })));
+    }
+    row.append(line);
+
+    if (st.kind === 'sh_batch' && Array.isArray(st.jobs) && st.jobs.length) {
+      const jobsPre = st.jobs
+        .map((j) => `${j.id ? `[${j.id}] ` : ''}${j.resolvedCmd || ''}${Array.isArray(j.after) && j.after.length ? `  (after: ${j.after.join(', ')})` : ''}`)
+        .join('\n');
+      row.append(el('pre', 'wfp-prev-code', jobsPre));
+    } else if (st.resolvedCmd) {
+      row.append(el('pre', 'wfp-prev-code', st.resolvedCmd));
+    } else if (st.resolvedPrompt) {
+      row.append(el('pre', 'wfp-prev-code', st.resolvedPrompt));
+    } else if (st.kind === 'wait') {
+      const waitTxt =
+        st.waitKind === 'timer'
+          ? t('wf.note.timerWaiting', { sec: st.seconds || 0 })
+          : `CI${st.ref ? ` · ref=${st.ref}` : ''}${st.workflow ? ` · workflow=${st.workflow}` : ''}`;
+      row.append(el('div', 'wfp-prev-meta', waitTxt));
+    }
+
+    list.append(row);
+  });
+
+  box.append(list);
+  return box;
+}
+
 // Single shared 1-second timer for active pipeline cards' elapsed clock
 const LIVE_CARDS = new Set();
 let liveTimer = 0;
@@ -139,19 +253,33 @@ function normalizeState(prev, patch) {
     error: null,
     errorCode: null,
     requiredExtension: null,
+    pendingGate: null,
     steps: [],
   };
 
-  const STEP_DONE_LIKE = new Set(['done', 'failed', 'skipped']);
   const mergeStep = (old, s) => {
     const hasOut = Object.prototype.hasOwnProperty.call(s, 'out');
     const nextStatus = s.status || old.status || 'pending';
-    const loadedNow = hasOut && STEP_DONE_LIKE.has(nextStatus);
+    // Clear stale output/result fields when a step is reset to pending or restarted into running (e.g. resumed from another tab).
+    if (nextStatus === 'pending' || (nextStatus === 'running' && old.status !== 'running')) {
+      return {
+        ...(old.id !== undefined ? { id: old.id } : {}),
+        ...(old.title !== undefined ? { title: old.title } : {}),
+        ...(old.kind !== undefined ? { kind: old.kind } : {}),
+        ...s,
+        status: nextStatus,
+        out: hasOut ? s.out : '',
+        outTruncated: hasOut ? !!s.outTruncated : false,
+        outLoaded: false,
+      };
+    }
+    const isTrunc = hasOut ? !!s.outTruncated : !!old.outTruncated;
+    const loadedNow = hasOut && STEP_DONE_LIKE.has(nextStatus) && !s.outTruncated;
     const keepLoaded = !hasOut && old.outLoaded && old.status === nextStatus;
     return {
       ...old,
       ...s,
-      ...(hasOut ? { out: s.out } : old.out !== undefined ? { out: old.out } : {}),
+      ...(hasOut ? { out: s.out, outTruncated: isTrunc } : old.out !== undefined ? { out: old.out, outTruncated: !!old.outTruncated } : {}),
       outLoaded: loadedNow || !!keepLoaded,
     };
   };
@@ -177,6 +305,13 @@ function normalizeState(prev, patch) {
   const startedAt = p.startedAt || base.startedAt || Date.now();
   const durationMs = p.durationMs != null ? p.durationMs : endedAt ? Math.max(0, endedAt - startedAt) : base.durationMs;
 
+  const pendingGate =
+    nextStatus === 'waiting_gate'
+      ? p.pendingGate !== undefined
+        ? p.pendingGate
+        : base.pendingGate
+      : null;
+
   return {
     ...base,
     id: runIdOf(p) || base.id,
@@ -190,6 +325,7 @@ function normalizeState(prev, patch) {
     error: p.error !== undefined ? p.error : isTerminal ? base.error : null,
     errorCode: p.errorCode !== undefined ? p.errorCode : isTerminal ? base.errorCode : null,
     requiredExtension: p.requiredExtension !== undefined ? p.requiredExtension : isTerminal ? base.requiredExtension : null,
+    pendingGate,
     steps: nextSteps,
   };
 }
@@ -230,6 +366,21 @@ function runNeedsCrunchSh(st) {
   return (st.steps || []).some((s) => s && (s.errorCode === 'crunch_sh_required' || s.requiredExtension === 'crunch-sh'));
 }
 
+function defaultResumeStepId(st) {
+  const steps = st.steps || [];
+  const stopped = steps.find((s) => (s.status === 'failed' && s.continueOnFail !== true) || s.status === 'interrupted' || s.status === 'cancelled');
+  if (stopped) return stopped.id;
+  if (st.currentStepId && steps.some((s) => s.id === st.currentStepId)) return st.currentStepId;
+  return steps[0] ? steps[0].id : '';
+}
+
+function batchCanRetryFailedOnly(step) {
+  if (!step || step.kind !== 'sh_batch' || !Array.isArray(step.jobs) || !step.jobs.length) return false;
+  const hasOk = step.jobs.some((j) => j && j.ok === true);
+  const hasBad = step.jobs.some((j) => j && j.ok !== true);
+  return hasOk && hasBad;
+}
+
 function renderWorkflowRunCard(card) {
   const st = card._wfState;
   const opts = card._wfOpts || {};
@@ -261,6 +412,33 @@ function renderWorkflowRunCard(card) {
   headRight.append(statusBadge, durEl);
   head.append(headLeft, headRight);
 
+  // Helper to invoke Fix with AI (starts ONE normal turn, NEVER auto-resumes)
+  const triggerFixWithAi = async (stepId, noteText, btnEl) => {
+    if (ui.busy) return;
+    ui.busy = true;
+    ui.actionErr = '';
+    ui.fixNotice = '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = t('wf.act.fixing');
+    }
+    try {
+      await api('POST', `/api/workflow-runs/${encodeURIComponent(st.id)}/fix-with-ai`, {
+        ...(stepId ? { stepId } : {}),
+        ...(noteText ? { note: noteText } : {}),
+      });
+      ui.busy = false;
+      ui.fixNotice = t('wf.act.fixStarted');
+      renderWorkflowRunCard(card);
+      if (opts.sfx && opts.sfx.tick) opts.sfx.tick();
+    } catch (err) {
+      ui.busy = false;
+      ui.actionErr = String((err && err.message) || err);
+      renderWorkflowRunCard(card);
+      if (opts.sfx && opts.sfx.deny) opts.sfx.deny();
+    }
+  };
+
   // ── Steps ──
   const stepsWrap = el('div', 'wfr-steps');
   let activeGateStep = null;
@@ -280,6 +458,19 @@ function renderWorkflowRunCard(card) {
     const titleEl = el('span', 'wfr-step-title', step.title || step.id);
     line.append(ico, kindChip, titleEl);
 
+    // Review verdict, model, and review session #seq chips
+    if (step.verdict) {
+      const vk = String(step.verdict).toLowerCase();
+      const vKey = `wf.verdict.${vk}`;
+      line.append(el('span', `wfr-verdict v-${vk}`, t(vKey) === vKey ? vk.toUpperCase() : t(vKey)));
+    }
+    if (step.reviewModelRef) {
+      line.append(el('span', 'wfr-meta-chip', step.reviewModelRef));
+    }
+    if (step.reviewSessionSeq != null) {
+      line.append(el('span', 'wfr-meta-chip seq', t('wf.review.session', { seq: step.reviewSessionSeq })));
+    }
+
     if (step.durationMs != null && !ACTIVE_STATUSES.has(step.status)) {
       line.append(el('span', 'wfr-step-dur', fmtDuration(step.durationMs)));
     }
@@ -291,11 +482,21 @@ function renderWorkflowRunCard(card) {
       row.append(noteEl);
     }
 
-    // sh_batch sub-jobs summary chips
+    // sh_batch sub-jobs summary chips (ok / failed / skipped / reused)
     if (Array.isArray(step.jobs) && step.jobs.length) {
       const jobsEl = el('div', 'wfr-jobs');
       for (const j of step.jobs) {
-        jobsEl.append(el('span', `wfr-job ${j.ok ? 'ok' : 'bad'}`, `${j.ok ? '✓' : '✗'} ${j.id || 'job'}`));
+        const cls = j.reused ? 'reused' : j.skipped ? 'skipped' : j.ok ? 'ok' : 'bad';
+        const badge = j.reused
+          ? t('wf.batch.job.reused')
+          : j.skipped
+            ? t('wf.batch.job.skipped')
+            : j.ok
+              ? t('wf.batch.job.ok')
+              : `${t('wf.batch.job.fail')}${j.exitCode != null ? ` (${j.exitCode})` : ''}`;
+        const jEl = el('span', `wfr-job ${cls}`, `${j.id || 'job'} · ${badge}`);
+        if (j.out) jEl.title = String(j.out).slice(0, 400);
+        jobsEl.append(jEl);
       }
       row.append(jobsEl);
     }
@@ -312,7 +513,7 @@ function renderWorkflowRunCard(card) {
 
     // Collapsible output preview (available when output exists or step finished non-gate)
     const hasOutStr = typeof step.out === 'string' && step.out.trim().length > 0;
-    const canFetchOut = !step.outLoaded && step.kind !== 'gate' && step.errorCode !== 'crunch_sh_required' && ['done', 'failed'].includes(step.status);
+    const canFetchOut = !step.outLoaded && step.kind !== 'gate' && step.errorCode !== 'crunch_sh_required' && ['done', 'failed', 'interrupted'].includes(step.status);
     if (hasOutStr || canFetchOut) {
       const det = document.createElement('details');
       det.className = 'wfr-out';
@@ -320,10 +521,32 @@ function renderWorkflowRunCard(card) {
       det.append(el('summary', '', t('wf.out.toggle')));
       const pre = el('pre', 'wfr-out-pre', hasOutStr ? step.out : t('wf.out.loading'));
       det.append(pre);
+
+      if (step.outTruncated) {
+        const truncBar = el('div', 'wfr-out-trunc');
+        truncBar.append(el('span', '', t('wf.out.truncated')));
+        const fullBtn = el('button', 'chip mini wfr-out-full-btn', t('wf.out.showFull'));
+        fullBtn.type = 'button';
+        fullBtn.addEventListener('click', async () => {
+          fullBtn.disabled = true;
+          fullBtn.textContent = t('wf.out.loadingFull');
+          ui.openOutputs.add(step.id);
+          try {
+            const res = await api('GET', `/api/workflow-runs/${encodeURIComponent(st.id)}`);
+            if (res && res.run) updateWorkflowRunCard(card, res.run);
+          } catch {
+            fullBtn.disabled = false;
+            fullBtn.textContent = t('wf.out.showFull');
+          }
+        });
+        truncBar.append(fullBtn);
+        det.append(truncBar);
+      }
+
       det.addEventListener('toggle', async () => {
         if (det.open) ui.openOutputs.add(step.id);
         else ui.openOutputs.delete(step.id);
-        if (det.open && !step.outLoaded && st.id) {
+        if (det.open && !step.outLoaded && !hasOutStr && st.id) {
           try {
             const res = await api('GET', `/api/workflow-runs/${encodeURIComponent(st.id)}`);
             if (res && res.run) {
@@ -342,16 +565,31 @@ function renderWorkflowRunCard(card) {
 
   const children = [head, stepsWrap];
 
-  // ── Inline Gate UI (status === 'waiting_gate') ──
-  if (st.status === 'waiting_gate' && activeGateStep && activeGateStep.gate) {
-    const gate = activeGateStep.gate;
-    const gateBox = el('div', 'wfr-gate');
+  // ── Inline Gate UI (status === 'waiting_gate', supports normal gate & review BLOCKER gate) ──
+  const gate = st.status === 'waiting_gate' ? st.pendingGate || (activeGateStep && activeGateStep.gate) || null : null;
+  if (gate) {
+    const isReviewGate = gate.kind === 'review';
+    const gateStepId = gate.stepId || (activeGateStep && activeGateStep.id) || st.currentStepId || null;
+    const gateBox = el('div', `wfr-gate${isReviewGate ? ' is-review' : ''}`);
     const gHead = el('div', 'wfr-gate-head');
-    gHead.append(el('b', '', `⏸ ${t('wf.gate.title')}`));
-    if (gate.always) gHead.append(el('span', 'wfr-tag-warn', t('wf.gate.always')));
+    gHead.append(el('b', '', `⏸ ${t(isReviewGate ? 'wf.gate.reviewTitle' : 'wf.gate.title')}`));
+    if (isReviewGate) {
+      gHead.append(el('span', 'wfr-verdict v-blocker', t('wf.verdict.blocker')));
+      if (gate.reviewSessionSeq != null) {
+        gHead.append(el('span', 'wfr-meta-chip seq', t('wf.review.session', { seq: gate.reviewSessionSeq })));
+      }
+    } else if (gate.always) {
+      gHead.append(el('span', 'wfr-tag-warn', t('wf.gate.always')));
+    }
     gateBox.append(gHead);
 
-    if (gate.prompt) {
+    if (isReviewGate && gate.verdictMissing) {
+      gateBox.append(el('div', 'wfr-gate-warn', t('wf.verdict.missingNote')));
+    }
+
+    if (isReviewGate && gate.findings) {
+      gateBox.append(el('pre', 'wfr-gate-findings', gate.findings));
+    } else if (gate.prompt) {
       gateBox.append(el('div', 'wfr-gate-prompt', gate.prompt));
     }
 
@@ -373,6 +611,7 @@ function renderWorkflowRunCard(card) {
       if (ui.busy) return;
       ui.busy = true;
       ui.actionErr = '';
+      ui.fixNotice = '';
       for (const b of acts.querySelectorAll('button')) b.disabled = true;
       try {
         const res = await api('POST', `/api/workflow-runs/${encodeURIComponent(st.id)}/gate`, payload);
@@ -405,6 +644,14 @@ function renderWorkflowRunCard(card) {
       acts.append(okBtn);
     }
 
+    if (isReviewGate) {
+      const fixBtn = el('button', 'chip wfr-fix-btn', t('wf.act.fixWithAi'));
+      fixBtn.type = 'button';
+      fixBtn.disabled = ui.busy;
+      fixBtn.addEventListener('click', () => triggerFixWithAi(gateStepId, noteIn.value.trim(), fixBtn));
+      acts.append(fixBtn);
+    }
+
     const cancelBtn = el('button', 'chip wfr-gate-btn wfr-gate-cancel', t('wf.gate.cancel'));
     cancelBtn.type = 'button';
     cancelBtn.disabled = ui.busy;
@@ -412,6 +659,7 @@ function renderWorkflowRunCard(card) {
     acts.append(cancelBtn);
 
     gateBox.append(acts, errLine);
+    if (ui.fixNotice) gateBox.append(el('div', 'wfr-fix-notice', ui.fixNotice));
     children.push(gateBox);
   }
 
@@ -424,7 +672,7 @@ function renderWorkflowRunCard(card) {
   }
 
   if (needsSh && RESUMABLE_STATUSES.has(st.status)) {
-    const shBtn = el('button', 'chip wfr-ext-btn', `📦 ${t('wf.act.installSh')}`);
+    const shBtn = el('button', 'chip wfr-ext-btn', t('wf.act.installSh'));
     shBtn.type = 'button';
     shBtn.addEventListener('click', () => {
       if (opts.onOpenExtensions) opts.onOpenExtensions();
@@ -433,19 +681,32 @@ function renderWorkflowRunCard(card) {
   }
 
   if (RESUMABLE_STATUSES.has(st.status)) {
-    const failedStep = (st.steps || []).find((s) => s.status === 'failed' || s.status === 'cancelled') || (st.steps || []).find((s) => s.id === st.currentStepId);
-    const label = failedStep && failedStep.title ? t('wf.act.resumeStep', { step: failedStep.title }) : t('wf.act.resume');
-    const resumeBtn = el('button', 'chip wfr-resume-btn', ui.busy ? t('wf.act.resuming') : `↻ ${label}`);
-    resumeBtn.type = 'button';
-    resumeBtn.disabled = ui.busy;
-    resumeBtn.addEventListener('click', async () => {
+    const allSteps = st.steps || [];
+    // Mirror server resume guard: only allow resuming from passed steps up to the first unfinished step (maxIdx).
+    const isStepPassed = (s) => s.status === 'done' || s.status === 'skipped' || (s.status === 'failed' && s.continueOnFail === true);
+    const firstNotDone = allSteps.findIndex((s) => !isStepPassed(s));
+    const maxIdx = firstNotDone >= 0 ? firstNotDone : Math.max(0, allSteps.length - 1);
+    const resumableSteps = allSteps.slice(0, maxIdx + 1);
+    const defId = defaultResumeStepId(st);
+    const fallbackId = (resumableSteps.find((s) => s.id === defId) || resumableSteps[resumableSteps.length - 1] || {}).id || '';
+    if (!ui.resumeFromId || !resumableSteps.some((s) => s.id === ui.resumeFromId)) {
+      ui.resumeFromId = fallbackId;
+    }
+
+    const runResume = async (fromStepId, retryFailedJobsOnly, btnEl) => {
       if (ui.busy) return;
       ui.busy = true;
       ui.actionErr = '';
-      resumeBtn.disabled = true;
-      resumeBtn.textContent = t('wf.act.resuming');
+      ui.fixNotice = '';
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = t('wf.act.resuming');
+      }
       try {
-        const res = await api('POST', `/api/workflow-runs/${encodeURIComponent(st.id)}/resume`, {});
+        const res = await api('POST', `/api/workflow-runs/${encodeURIComponent(st.id)}/resume`, {
+          ...(fromStepId ? { fromStepId } : {}),
+          ...(retryFailedJobsOnly ? { retryFailedJobsOnly: true } : {}),
+        });
         ui.busy = false;
         if (res && res.run) updateWorkflowRunCard(card, res.run);
         if (opts.sfx && opts.sfx.tick) opts.sfx.tick();
@@ -455,8 +716,51 @@ function renderWorkflowRunCard(card) {
         renderWorkflowRunCard(card);
         if (opts.sfx && opts.sfx.deny) opts.sfx.deny();
       }
-    });
-    foot.append(resumeBtn);
+    };
+
+    const resumeRow = el('div', 'wfr-resume-row');
+    if (resumableSteps.length > 1) {
+      const sel = el('select', 'wfr-resume-select');
+      sel.setAttribute('aria-label', t('wf.act.resumeFrom'));
+      resumableSteps.forEach((s, i) => {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = `${i + 1}. ${s.title || s.id}`;
+        if (s.id === ui.resumeFromId) opt.selected = true;
+        sel.append(opt);
+      });
+      sel.addEventListener('change', () => {
+        ui.resumeFromId = sel.value;
+        renderWorkflowRunCard(card);
+      });
+      resumeRow.append(sel);
+    }
+
+    const selectedStep = resumableSteps.find((s) => s.id === ui.resumeFromId) || resumableSteps.find((s) => s.id === fallbackId);
+    const resumeLabel = selectedStep && selectedStep.title ? t('wf.act.resumeStep', { step: selectedStep.title }) : t('wf.act.resume');
+    const resumeBtn = el('button', 'chip wfr-resume-btn', ui.busy ? t('wf.act.resuming') : `↻ ${resumeLabel}`);
+    resumeBtn.type = 'button';
+    resumeBtn.disabled = ui.busy;
+    resumeBtn.addEventListener('click', () => runResume(ui.resumeFromId || fallbackId, false, resumeBtn));
+    resumeRow.append(resumeBtn);
+
+    if (batchCanRetryFailedOnly(selectedStep)) {
+      const retryBtn = el('button', 'chip wfr-retry-jobs-btn', `↻ ${t('wf.act.retryFailedJobs')}`);
+      retryBtn.type = 'button';
+      retryBtn.disabled = ui.busy;
+      retryBtn.addEventListener('click', () => runResume(selectedStep.id, true, retryBtn));
+      resumeRow.append(retryBtn);
+    }
+
+    if (FIXABLE_STATUSES.has(st.status) && !gate) {
+      const fixBtn = el('button', 'chip wfr-fix-btn', t('wf.act.fixWithAi'));
+      fixBtn.type = 'button';
+      fixBtn.disabled = ui.busy;
+      fixBtn.addEventListener('click', () => triggerFixWithAi(selectedStep ? selectedStep.id : null, '', fixBtn));
+      resumeRow.append(fixBtn);
+    }
+
+    foot.append(resumeRow);
   }
 
   if (st.status === 'running' || st.status === 'waiting') {
@@ -483,7 +787,10 @@ function renderWorkflowRunCard(card) {
     foot.append(cancelBtn);
   }
 
-  if (ui.actionErr && st.status !== 'waiting_gate') {
+  if (ui.fixNotice && !gate) {
+    foot.append(el('div', 'wfr-fix-notice', ui.fixNotice));
+  }
+  if (ui.actionErr && !gate) {
     foot.append(el('div', 'wfr-action-err', ui.actionErr));
   }
 
@@ -506,7 +813,7 @@ export function createWorkflowRunCard(initialData, opts = {}) {
   const card = el('div', 'wf-run-card');
   card._wfState = normalizeState(null, initialData);
   card._wfOpts = opts;
-  card._wfUi = { gateNote: '', openOutputs: new Set(), busy: false, actionErr: '' };
+  card._wfUi = { gateNote: '', openOutputs: new Set(), busy: false, actionErr: '', fixNotice: '', resumeFromId: '' };
   renderWorkflowRunCard(card);
   return card;
 }
@@ -527,6 +834,14 @@ function findPipelineById(list, queryId) {
     list.find((w) => String(w.id || '').replace(/^project:/i, '').toLowerCase() === q) ||
     null
   );
+}
+
+function defaultInputsOf(wf) {
+  const defaults = {};
+  for (const inp of (wf && wf.inputs) || []) {
+    if (inp.default != null && inp.default !== '') defaults[inp.key] = String(inp.default);
+  }
+  return defaults;
 }
 
 export async function openWorkflowPicker({
@@ -568,14 +883,10 @@ export async function openWorkflowPicker({
     const shBlocked = workflowRequiresSh(hit) && !shAvailable;
     if (!missingReq && !shBlocked) {
       try {
-        const defaults = {};
-        for (const inp of hit.inputs || []) {
-          if (inp.default != null && inp.default !== '') defaults[inp.key] = String(inp.default);
-        }
         const res = await api('POST', `/api/sessions/${encodeURIComponent(sessionId)}/workflow-run`, {
           workflowId: hit.id,
           objective,
-          inputs: defaults,
+          inputs: defaultInputsOf(hit),
         });
         if (sfx && sfx.tick) sfx.tick();
         if (onStarted && res && res.run) onStarted(res.run);
@@ -585,7 +896,6 @@ export async function openWorkflowPicker({
         return;
       }
     }
-    // Fall through into the modal pre-selected to this workflow so the user sees missing inputs or crunch-sh CTA
     return renderPickerModal({
       sessionId,
       workspace,
@@ -621,7 +931,6 @@ async function renderPickerModal({
   onStarted = null,
   sfx = null,
 }) {
-  // Close any already-open workflow picker modal
   document.querySelectorAll('.wf-picker-modal').forEach((n) => n.remove());
 
   const ov = el('div', 'sp-modal wf-picker-modal');
@@ -631,7 +940,7 @@ async function renderPickerModal({
   box.setAttribute('aria-label', t('wf.picker.title'));
 
   const head = el('div', 'sp-box-head');
-  head.append(el('b', '', '⚡ WORKFLOW'), el('span', '', t('wf.picker.title')));
+  head.append(el('b', '', 'WORKFLOW'), el('span', '', t('wf.picker.title')));
   const body = el('div', 'sp-box-body');
   const acts = el('div', 'sp-box-acts');
   box.append(head, body, acts);
@@ -715,6 +1024,43 @@ async function renderPickerModal({
     }
   };
 
+  const runDryPreview = async (wf, objText, inputValues, slotEl, errEl, btnEl) => {
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    if (btnEl) btnEl.disabled = true;
+    slotEl.hidden = false;
+    slotEl.replaceChildren(el('p', 'sp-note', t('wf.preview.loading')));
+    try {
+      const res = await api('POST', `/api/sessions/${encodeURIComponent(sessionId)}/workflow-run`, {
+        dryRun: true,
+        workflowId: wf.id,
+        objective: objText,
+        inputs: inputValues,
+      });
+      slotEl.replaceChildren(
+        renderDryRunPreview(res && res.preview, {
+          onOpenExtensions: openExt,
+          onClose: () => {
+            slotEl.hidden = true;
+            slotEl.replaceChildren();
+          },
+        }),
+      );
+      if (sfx && sfx.tick) sfx.tick();
+    } catch (err) {
+      slotEl.hidden = true;
+      slotEl.replaceChildren();
+      if (errEl) {
+        errEl.textContent = String((err && err.message) || err);
+        errEl.hidden = false;
+      }
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  };
+
   const showForm = (wf, allowBack) => {
     body.replaceChildren();
     if (allowBack && pipelines.length > 1) {
@@ -740,14 +1086,13 @@ async function renderPickerModal({
     if (needsSh && !shAvailable) {
       const warn = el('div', 'wfp-sh-warn');
       warn.append(el('span', '', t('wf.err.shRequired')));
-      const extBtn = el('button', 'chip mini wfr-ext-btn', `📦 ${t('wf.act.installSh')}`);
+      const extBtn = el('button', 'chip mini wfr-ext-btn', t('wf.act.installSh'));
       extBtn.type = 'button';
       extBtn.addEventListener('click', openExt);
       warn.append(extBtn);
       body.append(warn);
     }
 
-    // Inputs form
     const inputEls = new Map();
     if (Array.isArray(wf.inputs) && wf.inputs.length) {
       const sec = el('div', 'wfp-sec');
@@ -769,7 +1114,6 @@ async function renderPickerModal({
       body.append(sec);
     }
 
-    // Optional objective
     const objField = el('label', 'wfp-field');
     objField.append(el('span', 'wfp-label', t('wf.picker.objective')));
     const objInp = el('input', 'wfp-input');
@@ -779,9 +1123,23 @@ async function renderPickerModal({
     objField.append(objInp);
     body.append(objField);
 
+    const previewSlot = el('div', 'wfp-preview-slot');
+    previewSlot.hidden = true;
+    body.append(previewSlot);
+
     const errEl = el('p', 'sp-err');
     errEl.hidden = true;
     body.append(errEl);
+
+    const collectValues = () => {
+      const vals = {};
+      for (const [k, { inp }] of inputEls) vals[k] = inp.value;
+      return vals;
+    };
+
+    const prevBtn = el('button', 'chip wfp-dryrun-btn', t('wf.preview.btn'));
+    prevBtn.type = 'button';
+    prevBtn.addEventListener('click', () => runDryPreview(wf, objInp.value.trim(), collectValues(), previewSlot, errEl, prevBtn));
 
     const runBtn = el('button', 'chip sp-go wfp-run-go', `▶ ${t('wf.picker.run')}`);
     runBtn.type = 'button';
@@ -804,7 +1162,7 @@ async function renderPickerModal({
       startRun(wf, objInp.value.trim(), vals, errEl, runBtn);
     });
 
-    acts.replaceChildren(runBtn, cancelBtn);
+    acts.replaceChildren(prevBtn, runBtn, cancelBtn);
     runBtn.focus();
   };
 
@@ -820,7 +1178,7 @@ async function renderPickerModal({
     if (anyNeedsSh && !shAvailable) {
       const warn = el('div', 'wfp-sh-warn');
       warn.append(el('span', '', t('wf.picker.shMissingBanner')));
-      const extBtn = el('button', 'chip mini wfr-ext-btn', `📦 ${t('wf.act.installSh')}`);
+      const extBtn = el('button', 'chip mini wfr-ext-btn', t('wf.act.installSh'));
       extBtn.type = 'button';
       extBtn.addEventListener('click', openExt);
       warn.append(extBtn);
@@ -852,9 +1210,12 @@ async function renderPickerModal({
       if (wf.description) card.append(el('div', 'wfp-desc', wf.description));
       card.append(pipelineFlowStrip(wf));
 
+      const previewSlot = el('div', 'wfp-preview-slot');
+      previewSlot.hidden = true;
+
       const rowActs = el('div', 'wfp-item-acts');
       const hasInputs = Array.isArray(wf.inputs) && wf.inputs.length > 0;
-      const runBtn = el('button', 'chip mini sp-go wfp-item-run', hasInputs ? `⚙ ${t('wf.picker.configure')}` : `▶ ${t('wf.picker.run')}`);
+      const runBtn = el('button', 'chip mini sp-go wfp-item-run', hasInputs ? t('wf.picker.configure') : `▶ ${t('wf.picker.run')}`);
       runBtn.type = 'button';
       runBtn.addEventListener('click', () => {
         if (hasInputs || (needsSh && !shAvailable)) {
@@ -871,16 +1232,20 @@ async function renderPickerModal({
           const quickBtn = el('button', 'chip mini wfp-item-quick', `▶ ${t('wf.picker.run')}`);
           quickBtn.type = 'button';
           quickBtn.addEventListener('click', () => {
-            const defaults = {};
-            for (const inp of wf.inputs || []) {
-              if (inp.default != null && inp.default !== '') defaults[inp.key] = String(inp.default);
-            }
-            startRun(wf, objective, defaults, errEl, quickBtn);
+            startRun(wf, objective, defaultInputsOf(wf), errEl, quickBtn);
           });
           rowActs.append(quickBtn);
         }
       }
-      card.append(rowActs);
+
+      const prevBtn = el('button', 'chip mini wfp-dryrun-btn', t('wf.preview.btn'));
+      prevBtn.type = 'button';
+      prevBtn.addEventListener('click', () => {
+        runDryPreview(wf, objective, defaultInputsOf(wf), previewSlot, errEl, prevBtn);
+      });
+      rowActs.append(prevBtn);
+
+      card.append(rowActs, previewSlot);
       list.append(card);
     }
     body.append(list);
