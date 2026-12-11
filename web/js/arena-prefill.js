@@ -38,7 +38,13 @@ export class ArenaPrefill {
       allBroken: false,
       hot: [], // the HOT walls after the planned ones (spawnHot)
       heat: 0, // how many HOT walls came so far
+      boost: 0, // 0..1: overboost built up by tapping/holding (surges drill forward, speeds spin & jet)
+      spinPhase: 0, // accumulated flute rotation phase [0..1) so speed changes never jump
+      spinRate: 14, // spiral cycles/sec (14 normal -> ~44 at full boost)
+      speedOffset: 0, // accumulated speed-line offset (accelerates smoothly with boost)
+      layoutW: 0,
     };
+    this.layoutWalls();
     if (this.theaterBusy()) this.request('prefill');
     else {
       this.lockUntil = 0;
@@ -63,6 +69,8 @@ export class ArenaPrefill {
   layoutWalls() {
     const P = this.pf;
     const W = this.w;
+    if (!P || !(W > 0)) return;
+    P.layoutW = W;
     const raw = P.walls.map((w) => clamp(14 + Math.log2(1 + w.tokens) * 5, 18, 74));
     const gap = 12;
     const avail = W * 0.62;
@@ -124,7 +132,12 @@ export class ArenaPrefill {
     if (!w.hot) P.crunched += w.hp;
     w.hp = 0;
     w.broken = true;
-    if (w.hot) P.hot.splice(P.hot.indexOf(w), 1);
+    if (w.hot) {
+      if (P.boost > 0.05 && w.x - 4 > P.drillX) P.drillX = Math.min(this.w * 0.74, w.x - 4);
+      P.hot.splice(P.hot.indexOf(w), 1);
+    } else if (P.drillX < w.x - 4) {
+      P.drillX = w.x - 4;
+    }
     const top = this.h * 0.2;
     const bottom = this.h - 18;
     const cx = w.x + w.w / 2;
@@ -160,29 +173,56 @@ export class ArenaPrefill {
 
   updatePrefill(dt) {
     const P = this.pf;
+    if (P.layoutW !== this.w) this.layoutWalls();
     P.walls.forEach((w) => (w.flash = Math.max(0, w.flash - dt * 4)));
     P.hot.forEach((w) => (w.flash = Math.max(0, w.flash - dt * 4)));
+    // overboost decays smoothly once tapping/holding stops; spin & speed lines integrate continuously
+    const holding = !!(this.hold && this.scene === 'prefill');
+    P.boost = Math.max(0, P.boost - dt * (holding ? 0.3 : 0.95));
+    const heatSpin = P.hot.length ? Math.min(6, P.heat * 0.6) : 0;
+    const targetRate = 14 + heatSpin + P.boost * (this.reduceMotion ? 10 : 30);
+    P.spinRate += (targetRate - P.spinRate) * Math.min(1, dt * 12);
+    P.spinPhase = (P.spinPhase + dt * P.spinRate) % 1;
+    P.speedOffset += dt * (700 + P.boost * 1100);
+
     const planned = P.walls.some((w) => !w.broken);
     // past the planned walls and the prefill goes on: three HOT walls are always on the way
     if (!P.done && !planned) while (P.hot.length < 3) this.spawnHot();
     if (P.hot.length) {
-      // the drill moves back to 42 % of the width (the view follows it) and the HOT walls line up at its tip,
-      // sliding in from the right
-      if (!planned) P.drillX += (this.w * 0.42 - P.drillX) * Math.min(1, dt * 1.5);
-      let tx = P.drillX + 4;
+      const minHotX = this.w * 0.36;
+      const maxHotX = this.w * 0.74;
+      const anchorX = clamp(this.w * (0.42 + P.boost * 0.3), minHotX, maxHotX);
+      if (!planned) {
+        const front = P.hot[0];
+        const frontGoal = clamp(front.x - 4, minHotX, maxHotX);
+        if (P.boost > 0.05 && frontGoal > P.drillX) {
+          // overboosted drill surges right into the newly exposed HOT wall face
+          P.drillX += (frontGoal - P.drillX) * Math.min(1, dt * (10 + P.boost * 26));
+        } else if (P.drillX > anchorX) {
+          // as boost fades (or right after planned walls), glide smoothly back toward anchorX
+          P.drillX += (anchorX - P.drillX) * Math.min(1, dt * (P.boost > 0.05 ? 3 : 1.8));
+        } else if (P.drillX < minHotX) {
+          P.drillX += (anchorX - P.drillX) * Math.min(1, dt * 4);
+        }
+      }
+      const wallSlide = 9 + P.boost * 12;
+      let tx = Math.min(maxHotX, P.drillX) + 4;
       for (const w of P.hot) {
-        w.x += (tx - w.x) * Math.min(1, dt * 9);
+        w.x += (tx - w.x) * Math.min(1, dt * wallSlide);
         tx = w.x + w.w + 10;
       }
     }
     const cur = this.prefillWall();
     if (!cur) {
       P.allBroken = true;
-      P.drillX += dt * 900;
+      P.drillX += dt * (900 + P.boost * 450);
       return;
     }
     const target = cur.x - 4;
-    if (!cur.hot) P.drillX += (target - P.drillX) * Math.min(1, dt * 10);
+    if (!cur.hot) {
+      const chase = P.done ? 18 : 10 + P.boost * 24;
+      P.drillX += (target - P.drillX) * Math.min(1, dt * chase);
+    }
     if (P.done) {
       P.cascadeT -= dt;
       if (P.cascadeT <= 0) {
@@ -199,30 +239,81 @@ export class ArenaPrefill {
       if (!cur.cached) this.sfx.grind();
       else this.sfx.wallHit(true);
       const heat = cur.hot ? Math.min(6, 1 + cur.n * 0.5) : 0;
-      this.spawn(cur.x, this.h * 0.2 + (this.h - 38 - this.h * 0.2) / 2 + (Math.random() - 0.5) * 16, 2 + Math.round(heat), {
+      const midY = this.h * 0.2 + (this.h - 38 - this.h * 0.2) / 2;
+      this.spawn(cur.x, midY + (Math.random() - 0.5) * 16, 2 + Math.round(heat + P.boost * 3), {
         colors: cur.hot ? ['#fff3c4', '#ffd23f', cur.color] : [C.lemon, C.orange, '#fff'],
-        speed: 260 + heat * 30,
+        speed: 260 + heat * 30 + P.boost * 110,
         angle: Math.PI,
         spread: 1.6,
         g: 500,
         life: 0.35,
-        size: 1.6,
+        size: 1.6 + P.boost * 0.4,
       });
+      if (P.boost > 0.18 && !this.reduceMotion && Math.random() < 0.55) {
+        this.spawn(P.drillX - 64, midY + (Math.random() - 0.5) * 10, 1 + Math.round(P.boost * 2), {
+          colors: ['#fff3c4', C.lemon, C.orange, C.pink],
+          speed: 220 + P.boost * 180,
+          angle: Math.PI,
+          spread: 0.35,
+          g: 0,
+          life: 0.22,
+          size: 1.7,
+        });
+      }
     }
   }
 
   clickPrefill(x, y, crit) {
     const P = this.pf;
     if (!P) return 0;
+    if (P.layoutW !== this.w) this.layoutWalls();
+    P.boost = Math.min(1, P.boost + (crit ? 0.42 : 0.24));
     const cur = this.prefillWall();
     const drill = this.econ.effect('drill');
     if (cur) {
+      const maxHotX = this.w * 0.74;
+      if (cur.hot) {
+        // keep the wall being hit reachable within the right-edge clamp so the drill tip stays locked on its face
+        if (cur.x - 4 > maxHotX) {
+          const shift = cur.x - (maxHotX + 4);
+          for (const w of P.hot) w.x -= shift;
+        }
+        const goal = clamp(cur.x - 4, this.w * 0.36, maxHotX);
+        P.drillX += (goal - P.drillX) * 0.8;
+      } else {
+        const goal = cur.x - 4;
+        P.drillX += (goal - P.drillX) * 0.75;
+      }
+      const hitX = cur.x;
+      const hitY = this.h * 0.2 + (this.h - 18 - this.h * 0.2) / 2;
       this.damageWall(cur, (cur.maxHp * (cur.hot ? 0.12 : 0.08) + 30) * drill * (crit ? 4 : 1));
       cur.flash = 1;
       this.sfx.wallHit(cur.cached, true);
       this.shake = Math.max(this.shake, crit ? 9 : 4);
+      // sparks burst from the drill tip / wall face and thruster exhaust behind the drill
+      this.spawn(hitX, hitY + (Math.random() - 0.5) * 20, crit ? 24 : 12, {
+        colors: cur.hot ? ['#fff3c4', '#ffd23f', cur.color, '#ffffff'] : [C.lemon, C.orange, '#fff', C.pink],
+        speed: crit ? 420 : 320,
+        angle: Math.PI,
+        spread: 1.8,
+        g: 550,
+        life: crit ? 0.55 : 0.4,
+        size: crit ? 2.4 : 1.8,
+      });
+      if (!this.reduceMotion) {
+        this.spawn(P.drillX - 64, hitY + (Math.random() - 0.5) * 10, crit ? 14 : 6, {
+          colors: ['#fff3c4', C.lemon, C.orange, C.pink],
+          speed: crit ? 380 : 280,
+          angle: Math.PI,
+          spread: 0.45,
+          g: 0,
+          life: 0.26,
+          size: 2,
+        });
+      }
+    } else {
+      this.spawn(x, y, crit ? 26 : 10, { colors: [C.lemon, C.orange, '#fff'], speed: 300, g: 600, life: 0.5 });
     }
-    this.spawn(x, y, crit ? 26 : 10, { colors: [C.lemon, C.orange, '#fff'], speed: 300, g: 600, life: 0.5 });
     return Math.ceil(2 * drill);
   }
 
@@ -238,23 +329,24 @@ export class ArenaPrefill {
     g.fillStyle = 'rgba(255,255,255,0.05)';
     g.fillRect(0, bottom, this.w, 1);
 
-    // HOT walls: lines rush past from right to left (the drill goes forward), and a glow at the tip grows with
-    // the heat
-    if (P.hot.length && !this.reduceMotion) {
-      const heat = Math.min(1, 0.3 + P.heat * 0.07);
+    // HOT walls or overboost: speed lines rush past from right to left and a glow builds at the drill tip
+    const boost = P.boost || 0;
+    if ((P.hot.length || boost > 0.12) && !this.reduceMotion) {
+      const heat = Math.min(1, (P.hot.length ? 0.3 + P.heat * 0.07 : 0) + boost * 0.55);
       g.save();
       g.globalCompositeOperation = 'lighter';
-      const glow = g.createRadialGradient(P.drillX, top + hgt / 2, 0, P.drillX, top + hgt / 2, hgt * (0.5 + heat * 0.4));
-      glow.addColorStop(0, `rgba(255,140,60,${0.35 * heat})`);
+      const glow = g.createRadialGradient(P.drillX, top + hgt / 2, 0, P.drillX, top + hgt / 2, hgt * (0.45 + heat * 0.45));
+      glow.addColorStop(0, `rgba(255,175,90,${0.36 * heat})`);
       glow.addColorStop(1, 'rgba(255,60,40,0)');
       g.fillStyle = glow;
       g.fillRect(0, top - 20, this.w, hgt + 40);
-      g.strokeStyle = `rgba(255,190,120,${0.18 + 0.2 * heat})`;
-      g.lineWidth = 1.5;
-      for (let i = 0; i < 12; i++) {
-        const len = 30 + ((i * 37) % 50);
-        const x = this.w + 40 - ((this.t * (700 + i * 40) + i * 173) % (this.w + 120));
-        const y = top + ((i * 61) % 100) / 100 * hgt;
+      g.strokeStyle = `rgba(255,205,140,${0.16 + 0.26 * heat})`;
+      g.lineWidth = 1.3 + boost * 0.8;
+      const lineCount = 10 + Math.round(boost * 8);
+      for (let i = 0; i < lineCount; i++) {
+        const len = 30 + ((i * 37) % 50) + boost * 36;
+        const x = this.w + 40 - ((P.speedOffset * (1 + (i % 5) * 0.08) + i * 173) % (this.w + 140));
+        const y = top + (((i * 61) % 100) / 100) * hgt;
         g.beginPath();
         g.moveTo(x, y);
         g.lineTo(x + len, y);
@@ -354,25 +446,56 @@ export class ArenaPrefill {
 
     // drill
     const cy = top + hgt / 2;
-    const jx = P.done || P.allBroken ? 0 : (Math.random() - 0.5) * 3;
+    const jitter = P.done || P.allBroken || this.reduceMotion ? 0 : 1 + boost * 0.8;
+    const jx = jitter ? (Math.random() - 0.5) * 3 * jitter : 0;
+    const jy = jitter ? (Math.random() - 0.5) * 2 * jitter : 0;
     const tipX = P.drillX + jx;
     g.save();
-    g.translate(tipX, cy + (Math.random() - 0.5) * 2);
+    g.translate(tipX, cy + jy);
+    // rear overboost jet flame (scales smoothly with P.boost)
+    const jetLen = 10 + boost * (this.reduceMotion ? 10 : 34) + (this.reduceMotion ? 0 : Math.random() * (6 + boost * 12));
+    const jetHalf = 6 + boost * 5;
+    g.beginPath();
+    g.moveTo(-62, -jetHalf);
+    g.lineTo(-62 - jetLen, 0);
+    g.lineTo(-62, jetHalf);
+    g.closePath();
+    g.fillStyle = boost > 0.35 ? `rgba(255,120,60,${0.55 + boost * 0.35})` : 'rgba(255,225,79,0.5)';
+    g.fill();
+    if (boost > 0.15) {
+      g.beginPath();
+      g.moveTo(-62, -jetHalf * 0.55);
+      g.lineTo(-62 - jetLen * 0.68, 0);
+      g.lineTo(-62, jetHalf * 0.55);
+      g.closePath();
+      g.fillStyle = `rgba(255,248,200,${0.5 + boost * 0.45})`;
+      g.fill();
+    }
     g.beginPath();
     g.moveTo(0, 0);
     g.lineTo(-44, -15);
     g.lineTo(-44, 15);
     g.closePath();
-    g.strokeStyle = C.pink;
-    g.globalAlpha = 0.28;
-    g.lineWidth = 8;
+    g.strokeStyle = boost > 0.55 ? C.lemon : C.pink;
+    g.globalAlpha = 0.28 + boost * 0.36;
+    g.lineWidth = 8 + boost * 6;
     g.stroke();
     g.globalAlpha = 1;
     g.fillStyle = C.pink;
     g.fill();
+    if (boost > 0.2) {
+      // white-hot nose glow as the drill overboosts
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(-22, -7.5);
+      g.lineTo(-22, 7.5);
+      g.closePath();
+      g.fillStyle = `rgba(255,245,196,${boost * 0.48})`;
+      g.fill();
+    }
     g.strokeStyle = '#0b0717';
     g.lineWidth = 2;
-    const phase = (this.t * 14) % 1;
+    const phase = P.spinPhase || 0;
     for (let i = 0; i < 4; i++) {
       const x = -44 + ((i + phase) / 4) * 44;
       const hh = 15 * (1 - (x + 44) / 44) + 1;
@@ -381,10 +504,22 @@ export class ArenaPrefill {
       g.lineTo(x + 5, hh);
       g.stroke();
     }
+    if (boost > 0.35 && !this.reduceMotion) {
+      // bright high-speed spin sheen along the flutes
+      g.strokeStyle = `rgba(255,248,210,${(boost - 0.35) * 0.85})`;
+      g.lineWidth = 1.4;
+      const hiPhase = (phase + 0.5) % 1;
+      for (let i = 0; i < 4; i++) {
+        const x = -44 + ((i + hiPhase) / 4) * 44;
+        const hh = 14 * (1 - (x + 44) / 44);
+        g.beginPath();
+        g.moveTo(x, -hh);
+        g.lineTo(x + 4, hh);
+        g.stroke();
+      }
+    }
     g.fillStyle = C.lemon;
     g.fillRect(-62, -10, 18, 20);
-    g.fillStyle = 'rgba(255,225,79,0.5)';
-    g.fillRect(-70 - Math.random() * 8, -6, 8, 12);
     g.restore();
 
     // HUD
