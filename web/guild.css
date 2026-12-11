@@ -649,6 +649,9 @@ body.calm .gd-card *, body.calm .gd-card { animation-iteration-count: 1 !importa
 
 /* Visual Pipeline Editor (Phase 2B) */
 .gd-wf-add-row { display: flex; flex-direction: column; gap: 5px; }
+.gd-wf-folder { display: flex; flex-direction: column; gap: 4px; margin: 10px 2px 2px; padding: 6px 8px; border: 1px solid var(--line); background: var(--bg2); }
+.gd-wf-folder-label { font: 700 10px var(--body); letter-spacing: 0.08em; color: var(--dim); }
+.gd-wf-folder-sel { width: 100%; min-width: 0; font: 11px var(--mono); padding: 4px 6px; text-overflow: ellipsis; }
 .gd-add-pipe { border-color: color-mix(in srgb, var(--cyan) 55%, var(--line)); color: var(--cyan); }
 .gd-pipe-dirty { padding: 7px 10px; border-radius: 9px; border: 1px dashed var(--lemon); background: color-mix(in srgb, var(--lemon) 10%, transparent); color: var(--lemon); font-size: 12px; }
 .gd-pipe-dirty[hidden] { display: none; }

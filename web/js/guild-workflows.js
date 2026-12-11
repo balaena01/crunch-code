@@ -10,6 +10,17 @@ import { isPipelineWorkflow, stepKindLabel, workflowRequiresSh, pipelineFlowText
 
 const PIPE_STEP_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 const PIPE_KINDS = ['cmd', 'sh_batch', 'sh_probe', 'agent', 'review', 'gate', 'wait'];
+const GM_WF_FOLDER_KEY = 'crunch.gm.workflowsFolder';
+const normPath = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || '');
+const isSpecialSession = (s) => !s || !s.workspace || s.kind === 'gm' || s.kind === 'skill' || s.kind === 'character';
+const safeLocalGet = (k) => {
+  try {
+    return localStorage.getItem(k) || '';
+  } catch {
+    return '';
+  }
+};
 
 function computePipelineRequires(steps) {
   const req = [];
@@ -368,10 +379,128 @@ export class GuildWorkflows {
     return source === 'project' ? t('guild.wf.whereProject', { file: `.crunch-code/workflows/${bare}.json` }) : t('guild.wf.whereGlobal', { file: `orchestrator/workflows/${bare}.json` });
   }
 
+  // Selected workspace folder for GUILD -> WORKFLOWS (never falls back to GameMaster's internal folder)
+  wfWorkspace() {
+    if (this.ui.wfFolder) return this.ui.wfFolder;
+    const s = this.getSession() || {};
+    return isSpecialSession(s) ? '' : s.workspace;
+  }
+
+  // Load registered workspaces + active non-GM session folders and resolve default folder (especially on GM tab)
+  ensureWfFolders() {
+    if (this.demo) return;
+    const s = this.getSession() || {};
+    const sid = s.id || '';
+    if (this.ui.wfLastSessionId !== sid) {
+      this.ui.wfLastSessionId = sid;
+      this.ui.wfUserPicked = false;
+      this.ui.wfFolder = isSpecialSession(s) ? '' : s.workspace;
+    }
+    if (this.cache._wfFolders || this.cache._wfFoldersLoading) return;
+    this.cache._wfFoldersLoading = true;
+    const gen = this.gen;
+    Promise.all([api('GET', '/api/workspaces').catch(() => null), api('GET', '/api/sessions').catch(() => null)])
+      .then(async ([wsRes, sesRes]) => {
+        if (gen !== this.gen) return;
+        const folders = [];
+        const seen = new Set();
+        const addFolder = (item) => {
+          if (!item || !item.path) return;
+          const k = normPath(item.path);
+          if (!k || seen.has(k)) return;
+          seen.add(k);
+          folders.push({
+            path: item.path,
+            name: item.name || baseName(item.path),
+            branch: item.branch || '',
+            isDefault: !!item.isDefault,
+          });
+        };
+        for (const w of (wsRes && Array.isArray(wsRes.list) ? wsRes.list : [])) addFolder(w);
+        const activeSessionWorkspaces = [];
+        const sessions = sesRes && Array.isArray(sesRes.sessions) ? sesRes.sessions : [];
+        for (const ses of sessions) {
+          if (!ses || ses.archived || isSpecialSession(ses)) continue;
+          activeSessionWorkspaces.push(ses.workspace);
+          addFolder({ path: ses.workspace, name: baseName(ses.workspace), branch: ses.branch || '' });
+        }
+        if (!isSpecialSession(s)) {
+          addFolder({ path: s.workspace, name: baseName(s.workspace), branch: s.branch || '' });
+        }
+
+        const findIn = (p) => {
+          if (!p) return '';
+          const hit = folders.find((f) => normPath(f.path) === normPath(p));
+          return hit ? hit.path : '';
+        };
+        let target = '';
+        if (!isSpecialSession(s)) {
+          target = (this.ui.wfUserPicked && findIn(this.ui.wfFolder)) || findIn(s.workspace) || s.workspace;
+        } else {
+          target =
+            (this.ui.wfUserPicked && findIn(this.ui.wfFolder)) ||
+            findIn(safeLocalGet(GM_WF_FOLDER_KEY)) ||
+            findIn(this.ui.wfFolder) ||
+            findIn(wsRes && wsRes.last) ||
+            findIn(activeSessionWorkspaces[0]) ||
+            (folders.find((f) => f.isDefault) || folders[0] || {}).path ||
+            '';
+        }
+
+        this.cache._wfFolders = folders;
+        this.cache._wfFoldersLoading = false;
+        this.ui.wfFolder = target;
+
+        const loadedFor = this.cache._wfLoadedFolder !== undefined ? this.cache._wfLoadedFolder : s.workspace || '';
+        if (normPath(target) !== normPath(loadedFor)) {
+          await this.loadWorkflowsForFolder(target, gen);
+        } else {
+          this.cache._wfLoadedFolder = target;
+          if (gen === this.gen && this.isOpen && this.tab === 'workflows') this.rerender();
+        }
+      })
+      .catch(() => {
+        this.cache._wfFoldersLoading = false;
+      });
+  }
+
+  async loadWorkflowsForFolder(folder, gen) {
+    const seq = (this._wfFolderSeq = (this._wfFolderSeq || 0) + 1);
+    const url = `${API}/workflows${folder ? `?workspace=${encodeURIComponent(folder)}` : ''}`;
+    const fresh = await api('GET', url);
+    if (seq !== this._wfFolderSeq) return;
+    if (gen != null && gen !== this.gen) return;
+    for (const k of Object.keys(this.drafts)) {
+      if (k.startsWith('wf:project:') && !this.isDirty(k)) delete this.drafts[k];
+    }
+    this.cache.workflows = fresh && Array.isArray(fresh.workflows) ? fresh : { workflows: [] };
+    this.cache._wfLoadedFolder = folder || '';
+    if (this.isOpen && this.tab === 'workflows') this.rerender();
+  }
+
+  selectWfFolder(nextPath) {
+    const s = this.getSession() || {};
+    this.ui.wfFolder = nextPath || '';
+    this.ui.wfUserPicked = true;
+    if (s.kind === 'gm' && nextPath) {
+      try {
+        localStorage.setItem(GM_WF_FOLDER_KEY, nextPath);
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+    this.tick();
+    this.loadWorkflowsForFolder(this.ui.wfFolder, this.gen).catch((err) => this.toast(err.message, '#ff5f87'));
+  }
+
   renderWorkflows() {
+    this.ensureWfFolders();
     const items = this.serverWorkflows().map((w) => ({ key: `wf:${w.id}`, wf: w, ro: !!w.readOnly, source: w.source === 'project' ? 'project' : 'global', file: w.file || '' }));
     for (const k of Object.keys(this.drafts)) if (k.startsWith('wf:new')) items.push({ key: k, wf: this.drafts[k].value, ro: false, source: this.drafts[k].dest === 'project' ? 'project' : 'global', isNew: true });
     if (!items.some((x) => x.key === this.ui.wfSel)) this.ui.wfSel = items[0] ? items[0].key : null;
+
+    const folders = Array.isArray(this.cache._wfFolders) ? this.cache._wfFolders : [];
+    const curWs = this.wfWorkspace();
 
     const list = h('div.gd-list', { 'data-keep-scroll': 'wf' });
     list.append(
@@ -382,10 +511,20 @@ export class GuildWorkflows {
       ),
     );
     for (const src of ['global', 'project']) {
+      if (src === 'project' && folders.length > 0) {
+        const folderSel = select(
+          folders.map((f) => ({ value: f.path, label: `${f.name}${f.branch ? ` (${f.branch})` : ''}` })),
+          curWs || folders[0].path,
+          (v) => this.selectWfFolder(v),
+          'gd-select gd-wf-folder-sel',
+          { 'aria-label': t('guild.wf.folder'), title: curWs || folders[0].path },
+        );
+        list.append(h('div.gd-wf-folder', { title: t('guild.wf.folderHelp') }, h('span.gd-wf-folder-label', t('guild.wf.folder')), folderSel));
+      }
       const group = items.filter((x) => x.source === src);
-      if (!group.length && src === 'project') continue;
+      if (!group.length && src === 'project' && folders.length === 0) continue;
       list.append(h('div.gd-li-group', { title: src === 'project' ? t('guild.wf.projectHelp') : t('guild.wf.globalHelp') }, src === 'project' ? `📁 ${t('guild.wf.project')}` : t('guild.wf.global')));
-      if (!group.length) list.append(h('div.gd-dim.gd-li-none', t('guild.wf.noneGlobal')));
+      if (!group.length) list.append(h('div.gd-dim.gd-li-none', src === 'project' ? t('guild.wf.noneProject') : t('guild.wf.noneGlobal')));
       for (const it of group) {
         const shown = this.drafts[it.key] ? this.drafts[it.key].value : it.wf;
         const sel = it.key === this.ui.wfSel;
@@ -455,7 +594,9 @@ export class GuildWorkflows {
     const syncUse = () => {
       if (!useBtn) return;
       const s = this.getSession() || {};
-      const why = this.demo || !this.onUseWorkflow ? t('guild.wf.useDemo') : !s.id || s.kind === 'gm' ? t('guild.wf.useNoSession') : this.isDirty(key) ? t('guild.wf.useSaveFirst') : '';
+      const ws = this.wfWorkspace();
+      const wsMismatch = it.source === 'project' && !!ws && !!s.workspace && normPath(ws) !== normPath(s.workspace);
+      const why = this.demo || !this.onUseWorkflow ? t('guild.wf.useDemo') : !s.id || s.kind === 'gm' ? t('guild.wf.useNoSession') : wsMismatch ? t('guild.wf.pipeline.runOtherFolder') : this.isDirty(key) ? t('guild.wf.useSaveFirst') : '';
       useBtn.disabled = !!why;
       useBtn.title = why || t('guild.wf.useHelp');
     };
@@ -550,7 +691,7 @@ export class GuildWorkflows {
       const form = h('div.gd-form');
       if (it.isNew) {
         // where it is saved: every repository (the data folder) or this repository (its .crunch-code/workflows, in git)
-        const ws = (this.getSession() || {}).workspace;
+        const ws = this.wfWorkspace();
         const dest = this.seg(
           [
             { value: 'global', label: t('guild.wf.global') },
@@ -665,8 +806,11 @@ export class GuildWorkflows {
 
     const shOk = this.shAvailable();
     const s = this.getSession() || {};
-    const canRunSession = !this.demo && !!this.onRunPipelineWorkflow && !!s.id && s.kind !== 'gm' && s.kind !== 'skill' && s.kind !== 'character' && s.kind !== 'review';
-    const runWhy = this.demo || !this.onRunPipelineWorkflow ? t('guild.wf.useDemo') : !canRunSession ? t('guild.wf.pipeline.runNoSession') : '';
+    const ws = this.wfWorkspace();
+    const isProject = it.isNew ? d.dest === 'project' : it.source === 'project';
+    const wsMismatch = isProject && !!ws && !!s.workspace && normPath(ws) !== normPath(s.workspace);
+    const canRunSession = !this.demo && !!this.onRunPipelineWorkflow && !!s.id && !isSpecialSession(s) && s.kind !== 'review' && !wsMismatch;
+    const runWhy = this.demo || !this.onRunPipelineWorkflow ? t('guild.wf.useDemo') : wsMismatch ? t('guild.wf.pipeline.runOtherFolder') : !canRunSession ? t('guild.wf.pipeline.runNoSession') : '';
 
     const titleOut = h('b', wf.title || t('guild.wf.untitled'));
     const idOut = h('code', wf.id || '—');
@@ -894,7 +1038,7 @@ export class GuildWorkflows {
       // Basic fields
       const form = h('div.gd-form');
       if (it.isNew) {
-        const ws = (this.getSession() || {}).workspace;
+        const ws = this.wfWorkspace();
         const dest = this.seg(
           [
             { value: 'global', label: t('guild.wf.global') },
@@ -1659,14 +1803,16 @@ export class GuildWorkflows {
             out.replaceChildren(h('div.gd-dim', t('wf.preview.loading')));
             const wf = cleanPipelineForApi(getWf());
             const s = this.getSession() || {};
+            const ws = this.wfWorkspace();
+            const sameFolderSession = !!s.id && !isSpecialSession(s) && (!ws || normPath(s.workspace) === normPath(ws));
             const inputs = {};
             for (const inp of wf.inputs || []) {
               if (inp.default != null && inp.default !== '') inputs[inp.key] = String(inp.default);
             }
             try {
               const res = await api('POST', '/api/workflow-runs/preview', {
-                ...(s.id ? { sessionId: s.id } : {}),
-                ...(s.workspace ? { folder: s.workspace } : {}),
+                ...(sameFolderSession ? { sessionId: s.id } : {}),
+                ...(ws ? { folder: ws } : {}),
                 workflow: wf,
                 objective: this.ui.wfObjective || '',
                 inputs,
@@ -1701,7 +1847,7 @@ export class GuildWorkflows {
     const n = ++this.ui.newSeq;
     const key = `wf:new${n}`;
     const server = this.serverWorkflows();
-    const ws = (this.getSession() || {}).workspace;
+    const ws = this.wfWorkspace();
     const dest = ws ? 'project' : 'global';
     const full = (id) => `${dest === 'project' ? 'project:' : ''}${id}`;
     const taken = (id) => server.some((w) => w.id === full(id)) || Object.keys(this.drafts).some((k) => k.startsWith('wf:') && this.drafts[k].value && this.drafts[k].value.id === id);
@@ -2084,7 +2230,7 @@ export class GuildWorkflows {
     const key = `wf:new${n}`;
     const server = this.serverWorkflows();
     // a copy of a repository workflow goes into the repository too (the save destination can still be changed)
-    const dest = from && String(from.id || '').startsWith('project:') && (this.getSession() || {}).workspace ? 'project' : 'global';
+    const dest = from && String(from.id || '').startsWith('project:') && this.wfWorkspace() ? 'project' : 'global';
     const full = (id) => `${dest === 'project' ? 'project:' : ''}${id}`;
     const taken = (id) => server.some((w) => w.id === full(id)) || Object.keys(this.drafts).some((k) => k.startsWith('wf:') && this.drafts[k].value && this.drafts[k].value.id === id);
     const base = from ? `${String(from.id || 'workflow').replace(/^project:/, '').slice(0, 34)}-copy` : 'my-workflow';
@@ -2123,7 +2269,9 @@ export class GuildWorkflows {
     let fresh = null;
     if (!this.demo) {
       try {
-        fresh = await api('GET', this.url('workflows'));
+        const ws = this.wfWorkspace();
+        fresh = await api('GET', `${API}/workflows${ws ? `?workspace=${encodeURIComponent(ws)}` : ''}`);
+        this.cache._wfLoadedFolder = ws || '';
       } catch {
         fresh = null;
       }
@@ -2132,9 +2280,9 @@ export class GuildWorkflows {
     else this.cache.workflows = { workflows: patch(this.serverWorkflows().slice()) };
   }
 
-  // ?workspace= of a repository workflow ("project:<id>"): the session's folder, whose repository holds the file
+  // ?workspace= of a repository workflow ("project:<id>"): the selected folder, whose repository holds the file
   wfQuery(id) {
-    const ws = (this.getSession() || {}).workspace;
+    const ws = this.wfWorkspace();
     return String(id).startsWith('project:') && ws ? `?workspace=${encodeURIComponent(ws)}` : '';
   }
 
