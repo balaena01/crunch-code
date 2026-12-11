@@ -1,6 +1,6 @@
 // Release resolution, download, SHA-256 verification, and removal for Crunch Mouse binaries.
 // Mirrors server/sh/release.js using server/release-fetch.js (HTTPS GitHub Release -> OS curl -> gh).
-// Downloaded binaries live in DATA_DIR/extensions/crunch-mouse/<tag>/<platform>/crunch-mouse.exe.
+// Downloaded binaries live in DATA_DIR/extensions/crunch-mouse/<tag>/<platform>/crunch-mouse[.exe].
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -12,8 +12,19 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const MOUSE_DIR = path.join(ROOT, 'mouse');
 export const MOUSE_RELEASE_FILE = path.join(MOUSE_DIR, 'release.json');
 export const DEFAULT_MOUSE_REPO = 'balaena01/crunch-mouse';
-export const MOUSE_EXE = 'crunch-mouse.exe';
 export const PLATFORM = `${process.platform}-${process.arch}`;
+export const SUPPORTED_MOUSE_OS = new Set(['win32', 'linux', 'darwin']);
+
+export function isSupportedMousePlatform(platform = PLATFORM) {
+  const osName = String(platform || '').split('-')[0];
+  return SUPPORTED_MOUSE_OS.has(osName);
+}
+
+export function mouseExeFor(platform = PLATFORM) {
+  return String(platform || '').startsWith('win32-') ? 'crunch-mouse.exe' : 'crunch-mouse';
+}
+
+export const MOUSE_EXE = mouseExeFor(PLATFORM);
 
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
@@ -38,11 +49,11 @@ export function mouseExtensionDir(dataDir = DATA_DIR) {
 
 export function mouseFetchedPath(release, { dataDir = DATA_DIR, platform = PLATFORM } = {}) {
   const safeTag = String((release && release.tag) || 'latest').replace(/[^\w.-]/g, '_');
-  return path.join(mouseExtensionDir(dataDir), safeTag, platform, MOUSE_EXE);
+  return path.join(mouseExtensionDir(dataDir), safeTag, platform, mouseExeFor(platform));
 }
 
 export function isMouseReleaseReady(release = readMouseRelease(), platform = PLATFORM) {
-  if (!String(platform).startsWith('win32-')) return false;
+  if (!isSupportedMousePlatform(platform)) return false;
   if (!release || !release.tag || !release.files || !release.files[platform]) return false;
   const entry = release.files[platform];
   return !!(entry && typeof entry.name === 'string' && entry.name.trim() && /^[0-9a-f]{64}$/i.test(String(entry.sha256 || '')));
@@ -53,8 +64,8 @@ export function verifyMouseFetched({
   dataDir = DATA_DIR,
   platform = PLATFORM,
 } = {}) {
-  if (!String(platform).startsWith('win32-')) {
-    return { path: null, code: 'unsupportedPlatform', why: 'Crunch Mouse is supported on Windows only' };
+  if (!isSupportedMousePlatform(platform)) {
+    return { path: null, code: 'unsupportedPlatform', why: 'Crunch Mouse is supported on Windows, Linux, and macOS only' };
   }
   if (!release || !release.tag || !release.files || !release.files[platform]) {
     return { path: null, code: 'unreleased', why: 'no published Crunch Mouse release for this platform yet' };
@@ -131,6 +142,13 @@ export async function fetchMouseBinary({
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, buf, { mode: 0o755 });
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(tmp, 0o755);
+    } catch {
+      /* best effort */
+    }
+  }
   fs.renameSync(tmp, dest);
   log(`crunch-mouse: downloaded ${release.tag} ${want.name} (${actual.slice(0, 12)})`);
   return { path: dest, code: 'ok', why: '', tag: release.tag };

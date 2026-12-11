@@ -19,6 +19,7 @@ import {
   normalizeAssignedWindows,
   ComputerUseClient,
 } from '../server/computer-use.js';
+import { sha256, mouseFetchedPath } from '../server/mouse-release.js';
 import {
   ComputerUseHost,
   computerUseKit,
@@ -122,6 +123,92 @@ try {
     const st = await unavailClient.getStatus({ ensureRunning: true });
     check(st.available === false && st.running === false && unavailClient.isRunning() === false, 'getStatus gracefully reports unavailable without spawning');
     check(Object.keys(unavailClient.sessionEnv()).length === 0, 'sessionEnv returns empty object when unavailable');
+
+    // Cross-platform discovery for linux-x64 and darwin-arm64 (extensionless crunch-mouse + crunch-mouse-kernel)
+    for (const targetPlat of ['linux-x64', 'darwin-arm64']) {
+      const platRoot = path.join(TMP_DIR, `disc-${targetPlat}-root`);
+      const platData = path.join(TMP_DIR, `disc-${targetPlat}-data`);
+      const platPathDir = path.join(TMP_DIR, `disc-${targetPlat}-path`);
+      fs.mkdirSync(platRoot, { recursive: true });
+      fs.mkdirSync(platPathDir, { recursive: true });
+
+      const binBytes = Buffer.from(`mock-${targetPlat}-binary`);
+      const relWithPlat = {
+        repo: 'balaena01/crunch-mouse',
+        tag: 'mouse-v0.2.0',
+        files: {
+          [targetPlat]: { name: `crunch-mouse-${targetPlat}`, sha256: sha256(binBytes) },
+        },
+      };
+      const relWithoutPlat = {
+        repo: 'balaena01/crunch-mouse',
+        tag: 'mouse-v0.1.0',
+        files: {
+          'win32-x64': { name: 'crunch-mouse-win32-x64.exe', sha256: sha256(Buffer.from('win')) },
+        },
+      };
+
+      // When target platform is absent from release.json and no local/PATH binary exists -> unavailable safely
+      const dNone = discoverCrunchMouse({
+        env: { PATH: platPathDir },
+        rootDir: platRoot,
+        dataDir: platData,
+        release: relWithoutPlat,
+        platform: targetPlat,
+      });
+      check(dNone.available === false && dNone.source === 'none', `discoverCrunchMouse (${targetPlat}) returns unavailable safely when unreleased and not installed`);
+
+      // Verified downloaded extensionless binary + co-located extensionless kernel
+      const fetchedDest = mouseFetchedPath(relWithPlat, { dataDir: platData, platform: targetPlat });
+      fs.mkdirSync(path.dirname(fetchedDest), { recursive: true });
+      fs.writeFileSync(fetchedDest, binBytes);
+      const colocatedKernel = path.join(path.dirname(fetchedDest), 'crunch-mouse-kernel');
+      fs.writeFileSync(colocatedKernel, 'mock-unix-kernel');
+
+      const dRel = discoverCrunchMouse({
+        env: { PATH: platPathDir },
+        rootDir: platRoot,
+        dataDir: platData,
+        release: relWithPlat,
+        platform: targetPlat,
+      });
+      check(
+        dRel.available === true &&
+          dRel.source === 'release' &&
+          path.basename(dRel.binaryPath) === 'crunch-mouse' &&
+          dRel.binaryPath === path.resolve(fetchedDest) &&
+          dRel.kernelPath === path.resolve(colocatedKernel) &&
+          dRel.tag === 'mouse-v0.2.0',
+        `discoverCrunchMouse (${targetPlat}) selects verified downloaded extensionless crunch-mouse and kernel`,
+      );
+
+      // Staged binaries/crunch-mouse (without .exe) beats downloaded release; binaries/crunch-mouse.exe is ignored on Unix
+      const stagedExe = path.join(platRoot, 'binaries', 'crunch-mouse.exe');
+      fs.mkdirSync(path.dirname(stagedExe), { recursive: true });
+      fs.writeFileSync(stagedExe, 'wrong-os-exe');
+      const dIgnoreExe = discoverCrunchMouse({
+        env: { PATH: platPathDir },
+        rootDir: platRoot,
+        dataDir: platData,
+        release: relWithPlat,
+        platform: targetPlat,
+      });
+      check(dIgnoreExe.available === true && dIgnoreExe.source === 'release', `discoverCrunchMouse (${targetPlat}) ignores .exe binary and keeps extensionless release`);
+
+      const stagedUnix = path.join(platRoot, 'binaries', 'crunch-mouse');
+      fs.writeFileSync(stagedUnix, 'staged-unix-bin');
+      const dStaged = discoverCrunchMouse({
+        env: { PATH: platPathDir },
+        rootDir: platRoot,
+        dataDir: platData,
+        release: relWithPlat,
+        platform: targetPlat,
+      });
+      check(
+        dStaged.available === true && dStaged.source === 'staged' && path.basename(dStaged.binaryPath) === 'crunch-mouse',
+        `discoverCrunchMouse (${targetPlat}) discovers staged extensionless crunch-mouse`,
+      );
+    }
   }
 
   // ── 2. Character profile & PNG avatar resolution ────────────────────────

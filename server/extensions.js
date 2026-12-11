@@ -1,6 +1,6 @@
 // Unified optional extensions manager for Crunch Code:
 //   - crunch-sh    (fast Rust shell, all OS, recommended; backed by shell/release.json + server/sh/release.js)
-//   - crunch-mouse (Windows GUI & mouse MCP engine; backed by mouse/release.json + server/mouse-release.js)
+//   - crunch-mouse (desktop GUI & mouse MCP engine, Windows / Linux / macOS; backed by mouse/release.json + server/mouse-release.js)
 //
 // crunch-kernel is a required core component and is intentionally NOT managed here.
 // All download/resolve hooks are dependency-injectable so tests never touch GitHub or real networks.
@@ -16,6 +16,7 @@ import {
 import { getShMetrics } from './sh/metrics.js';
 import {
   readMouseRelease,
+  isSupportedMousePlatform,
   isMouseReleaseReady,
   fetchMouseBinary,
   hasDownloadedMouse,
@@ -102,6 +103,10 @@ export class ExtensionsManager {
     return this.platform === 'win32';
   }
 
+  get isMouseSupported() {
+    return isSupportedMousePlatform(this.platformKey);
+  }
+
   _getShRelease() {
     return this._shRelease !== null ? this._shRelease : readShRelease();
   }
@@ -144,13 +149,13 @@ export class ExtensionsManager {
 
   async _mouseEntry({ live = false } = {}) {
     const rel = this._getMouseRelease();
-    const isWin = this.isWindows;
+    const supported = this.isMouseSupported;
     const downloaded = hasDownloadedMouse({ dataDir: this.dataDir, release: rel, platform: this.platformKey });
     const releaseReady = isMouseReleaseReady(rel, this.platformKey);
     const locks = (this.settings && this.settings.env && this.settings.env.locks) || {};
 
     let disc = { available: false, source: 'none', tag: null };
-    if (isWin) {
+    if (supported) {
       disc = this._discoverMouse({
         env: this._envOf(),
         dataDir: this.dataDir,
@@ -160,7 +165,7 @@ export class ExtensionsManager {
     }
 
     let cuStatus = null;
-    if (isWin && disc.available && this.computerUse) {
+    if (supported && disc.available && this.computerUse) {
       try {
         const st = await this.computerUse.getStatus({ ensureRunning: live });
         cuStatus = {
@@ -180,9 +185,9 @@ export class ExtensionsManager {
       id: 'crunch-mouse',
       name: 'Crunch Mouse',
       recommended: false,
-      supported: isWin,
-      installed: isWin && !!disc.available,
-      source: isWin ? (disc.available ? disc.source : disc.source === 'disabled' ? 'disabled' : 'missing') : 'unsupported',
+      supported,
+      installed: supported && !!disc.available,
+      source: supported ? (disc.available ? disc.source : disc.source === 'disabled' ? 'disabled' : 'missing') : 'unsupported',
       downloaded,
       releaseReady,
       canUninstall: downloaded,
@@ -234,7 +239,7 @@ export class ExtensionsManager {
       }
 
       // crunch-mouse
-      if (!this.isWindows) {
+      if (!this.isMouseSupported) {
         return { ok: false, status: 400, errorCode: 'unsupportedPlatform' };
       }
       const rel = this._getMouseRelease();

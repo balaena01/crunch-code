@@ -1,6 +1,6 @@
 # Computer Use 連携（`crunch-mouse`）
 
-Crunch Code は、外部の Windows 向けマルチエージェント GUI 操作エンジン `crunch-mouse` と stdio JSON-RPC 2.0（MCP）で連携します。`crunch-mouse` が入っていない環境でも、Crunch Code はそのまま通常どおり起動・動作します。
+Crunch Code は、外部のマルチエージェント GUI 操作エンジン `crunch-mouse`（Windows / Linux / macOS 対応）と stdio JSON-RPC 2.0（MCP）で連携します。`crunch-mouse` が入っていない環境でも、Crunch Code はそのまま通常どおり起動・動作します。
 
 ## 構成
 
@@ -15,16 +15,16 @@ Crunch Code は、外部の Windows 向けマルチエージェント GUI 操作
 `crunch-mouse` のバイナリは次の順で探します。
 
 1. 環境変数 `CRUNCH_MOUSE_BIN`（`off` / `0` / `false` / `none` の場合は無効。存在しないパスを指定した場合は未導入として扱う）
-2. ローカル開発ビルド（`binaries/crunch-mouse.exe` および兄弟フォルダの `../crunch-mouse/target/release/crunch-mouse.exe`）
-3. ダウンロード済み拡張バイナリ（`DATA_DIR/extensions/crunch-mouse/<tag>/win32-x64/crunch-mouse.exe`、SHA-256 検証済み）
-4. `PATH` 上の `crunch-mouse.exe`
+2. ローカル開発ビルド（`binaries/crunch-mouse` および兄弟フォルダの `../crunch-mouse/target/release/crunch-mouse`。Windows は `.exe` 付き）
+3. ダウンロード済み拡張バイナリ（`DATA_DIR/extensions/crunch-mouse/<tag>/<platform>/crunch-mouse`、Windows は `crunch-mouse.exe`、SHA-256 検証済み。`<platform>` は `win32-x64` / `win32-arm64` / `linux-x64` / `linux-arm64` / `darwin-arm64` / `darwin-x64`）
+4. `PATH` 上の `crunch-mouse`（Windows は `crunch-mouse.exe`）
 
-Lean 4 形式検証カーネル（`crunch-mouse-kernel.exe`）は次の順で探し、見つかった場合は `--kernel <path>` を自動で渡します。
+Lean 4 形式検証カーネル（`crunch-mouse-kernel`、Windows は `crunch-mouse-kernel.exe`）は次の順で探し、見つかった場合は `--kernel <path>` を自動で渡します。
 
 1. 環境変数 `CRUNCH_MOUSE_KERNEL`（`off` の場合は渡さない）
-2. 見つかった `crunch-mouse` バイナリと同階層、またはその 2 階層上の `kernel/.lake/build/bin/crunch-mouse-kernel.exe`
-3. リポジトリ内の `binaries/crunch-mouse-kernel.exe`
-4. 兄弟フォルダの `../crunch-mouse/kernel/.lake/build/bin/crunch-mouse-kernel.exe`
+2. 見つかった `crunch-mouse` バイナリと同階層、またはその 2 階層上の `kernel/.lake/build/bin/crunch-mouse-kernel`（Windows は `.exe` 付き）
+3. リポジトリ内の `binaries/crunch-mouse-kernel`（Windows は `.exe` 付き）
+4. 兄弟フォルダの `../crunch-mouse/kernel/.lake/build/bin/crunch-mouse-kernel`（Windows は `.exe` 付き）
 
 `crunch-mouse` はサーバー起動時には立ち上げず、初回ツール呼び出し時に遅延起動します。Crunch Code の終了・再起動時は stdin を閉じて終了を待ち、残ったロックや仮想カーソルを片付けます。
 
@@ -69,7 +69,7 @@ Lean 4 形式検証カーネル（`crunch-mouse-kernel.exe`）は次の順で探
 | ツール名 | 権限レベル | 役割 |
 | --- | --- | --- |
 | `mouse_status` | `read` | 利用可否、バイナリパス、`kernel_mode`（`lean4` / `rust_mirror`）、稼働中カーソル、割り当て済みウィンドウ、緊急停止状態を返す |
-| `mouse_windows` | `read` | 操作可能な Windows ウィンドウと対応バックエンド一覧を返す（`list_windows`）。タイトルは外部データとして `<session-output>` で包む |
+| `mouse_windows` | `read` | 操作可能なデスクトップウィンドウと対応バックエンド一覧を返す（`list_windows`）。タイトルは外部データとして `<session-output>` で包む |
 | `mouse_assign` | `normal` | 指定セッション（`#n` または ID）へウィンドウを排他割り当てする（`assign_window`）。キャラクター名と PNG アイコンを自動解決する |
 | `mouse_handoff` | `normal` | あるセッションから別セッションへ、ウィンドウ所有権とタスク文脈をアトミックに引き継ぐ（`handoff_window`）。引き継ぎ先キャラクターの PNG アイコンを自動解決する |
 | `mouse_progress` | `read` | 仮想カーソル上の進捗（`0..100`）と作業ラベルを更新する（`update_task_progress`） |
