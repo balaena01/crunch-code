@@ -1,0 +1,74 @@
+{
+  "v": 1,
+  "kind": "pipeline",
+  "id": "release-prep",
+  "title": "Release notes & readiness prep",
+  "description": "Run pre-release static & link checks, draft user-facing release notes + latest.json highlights + X headlines from git log, audit the draft in a READ ONLY cross-provider review session, and pause at a confirmation gate (never commits or publishes).",
+  "inputs": [
+    {
+      "key": "version",
+      "label": "Next version (e.g. 0.4.3)",
+      "default": "0.4.3",
+      "required": true
+    },
+    {
+      "key": "since",
+      "label": "Previous release tag (e.g. v0.4.2)",
+      "default": "v0.4.2",
+      "required": true
+    }
+  ],
+  "steps": [
+    {
+      "id": "checks",
+      "title": "Pre-release static & link checks",
+      "kind": "sh_batch",
+      "jobs": [
+        {
+          "cmd": "node scripts/check.js",
+          "id": "syntax"
+        },
+        {
+          "cmd": "node scripts/i18n-check.js",
+          "id": "i18n"
+        },
+        {
+          "cmd": "node scripts/secrets-check.js",
+          "id": "secrets"
+        },
+        {
+          "cmd": "node scripts/links-check.mjs",
+          "id": "links"
+        }
+      ],
+      "mode": "allSettled",
+      "timeoutSec": 180
+    },
+    {
+      "id": "draft_notes",
+      "title": "Draft release notes & X copy",
+      "kind": "agent",
+      "prompt": "Read-only release note drafting task. Do not edit files, bump versions, or commit.\n\nInspect `git log {{input.since}}..HEAD --oneline` and `git diff {{input.since}}..HEAD --stat`, and draft release notes for Crunch Code v{{input.version}} in Japanese following these rules:\n- Organize by user-facing feature (not internal steps), 1 change per line.\n- Order by user value: development features first, \"そのほか\" (fixes) next, ARENA/game features last.\n- Use screen/feature names and plain words (no internal jargon; avoid \"消えた\", prefer intentional wording like \"削除した\").\n- Introduce brand-new features by what users can do and why it helps; describe updates to existing features as \"〜できるようになった\". Omit purely internal refactors.\n- Include 3 sections:\n  1. Full release notes (JA)\n  2. `site/latest.json` highlights (strictly 12 lines max)\n  3. X announcement headline ideas (value-focused)\n\nObjective: {{objective}}\n\nPre-release checks:\n{{steps.checks.out}}",
+      "permission": "read"
+    },
+    {
+      "id": "review_notes",
+      "title": "Audit release notes draft",
+      "kind": "review",
+      "prompt": "Audit the drafted release notes for Crunch Code v{{input.version}} against the actual git history (`git log {{input.since}}..HEAD --oneline`) in read-only mode.\n\nCheck:\n1. Are any notable user-facing changes since {{input.since}} missing, or any unshipped/internal-only items wrongly included?\n2. Is the `latest.json` highlight list strictly 12 lines or fewer?\n3. Are feature names accurate and free of internal jargon or confusing wording?\n4. Are there any secret/path leaks?\n\nDraft to review:\n{{steps.draft_notes.out}}",
+      "timeoutSec": 300,
+      "onBlocker": "gate"
+    },
+    {
+      "id": "approve_notes",
+      "title": "Review release notes draft",
+      "kind": "gate",
+      "mode": "confirm",
+      "prompt": "Review the v{{input.version}} release notes draft and independent audit before proceeding to version bump / release (this workflow does not edit files, commit, or publish).\n\nDraft:\n{{steps.draft_notes.out}}\n\nAudit:\n{{steps.review_notes.out}}",
+      "always": true
+    }
+  ],
+  "requires": [
+    "crunch-sh"
+  ]
+}

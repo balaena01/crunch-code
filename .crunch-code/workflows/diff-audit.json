@@ -1,0 +1,59 @@
+{
+  "v": 1,
+  "kind": "pipeline",
+  "id": "diff-audit",
+  "title": "Diff check & independent audit",
+  "description": "Run syntax, i18n, secrets, and docs link checks in parallel via crunch-sh, audit the diff in a READ ONLY cross-provider review session (pausing on BLOCKER), and summarize findings without modifying or pushing anything.",
+  "inputs": [
+    {
+      "key": "base",
+      "label": "Base ref for diff (HEAD or origin/dev)",
+      "default": "HEAD"
+    }
+  ],
+  "steps": [
+    {
+      "id": "checks",
+      "title": "Parallel static & link checks",
+      "kind": "sh_batch",
+      "jobs": [
+        {
+          "cmd": "node scripts/check.js",
+          "id": "syntax"
+        },
+        {
+          "cmd": "node scripts/i18n-check.js",
+          "id": "i18n"
+        },
+        {
+          "cmd": "node scripts/secrets-check.js",
+          "id": "secrets"
+        },
+        {
+          "cmd": "node scripts/links-check.mjs",
+          "id": "links"
+        }
+      ],
+      "mode": "allSettled",
+      "timeoutSec": 180
+    },
+    {
+      "id": "audit",
+      "title": "Independent diff audit",
+      "kind": "review",
+      "prompt": "Audit the changes against `{{input.base}}` in read-only mode (`git status -s`, `git diff {{input.base}} --stat`, and inspecting the actual changed files).\n\nFocus on:\n1. Security issues (injection, escaping, path/permission boundaries, secret leaks).\n2. Functional bugs, state-transition races, or regressions.\n3. Missing test coverage for risky paths.\n\nObjective: {{objective}}\n\nParallel checks output:\n{{steps.checks.out}}",
+      "timeoutSec": 360,
+      "onBlocker": "gate"
+    },
+    {
+      "id": "summary",
+      "title": "Summarize audit findings",
+      "kind": "agent",
+      "prompt": "Read-only summary task. Do not edit files or run mutating commands.\n\nBased on the static checks and independent audit below, write a concise Japanese summary (at most 5 flat bullet points) covering:\n- Static check results\n- Audit verdict and any remaining WARN/NIT items (with file paths)\n- Recommended next action\n\nObjective: {{objective}}\n\nChecks:\n{{steps.checks.out}}\n\nAudit:\n{{steps.audit.out}}",
+      "permission": "read"
+    }
+  ],
+  "requires": [
+    "crunch-sh"
+  ]
+}
