@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { makeQR, qrToTerminal } from './lib/qr.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PORT = Number(process.env.PORT || 3939);
+const PORT = Number(process.env.CRUNCH_PORT || process.env.PORT || 3939);
 const say = (s = '') => console.log(s);
 const fail = (s) => {
   console.error(`\n  ✗ ${s}\n`);

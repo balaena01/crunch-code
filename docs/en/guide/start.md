@@ -177,8 +177,8 @@ OPTIONS → ALERTS → "Phone notifications" sends a notification to that device
 | `CRUNCH_WORKSPACE` | the current directory | The folder it starts in. The first working folder offered for a new session |
 | `CRUNCH_VISION` | none | `1` makes the `env` provider's model read images (for other models, use 🖼 in OPTIONS → MODELS) |
 | `CRUNCH_AUTO_APPROVE` | none | `1` skips approvals (not for high-risk commands; not recommended except in a throwaway setup of your own) |
-| `PORT` / `CRUNCH_PORT` | `3939` | Listening port of the server |
-| `HOST` / `CRUNCH_HOST` | `127.0.0.1` | The address the server listens on. `0.0.0.0` also listens on the LAN (other devices sign in with the token: [Using it over your LAN](#using-it-over-your-lan-sign-in)) |
+| `PORT` / `CRUNCH_PORT` | `3939` | Listening port of the server (when both are set, `CRUNCH_PORT` takes precedence) |
+| `HOST` / `CRUNCH_HOST` | `127.0.0.1` | The address the server listens on. `0.0.0.0` also listens on the LAN (when both are set, `CRUNCH_HOST` takes precedence; other devices sign in with the token: [Using it over your LAN](#using-it-over-your-lan-sign-in)) |
 | `CRUNCH_DATA_DIR` | `~/.crunch-code` | Where sessions and settings files are saved |
 | `CRUNCH_ALLOWED_HOSTS` | none | Server hosts allowed when you open it with a Host other than `127.0.0.1` / `localhost` (comma-separated; omitting the port or adding `http://` also works) |
 | `CRUNCH_TAILNET_USERS` | the owner of this PC's Tailscale | The accounts that can come in through Tailscale (comma-separated). Devices of other accounts get 403 |

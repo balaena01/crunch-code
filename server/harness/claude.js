@@ -475,17 +475,32 @@ export function runTurn(opts) {
   return stopProcess(prev.child, prev.exited).then(() => startTurn(b, opts, true));
 }
 
+// When a READ ONLY turn opts out of plan mode (e.g. kind: 'review' audit sessions),
+// run Claude Code in default permission mode with write and plan-mode tools disallowed so
+// ExitPlanMode never collides with the review prompt while can_use_tool still enforces READ ONLY.
+export const READ_NO_PLAN_DISALLOWED = ['Edit', 'Write', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode'];
+
+export function resolvePermissionConfig({ permission = 'ask', noPlan = false, disallowedTools = null, approve = null } = {}) {
+  const skipPlan = Boolean(noPlan || (approve && approve.noPlan));
+  const useReadNoPlan = permission === 'read' && skipPlan;
+  const permissionMode = permission === 'read' && !useReadNoPlan ? 'plan' : 'default';
+  const base = Array.isArray(disallowedTools) ? disallowedTools.filter(Boolean) : [];
+  const merged = useReadNoPlan ? [...new Set([...base, ...READ_NO_PLAN_DISALLOWED])] : [...new Set(base)];
+  return { permissionMode, disallowedTools: merged };
+}
+
 // env: variables added to the process's environment (a Swarm agent's ports and name: its Bash commands inherit them)
 // ask: the session's choice cards (sessions.js ask, server/questions.js): AskUserQuestion waits for the user's answer
 // there and goes back as the allow answer's updatedInput. Without it (a RAID worker, a Swarm agent, the desk), the
 // question is refused with words, so the model decides by itself
 // addDirs: more folders the session works in (GameMaster: the user's folders): --add-dir, so Claude Code reads there
 // without asking; a write there is still asked (default mode) and answered by the permission mode, as in the workspace
-function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, resumeSessionAt = null, forkSession = false, onSession, onCheckpoint = null, permission = 'ask', jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', carryHistory = null, env = null, ask = null, addDirs = null }, stoppedPrev) {
+function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, resumeSessionAt = null, forkSession = false, onSession, onCheckpoint = null, permission = 'ask', noPlan = false, jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', carryHistory = null, env = null, ask = null, addDirs = null }, stoppedPrev) {
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
-  // READ ONLY uses plan mode so Claude plans instead of trying edits that would be refused
-  const args = [...BASE_ARGS, '--include-partial-messages', '--permission-mode', permission === 'read' ? 'plan' : 'default'];
+  // READ ONLY uses plan mode unless noPlan is set (e.g. review sessions disallow write/plan tools instead)
+  const permCfg = resolvePermissionConfig({ permission, noPlan, disallowedTools, approve });
+  const args = [...BASE_ARGS, '--include-partial-messages', '--permission-mode', permCfg.permissionMode];
   if (scratch) args.push('--add-dir', scratch);
   const added = Array.isArray(addDirs) ? addDirs.filter(Boolean) : [];
   for (const d of added) args.push('--add-dir', d);
@@ -513,7 +528,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
   // the backstage model (server/backstage.js): no built-in tool, no MCP server, nothing kept to resume
   if (noTools) args.push('--tools', '', '--strict-mcp-config', '--no-session-persistence');
-  else if (Array.isArray(disallowedTools) && disallowedTools.length) args.push('--disallowedTools', disallowedTools.join(','));
+  else if (permCfg.disallowedTools.length) args.push('--disallowedTools', permCfg.disallowedTools.join(','));
   if (maxTurns) args.push('--max-turns', String(maxTurns));
   // the session's equipment: Claude Code runs the MCP servers itself and asks before each use (can_use_tool);
   // its tools "mcp__<equipment>__<tool>" are shown and approved as the equipment's own

@@ -19,8 +19,9 @@ const { sessionRoute } = await import('../server/routes/sessions.js');
 const { listSessionRewinds } = await import('../server/rewind.js');
 const { slashCommands } = await import('../server/skills/command.js');
 const { GmHost } = await import('../server/gm/host.js');
-const { answerApproval } = await import('../server/approvals.js');
-const { pickReviewModel, buildReviewPrompt, REVIEW_EXTEND_CAP } = await import('../server/gm/review-session.js');
+const { answerApproval, requestApproval } = await import('../server/approvals.js');
+const { pickReviewModel, buildReviewPrompt, buildWorkflowReviewPrompt, REVIEW_EXTEND_CAP } = await import('../server/gm/review-session.js');
+const claudeHarness = await import('../server/harness/claude.js');
 const gmTools = await import('../server/gm/tools.js');
 const gmPrompts = await import('../server/gm/prompts.js');
 
@@ -114,6 +115,7 @@ try {
   };
 
   const seenPrompts = [];
+  const seenRunnerOpts = [];
   let holdTurnRelease = null;
   const store = new SessionStore({
     dir: sessionsDir,
@@ -121,6 +123,7 @@ try {
     runner: async (opts) => {
       const prompt = String(opts.messages[opts.messages.length - 1].content || '');
       seenPrompts.push(prompt);
+      seenRunnerOpts.push({ permission: opts.permission, noPlan: !!opts.noPlan, approveNoPlan: !!(opts.approve && opts.approve.noPlan) });
       opts.emit({ type: 'turn.start' });
       if (prompt.includes('[HOLD]')) {
         await new Promise((resolve) => {
@@ -179,6 +182,10 @@ try {
   );
   await waitUntil(() => !store.runs.has(revSession.id));
   check(seenPrompts[0] && seenPrompts[0].includes('[Audit / Review Request from GameMaster]') && seenPrompts[0].includes('Audit recent changes carefully'), 'Round 1 prepends audit preamble');
+  check(
+    seenRunnerOpts[0] && seenRunnerOpts[0].permission === 'read' && seenRunnerOpts[0].noPlan === true && seenRunnerOpts[0].approveNoPlan === true,
+    'kind:"review" passes noPlan:true (and approve.noPlan:true) with permission:"read" to runner',
+  );
 
   // ── 3. User HTTP write blockade (409) & emergency stop (200) ──────────
   console.log('\n[3] HTTP user write blockade (409) & emergency stop (200)');
@@ -341,6 +348,110 @@ try {
       rulesText.includes('action: "extend"'),
     'gm_review is registered cleanly (55 tools, plain MCP schema, documented in gmRules)',
   );
+
+  // ── 8. Claude Code noPlan READ ONLY mode & workflow review prompt ─────
+  console.log('\n[8] Claude Code review noPlan mode (no ExitPlanMode, strict READ ONLY)');
+  const wfPrompt = buildWorkflowReviewPrompt('Check git diff');
+  check(
+    wfPrompt.includes('ExitPlanMode') && wfPrompt.includes('VERDICT: LGTM') && wfPrompt.includes('VERDICT: BLOCKER'),
+    'buildWorkflowReviewPrompt forbids ExitPlanMode/plan files and requires final VERDICT line',
+  );
+
+  const cfgNormalRead = claudeHarness.resolvePermissionConfig({ permission: 'read' });
+  const cfgReviewNoPlan = claudeHarness.resolvePermissionConfig({ permission: 'read', noPlan: true });
+  const cfgMerged = claudeHarness.resolvePermissionConfig({
+    permission: 'read',
+    approve: { noPlan: true },
+    disallowedTools: ['Write', 'WebFetch'],
+  });
+  check(
+    cfgNormalRead.permissionMode === 'plan' && cfgNormalRead.disallowedTools.length === 0,
+    'regular READ ONLY session keeps --permission-mode plan',
+  );
+  check(
+    cfgReviewNoPlan.permissionMode === 'default' &&
+      ['Edit', 'Write', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode'].every((t) => cfgReviewNoPlan.disallowedTools.includes(t)),
+    'READ ONLY with noPlan uses --permission-mode default and disallows Edit/Write/NotebookEdit/EnterPlanMode/ExitPlanMode',
+  );
+  check(
+    cfgMerged.permissionMode === 'default' &&
+      cfgMerged.disallowedTools.includes('WebFetch') &&
+      cfgMerged.disallowedTools.filter((t) => t === 'Write').length === 1 &&
+      cfgMerged.disallowedTools.length === 6,
+    'approve.noPlan merges and deduplicates with existing disallowedTools',
+  );
+
+  // End-to-end spawn check against a minimal fake claude CLI (verifies argv + READ ONLY denial on can_use_tool)
+  const fakeCli = path.join(tmpDir, 'fake-claude-review.mjs');
+  const probeFile = path.join(tmpDir, 'claude-probe.json');
+  fs.writeFileSync(
+    fakeCli,
+    `import fs from 'node:fs';
+import readline from 'node:readline';
+const probe = ${JSON.stringify(probeFile)};
+const rl = readline.createInterface({ input: process.stdin });
+const results = { argv: process.argv.slice(2), decisions: {} };
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+let pending = 0;
+function finish() {
+  fs.writeFileSync(probe, JSON.stringify(results));
+  send({ type: 'assistant', message: { content: [{ type: 'text', text: '[LGTM] audited\\nVERDICT: LGTM' }] } });
+  send({ type: 'result', subtype: 'success', is_error: false, result: '[LGTM] audited\\nVERDICT: LGTM', num_turns: 1, session_id: 'rev-s1' });
+  setTimeout(() => process.exit(0), 20);
+}
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const m = JSON.parse(line);
+  if (m.type === 'control_request' && m.request?.subtype === 'initialize') {
+    send({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: { models: [], commands: [] } } });
+  } else if (m.type === 'user') {
+    pending = 2;
+    send({ type: 'control_request', request_id: 'r-bash', request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-bash', input: { command: 'rm -rf oops.txt' } } });
+    send({ type: 'control_request', request_id: 'r-write', request: { subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: 'tu-write', input: { file_path: 'oops.txt', content: 'x' } } });
+  } else if (m.type === 'control_response') {
+    results.decisions[m.response.request_id] = m.response.response?.behavior || 'unknown';
+    pending--;
+    if (pending <= 0) finish();
+  }
+});
+`,
+  );
+  const prevClaudeBin = process.env.CRUNCH_CLAUDE_BIN;
+  process.env.CRUNCH_CLAUDE_BIN = fakeCli;
+  try {
+    const readApprove = (opts) => requestApproval({ ...opts, scope: 'rev-noplan-test', mode: 'read' });
+    readApprove.noPlan = true;
+    const evs = [];
+    await claudeHarness.runTurn({
+      messages: [{ role: 'user', content: 'Review this repo' }],
+      emit: (e) => evs.push(e),
+      signal: new AbortController().signal,
+      approve: readApprove,
+      workspace: repoDir,
+      permission: 'read',
+      disallowedTools: ['WebFetch'],
+      skills: false,
+    });
+    const probe = JSON.parse(fs.readFileSync(probeFile, 'utf8'));
+    const pmIdx = probe.argv.indexOf('--permission-mode');
+    const dtIdx = probe.argv.indexOf('--disallowedTools');
+    const dtList = dtIdx >= 0 ? String(probe.argv[dtIdx + 1] || '').split(',') : [];
+    check(
+      pmIdx >= 0 && probe.argv[pmIdx + 1] === 'default' && !probe.argv.includes('plan'),
+      `Claude CLI launched with --permission-mode default (not plan) for review noPlan turn`,
+    );
+    check(
+      ['WebFetch', 'Edit', 'Write', 'NotebookEdit', 'EnterPlanMode', 'ExitPlanMode'].every((t) => dtList.includes(t)),
+      `Claude CLI received merged --disallowedTools (${dtList.join(',')})`,
+    );
+    check(
+      probe.decisions['r-bash'] === 'deny' && probe.decisions['r-write'] === 'deny',
+      `can_use_tool strictly denies mutating Bash and Write in READ ONLY mode (${JSON.stringify(probe.decisions)})`,
+    );
+  } finally {
+    if (prevClaudeBin === undefined) delete process.env.CRUNCH_CLAUDE_BIN;
+    else process.env.CRUNCH_CLAUDE_BIN = prevClaudeBin;
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.rmSync(testPath(TEST_DATA_DIR), { recursive: true, force: true });

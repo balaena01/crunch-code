@@ -626,9 +626,9 @@ try {
       devShip.kind === 'pipeline' &&
       devShip.source === 'project' &&
       devShip.requires.includes('crunch-sh') &&
-      devShip.steps.map((s) => s.kind).join(',') === 'sh_batch,agent,gate,cmd,wait' &&
+      devShip.steps.map((s) => s.kind).join(',') === 'sh_batch,review,gate,cmd,wait' &&
       devShip.steps[2].always === true,
-    'dev-ship.json loads via orchStore.workflow("project:dev-ship", ROOT) with sh_batch -> agent -> gate(always) -> cmd -> wait(ci)',
+    'dev-ship.json loads via orchStore.workflow("project:dev-ship", ROOT) with sh_batch -> review -> gate(always) -> cmd -> wait(ci)',
   );
 
   const gmTools = await import('../server/gm/tools.js');
@@ -1154,7 +1154,7 @@ try {
   // A14: dev-ship.json gate does not claim to commit
   check(
     !/commit\s*&\s*push/i.test(devShip.steps[2].title) &&
-      devShip.steps[1].permission === 'read' &&
+      devShip.steps[1].kind === 'review' &&
       /does not create a commit/i.test(devShip.steps[2].prompt),
     'A14: dev-ship.json gate clearly describes pushing committed changes (no misleading "Approve commit & push")',
   );
