@@ -115,6 +115,57 @@ function parseAllowedHost(input) {
   return { host, hasPort };
 }
 
+export function isLoopbackBindHost(host) {
+  return ['127.0.0.1', 'localhost', '::1'].includes(String(host || '').trim().toLowerCase());
+}
+
+function sanitizeForLog(entry) {
+  let s = String(entry ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  // Never echo credentials if a user accidentally put user:pass@host in CRUNCH_ALLOWED_HOSTS.
+  if (s.includes('@')) s = s.replace(/([^/\s]*?)@/g, '<redacted>@');
+  return s.length > 80 ? `${s.slice(0, 77)}...` : s;
+}
+
+function editDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+// Startup warnings for common LAN / CRUNCH_ALLOWED_HOSTS configuration mistakes.
+export function lanStartupWarnings({ host, port, allowedHostsEnv = '', invalidHosts = [], env = {} } = {}) {
+  const warnings = [];
+  if (Array.isArray(invalidHosts) && invalidHosts.length > 0) {
+    const shown = invalidHosts.map(sanitizeForLog).filter(Boolean).join(', ');
+    warnings.push(
+      `CRUNCH_ALLOWED_HOSTS ignored invalid entry (${shown}) — wildcards (*), CIDR (e.g. /24), and paths are not allowed; use the server's own IP or hostname (e.g. 192.168.1.10:${port || 3939})`,
+    );
+  }
+  if (isLoopbackBindHost(host) && String(allowedHostsEnv || '').trim()) {
+    warnings.push(
+      `LAN      : CRUNCH_ALLOWED_HOSTS is set, but HOST is ${host} (loopback only) — to connect from another machine, also set HOST=0.0.0.0 (or CRUNCH_HOST=0.0.0.0)`,
+    );
+  }
+  const target = 'CRUNCH_ALLOWED_HOSTS';
+  for (const k of Object.keys(env || {})) {
+    if (!k.startsWith('CRUNCH_') || k === target || !env[k]) continue;
+    if (Math.abs(k.length - target.length) <= 3 && editDistance(k, target) <= 3) {
+      warnings.push(`env      : unknown variable ${k} — did you mean ${target}?`);
+    }
+  }
+  return warnings;
+}
+
 export class RequestGuard {
   constructor({ port, extraHosts = [] } = {}) {
     const listenPort = validPortString(port);
@@ -123,9 +174,19 @@ export class RequestGuard {
       `localhost:${port}`,
       `[::1]:${port}`,
     ]);
+    this.invalidHosts = [];
     for (const h of extraHosts) {
+      const str = String(h ?? '');
+      const raw = str.trim();
+      if (!raw) {
+        if (CONTROL_CHARS.test(str)) this.invalidHosts.push(JSON.stringify(str));
+        continue;
+      }
       const parsed = parseAllowedHost(h);
-      if (!parsed) continue;
+      if (!parsed) {
+        this.invalidHosts.push(raw);
+        continue;
+      }
       this.staticHosts.add(parsed.host);
       if (!parsed.hasPort && listenPort) this.staticHosts.add(`${parsed.host}:${listenPort}`);
     }
@@ -156,7 +217,10 @@ export class RequestGuard {
   // Returns null if allowed, or [status, message] if blocked.
   check(req) {
     const host = String(req.headers.host || '').toLowerCase();
-    if (!this.allowedHosts.has(host)) return [421, `unexpected Host "${host}" (set CRUNCH_ALLOWED_HOSTS to allow it)`];
+    if (!this.allowedHosts.has(host)) {
+      const hint = host ? `CRUNCH_ALLOWED_HOSTS=${host}` : 'CRUNCH_ALLOWED_HOSTS=<server-ip-or-host>';
+      return [421, `unexpected Host "${host}" (set ${hint} — use the server's own address opened in the browser, not the client IP)`];
+    }
     if (req.method === 'GET' || req.method === 'HEAD') return null;
     const origin = req.headers.origin;
     if (origin && origin !== 'null') {

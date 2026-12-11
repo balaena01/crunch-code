@@ -138,11 +138,13 @@ $env:HOST="0.0.0.0"; $env:CRUNCH_ALLOWED_HOSTS="192.168.1.10:3939"; npm start
 set "HOST=0.0.0.0" && set "CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939" && npm start
 ```
 
-- `HOST=0.0.0.0` makes the server listen on the LAN too. Put the address the other devices open (this PC's LAN address and the port) in `CRUNCH_ALLOWED_HOSTS`. An address that is not in it gets 421.
-- Omitting `:3939` (such as `192.168.1.10`) or including `http://` (such as `http://192.168.1.10:3939/`) is interpreted automatically. When using a port other than the server's listening port, include the port (such as `192.168.1.10:8080`).
+- **Important: put the IP address or hostname of the machine running Crunch Code (the server address opened in the browser's URL bar) in `CRUNCH_ALLOWED_HOSTS` — not the client device's IP.** This restricts allowed Host headers to the server's own address to block DNS Rebinding attacks from untrusted websites.
+- `HOST=0.0.0.0` (or `CRUNCH_HOST=0.0.0.0`) makes the server listen on the LAN too. Opening an address not in `CRUNCH_ALLOWED_HOSTS` gets 421.
+- Wildcards (`*`) and CIDR ranges (such as `192.168.1.0/24`) are not allowed. Omitting `:3939` (such as `192.168.1.10`) or including `http://` (such as `http://192.168.1.10:3939/`) is interpreted automatically. When using a port other than the server's listening port, include the port (such as `192.168.1.10:8080`).
 - This PC (`127.0.0.1`) and Tailscale need no sign-in, as before.
 - Anything else gets the sign-in page for every page until it signs in. The API, the event streams and `/api/fs` (the folder lists) answer 401.
 - **The token**: on this PC, open OPTIONS → DATA → "LAN sign-in". It is hidden at first; "Show" shows it. "Copy" copies it; paste it on the other computer's sign-in page.
+- **Headless Linux / Ubuntu (no browser on the server)**: run `ssh -L 3939:127.0.0.1:3939 <user>@<server-address>` from your local PC to open `http://127.0.0.1:3939` directly. To sign in over the LAN, check the `token` field in `~/.crunch-code/signin.json` on the server (or under `CRUNCH_DATA_DIR` if changed).
 - **A phone**: press "Show the QR code" there and scan it with the phone's camera. The QR code's URL is `http://<address>:<port>/signin#<token>`. The part after `#` is never sent to a server, so no log keeps it, and the sign-in page removes it from the address bar at once. Only addresses in `CRUNCH_ALLOWED_HOSTS` can be a QR code.
 - A browser that signed in stays signed in with a cookie (HttpOnly, SameSite=Strict, 400 days). The cookie's value is made from the token; it is not the token itself.
 - **Regenerate**: with a new token, the old token and every browser signed in with it are no longer valid (they must sign in again).
@@ -153,9 +155,9 @@ set "HOST=0.0.0.0" && set "CRUNCH_ALLOWED_HOSTS=192.168.1.10:3939" && npm start
 
 If you cannot connect, check:
 
-- **421 (`unexpected Host "..."`)**: check the spelling of `CRUNCH_ALLOWED_HOSTS` and that the value inside `"..."` in the error is included as shown.
-- **Page does not open or times out**: check that the server started with `HOST=0.0.0.0` and that incoming connections to port 3939 are not blocked by Windows Firewall or another firewall.
-- **401 or the sign-in screen appears**: on the server PC, open OPTIONS → DATA → "LAN sign-in", copy the token and paste it, or scan the QR code.
+- **421 (`unexpected Host "..."`)**: check the spelling of `CRUNCH_ALLOWED_HOSTS` and that the value inside `"..."` (the server's address, not the client IP) is included as shown.
+- **Page does not open or times out**: check that the server started with `HOST=0.0.0.0` (or `CRUNCH_HOST=0.0.0.0`), and that incoming connections to port 3939 are not blocked by Windows Firewall or Ubuntu's UFW (`sudo ufw allow 3939/tcp`).
+- **401 or the sign-in screen appears**: on the server PC, open OPTIONS → DATA → "LAN sign-in", copy the token and paste it, or scan the QR code (on headless Linux, use an SSH tunnel or check `~/.crunch-code/signin.json`).
 
 ## Phone notifications (Web Push)
 
@@ -175,10 +177,10 @@ OPTIONS → ALERTS → "Phone notifications" sends a notification to that device
 | `CRUNCH_WORKSPACE` | the current directory | The folder it starts in. The first working folder offered for a new session |
 | `CRUNCH_VISION` | none | `1` makes the `env` provider's model read images (for other models, use 🖼 in OPTIONS → MODELS) |
 | `CRUNCH_AUTO_APPROVE` | none | `1` skips approvals (not for high-risk commands; not recommended except in a throwaway setup of your own) |
-| `PORT` | `3939` | |
-| `HOST` | `127.0.0.1` | The address the server listens on. `0.0.0.0` also listens on the LAN (other devices sign in with the token: [Using it over your LAN](#using-it-over-your-lan-sign-in)) |
+| `PORT` / `CRUNCH_PORT` | `3939` | Listening port of the server |
+| `HOST` / `CRUNCH_HOST` | `127.0.0.1` | The address the server listens on. `0.0.0.0` also listens on the LAN (other devices sign in with the token: [Using it over your LAN](#using-it-over-your-lan-sign-in)) |
 | `CRUNCH_DATA_DIR` | `~/.crunch-code` | Where sessions and settings files are saved |
-| `CRUNCH_ALLOWED_HOSTS` | none | Hosts allowed when you open it with a Host other than `127.0.0.1` / `localhost` (comma-separated; omitting the port or adding `http://` also works) |
+| `CRUNCH_ALLOWED_HOSTS` | none | Server hosts allowed when you open it with a Host other than `127.0.0.1` / `localhost` (comma-separated; omitting the port or adding `http://` also works) |
 | `CRUNCH_TAILNET_USERS` | the owner of this PC's Tailscale | The accounts that can come in through Tailscale (comma-separated). Devices of other accounts get 403 |
 | `CRUNCH_FIRST_BYTE_TIMEOUT` / `CRUNCH_STREAM_IDLE_TIMEOUT` | 180 / 90 (seconds) | How long to wait before a turn is stopped: until the model's answer starts, and when the answer stops in the middle (you can make them longer for slow local models) |
 | `CRUNCH_MCP_MAX` / `CRUNCH_MCP_IDLE` | 4 / 10 (minutes) | The most equipment (MCP servers) running at once, and how long before an unused one is stopped |
