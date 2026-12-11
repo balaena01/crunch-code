@@ -1507,6 +1507,118 @@ export async function gmUnitChecks({ check }) {
     fs.rmSync(own, { recursive: true, force: true });
     fs.rmSync(proj, { recursive: true, force: true });
   });
+
+  await part(c, 'wake.max = 0 (unlimited default), PATCH unlock, and user activity reset', async () => {
+    const { GmHost } = await import('../../server/gm/host.js');
+    const started = [];
+    const gmSession = { id: 'gm000001', seq: 1, kind: 'gm', title: 'GameMaster', workspace: os.tmpdir(), modelRef: 'mock/mock-agent', permission: 'edit', turns: [] };
+    const fakeStore = {
+      sessions: new Map([[gmSession.id, gmSession]]),
+      runs: new Map(),
+      broadcast: () => {},
+      startTurn: (_id, payload) => {
+        started.push(payload);
+        return { turnId: `t-${started.length}` };
+      },
+      tellNotice: () => {},
+    };
+    const fakeSettings = { lastWorkspace: '', workspaces: [] };
+    const host = new GmHost({ store: fakeStore, settings: fakeSettings, mcpUrl: 'http://127.0.0.1:0/api/gm/mcp' });
+    try {
+      host.data.sessionId = gmSession.id;
+      host.data.shown = true;
+      host.data.wake = { on: true, max: host.data.wake.max, overUsage: false };
+      host.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
+      host.inbox.take();
+
+      // 1) Default wake.max is 0 (unlimited): 12 consecutive notices all wake without hitting held:'max'
+      const defMax = host.data.wake.max;
+      for (let i = 1; i <= 12; i++) {
+        host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: `u-${i}` });
+        host.deliver();
+      }
+      c(defMax === 0 && started.length === 12 && host.wakes === 12 && host.held === null, `default wake.max is 0 (unlimited): 12 consecutive wakes without max hold (${J({ defMax, started: started.length, wakes: host.wakes, held: host.held })})`);
+
+      // 2) Validation: 0..50 accepted, -1 and 51 rejected with 400 err.gm.wakeMax
+      let badLow = null;
+      let badHigh = null;
+      try {
+        host.setState({ wake: { max: -1 } });
+      } catch (e) {
+        badLow = e;
+      }
+      try {
+        host.setState({ wake: { max: 51 } });
+      } catch (e) {
+        badHigh = e;
+      }
+      host.setState({ wake: { max: 50 } });
+      host.setState({ wake: { max: 0 } });
+      c(badLow && badLow.status === 400 && badLow.key === 'err.gm.wakeMax' && badHigh && badHigh.status === 400 && badHigh.key === 'err.gm.wakeMax' && host.data.wake.max === 0, 'wake.max validates 0–50 (0 unlimited)');
+
+      // 3) wake.max = 1 holds 2nd notice as held:'max', then PATCH wake.max = 0 immediately releases & delivers
+      host.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
+      host.setState({ wake: { max: 1 } });
+      const beforeCap = started.length;
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'cap-1' });
+      host.deliver();
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'cap-2' });
+      host.deliver();
+      const heldAtMax = host.held === 'max' && host.queue.length === 1 && started.length === beforeCap + 1;
+      host.setState({ wake: { max: 0 } });
+      const releasedByZero = host.held === null && host.queue.length === 0 && started.length === beforeCap + 2;
+      c(heldAtMax && releasedByZero, `wake.max=1 holds 2nd notice as held:'max', PATCH wake.max=0 immediately clears hold and delivers (${J({ heldAtMax, releasedByZero })})`);
+
+      // 4) userActed('card') (choice card / approval card) resets wakes to 0 and releases held:'max'
+      host.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
+      host.setState({ wake: { max: 1 } });
+      const beforeCard = started.length;
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'card-1' });
+      host.deliver();
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'card-2' });
+      host.deliver();
+      const cardHeld = host.held === 'max' && host.wakes === 1;
+      host.userActed('card');
+      const cardReleased = host.held === null && host.queue.length === 0 && started.length === beforeCard + 2 && host.wakes === 1;
+      // Another card answer while idle leaves wakes at 0
+      host.userActed('card');
+      c(cardHeld && cardReleased && host.wakes === 0, `userActed('card') resets wakes to 0 and releases held:'max' (${J({ cardHeld, cardReleased, wakes: host.wakes })})`);
+
+      // 5) deferredAnswered resets wakes to 0 and clears held:'max'
+      host.inbox.setState({ wakes: 1, fails: 0, held: 'max', heldPct: null });
+      const defItem = host.deferred.add({ tool: 'session_delete', args: { id: 'x' }, target: 'del', note: 'n', at: Date.now(), until: Date.now() + 60000 });
+      host.deferredAnswered(defItem.id, 'deny');
+      c(host.wakes === 0 && host.held === null, `deferredAnswered resets wakes to 0 and clears held:'max' (${J({ wakes: host.wakes, held: host.held })})`);
+      clearTimeout(host.timer);
+      host.inbox.take();
+
+      // 6) wakeNow() resets wakes to 0 (clears max hold) while preserving usage hold for next notice
+      host.setState({ wake: { max: 2 } });
+      host.inbox.setState({ wakes: 2, fails: 0, held: 'max', heldPct: null });
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'wn-1' });
+      const wn1 = host.wakeNow();
+      const wakesAfterWn = host.wakes; // reset to 0 then +1 = 1 (< max 2)
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'wn-2' });
+      const secondWoke = host.deliver() === true;
+      // With usage hold (testNear: 91), wakeNow wakes once and next notice is STILL held for usage
+      host.testNear = 91;
+      host.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'usg-1' });
+      host.deliver();
+      const usageHeld1 = host.held === 'usage';
+      const wnUsage = host.wakeNow();
+      host.inbox.add({ kind: 'end', id: 's2', seq: 2, title: 'kid', outcome: 'ok', turn: 'usg-2' });
+      host.deliver();
+      const usageHeld2 = host.held === 'usage';
+      host.testNear = null;
+      c(wn1.woke && wakesAfterWn === 1 && secondWoke && usageHeld1 && wnUsage.woke && usageHeld2, `wakeNow() resets wakes (allowing next wake under max) without breaking usage hold (${J({ wn1, wakesAfterWn, secondWoke, usageHeld1, usageHeld2 })})`);
+    } finally {
+      clearTimeout(host.timer);
+      clearInterval(host.timerTick);
+      host.inbox.take();
+      host.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
+    }
+  });
 }
 
 // ── against the test server ─────────────────────────────────────────────
@@ -1611,7 +1723,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const again = await request('POST', '/api/gm/start', { workspace: tmp, modelRef: 'mock/mock-agent' }, { 'X-Crunch-Lang': 'ja' });
     gmId = st.json && st.json.session ? st.json.session.id : null;
     const s = st.json && st.json.session;
-    c(bad.status === 400 && st.status === 201 && s && s.kind === 'gm' && s.title === 'GameMaster' && s.permission === 'edit' && st.json.gm.exists && st.json.gm.wake.max === 10 && again.status === 409 && /GameMaster/.test(again.json.error), `start: EDIT or FULL only, one GameMaster (409 for a second, in the page's language: ${again.json && again.json.error})`);
+    c(bad.status === 400 && st.status === 201 && s && s.kind === 'gm' && s.title === 'GameMaster' && s.permission === 'edit' && st.json.gm.exists && st.json.gm.wake.max === 0 && again.status === 409 && /GameMaster/.test(again.json.error), `start: EDIT or FULL only, one GameMaster (409 for a second, in the page's language: ${again.json && again.json.error})`);
     if (!gmId) return;
     const root = path.join(dataDir, 'gamemaster');
     const ws = (await request('GET', '/api/workspaces')).json;
@@ -2748,8 +2860,8 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const [t] = (await gmTurnsAfter(n)) || [];
     const g = await gmView();
     c(t && t.display.text === 'what happened?' && /session_read: ok/.test(said(t)) && g.notices === 0 && g.held === null, `the user's next prompt carries the held notice (the LOG shows the prompt only) ${said(t).slice(0, 120)}`);
-    // near its limit: held until it is not
-    await request('PATCH', '/api/gm', { wake: { max: 10 }, testNear: true });
+    // near its limit: held until it is not (restore wake.max to 0 = unlimited default)
+    await request('PATCH', '/api/gm', { wake: { max: 0 }, testNear: true });
     n = (await record(gmId)).turns.length;
     await turn(kid.id, '[img:README.md] once more');
     await idle(kid.id);
@@ -4071,7 +4183,7 @@ export async function gmRestartChecks(gmId, { check, request }) {
   if (!gmId) return;
   await part(c, 'after a restart', async () => {
     const r = (await request('GET', '/api/gm')).json;
-    c(r.gm.exists && r.gm.sessionId === gmId && r.session && r.session.kind === 'gm' && r.gm.wake.max === 10, `GameMaster is still there after a restart (${J({ ...r.gm, todo: (r.gm.todo || []).length })})`);
+    c(r.gm.exists && r.gm.sessionId === gmId && r.session && r.session.kind === 'gm' && r.gm.wake.max === 0, `GameMaster is still there after a restart (${J({ ...r.gm, todo: (r.gm.todo || []).length })})`);
     // its TODO item written before the restart (gmServerChecks) is still there, open
     const kept = (r.gm.todo || []).find((x) => x.text === 'kept across the restart');
     c(kept && !kept.done, `its TODO is still there after a restart (${J((r.gm.todo || []).map((x) => x.text))})`);
