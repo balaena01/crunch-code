@@ -1,17 +1,17 @@
 {
-  "version": 1,
+  "version": 2,
   "sources": [
     {
       "file": "CLAUDE.md",
       "sha256": "336cc4fbf19beaada7ccf9986414fa91851a8d7a07dfb3ccbe800a69eed0ab49",
       "size": 11,
-      "checkedAt": "2026-12-01T13:20:16.549Z"
+      "checkedAt": "2026-12-04T15:33:01.311Z"
     },
     {
       "file": "AGENTS.md",
-      "sha256": "a030e6c769a9994b2647127147e2e586ca6f95da35df417ac7dd8ac2dd6e0296",
-      "size": 3034,
-      "checkedAt": "2026-12-01T13:20:16.549Z"
+      "sha256": "2df98e580df060cdeda3950197ac8e1fcdadbf13bf58714798e2b63c4ca110e6",
+      "size": 3195,
+      "checkedAt": "2026-12-04T15:33:01.311Z"
     }
   ],
   "items": [
@@ -38,6 +38,7 @@
         "killall *"
       ],
       "paths": [],
+      "stopGameMaster": true,
       "examples": [
         "$ pkill -f server/index.js",
         "$ pkill -f chrome",
@@ -60,6 +61,7 @@
         "* --dangerously-skip-permissions *"
       ],
       "paths": [],
+      "stopGameMaster": true,
       "examples": [
         "$ claude --dangerously-skip-permissions",
         "$ codex --dangerously-skip-permissions"
@@ -83,7 +85,6 @@
         "git push *"
       ],
       "paths": [],
-      "skipGameMaster": true,
       "examples": [
         "$ git commit -m \"fix\"",
         "$ git push origin main"
@@ -155,6 +156,7 @@
         "node --import *server/index.js*"
       ],
       "paths": [],
+      "stopGameMaster": true,
       "examples": [
         "$ node -e \"require('./server/index.js')\""
       ],
@@ -235,6 +237,20 @@
       },
       "by": "suggested",
       "updatedAt": "2026-12-01T13:20:16.549Z"
+    },
+    {
+      "id": "p-33e2ae",
+      "text": "キーは書き込み専用。読み出して表示しない。",
+      "enabled": true,
+      "commands": [],
+      "paths": [],
+      "source": {
+        "file": "AGENTS.md",
+        "line": 33,
+        "sha256": "2df98e580df060cdeda3950197ac8e1fcdadbf13bf58714798e2b63c4ca110e6"
+      },
+      "by": "suggested",
+      "updatedAt": "2026-12-04T15:33:01.312Z"
     }
   ]
 }
