@@ -6,6 +6,8 @@ import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 
 export const RUN_ID_RE = /^wr-[a-z0-9]{4,24}(?:-[a-z0-9]{2,12})?$/;
+export const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+export const DEFAULT_MAX_TERMINAL_RUNS = 100;
 
 export function newRunId() {
   return `wr-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -18,27 +20,44 @@ function writeAtomicJson(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmp, data, 'utf8');
-    fs.renameSync(tmp, filePath);
   } catch (err) {
-    // Windows fallback when destination is briefly locked or EPERM/EEXIST
     try {
-      fs.copyFileSync(tmp, filePath);
       fs.rmSync(tmp, { force: true });
     } catch {
-      try {
-        fs.rmSync(tmp, { force: true });
-      } catch {
-        /* ignore cleanup error */
-      }
-      fs.writeFileSync(filePath, data, 'utf8');
+      /* ignore cleanup error */
     }
-    if (err && err.code === 'ENOENT') throw err;
+    throw err;
+  }
+  try {
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    // Windows fallback when destination is briefly locked or EPERM/EEXIST/EBUSY/EACCES
+    const code = err && err.code;
+    if (code === 'EPERM' || code === 'EEXIST' || code === 'EBUSY' || code === 'EACCES') {
+      try {
+        fs.copyFileSync(tmp, filePath);
+        return;
+      } finally {
+        try {
+          fs.rmSync(tmp, { force: true });
+        } catch {
+          /* ignore cleanup error */
+        }
+      }
+    }
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* ignore cleanup error */
+    }
+    throw err;
   }
 }
 
 export class WorkflowRunStore {
-  constructor({ dir = path.join(DATA_DIR, 'workflow-runs') } = {}) {
+  constructor({ dir = path.join(DATA_DIR, 'workflow-runs'), maxTerminal = DEFAULT_MAX_TERMINAL_RUNS } = {}) {
     this.dir = dir;
+    this.maxTerminal = Math.max(1, Number(maxTerminal) || DEFAULT_MAX_TERMINAL_RUNS);
   }
 
   fileOf(runId) {
@@ -51,7 +70,51 @@ export class WorkflowRunStore {
     const p = this.fileOf(run && run.id);
     if (!p) throw new Error(`Invalid workflow run id: ${run && run.id}`);
     writeAtomicJson(p, run);
+    if (TERMINAL_STATUSES.has(run && run.status)) {
+      try {
+        this.prune();
+      } catch {
+        /* best effort pruning */
+      }
+    }
     return run;
+  }
+
+  // Delete oldest completed/failed/cancelled runs when terminal count exceeds maxTerminal.
+  // Never removes running, waiting_gate, waiting, or interrupted runs.
+  prune(maxTerminal = this.maxTerminal) {
+    const limit = Math.max(1, Number(maxTerminal) || this.maxTerminal);
+    let files = [];
+    try {
+      files = fs.readdirSync(this.dir).filter((f) => f.endsWith('.json'));
+    } catch {
+      return 0;
+    }
+    if (files.length <= limit) return 0;
+    const terminal = [];
+    for (const f of files) {
+      const full = path.join(this.dir, f);
+      try {
+        const run = JSON.parse(fs.readFileSync(full, 'utf8'));
+        if (!run || typeof run !== 'object' || !TERMINAL_STATUSES.has(run.status)) continue;
+        const ts = Number(run.endedAt || run.updatedAt || run.startedAt || 0);
+        terminal.push({ full, ts, name: f });
+      } catch {
+        /* leave unreadable files untouched */
+      }
+    }
+    if (terminal.length <= limit) return 0;
+    terminal.sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name));
+    let removed = 0;
+    for (const item of terminal.slice(limit)) {
+      try {
+        fs.rmSync(item.full, { force: true });
+        removed++;
+      } catch {
+        /* ignore locked file */
+      }
+    }
+    return removed;
   }
 
   get(runId) {

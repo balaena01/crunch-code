@@ -112,7 +112,25 @@ export class Restarter {
   }
 
   running() {
-    return [...this.store.runs.keys()].map((id) => this.store.sessions.get(id)).filter(Boolean).map((s) => ({ id: s.id, seq: s.seq, title: s.title, kind: s.kind || null }));
+    const out = [...this.store.runs.keys()]
+      .map((id) => this.store.sessions.get(id))
+      .filter(Boolean)
+      .map((s) => ({ id: s.id, seq: s.seq, title: s.title, kind: s.kind || null }));
+    const wfRunner = this.store && this.store.workflows;
+    if (!wfRunner || !wfRunner.active) return out;
+    const seen = new Set(out.map((x) => x.id));
+    for (const { run } of wfRunner.active.values()) {
+      if (!run || run.status !== 'running') continue; // waiting_gate and waiting are safe to restart over
+      const s = run.sessionId && this.store.sessions ? this.store.sessions.get(run.sessionId) : null;
+      if (s && !seen.has(s.id)) {
+        seen.add(s.id);
+        out.push({ id: s.id, seq: s.seq, title: `${s.title} (${run.workflowTitle || run.workflowId})`, kind: 'workflow', runId: run.id });
+      } else if (!s && !seen.has(run.id)) {
+        seen.add(run.id);
+        out.push({ id: run.id, seq: null, title: run.workflowTitle || run.workflowId, kind: 'workflow', runId: run.id });
+      }
+    }
+    return out;
   }
 
   // GET /api/server
@@ -156,14 +174,15 @@ export class Restarter {
     return true;
   }
 
-  // waiting: the session it must wait for, then (idle) every running turn
+  // waiting: the session it must wait for, then (idle) every running turn and active running workflow
   tick() {
     clearTimeout(this.timer);
     const st = this.state;
     if (!st || st.phase !== 'waiting') return;
-    const blocked = (st.after && this.store.runs.has(st.after)) || (st.when === 'idle' && this.store.runs.size > 0);
+    const activeNow = this.running();
+    const blocked = (st.after && this.store.runs.has(st.after)) || (st.when === 'idle' && activeNow.length > 0);
     if (blocked) {
-      const n = this.store.runs.size;
+      const n = activeNow.length;
       if (st.count !== n) {
         st.count = n;
         this.announce();

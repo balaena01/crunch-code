@@ -3,7 +3,7 @@
   "kind": "pipeline",
   "id": "dev-ship",
   "title": "Dev check & ship",
-  "description": "Run check, i18n, and secrets checks in parallel via crunch-sh, summarize changes, get explicit approval, push to dev, and wait for GitHub Actions CI.",
+  "description": "Run check, i18n, and secrets checks in parallel via crunch-sh, summarize committed changes, get explicit approval, push committed changes to dev, and wait for GitHub Actions CI.",
   "inputs": [
     {
       "key": "branch",
@@ -34,23 +34,24 @@
     },
     {
       "id": "summary",
-      "title": "Summarize changes & draft commit",
+      "title": "Summarize committed changes",
       "kind": "agent",
-      "prompt": "Inspect `git status -s` and `git diff --stat`. Summarize what changed and draft a concise English commit message for branch {{input.branch}}.\n\nObjective: {{objective}}\n\nParallel checks output:\n{{steps.checks.out}}"
+      "permission": "read",
+      "prompt": "Inspect `git status -s`, `git log -n 5 --oneline`, and `git diff origin/{{input.branch}}..HEAD --stat` (read-only). Summarize the committed changes ready to push to origin/{{input.branch}} and flag any uncommitted files if present.\n\nObjective: {{objective}}\n\nParallel checks output:\n{{steps.checks.out}}"
     },
     {
       "id": "approve_push",
-      "title": "Approve commit & push",
+      "title": "Approve push of committed changes",
       "kind": "gate",
       "mode": "confirm",
       "always": true,
-      "prompt": "Confirm pushing to origin/{{input.branch}}.\n\nProposed summary:\n{{steps.summary.out}}"
+      "prompt": "Confirm pushing already-committed changes to origin/{{input.branch}} (this workflow does not create a commit).\n\nSummary:\n{{steps.summary.out}}"
     },
     {
       "id": "push",
       "title": "Push branch",
       "kind": "cmd",
-      "cmd": "git push origin {{input.branch}}",
+      "cmd": "git push origin \"HEAD:refs/heads/{{input.branch}}\"",
       "timeoutSec": 120
     },
     {

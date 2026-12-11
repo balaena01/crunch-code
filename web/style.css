@@ -3314,3 +3314,210 @@ html.review-mode .input-wrap::before { visibility: hidden; }
   border-color: color-mix(in srgb, var(--on) 55%, transparent);
   background: color-mix(in srgb, var(--on) 15%, transparent);
 }
+
+/* ── Workflow v2 Phase 2B: review step, verdicts, Fix with AI, fromStepId, full output, Dry Run preview ── */
+.wfr-kind.k-review {
+  color: var(--cyan);
+  border-color: color-mix(in srgb, var(--cyan) 60%, var(--line));
+  background: color-mix(in srgb, var(--cyan) 14%, transparent);
+}
+.wfr-verdict {
+  font: 700 9.5px/1.3 var(--mono);
+  letter-spacing: 0.05em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.wfr-verdict.v-lgtm {
+  color: var(--mint);
+  border-color: color-mix(in srgb, var(--mint) 60%, var(--line));
+  background: color-mix(in srgb, var(--mint) 14%, transparent);
+}
+.wfr-verdict.v-warn {
+  color: var(--orange);
+  border-color: color-mix(in srgb, var(--orange) 60%, var(--line));
+  background: color-mix(in srgb, var(--orange) 14%, transparent);
+}
+.wfr-verdict.v-blocker {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 65%, var(--line));
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+}
+.wfr-meta-chip {
+  font: 10px/1.3 var(--mono);
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  color: var(--dim);
+  white-space: nowrap;
+}
+.wfr-meta-chip.seq {
+  color: var(--cyan);
+  border-color: color-mix(in srgb, var(--cyan) 45%, var(--line));
+}
+.wfr-job.reused {
+  color: var(--cyan);
+  border-color: color-mix(in srgb, var(--cyan) 50%, var(--line));
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+}
+.wfr-job.skipped {
+  color: var(--dim);
+  border-style: dashed;
+  opacity: 0.78;
+}
+.wfr-out-trunc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.wfr-out-full-btn {
+  border-color: color-mix(in srgb, var(--cyan) 55%, var(--line));
+  color: var(--cyan);
+}
+.wfr-gate.is-review {
+  border-color: color-mix(in srgb, var(--red) 70%, var(--lemon));
+  background: color-mix(in srgb, var(--red) 7%, var(--bg2));
+}
+.wfr-gate-warn {
+  font-size: 11.5px;
+  color: var(--orange);
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px dashed color-mix(in srgb, var(--orange) 60%, var(--line));
+}
+.wfr-gate-findings {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px dashed var(--line);
+  background: rgba(0, 0, 0, 0.45);
+  color: var(--ink);
+  font: 11.5px/1.5 var(--mono);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wfr-resume-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+.wfr-resume-select {
+  max-width: 240px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--ink);
+  font: 11.5px var(--body);
+}
+.wfr-retry-jobs-btn {
+  border-color: color-mix(in srgb, var(--mint) 60%, var(--line));
+  color: var(--mint);
+}
+.wfr-fix-btn {
+  border-color: color-mix(in srgb, var(--pink) 60%, var(--line));
+  color: var(--pink);
+}
+.wfr-fix-notice {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  color: var(--mint);
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px dashed color-mix(in srgb, var(--mint) 50%, var(--line));
+  background: color-mix(in srgb, var(--mint) 8%, transparent);
+}
+
+/* Shared inline Dry Run preview (picker & GUILD -> WORKFLOWS) */
+.wfp-preview-slot { margin-top: 6px; }
+.wfp-preview-slot[hidden] { display: none; }
+.wfp-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--cyan) 55%, var(--line));
+  background: rgba(0, 0, 0, 0.38);
+  font-size: 12px;
+  min-width: 0;
+}
+.wfp-prev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wfp-prev-head-l {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wfp-prev-head-l b { color: var(--cyan); font-size: 12px; }
+.wfp-prev-tag {
+  font: 700 10px/1.3 var(--mono);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--ink2);
+  white-space: nowrap;
+}
+.wfp-prev-tag.draft { color: var(--lemon); border-color: color-mix(in srgb, var(--lemon) 55%, var(--line)); }
+.wfp-prev-tag.warn { color: var(--orange); border-color: color-mix(in srgb, var(--orange) 55%, var(--line)); }
+.wfp-prev-tag.err { color: var(--red); border-color: color-mix(in srgb, var(--red) 60%, var(--line)); }
+.wfp-prev-warns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--orange) 55%, var(--line));
+  background: color-mix(in srgb, var(--orange) 10%, transparent);
+  color: var(--orange);
+  font-size: 11.5px;
+}
+.wfp-prev-warn-line { overflow-wrap: anywhere; }
+.wfp-prev-steps { display: flex; flex-direction: column; gap: 6px; }
+.wfp-prev-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  background: rgba(0, 0, 0, 0.25);
+  min-width: 0;
+}
+.wfp-prev-step.blocked { border-color: color-mix(in srgb, var(--red) 55%, var(--line)); }
+.wfp-prev-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wfp-prev-n { font: 700 10.5px var(--mono); color: var(--dim); }
+.wfp-prev-code {
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.45);
+  color: var(--ink2);
+  font: 11px/1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 110px;
+  overflow: auto;
+}
+.wfp-prev-meta { font-size: 11px; color: var(--dim); }
