@@ -56,6 +56,7 @@ import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './p
 import { SCRATCH_ROOT, scratchDirOf } from './tools.js';
 import { toolDiff } from './diffs.js';
 import { msg } from './i18n.js';
+import { reviewView, REVIEW_DEFAULT_MAX_ROUNDS } from './gm/review-session.js';
 import { resolveReplyLang } from './languages.js';
 import { askUser, answerQuestion, pendingQuestions, forgetQuestions } from './questions.js';
 import { gmRules, noticeView, instructionsText, INSTR_GONE } from './gm/prompts.js';
@@ -665,6 +666,7 @@ export class SessionStore {
       // "running" line, web/js/gm-todo.js)
       ...((p) => (p ? { party: p } : {}))(run && (run.kind === 'orch' || run.kind === 'swarm') ? partyProgress(this, s, run) : null),
       kind: s.kind || 'chat',
+      ...(s.kind === 'review' ? { review: reviewView(s) } : {}),
       // a CrunchServer partner's own session: the partner's id (pinned in the tab strip, never archived or deleted)
       partner: s.partner || null,
       // GameMaster (server/gm/host.js): on its own session, its state (shown, wake, held notices); on the others,
@@ -682,7 +684,7 @@ export class SessionStore {
       // the queue stopped sending by itself: a turn from it failed without a word (finish). Cleared by the next
       // turn sent another way
       queueHold: s.queueHold ? { at: s.queueHold.at, error: s.queueHold.error || '' } : null,
-      canSteer: s.kind !== 'character' && (run ? !!run.inbox || this.deskOpen(s, run) || this.boardOpen(s, run) : this.steerable(model)),
+      canSteer: s.kind !== 'character' && s.kind !== 'review' && (run ? !!run.inbox || this.deskOpen(s, run) || this.boardOpen(s, run) : this.steerable(model)),
       // what TELL NOW does: steer (words for the running turn), desk (a question to the session's agent while a
       // RAID works: askDesk) or board (a message on a Swarm's board: "@B …" for B, server/swarm/host.js post)
       steerKind: run && run.kind === 'orch' ? 'desk' : run && run.kind === 'swarm' ? 'board' : 'steer',
@@ -820,14 +822,46 @@ export class SessionStore {
     return s;
   }
 
+  // GM temporary Audit / Review session (server/gm/review-session.js): READ ONLY fixed, managed only by gm_review
+  createReviewSession({ title, workspace, modelRef, gmModelRef = '', maxRounds = REVIEW_DEFAULT_MAX_ROUNDS } = {}) {
+    const s = this.create({
+      title: title || 'Audit Review',
+      workspace,
+      modelRef,
+      permission: 'read',
+      register: false,
+      quiet: true,
+      kind: 'review',
+    });
+    const now = Date.now();
+    s.kind = 'review';
+    s.permission = 'read';
+    s.sigil = '🔍';
+    s.review = {
+      state: 'active',
+      round: 1,
+      maxRounds,
+      startedAt: now,
+      closedAt: null,
+      verdict: null,
+      summary: '',
+      gmModelRef: String(gmModelRef || ''),
+      reviewerModelRef: s.modelRef,
+      targetFolder: s.workspace,
+    };
+    this.save(s, true);
+    this.broadcast(s);
+    return s;
+  }
+
   // kind 'gm': GameMaster (server/gm/host.js start; never from POST /api/sessions). quiet: the user's defaults (the
   // last folder, model and permission) stay as they are (a session GameMaster makes)
   create({ title, workspace, modelRef, effort, permission, orch, register = true, kind = null, quiet = false, partner = null, group = null, groupName = null } = {}) {
-    const orchSet = orch && kind !== 'gm' ? cleanOrch(ORCH_OFF, orch) : { ...ORCH_OFF };
+    const orchSet = orch && kind !== 'gm' && kind !== 'review' ? cleanOrch(ORCH_OFF, orch) : { ...ORCH_OFF };
     const ws = workspace ? (register && !quiet ? this.settings.addWorkspace(workspace, { last: true }) : path.resolve(workspace)) : this.settings.lastWorkspace;
     if (!dirOk(ws)) throw httpError(400, 'err.folderNotFound', { path: ws });
     let groupId = null;
-    if (kind !== 'gm') {
+    if (kind !== 'gm' && kind !== 'review') {
       if (typeof groupName === 'string' && groupName.trim()) {
         const g = this.groups.ensure(groupName);
         groupId = g ? g.id : null;
@@ -877,6 +911,10 @@ export class SessionStore {
       partial: null,
     };
     if (kind === 'gm') s.kind = 'gm';
+    if (kind === 'review') {
+      s.kind = 'review';
+      s.permission = 'read';
+    }
     // a CrunchServer partner's own session (server/crunch-server/home.js): named as the partner, kept in the tab strip
     if (partner) Object.assign(s, { partner: String(partner), titleSource: 'partner', sigil: PARTNER_SIGIL });
     this.sessions.set(s.id, s);
@@ -908,6 +946,11 @@ export class SessionStore {
       if (typeof body.title === 'string' && body.title.trim() && short(body.title, 40) !== s.title) throw httpError(400, 'err.partnerSession.title');
       if (typeof body.modelRef === 'string' && body.modelRef !== s.modelRef) throw httpError(400, 'err.partnerSession.model');
       if (body.orch !== undefined && body.orch && body.orch.enabled === true) throw httpError(400, 'err.partnerSession.party');
+      delete body.orch;
+    }
+    if (s.kind === 'review') {
+      if (typeof body.permission === 'string' && body.permission !== 'read') throw httpError(409, 'err.review.readOnly');
+      if (body.orch !== undefined && body.orch && body.orch.enabled === true) throw httpError(409, 'err.review.readOnly');
       delete body.orch;
     }
     if (typeof body.title === 'string') {
@@ -1077,6 +1120,10 @@ export class SessionStore {
     if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
     if (s.kind === 'character') return this.startStudioTurn(s, { content, display, character }, { uiLang });
+    if (s.kind === 'review') {
+      if (origin !== 'gm-review') throw httpError(409, 'err.review.readOnly');
+      s.permission = 'read';
+    }
     if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
     // GameMaster (server/gm/host.js): a prompt of the user's starts the wake count again and carries the held notices.
     // Notices are not the user's: a wake, or notices its last turn never read (they came back through the queue)
@@ -1154,7 +1201,7 @@ export class SessionStore {
     };
     // (a skill session starts from words the server wrote: no prohibition suggestions there)
     // /compact puts nothing in the conversation: neither its words nor reminders
-    const rulesFirst = !manual && s.turns.length === 0 && !!this.rulesDeps && s.kind !== 'skill';
+    const rulesFirst = !manual && s.turns.length === 0 && !!this.rulesDeps && s.kind !== 'skill' && s.kind !== 'review';
     if (!rulesFirst && !manual) addContext();
     const run = {
       mark,
@@ -1260,8 +1307,8 @@ export class SessionStore {
       run.checkpointHandle = null;
       run.checkpoint = null;
       try {
-        // Turn-boundary file checkpoint before the turn writes anything (skipped for GM / skill / character / manual compact)
-        if (!manual && !isGm && s.kind !== 'skill' && s.kind !== 'character' && s.workspace) {
+        // Turn-boundary file checkpoint before the turn writes anything (skipped for GM / skill / character / review / manual compact)
+        if (!manual && !isGm && s.kind !== 'skill' && s.kind !== 'character' && s.kind !== 'review' && s.workspace) {
           run.checkpointHandle = await captureBefore(this.dir, s.id, run.turnId, s.workspace).catch(() => null);
         }
         // GameMaster on a harness whose conversation starts anew without the user asking (its folder moved, another
@@ -1553,6 +1600,7 @@ export class SessionStore {
   enqueue(id, body = {}, { uiLang = 'ja' } = {}) {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
+    if (s.kind === 'review') throw httpError(409, 'err.review.readOnly');
     if (!this.runs.has(id)) return { mode: 'started', ...this.startTurn(id, { content: body.content, display: body.display, ...(body.mode ? { mode: body.mode } : {}) }, { uiLang, origin: 'queue' }) };
     if (!Array.isArray(s.queue)) s.queue = [];
     if (s.queue.length >= QUEUE_MAX) throw httpError(409, 'err.queueFull', { n: QUEUE_MAX });
@@ -1691,6 +1739,7 @@ export class SessionStore {
   steer(id, body = {}, { uiLang = 'ja' } = {}) {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
+    if (s.kind === 'review') throw httpError(409, 'err.review.readOnly');
     // (words for GameMaster — told, queued or answering its card: its review counts an answer)
     if (s.kind === 'gm' && this.gm) this.gm.userActed('tell');
     const run = this.runs.get(id);

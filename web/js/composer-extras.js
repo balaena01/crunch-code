@@ -225,6 +225,10 @@ export function initComposerExtras(deps) {
       return (sv && sv.modelRef) || '';
     },
     touch: () => mobile.touch,
+    canWorkflow: () => {
+      const sv = hub.get(focusId);
+      return !!(sv && sv.kind !== 'gm' && sv.kind !== 'skill' && sv.kind !== 'character' && sv.kind !== 'review');
+    },
     onAction: onSlashAction,
   });
   $('input').addEventListener('blur', () => {
@@ -248,8 +252,9 @@ export function initComposerExtras(deps) {
   });
 }
 
-// the character studio (studio.js) does not use the input box: no files, no drop, no voice while html.studio-mode is on
-export const studioLocked = () => root.classList.contains('studio-mode');
+// the character studio (studio.js) and GM Audit/Review sessions (review-lock.js) lock the input box:
+// no files, no drop, no voice while html.studio-mode or html.review-mode is on
+export const studioLocked = () => root.classList.contains('studio-mode') || root.classList.contains('review-mode');
 // the input's draft per session: what is typed (and the files attached) stays with its session, and a switch puts
 // the other session's own draft in the box (focusSession). The text also stays over a reload (localStorage, the 30
 // newest sessions); the files only on this page. Sending empties the session's draft.

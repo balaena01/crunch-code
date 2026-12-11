@@ -11,6 +11,39 @@ import { ic } from './icons.js';
 import { waitCount } from './gm-todo.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { groupHue } from './group-menu.js';
+import { reviewVerdictKey, reviewVerdictLabel, reviewVerdictShort } from './review-lock.js';
+
+function paintReviewChip(chipEl, s) {
+  if (!chipEl) return;
+  if (!s || s.kind !== 'review') {
+    if (!chipEl.hidden) {
+      chipEl.hidden = true;
+      chipEl.textContent = '';
+      chipEl.className = 'stab-review-chip';
+    }
+    return;
+  }
+  const rev = s.review || {};
+  const closed = rev.state === 'closed';
+  const round = Number(rev.round) || 1;
+  const max = Number(rev.maxRounds) || 4;
+  const sub = closed ? reviewVerdictShort(rev.verdict) : `${round}/${max}`;
+  const label = `${t('ses.review.badge.short')} ${sub}`;
+  const cls = closed ? `stab-review-chip closed v-${reviewVerdictKey(rev.verdict)}` : 'stab-review-chip';
+  if (chipEl.hidden) chipEl.hidden = false;
+  if (chipEl.textContent !== label) chipEl.textContent = label;
+  if (chipEl.className !== cls) chipEl.className = cls;
+}
+
+function reviewTooltipLine(s) {
+  if (!s || s.kind !== 'review') return '';
+  const rev = s.review || {};
+  if (rev.state === 'closed') {
+    const verdict = reviewVerdictLabel(rev.verdict);
+    return `\n🔒 ${t('ses.review.tab.tooltipClosed', { verdict })}${rev.summary ? `\n${rev.summary}` : ''}`;
+  }
+  return `\n🔒 ${t('ses.review.tab.tooltip', { round: Number(rev.round) || 1, max: Number(rev.maxRounds) || 4 })}`;
+}
 
 export const STATES = {
   blocked: { label: t('ses.state.blocked'), tag: 'NEEDS YOU', glyph: '☠', color: '#ff4f5e', rank: 0 },
@@ -215,7 +248,7 @@ export class SessionHub {
       this.onProgress(ev.progress);
     } else if (ev.type === 'goal' && ev.goal) {
       this.onGoal(ev.goal);
-    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed' || ev.type === 'gm.notice' || ev.type === 'server.restart' || ev.type === 'update' || ev.type === 'crunchserver' || ev.type === 'storage') {
+    } else if (ev.type === 'skill.candidate' || ev.type === 'queue.error' || ev.type === 'skill.candidate.state' || ev.type === 'skill.installed' || ev.type === 'gm.notice' || ev.type === 'server.restart' || ev.type === 'update' || ev.type === 'crunchserver' || ev.type === 'storage' || ev.type === 'workflow.run.start' || ev.type === 'workflow.run.update' || ev.type === 'workflow.run.end') {
       // storage: free space or the cleanup changed ({ storage: GET /api/storage/status's view }: server/storage.js → storage-bar.js)
       // crunchserver: CrunchServer's partners changed ({ view: GET /api/crunch-server's view }: OPTIONS → MODELS)
       // server.restart: this server's restart ({ restart: GET /api/server's view }: server/restart.js)
@@ -634,7 +667,7 @@ export class SessionBar {
     tab.draggable = !s.partner;
     // stab-no: the session's number (#34, the one GameMaster writes), before what it does; stab-raid: the RAID mark on
     // the sigil's corner, where GameMaster's mark is (both: they take turns, see tick)
-    tab.innerHTML = `<span class="stab-key"></span><span class="stab-sigil"></span><i class="stab-draft" aria-hidden="true">${ic('✎')}</i><i class="stab-gmaster" aria-hidden="true">${ic('gm')}</i><i class="stab-raid" aria-hidden="true">RAID</i><span class="stab-body"><span class="stab-title"></span><span class="stab-line"><b class="stab-no"></b><span class="stab-act"></span></span></span><span class="stab-state"></span><button class="stab-x" title="${t('ses.tab.close')}" aria-label="${t('ses.tab.closeAria')}">×</button><i class="stab-bar"></i>`;
+    tab.innerHTML = `<span class="stab-key"></span><span class="stab-sigil"></span><i class="stab-draft" aria-hidden="true">${ic('✎')}</i><i class="stab-gmaster" aria-hidden="true">${ic('gm')}</i><i class="stab-raid" aria-hidden="true">RAID</i><span class="stab-body"><span class="stab-title"></span><span class="stab-line"><b class="stab-no"></b><span class="stab-review-chip" hidden></span><span class="stab-act"></span></span></span><span class="stab-state"></span><button class="stab-x" title="${t('ses.tab.close')}" aria-label="${t('ses.tab.closeAria')}">×</button><i class="stab-bar"></i>`;
     // (a partner's own session is never closed: its × is hidden, and the middle click does nothing there)
     const pinned = () => !!(this.hub.get(s.id) || s).partner;
     const held = bindContext(tab, () => {
@@ -800,18 +833,21 @@ export class SessionBar {
     tab.classList.toggle('perm-full', s.permission === 'full');
     tab.classList.toggle('perm-read', s.permission === 'read');
     tab.classList.toggle('stab-skill', s.kind === 'skill'); // a skill session: a smaller tab after its parent
+    tab.classList.toggle('stab-review', s.kind === 'review'); // GM Audit/Review session (read-only)
+    tab.classList.toggle('rv-closed', s.kind === 'review' && !!(s.review && s.review.state === 'closed'));
     tab.classList.toggle('stab-partner', !!s.partner); // a CrunchServer partner's own session: pinned, no ×
     tab.classList.toggle('by-gmaster', !!s.gmWatched); // GameMaster watches it: its mark on the corner
     tab.classList.toggle('raiding', s.runKind === 'orch'); // it runs a RAID: the RAID mark on the same corner
     const no = s.seq ? `#${s.seq}` : '';
     const noEl = tab.querySelector('.stab-no');
     if (noEl.textContent !== no) noEl.textContent = no;
+    paintReviewChip(tab.querySelector('.stab-review-chip'), s);
     const title = tab.querySelector('.stab-title');
     if (!title.querySelector('input')) title.textContent = s.title;
     tab.querySelector('.stab-act').textContent = this.folderTag(s) + activityText(s);
     const draft = !!this.hasDraft(s.id);
     tab.classList.toggle('has-draft', draft);
-    tab.title = `${no ? `${no} ` : ''}${s.title}${s.runKind === 'orch' ? ' · RAID' : ''}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}${draft ? `\n${t('ses.tab.draft')}` : ''}${s.gmWatched ? `\n${t(s.gmBy ? 'gmaster.child' : 'gmaster.watched')}` : ''}${s.partner ? `\n${t('ses.tab.partner')}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
+    tab.title = `${no ? `${no} ` : ''}${s.title}${s.runKind === 'orch' ? ' · RAID' : ''}${reviewTooltipLine(s)}\n${st.label}\n📁 ${s.workspace || t('ses.tab.noFolder')}${s.branch ? `  ⎇ ${s.branch}` : ''}\n🤖 ${s.modelLabel}${s.permission === 'full' ? `\n⚡ ${t('common.perm.fullTab')}` : ''}${s.preview ? `\n${t('ses.tab.preview', { text: s.preview })}` : ''}${draft ? `\n${t('ses.tab.draft')}` : ''}${s.gmWatched ? `\n${t(s.gmBy ? 'gmaster.child' : 'gmaster.watched')}` : ''}${s.partner ? `\n${t('ses.tab.partner')}` : ''}\n${t('ses.tab.turns', { n: s.turns })}`;
   }
 
   // the folder only earns tab space when sessions span more than one folder
@@ -1077,7 +1113,7 @@ export class Switcher {
     const q = this.q.value.trim().toLowerCase();
     // "34" or "#34": the session numbered 34 (the number GameMaster writes), besides any whose words have it
     const num = /^#?(\d+)$/.exec(q);
-    const match = (s) => !q || (num && String(s.seq) === num[1]) || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel} ${this.hub.groupName(s.group) || ''}`.toLowerCase().includes(q);
+    const match = (s) => !q || (num && String(s.seq) === num[1]) || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel} ${s.kind === 'review' ? 'audit review' : ''} ${this.hub.groupName(s.group) || ''}`.toLowerCase().includes(q);
     const all = this.hub.all();
     const openIds = this.hub.open().map((s) => s.id);
     const g = this.hub.gm();
@@ -1148,7 +1184,7 @@ export class Switcher {
         const armed = (this.armed.get(id) || 0) > Date.now();
         // (a CrunchServer partner's own session: no rename, no archive: it is named as the partner and stays)
         const acts = s.partner ? `<span class="sw-pinned" title="${t('ses.tab.partner')}">${t('ses.sw.partner')}</span>` : `<button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del${armed ? ' armed' : ''}" title="${t('ses.sw.delete')}">${armed ? t('ses.sw.confirmDelete') : '🗑'}</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}`;
-        row.innerHTML = `<span class="sw-key"></span><span class="stab-sigil"></span><i class="stab-draft" title="${t('ses.tab.draft')}">${ic('✎')}</i><span class="sw-body"><span class="sw-title"></span><span class="sw-line"><b class="sw-no"></b><span class="sw-act"></span></span></span><span class="sw-meta"></span><span class="stab-state"></span><span class="sw-actions">${acts}</span>`;
+        row.innerHTML = `<span class="sw-key"></span><span class="stab-sigil"></span><i class="stab-draft" title="${t('ses.tab.draft')}">${ic('✎')}</i><span class="sw-body"><span class="sw-title"></span><span class="sw-line"><b class="sw-no"></b><span class="stab-review-chip" hidden></span><span class="sw-act"></span></span></span><span class="sw-meta"></span><span class="stab-state"></span><span class="sw-actions">${acts}</span>`;
         row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
         // (what the buttons act on is read when they are pressed: the row is rewritten in place)
         const now = () => this.hub.get(id) || s;
@@ -1184,7 +1220,9 @@ export class Switcher {
     r.s = s;
     row.classList.toggle('current', s.id === this.focused());
     row.classList.toggle('has-draft', !!this.hasDraft(s.id));
+    row.classList.toggle('sw-review', s.kind === 'review');
     row.dataset.state = s.state;
+    paintReviewChip(row.querySelector('.stab-review-chip'), s);
     const node = stateNode(s);
     if (r.node !== node) {
       r.node = node;

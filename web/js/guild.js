@@ -116,9 +116,11 @@ function demoData() {
 
 // ── the modal ─────────────────────────────────────────────────────────
 export class Guild {
-  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore, onUseWorkflow } = {}) {
+  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore, onUseWorkflow, onRunPipelineWorkflow, onOpenExtensions } = {}) {
     // GUILD → WORKFLOWS: "Start a PARTY with this workflow" (main.js turns the session's lever on with it)
     this.onUseWorkflow = onUseWorkflow || null;
+    this.onRunPipelineWorkflow = onRunPipelineWorkflow || null;
+    this.onOpenExtensions = onOpenExtensions || null;
     this.equipStore = equipStore; // the installed equipment (equipments.js), shared with the 🎒 chip
     this.root = root;
     this.sfx = sfx || null;

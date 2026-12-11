@@ -52,7 +52,7 @@ export function reviewCommand(content) {
 const COMPACT_HARNESSES = new Set(['claude-code', 'codex', 'antigravity']);
 const REVIEW_HARNESSES = { 'claude-code': 'Claude Code', codex: 'Codex' };
 export function slashCommands({ kind = null, provider = 'openai', harness = null } = {}) {
-  if (kind === 'gm' || kind === 'skill' || kind === 'character') return [];
+  if (kind === 'gm' || kind === 'skill' || kind === 'character' || kind === 'review') return [];
   const out = [];
   const isHarness = provider === 'harness';
   if (!isHarness || COMPACT_HARNESSES.has(harness)) {
