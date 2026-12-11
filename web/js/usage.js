@@ -11,7 +11,7 @@ const svgEl = (tag, attrs = {}) => {
   for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
   return e;
 };
-const DASH = ['', '6 4', '2 3']; // the lines of one card: told apart by their pattern (the mono screen has one colour)
+const DASH = ['', '6 4', '2 3', '8 3 2 3', '8 2 2 2 2 2']; // the lines of one card: told apart by their pattern (the mono screen has one colour)
 const DAY = 86400000;
 
 const el = (tag, cls, text) => {
@@ -367,8 +367,7 @@ export class UsagePanel {
   // the server every 30 minutes, or only an open page.
   chart(hist, from, to, auto = null) {
     const ids = Object.keys(hist.series)
-      .sort((a, b) => (hist.series[a].minutes || 1e9) - (hist.series[b].minutes || 1e9) || a.localeCompare(b))
-      .slice(0, 3);
+      .sort((a, b) => (hist.series[a].minutes || 1e9) - (hist.series[b].minutes || 1e9) || a.localeCompare(b));
     const W = 320;
     const H = 70;
     const P = { l: 2, r: 2, t: 6, b: 14 };
@@ -405,7 +404,8 @@ export class UsagePanel {
         dpath += `${!prev || at - prev > 65 * 60000 ? 'M' : 'L'}${x(at).toFixed(1)},${y(vals[id]).toFixed(1)}`;
         prev = at;
       }
-      if (dpath) svg.append(svgEl('path', { d: dpath, class: 'l', ...(DASH[i] ? { 'stroke-dasharray': DASH[i] } : {}) }));
+      const dash = DASH[i % DASH.length];
+      if (dpath) svg.append(svgEl('path', { d: dpath, class: 'l', ...(dash ? { 'stroke-dasharray': dash } : {}) }));
     });
     // hover: a vertical line, a dot per line, the values in a box
     const cross = svgEl('line', { y1: P.t, y2: H - P.b, class: 'x' });
@@ -453,7 +453,8 @@ export class UsagePanel {
       ids.forEach((id, i) => {
         const item = el('span', 'us-leg');
         const sw = svgEl('svg', { viewBox: '0 0 22 6', width: 22, height: 6 });
-        sw.append(svgEl('line', { x1: 0, x2: 22, y1: 3, y2: 3, class: 'l', ...(DASH[i] ? { 'stroke-dasharray': DASH[i] } : {}) }));
+        const dash = DASH[i % DASH.length];
+        sw.append(svgEl('line', { x1: 0, x2: 22, y1: 3, y2: 3, class: 'l', ...(dash ? { 'stroke-dasharray': dash } : {}) }));
         item.append(sw, document.createTextNode(names[i]));
         leg.append(item);
       });
