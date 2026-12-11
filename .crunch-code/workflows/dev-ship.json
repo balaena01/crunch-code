@@ -2,8 +2,8 @@
   "v": 1,
   "kind": "pipeline",
   "id": "dev-ship",
-  "title": "Dev check & ship",
-  "description": "Run check, i18n, and secrets checks in parallel via crunch-sh, summarize committed changes, get explicit approval, push committed changes to dev, and wait for GitHub Actions CI.",
+  "title": "Dev check, audit & ship",
+  "description": "Run static checks in parallel via crunch-sh, audit committed changes in a READ ONLY cross-provider review session, get explicit push approval, push HEAD to origin/<branch>, and wait for GitHub Actions CI.",
   "inputs": [
     {
       "key": "branch",
@@ -18,34 +18,36 @@
       "kind": "sh_batch",
       "jobs": [
         {
-          "id": "syntax",
-          "cmd": "node scripts/check.js"
+          "cmd": "node scripts/check.js",
+          "id": "syntax"
         },
         {
-          "id": "i18n",
-          "cmd": "node scripts/i18n-check.js"
+          "cmd": "node scripts/i18n-check.js",
+          "id": "i18n"
         },
         {
-          "id": "secrets",
-          "cmd": "node scripts/secrets-check.js"
+          "cmd": "node scripts/secrets-check.js",
+          "id": "secrets"
         }
       ],
+      "mode": "allSettled",
       "timeoutSec": 180
     },
     {
-      "id": "summary",
-      "title": "Summarize committed changes",
-      "kind": "agent",
-      "permission": "read",
-      "prompt": "Inspect `git status -s`, `git log -n 5 --oneline`, and `git diff origin/{{input.branch}}..HEAD --stat` (read-only). Summarize the committed changes ready to push to origin/{{input.branch}} and flag any uncommitted files if present.\n\nObjective: {{objective}}\n\nParallel checks output:\n{{steps.checks.out}}"
+      "id": "audit",
+      "title": "Independent diff audit",
+      "kind": "review",
+      "prompt": "Inspect the committed changes ready to push to origin/{{input.branch}} in read-only mode (`git status -s`, `git log origin/{{input.branch}}..HEAD --oneline`, `git diff origin/{{input.branch}}..HEAD --stat`, and key changed files).\n\n1. Briefly summarize the commits ready to push and note any uncommitted files.\n2. Check for security issues, obvious bugs, or unintended changes in the committed diff.\n\nObjective: {{objective}}\n\nParallel static checks output:\n{{steps.checks.out}}",
+      "timeoutSec": 360,
+      "onBlocker": "gate"
     },
     {
       "id": "approve_push",
       "title": "Approve push of committed changes",
       "kind": "gate",
       "mode": "confirm",
-      "always": true,
-      "prompt": "Confirm pushing already-committed changes to origin/{{input.branch}} (this workflow does not create a commit).\n\nSummary:\n{{steps.summary.out}}"
+      "prompt": "Confirm pushing already-committed changes to origin/{{input.branch}} (this workflow does not create a commit).\n\nAudit report:\n{{steps.audit.out}}",
+      "always": true
     },
     {
       "id": "push",
