@@ -1426,8 +1426,10 @@ export class SessionStore {
           // Swarm's turns take another way (above)
           const outcome = !gmSet && s.workspace && watchedSession(s, model) ? outcomeGuard({ scope: s.id, workspace: s.workspace, scratch: this.scratchOf(s), emit, readsOnly: writesNothingCommand, askChanged: (o) => askChanged({ ...o, emit, scope: s.id, mode: turnPerm() }), onLater: (words) => blocked(null)(words, null), patrolMs: Number(process.env.CRUNCH_TEST_OUTCOME_PATROL_MS) || 30000 }) : null;
           approve.outcome = outcome;
+          const noPlan = s.kind === 'review';
+          if (noPlan) approve.noPlan = true;
           try {
-            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: turnPerm(), equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
+            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: turnPerm(), equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(noPlan ? { noPlan: true } : {}), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
           } finally {
             if (outcome) await outcome.end({ signal: run.ac.signal }).catch(() => {});
           }

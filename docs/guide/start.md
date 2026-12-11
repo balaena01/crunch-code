@@ -177,8 +177,8 @@ OPTIONS → ALERTS →「スマホに通知」で、BOSS（承認待ち）・PAR
 | `CRUNCH_WORKSPACE` | カレントディレクトリ | 起動フォルダ。新しいセッションの作業フォルダの初期値 |
 | `CRUNCH_VISION` | なし | `1` で `env` プロバイダのモデルを画像対応にする（他のモデルは OPTIONS → MODELS の 🖼 で設定） |
 | `CRUNCH_AUTO_APPROVE` | なし | `1` で承認を省略（高危険コマンドは省略しない。自分専用の使い捨て環境以外では非推奨） |
-| `PORT` / `CRUNCH_PORT` | `3939` | サーバーの待受ポート |
-| `HOST` / `CRUNCH_HOST` | `127.0.0.1` | サーバーが待つアドレス。`0.0.0.0` で LAN でも待つ（ほかの端末はトークンでサインインする。[LAN から使う](#lan-から使うサインイン)） |
+| `PORT` / `CRUNCH_PORT` | `3939` | サーバーの待受ポート（両方指定した場合は `CRUNCH_PORT` が優先） |
+| `HOST` / `CRUNCH_HOST` | `127.0.0.1` | サーバーが待つアドレス。`0.0.0.0` で LAN でも待つ（両方指定した場合は `CRUNCH_HOST` が優先。ほかの端末はトークンでサインインする。[LAN から使う](#lan-から使うサインイン)） |
 | `CRUNCH_DATA_DIR` | `~/.crunch-code` | セッションと設定ファイルの保存先 |
 | `CRUNCH_ALLOWED_HOSTS` | なし | `127.0.0.1` / `localhost` 以外の Host で開くときに許可するサーバー側のホスト（カンマ区切り。ポート省略や `http://` 付きも可） |
 | `CRUNCH_TAILNET_USERS` | この PC の Tailscale の持ち主 | Tailscale 経由で入れるアカウント（カンマ区切り）。ほかのアカウントの端末は 403 |
