@@ -125,7 +125,7 @@ export function extensionsSection(parent, { tick = () => {}, flash = () => {} } 
       titleLine.appendChild(tag);
     }
     if (!ext.supported) {
-      const tag = el('span', 'opt-dim', ` · ${t('ext.windowsOnly')}`);
+      const tag = el('span', 'opt-dim', ` · ${t('ext.unsupportedOs')}`);
       tag.style.fontWeight = 'normal';
       titleLine.appendChild(tag);
     }

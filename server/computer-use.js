@@ -13,14 +13,16 @@ import { fileURLToPath } from 'node:url';
 import { safeEnv } from './tools.js';
 import { DATA_DIR } from './settings.js';
 import { decodePNG, encodePNG } from './characters/png.js';
-import { readMouseRelease, verifyMouseFetched, PLATFORM as MOUSE_PLATFORM } from './mouse-release.js';
+import { readMouseRelease, verifyMouseFetched, mouseExeFor, PLATFORM as MOUSE_PLATFORM } from './mouse-release.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BIN_NAME = process.platform === 'win32' ? 'crunch-mouse.exe' : 'crunch-mouse';
-const KERNEL_NAME = process.platform === 'win32' ? 'crunch-mouse-kernel.exe' : 'crunch-mouse-kernel';
 const DISABLED_VALUES = new Set(['off', '0', 'false', 'no', 'none']);
 const TRUTHY_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const MCP_PROTOCOL_VERSION = '2024-11-05';
+
+function kernelExeFor(platform = MOUSE_PLATFORM) {
+  return String(platform || '').startsWith('win32-') ? 'crunch-mouse-kernel.exe' : 'crunch-mouse-kernel';
+}
 
 function isExistingFile(filePath) {
   if (!filePath) return false;
@@ -43,7 +45,13 @@ function findInPath(binName, env = process.env) {
   return null;
 }
 
-export function discoverCrunchMouseKernel({ env = process.env, kernel = null, binaryPath = null, rootDir = ROOT } = {}) {
+export function discoverCrunchMouseKernel({
+  env = process.env,
+  kernel = null,
+  binaryPath = null,
+  rootDir = ROOT,
+  platform = MOUSE_PLATFORM,
+} = {}) {
   const explicit = kernel != null ? String(kernel).trim() : String((env && env.CRUNCH_MOUSE_KERNEL) || '').trim();
   if (explicit) {
     if (DISABLED_VALUES.has(explicit.toLowerCase())) return null;
@@ -51,14 +59,15 @@ export function discoverCrunchMouseKernel({ env = process.env, kernel = null, bi
     return isExistingFile(resolved) ? resolved : null;
   }
 
+  const kernelName = kernelExeFor(platform);
   const candidates = [];
   if (binaryPath) {
     const binDir = path.dirname(path.resolve(binaryPath));
-    candidates.push(path.join(binDir, KERNEL_NAME));
-    candidates.push(path.resolve(binDir, '..', '..', 'kernel', '.lake', 'build', 'bin', KERNEL_NAME));
+    candidates.push(path.join(binDir, kernelName));
+    candidates.push(path.resolve(binDir, '..', '..', 'kernel', '.lake', 'build', 'bin', kernelName));
   }
-  candidates.push(path.join(rootDir, 'binaries', KERNEL_NAME));
-  candidates.push(path.resolve(rootDir, '..', 'crunch-mouse', 'kernel', '.lake', 'build', 'bin', KERNEL_NAME));
+  candidates.push(path.join(rootDir, 'binaries', kernelName));
+  candidates.push(path.resolve(rootDir, '..', 'crunch-mouse', 'kernel', '.lake', 'build', 'bin', kernelName));
 
   for (const c of candidates) {
     if (isExistingFile(c)) return path.resolve(c);
@@ -75,6 +84,7 @@ export function discoverCrunchMouse({
   release = undefined,
   platform = MOUSE_PLATFORM,
 } = {}) {
+  const binName = mouseExeFor(platform);
   const explicit = binary != null ? String(binary).trim() : String((env && env.CRUNCH_MOUSE_BIN) || '').trim();
   if (explicit) {
     if (DISABLED_VALUES.has(explicit.toLowerCase())) {
@@ -84,34 +94,34 @@ export function discoverCrunchMouse({
     if (!isExistingFile(resolved)) {
       return { available: false, reason: `CRUNCH_MOUSE_BIN not found: ${resolved}`, binaryPath: null, kernelPath: null, source: 'env-missing', tag: null };
     }
-    const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir });
+    const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir, platform });
     return { available: true, reason: null, binaryPath: resolved, kernelPath, source: binary != null ? 'explicit' : 'env', tag: null };
   }
 
   const candidates = [
-    { source: 'staged', path: path.join(rootDir, 'binaries', BIN_NAME) },
-    { source: 'sibling', path: path.resolve(rootDir, '..', 'crunch-mouse', 'target', 'release', BIN_NAME) },
+    { source: 'staged', path: path.join(rootDir, 'binaries', binName) },
+    { source: 'sibling', path: path.resolve(rootDir, '..', 'crunch-mouse', 'target', 'release', binName) },
   ];
   for (const c of candidates) {
     if (isExistingFile(c.path)) {
       const resolved = path.resolve(c.path);
-      const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir });
+      const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir, platform });
       return { available: true, reason: null, binaryPath: resolved, kernelPath, source: c.source, tag: null };
     }
   }
 
-  // Verified downloaded extension binary (DATA_DIR/extensions/crunch-mouse/<tag>/<platform>/crunch-mouse.exe)
+  // Verified downloaded extension binary (DATA_DIR/extensions/crunch-mouse/<tag>/<platform>/crunch-mouse[.exe])
   const rel = release !== undefined ? release : readMouseRelease();
   const fetched = verifyMouseFetched({ release: rel, dataDir, platform });
   if (fetched.path) {
     const resolved = path.resolve(fetched.path);
-    const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir });
+    const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: resolved, rootDir, platform });
     return { available: true, reason: null, binaryPath: resolved, kernelPath, source: 'release', tag: (rel && rel.tag) || null };
   }
 
-  const fromPath = findInPath(BIN_NAME, env);
+  const fromPath = findInPath(binName, env);
   if (fromPath) {
-    const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: fromPath, rootDir });
+    const kernelPath = discoverCrunchMouseKernel({ env, kernel, binaryPath: fromPath, rootDir, platform });
     return { available: true, reason: null, binaryPath: fromPath, kernelPath, source: 'path', tag: null };
   }
 
