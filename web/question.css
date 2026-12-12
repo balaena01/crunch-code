@@ -29,6 +29,17 @@
 .ask-read-options { margin: 0; padding: 0 0 0 1.7em; list-style: decimal outside; font-size: 14px; color: var(--ink); }
 .ask-read-options li { padding: 5px 0; border-top: 1px solid var(--line); }
 .ask-read-options li::marker { color: var(--ask); font-weight: 700; }
+.ask-pick {
+  display: block; width: 100%; min-height: 44px; padding: 8px 10px; box-sizing: border-box;
+  text-align: left; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg2); color: var(--ink);
+}
+.ask-pick:focus-visible { outline: 2px solid var(--ask); outline-offset: 2px; }
+.ask-pick[aria-pressed="true"] { color: var(--ask); border-color: currentColor; background: color-mix(in srgb, var(--ask) 10%, var(--bg2)); }
+.ask-pick[aria-pressed="true"]::before { content: "✓ "; }
+.chip-att.chip-reply { max-width: 72vw; flex: none; }
+.chip-reply > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chip-reply > button { min-width: 28px; min-height: 28px; }
 .ask-q { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ask-q + .ask-q { border-top: 1px solid var(--line); padding-top: 8px; }
 .ask-qhead { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

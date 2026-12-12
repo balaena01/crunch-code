@@ -89,6 +89,16 @@ const econ = new Economy();
 const transcript = new Transcript($('transcript'));
 // an answer from a choice card in the LOG (web/js/question.js) → the session it belongs to (server/questions.js)
 transcript.onQuestion = (sid, body) => api('POST', `/api/sessions/${sid}/question`, body);
+transcript.replyDraft = () => {
+  if (REPLAY || !focusId || studioLocked()) return null;
+  const session = focusId;
+  return {
+    items: attachments.items,
+    pick: (id, question, label) => {
+      if (focusId === session && !studioLocked()) attachments.toggleReply(id, question, label);
+    },
+  };
+};
 // orchestrator mode: PARTY SELECT, the worker log drawer, and the global orchestrator config
 const party = new PartySelect($('party'), {
   sfx,
@@ -1337,7 +1347,8 @@ async function runTurn(text, info) {
   const ir = $('input').getBoundingClientRect();
   fx.burst(ir.left + ir.width / 2, ir.top, { count: 70, colors: [C.pink, C.lemon, C.cyan], speed: 600, life: 0.9, angle: -Math.PI / 2, spread: 1.4, size: 3 });
   fx.ring(ir.left + ir.width / 2, ir.top + ir.height / 2, { color: C.pink, radius: 300, width: 8, life: 0.6 });
-  const sent = attachments.items.slice();
+  const { sent, text: prompt } = attachments.promptWithReplies(text);
+  text = prompt;
   const files = sent.filter((a) => a.kind !== 'todo').length; // (GameMaster's TODO tags give no ITEM BONUS)
   if (files) {
     info.power += files * 40;
@@ -1414,9 +1425,9 @@ const questionWaiting = (s) => !!s && s.state === 'blocked' && Array.isArray(s.p
 async function sendWhileBusy(text, { steer = false } = {}) {
   const id = focusId;
   if (!id || REPLAY) return;
-  const sent = attachments.items.slice();
-  const content = attachments.buildContent(text);
-  const display = { text, info: { power: 0, mult: 1, lines: 0 }, attachments: await displayAttachments(sent), ...todoTagsOf(sent) };
+  const { sent, text: prompt } = attachments.promptWithReplies(text);
+  const content = attachments.buildContent(prompt);
+  const display = { text: prompt, info: { power: 0, mult: 1, lines: 0 }, attachments: await displayAttachments(sent), ...todoTagsOf(sent) };
   let r;
   try {
     // (the server's steer answers a waiting card with these words; the queue would only keep them for later)
@@ -3838,6 +3849,7 @@ initDemo({ arena, composer, params });
 // ── attachments, the input's drafts, voice input, the composer at rest on a phone: composer-extras.js ──
 // (made here, where their code was: the session tabs, GameMaster's TODO and the casino are made by now)
 initComposerExtras({
+  syncReplies: (items) => transcript.syncReplies(items),
   drafts,
   sfx,
   fx,

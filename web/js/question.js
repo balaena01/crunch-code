@@ -32,7 +32,14 @@ function head(ev) {
   return h;
 }
 
-export function questionCard(ev, { onSend } = {}) {
+export function syncReplyButtons(root, items) {
+  const selected = new Map(items.filter((it) => it.kind === 'reply').map((it) => [it.id, it.name]));
+  for (const button of root.querySelectorAll('.ask-pick')) {
+    button.setAttribute('aria-pressed', String(selected.get(button.dataset.reply) === button.textContent));
+  }
+}
+
+export function questionCard(ev, { onSend, draft } = {}) {
   const qs = Array.isArray(ev.questions) ? ev.questions : [];
   const card = el('div', 'ask-card');
   card.dataset.id = ev.id;
@@ -40,8 +47,9 @@ export function questionCard(ev, { onSend } = {}) {
   card.append(head(ev));
   if (ev.type === 'question.display') {
     card.dataset.state = 'display';
-    card.querySelector('.ask-state').textContent = t('ask.card.readOnly');
-    card.append(el('div', 'ask-reply', t('ask.card.replyInChat')));
+    const canPick = draft && qs.some((q) => !q.secret && q.options?.length);
+    card.querySelector('.ask-state').textContent = t(canPick ? 'ask.card.inChat' : 'ask.card.readOnly');
+    card.append(el('div', 'ask-reply', t(canPick ? 'ask.card.pickReply' : 'ask.card.replyInChat')));
     // Codex sometimes echoes all questions and choices as plain message text.
     // Compare only the complete text, preserving any distinct context.
     const compact = (s) => String(s || '').replace(/\s+/g, ' ').trim();
@@ -52,7 +60,8 @@ export function questionCard(ev, { onSend } = {}) {
         !['', '- ', '* ', '• ', null].some((mark) => context === copies(mark))) {
       card.append(disclosure(ev.title, 'ask.card.context'));
     }
-    showQuestions(card, qs, true);
+    showQuestions(card, qs, true, draft?.pick);
+    if (canPick) syncReplyButtons(card, draft.items);
     return card;
   }
   if (ev.title) card.append(el('div', 'ask-title ask-text', ev.title));
@@ -199,8 +208,8 @@ function disclosure(text, key) {
   return details;
 }
 
-function showQuestions(card, qs, display = false) {
-  for (const q of qs) {
+function showQuestions(card, qs, display = false, pick) {
+  for (const [index, q] of qs.entries()) {
     const box = el('div', 'ask-q');
     const text = String(q.question || '').trim();
     // Prefer the actual question. Keep the rest verbatim, even for old LOG entries.
@@ -208,12 +217,23 @@ function showQuestions(card, qs, display = false) {
     const split = end >= 0 && end < 110 ? end + 1 : 0;
     const long = display && text.length > 110;
     const prefix = !long ? text : split ? text.slice(0, split) : Array.from(text).slice(0, 90).join('');
-    box.append(el('div', 'ask-text', long && !split ? prefix + '…' : prefix));
+    const summary = long && !split ? prefix + '…' : prefix;
+    box.append(el('div', 'ask-text', summary));
     if (q.note) box.append(el('div', 'ask-note', q.note));
     if (long) box.append(disclosure(text.slice(prefix.length).trim(), 'ask.card.details'));
     if (!q.secret && display && q.options?.length) {
       const list = el('ol', 'ask-read-options');
-      for (const o of q.options) list.append(el('li', '', o.label));
+      for (const o of q.options) {
+        const row = el('li');
+        if (pick) {
+          const b = el('button', 'ask-pick', o.label);
+          b.type = 'button';
+          b.dataset.reply = JSON.stringify([card.dataset.id, index]);
+          b.addEventListener('click', () => pick(b.dataset.reply, summary, o.label));
+          row.append(b);
+        } else row.textContent = o.label;
+        list.append(row);
+      }
       box.append(list);
     } else if (!q.secret) {
       for (const o of q.options || []) box.append(el('div', 'ask-note', o.description ? `• ${o.label} — ${o.description}` : `• ${o.label}`));
