@@ -662,15 +662,19 @@ rl.on('line', (line) => {
     const skills = [...skillsIn(pathMod.join(cwd, '.agents', 'skills'), 'repo'), ...extraRoots.flatMap((r) => skillsIn(r, 'user'))];
     return out({ id, result: { data: [{ cwd, skills, errors: [] }] } });
   }
+  // Check the actual RPC even on /compact, which never sends turn/start. Do not echo the instructions.
+  const expected = process.env.FAKE_CODEX_EXPECT_INSTRUCTIONS;
+  if ((method === 'thread/start' || method === 'thread/resume') && expected !== undefined && params.developerInstructions !== (expected || undefined)) {
+    return out({ id, error: { code: -32602, message: `Unexpected developerInstructions on ${method}` } });
+  }
   if (method === 'thread/start') {
     const tid = `thr_${Math.random().toString(36).slice(2, 8)}`;
     threads.set(tid, { instructions: params.developerInstructions || '', model: params.model, resumed: false, sandbox: params.sandbox || null });
     return out({ id, result: { thread: { id: tid }, model: params.model || 'fake-codex', cwd: params.cwd, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } } });
   }
   if (method === 'thread/resume') {
-    const t = threads.get(params.threadId) || { instructions: 'ADHD readers (restored)', resumed: true };
-    t.resumed = true;
-    threads.set(params.threadId, t);
+    if (params.threadId === 'missing-thread') return out({ id, error: { code: -32600, message: 'thread not found' } });
+    threads.set(params.threadId, { ...threads.get(params.threadId), instructions: params.developerInstructions || '', resumed: true, sandbox: params.sandbox || null });
     return out({ id, result: { thread: { id: params.threadId } } });
   }
   if (method === 'thread/fork') {

@@ -573,6 +573,8 @@ Whether GameMaster tells you too much, and whether its reports are right, is cou
 
 GameMaster's conversation is kept by the AI it runs on (Claude Code, Codex, Grok Build, Gemini CLI). A normal restart goes on from that conversation (Claude Code: `--resume`; Codex: `thread/resume`; Grok Build and Gemini CLI: `session/load`).
 
+If GameMaster lost its role or delegation instructions when Codex compacted a conversation on an older version of Crunch Code, [compact the same conversation again to restore the instructions](sessions.md#restore-instructions-lost-during-codex-compaction). Choosing **Reset the conversation (LOG, notes and TODO are kept)** and confirming starts a new conversation without carrying over the old one.
+
 In these cases the conversation starts anew:
 
 - GameMaster's folder moved (a GameMaster that an earlier version started in a folder you picked)

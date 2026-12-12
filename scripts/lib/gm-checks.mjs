@@ -4146,6 +4146,13 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     // its next turn goes on in that conversation: nothing in front
     const t2 = await gmTurn('and now?');
     c(t2 && !carryOf(t2) && /resumed=yes/.test(said(t2)) && !/Your earlier conversation/.test(said(t2)), `the next turn resumes it, with nothing in front (${said(t2).slice(0, 120)})`);
+    // GameMaster skips the session's slash handler. Codex still recognizes a bare /compact on resume.
+    const compact = await gmTurn('/compact');
+    const crunches = (compact?.events || []).filter((e) => e.type === 'context' && e.crunch).map((e) => e.crunch);
+    const [start, done] = crunches;
+    c(crunches.length === 2 && start.phase === 'start' && done.phase === 'done' && start.id && start.id === done.id &&
+      crunches.every((e) => e.by === 'Codex' && e.trigger === 'manual') && !said(compact),
+      `GameMaster: /compact records manual Codex CRUNCH start and done events with the same ID and no regular reply (${J(crunches)})`);
     // Claude Code takes over (its conversation went with "start over"): the same
     await request('PATCH', `/api/sessions/${gmId}`, { modelRef: 'claude-code/default' });
     const t3 = await gmTurn('check [gm-claude] [gm-carry]');

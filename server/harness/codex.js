@@ -318,8 +318,8 @@ const headline = (s) => {
 const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
 
 // what Codex can do for the prohibitions (server/prohibitions.js): it asks only for what leaves its read-only
-// sandbox (no hook for reads), a decline carries no words, and developerInstructions are read when the thread
-// starts only (sessions.js sends what changed before the prompt: notice).
+// sandbox (no hook for reads), a decline carries no words, and resuming with updated developerInstructions
+// does not change the current history until compaction (sessions.js sends changes before the prompt: notice).
 // For the backstage model (server/backstage.js): answers in a JSON schema (outputSchema), tools off (NO_TOOLS).
 // Skills (server/skills/): it reads .agents/skills itself and takes a folder of links to the others with
 // skills/extraRoots/set ('roots')
@@ -378,7 +378,7 @@ export function noToolsConfig(home = process.env.CODEX_HOME || path.join(os.home
   return config;
 }
 
-// Words about the sandbox, added to developerInstructions when a thread with tools starts (TODO tda0676).
+// Words about the sandbox, added to developerInstructions for threads with tools (TODO tda0676).
 // Codex runs a shell command in its read-only sandbox (thread/start sandbox, turn/start sandboxPolicy below) unless the
 // model asks for escalated permissions; only then does it ask us (item/commandExecution/requestApproval: a BOSS, or
 // the session's permission mode). Without these words the model tries a test run in the sandbox first. In the
@@ -853,11 +853,14 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     // .crunch-code/skills, DATA_DIR/skills, .claude/skills; one per name), for this process only (an older Codex
     // without the method: nothing happens). The links go when the process has ended
     if (links) await s.request('skills/extraRoots/set', { extraRoots: [links.dir] }, 10000).catch(() => {});
-    const sandbox = 'read-only';
+    // Each app-server needs the instructions to rebuild developer context on compaction, including /compact.
+    // On ordinary resumes Codex keeps the existing history without appending another copy (CLI 0.177.3).
+    const developerInstructions = [appendSystemPrompt, noTools ? '' : sandboxWords()].filter(Boolean).join('\n\n');
+    const threadOptions = { cwd: workspace, ...POLICY, sandbox: 'read-only', ...(developerInstructions ? { developerInstructions } : {}) };
     let opened = null;
     if (resume) {
       try {
-        opened = await s.request('thread/resume', { threadId: resume, cwd: workspace, ...POLICY, sandbox, excludeTurns: true });
+        opened = await s.request('thread/resume', { threadId: resume, ...threadOptions, excludeTurns: true });
       } catch {
         opened = null; // the old thread is gone: start a new one
       }
@@ -895,9 +898,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
       return;
     }
-    // (a thread with tools also gets the words on its sandbox: sandboxWords)
-    const developerInstructions = [appendSystemPrompt, noTools ? '' : sandboxWords()].filter(Boolean).join('\n\n');
-    if (!opened) opened = await s.request('thread/start', { cwd: workspace, ...(model && model !== 'default' ? { model } : {}), ...POLICY, sandbox, threadSource: 'user', ...(developerInstructions ? { developerInstructions } : {}), ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
+    if (!opened) opened = await s.request('thread/start', { ...threadOptions, ...(model && model !== 'default' ? { model } : {}), threadSource: 'user', ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
     threadId = opened.thread && opened.thread.id;
     // fresh: the thread asked for could not be resumed, this one is new (the prompt below is read after this call:
     // GameMaster's turn may still put its earlier conversation in front of it, sessions.js)

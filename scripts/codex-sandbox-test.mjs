@@ -16,6 +16,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH || os.tmpdir(), 'crunch-codex-sb-'));
 process.env.CRUNCH_DATA_DIR = path.join(tmp, 'data');
 process.env.CRUNCH_CODEX_BIN = path.join(ROOT, 'scripts', 'fixtures', 'fake-codex.mjs');
+process.env.CODEX_HOME = path.join(tmp, 'codex');
 fs.mkdirSync(process.env.CRUNCH_DATA_DIR, { recursive: true });
 const work = path.join(tmp, 'work');
 fs.mkdirSync(work, { recursive: true });
@@ -40,9 +41,18 @@ function check(ok, label) {
 }
 
 // ── 2. turns with the fake Codex ──
-async function turn({ decision = 'allow', noTools = false, appendSystemPrompt = 'ADHD readers: short sentences.' } = {}) {
+async function turn({
+  decision = 'allow',
+  noTools = false,
+  appendSystemPrompt = 'ADHD readers: short sentences.',
+  content = '[sandbox-test] run the tests',
+  resume,
+  env,
+} = {}) {
   const events = [];
   const asked = [];
+  let threadId;
+  let fresh;
   const approve = async (req) => {
     asked.push(req);
     return decision;
@@ -50,7 +60,7 @@ async function turn({ decision = 'allow', noTools = false, appendSystemPrompt = 
   let error = null;
   try {
     await codex.runTurn({
-      messages: [{ role: 'user', content: '[sandbox-test] run the tests' }],
+      messages: [{ role: 'user', content }],
       emit: (e) => events.push(e),
       signal: null,
       approve,
@@ -58,6 +68,12 @@ async function turn({ decision = 'allow', noTools = false, appendSystemPrompt = 
       scratch: path.join(tmp, 'scratch'),
       model: 'default',
       appendSystemPrompt,
+      resume,
+      env,
+      onSession: (id, info) => {
+        threadId = id;
+        fresh = info.fresh;
+      },
       skills: false,
       noTools,
     });
@@ -65,10 +81,10 @@ async function turn({ decision = 'allow', noTools = false, appendSystemPrompt = 
     error = String((err && err.message) || err);
   }
   const end = events.find((e) => e.type === 'turn.end');
-  const answer = end ? String(end.messages[0].content) : '';
+  const answer = end?.messages[0]?.content || '';
   const fields = Object.fromEntries(answer.split(' | ').slice(1).map((kv) => kv.split('=')));
   const results = events.filter((e) => e.type === 'tool.result');
-  return { events, asked, answer, fields, results, error };
+  return { events, asked, answer, fields, results, error, threadId, fresh };
 }
 
 {
@@ -88,8 +104,34 @@ async function turn({ decision = 'allow', noTools = false, appendSystemPrompt = 
 }
 
 {
-  const r = await turn({ decision: 'allow', noTools: true, appendSystemPrompt: '' });
-  check(r.fields.words === 'no', `a backstage thread without tools gets no sandbox words (words=${r.fields.words || r.error})`);
+  for (const appendSystemPrompt of ['', 'Sample backstage instructions.']) {
+    const r = await turn({ noTools: true, appendSystemPrompt, env: { FAKE_CODEX_EXPECT_INSTRUCTIONS: appendSystemPrompt } });
+    check(r.fields.words === 'no', appendSystemPrompt ? 'noTools sends only the caller instructions in thread/start developerInstructions' : 'noTools omits empty developerInstructions from thread/start');
+  }
+}
+
+// Each fake app-server checks the exact RPC argument. Check the thread ID too, since a failed
+// resume can silently start another thread.
+{
+  const appendSystemPrompt = 'Sample role.\nDelegate sample tasks.';
+  const env = { FAKE_CODEX_EXPECT_INSTRUCTIONS: `${appendSystemPrompt}\n\n${codex.sandboxWords()}` };
+  const start = await turn({ appendSystemPrompt, env });
+  const resume = start.threadId;
+  check(!!resume && !start.error, 'thread/start sends the expected developerInstructions argument');
+  for (const [content, trigger] of [['continue'], ['[compact] continue', 'auto'], ['/compact', 'manual'], ['continue again']]) {
+    const r = await turn({ appendSystemPrompt, env, resume, content, decision: 'deny' });
+    check(!!resume && r.threadId === resume && !r.fresh && !r.error, `thread/resume sends matching developerInstructions and keeps the thread ID: ${content}`);
+    if (trigger !== 'manual') {
+      check(r.answer.startsWith(`Codex done: ${content} | roots=`), `the user input stays unchanged: ${content}`);
+    }
+    if (trigger) {
+      check(r.events.some((e) => e.crunch?.phase === 'done' && e.crunch.trigger === trigger), `fake Codex notifications produce a CRUNCH done event with trigger=${trigger}`);
+    }
+  }
+  const lost = await turn({ appendSystemPrompt, env, resume: 'missing-thread', decision: 'deny' });
+  check(lost.fresh && lost.threadId !== 'missing-thread' && lost.fields.words === 'yes' && lost.fields.decision === 'decline', 'a missing thread falls back to thread/start with matching developerInstructions and still asks for approval');
+  const missing = await turn({ appendSystemPrompt, env, resume: 'missing-thread', content: '/compact' });
+  check(!missing.threadId && missing.events.some((e) => e.key === 'srv.notice.codexCompactNoThread'), '/compact on a missing thread does not start a new one');
 }
 
 try {

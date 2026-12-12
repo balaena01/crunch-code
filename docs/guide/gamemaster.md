@@ -573,6 +573,8 @@ GameMaster が知らせすぎていないか、報告が正しいかを、モデ
 
 GameMaster の会話は、動かしている AI（Claude Code・Codex・Grok Build・Gemini CLI）が持つ。ふつうの再起動では、その会話の続きから始まる（Claude Code は `--resume`、Codex は `thread/resume`、Grok Build・Gemini CLI は `session/load`）。
 
+以前の Crunch Code で Codex の会話を圧縮し、役割や仕事の任せ方が抜けたときは、[同じ会話をもう一度圧縮して指示を戻す](sessions.md#codex-の圧縮で抜けた指示を戻す)。「会話をリセット（LOG・メモ・TODO はそのまま）」を押してリセットすると、前の会話は引き継がれない。
+
 次のときは、会話が新しく始まってしまう。
 
 - GameMaster のフォルダが引っ越した（前の版で、選んだフォルダで始めた GameMaster）
