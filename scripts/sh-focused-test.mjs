@@ -10,6 +10,7 @@ import {
   checkShAssets, checkShPlatform, fetchedPath, LOCAL_BIN, PLATFORM, sha256, SH_TARGETS, verifyFetched,
 } from '../server/sh/release.js';
 import { CrunchShClient, closeSharedShClient, getSharedShClient } from '../server/sh/client.js';
+import { buildPolicy } from '../server/sh/policy.js';
 import { executeTool } from '../server/tools.js';
 import { formatRunOutput, runGuarded, runBatchGuarded, sessionGuarded } from '../server/sh/gate.js';
 import { ShMetrics } from '../server/sh/metrics.js';
@@ -172,25 +173,34 @@ async function checkMcp() {
 }
 
 async function checkCacheTimings() {
+  const policy = buildPolicy({ workspace: work, scratch, roots: [scratch] });
+  assert(policy.off_limits.length && policy.off_limits_except.length && policy.key_files.length);
+  for (const invalid of [{ off_limits: [] }, { off_limits_except: [] }, { key_files: [] }, { allow_keys: true }]) {
+    await assert.rejects(measureShCache({ policy: { ...policy, ...invalid } }), /protected search policy/);
+  }
   // Script the clock so scheduling jitter is never needed to test the CI decision.
   async function measure(cold, faulty = false) {
     let time = 0;
     let opened = 0;
     let closed = 0;
     const result = await measureShCache({
-      cmd: 'rg fixture .', cwd: work, now: () => time,
+      cmd: 'rg fixture .', cwd: work, policy, now: () => time,
       createClient() {
         const pair = opened++;
         const times = [cold[pair], 5, 50, 50, 50, 500];
         return {
           async ensureReady() { time += 200; },
-          async run() {
+          async run(payload) {
+            assert.equal(payload.policy, policy);
             time += times.shift();
             const changed = faulty && pair === 1 && times.length === 0;
             return { exit_code: 0, stdout: changed ? 'changed' : 'same', stderr: '' };
           },
           async cacheStats() {
-            return { tree_hits: 5, file_hits: faulty && pair === 3 ? 0 : 5, invalidations: 0 };
+            return {
+              tree_hits: 5, file_hits: faulty && pair === 3 ? 0 : 5,
+              parent_reuses: faulty && pair === 2 ? 0 : 4, invalidations: 0,
+            };
           },
           close() { assert.equal(times.length, 0); closed++; },
         };
@@ -201,12 +211,12 @@ async function checkCacheTimings() {
     return result;
   }
   const jitter = await measure([60, 110, 110, 110, 110]);
-  assert(jitter.equal && jitter.hit);
+  assert(jitter.equal && jitter.hit && jitter.reused);
   assert.equal(jitter.speedup, 2.2);
   const regression = await measure([600, 95, 95, 95, 95]);
   assert.equal(regression.speedup, 1.9);
   const faulty = await measure([110, 110, 110, 110, 110], true);
-  assert(!faulty.equal && !faulty.hit);
+  assert(!faulty.equal && !faulty.hit && !faulty.reused);
 }
 
 async function checkDeadline() {

@@ -30,6 +30,7 @@ pub struct TreeEntry {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct CacheStats {
     pub file_hits: u64,
+    pub parent_reuses: u64,
     pub file_misses: u64,
     pub tree_hits: u64,
     pub tree_misses: u64,
@@ -155,6 +156,7 @@ struct CacheInner {
     tree_entries: usize,
     watched_roots: VecDeque<(String, PathBuf)>,
     file_hits: u64,
+    parent_reuses: u64,
     file_misses: u64,
     tree_hits: u64,
     tree_misses: u64,
@@ -395,28 +397,13 @@ pub enum SearchInput {
     KnownAbsent,
 }
 
-// The walker produces absolute paths under a resolved root. On Windows, resolving
-// the final path of every regular sibling requires another file handle per hit.
-// Verify the parent once per run of siblings, and still stat each leaf on every
-// search. Never reuse this check across requests, aliases or protected roots.
-#[cfg(windows)]
-fn regular_sibling(path: &Path, last_dir: &mut PathBuf) -> Option<fs::Metadata> {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    let parent = path.parent()?;
-    if !path.is_absolute() || path.to_str().is_none() {
-        return None;
-    }
-    if parent != last_dir.as_path() {
-        let canonical = strip_verbatim_prefix(&fs::canonicalize(parent).ok()?);
-        if canonical != parent {
-            return None;
-        }
-        *last_dir = canonical;
-    }
-    let meta = fs::symlink_metadata(path).ok()?;
-    (meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(meta)
+enum FileLookup {
+    Hit(SearchInput),
+    Miss(Option<u64>),
 }
+
+#[cfg(windows)]
+mod windows;
 
 pub struct WorkspaceCache {
     inner: Arc<Mutex<CacheInner>>,
@@ -555,7 +542,7 @@ impl WorkspaceCache {
     }
 
     pub fn read_file(&self, path: &Path, policy: &AccessPolicy) -> Result<Arc<Vec<u8>>, String> {
-        match self.load_input(path, policy, false, None, None)? {
+        match self.load_input(path, policy, false, None)? {
             SearchInput::Bytes(bytes) => Ok(bytes),
             _ => unreachable!("buffered reads always return bytes"),
         }
@@ -567,7 +554,7 @@ impl WorkspaceCache {
         policy: &AccessPolicy,
         literal: Option<&str>,
     ) -> Result<SearchInput, String> {
-        self.load_input(path, policy, true, literal, None)
+        self.load_input(path, policy, true, literal)
     }
 
     pub fn search_files<'a>(
@@ -576,16 +563,83 @@ impl WorkspaceCache {
         literal: Option<&'a str>,
     ) -> impl FnMut(&Path) -> Result<SearchInput, String> + 'a {
         #[cfg(windows)]
-        let mut last_dir = PathBuf::new();
+        let mut siblings = self
+            .inner
+            .lock()
+            .is_ok_and(|cache| !cache.files.is_empty())
+            .then(windows::Siblings::default);
         move |path| {
             #[cfg(windows)]
-            if policy.off_limits.is_empty() {
-                if let Some(meta) = regular_sibling(path, &mut last_dir) {
-                    return self.load_input(path, policy, true, literal, Some(meta));
+            if let Some(siblings) = siblings.as_mut() {
+                let key = key_from_clean_path(path);
+                // Membership is only a hint. Release the lock before I/O or another lookup.
+                let registered = self
+                    .inner
+                    .lock()
+                    .is_ok_and(|cache| cache.files.contains_key(&key));
+                if !registered {
+                    return self.search_input(path, policy, literal);
+                }
+                if let Some(meta) = siblings.metadata(path, policy) {
+                    if let FileLookup::Hit(hit) = self.lookup_file(&key, Some(&meta), literal, true)
+                    {
+                        return Ok(hit);
+                    }
                 }
             }
+            // All reads, including stale hits and streams, resolve the full path.
             self.search_input(path, policy, literal)
         }
+    }
+
+    fn lookup_file(
+        &self,
+        key: &str,
+        meta: Option<&fs::Metadata>,
+        literal: Option<&str>,
+        reused_parent: bool,
+    ) -> FileLookup {
+        let Ok(mut guard) = self.inner.lock() else {
+            return FileLookup::Miss(None);
+        };
+        let entry = guard.files.get_mut(key);
+        let present = entry.is_some();
+        let Some(entry) = entry.filter(|entry| {
+            meta.is_some_and(|m| {
+                entry.mtime.is_some() && m.len() == entry.len && m.modified().ok() == entry.mtime
+            })
+        }) else {
+            // Only the fully resolved lookup can evict or count a miss. Take
+            // the generation under the same lock so a later save prevents insertion.
+            if !reused_parent {
+                if present {
+                    guard.invalidate_key(key);
+                }
+                guard.file_misses += 1;
+            }
+            return FileLookup::Miss(Some(guard.generation));
+        };
+        let bytes = Arc::clone(&entry.bytes);
+        let index = literal
+            .filter(|s| {
+                s.len() >= 3 && !s.contains(['\n', '\r', '\u{fffd}'])
+                    && bytes.len() >= 8192
+                    // BOM-based transcoding can introduce bytes absent from the raw input.
+                    && !bytes.starts_with(b"\xff\xfe") && !bytes.starts_with(b"\xfe\xff")
+            })
+            .map(|s| (entry.literals.get_or_insert_with(Arc::default).clone(), s));
+        guard.touch_file(key);
+        guard.file_hits += 1;
+        guard.parent_reuses += u64::from(reused_parent);
+        drop(guard);
+        if let Some((index, needle)) = index {
+            let bits = index.get_or_init(|| Trigrams::new(&bytes));
+            if !bits.may_contain(needle.as_bytes()) {
+                self.literal_skips.fetch_add(1, Ordering::Relaxed);
+                return FileLookup::Hit(SearchInput::KnownAbsent);
+            }
+        }
+        FileLookup::Hit(SearchInput::Bytes(bytes))
     }
 
     fn load_input(
@@ -594,17 +648,11 @@ impl WorkspaceCache {
         policy: &AccessPolicy,
         stream_large: bool,
         literal: Option<&str>,
-        sibling: Option<fs::Metadata>,
     ) -> Result<SearchInput, String> {
         // Check metadata outside the shared lock, including on watched roots. A
         // notification may not have arrived yet when searching immediately after a save.
-        let (clean, cacheable, meta) = if let Some(meta) = sibling {
-            (path.to_owned(), true, Some(meta))
-        } else {
-            let (clean, cacheable) = policy.check_for_cache(path, PathAccess::Read)?;
-            let meta = fs::metadata(&clean).ok();
-            (clean, cacheable, meta)
-        };
+        let (clean, cacheable) = policy.check_for_cache(path, PathAccess::Read)?;
+        let meta = fs::metadata(&clean).ok();
         if stream_large
             && meta
                 .as_ref()
@@ -621,40 +669,10 @@ impl WorkspaceCache {
         }
 
         let key = key_from_clean_path(&clean);
-        let mut generation = None;
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some(entry) = guard.files.get_mut(&key) {
-                if meta.as_ref().is_some_and(|m| {
-                    entry.mtime.is_some()
-                        && m.len() == entry.len
-                        && m.modified().ok() == entry.mtime
-                }) {
-                    let bytes = Arc::clone(&entry.bytes);
-                    let index = literal
-                        .filter(|s| {
-                            s.len() >= 3 && !s.contains(['\n', '\r', '\u{fffd}'])
-                            && bytes.len() >= 8192
-                            // BOM-based transcoding can introduce bytes absent from the raw input.
-                            && !bytes.starts_with(b"\xff\xfe") && !bytes.starts_with(b"\xfe\xff")
-                        })
-                        .map(|s| (entry.literals.get_or_insert_with(Arc::default).clone(), s));
-                    guard.touch_file(&key);
-                    guard.file_hits += 1;
-                    drop(guard);
-                    if let Some((index, needle)) = index {
-                        let bits = index.get_or_init(|| Trigrams::new(&bytes));
-                        if !bits.may_contain(needle.as_bytes()) {
-                            self.literal_skips.fetch_add(1, Ordering::Relaxed);
-                            return Ok(SearchInput::KnownAbsent);
-                        }
-                    }
-                    return Ok(SearchInput::Bytes(bytes));
-                }
-                guard.invalidate_key(&key);
-            }
-            guard.file_misses += 1;
-            generation = Some(guard.generation);
-        }
+        let generation = match self.lookup_file(&key, meta.as_ref(), literal, false) {
+            FileLookup::Hit(hit) => return Ok(hit),
+            FileLookup::Miss(generation) => generation,
+        };
 
         // Only a miss can need a new watch. Evicting a root invalidates its files.
         self.watch_root_for(&clean, &key, policy);
@@ -850,6 +868,7 @@ impl WorkspaceCache {
         };
         CacheStats {
             file_hits: guard.file_hits,
+            parent_reuses: guard.parent_reuses,
             file_misses: guard.file_misses,
             tree_hits: guard.tree_hits,
             tree_misses: guard.tree_misses,
@@ -968,29 +987,123 @@ mod tests {
 
     #[test]
     fn sh_plus_immediate_save_is_seen_without_waiting_for_notifications() {
-        let dir = test_temp_dir("immediate");
+        // TEMP can use an 8.3 alias even when the walker returns long paths.
+        let dir = strip_verbatim_prefix(&fs::canonicalize(test_temp_dir("immediate")).unwrap());
         let cache = WorkspaceCache::new();
         // Exercise metadata validation even when no OS event has been delivered.
         cache.watcher.lock().unwrap().take();
-        let policy = AccessPolicy::default();
+        let data = dir.join("synthetic-data");
+        fs::create_dir(&data).unwrap();
+        let policy: AccessPolicy = serde_json::from_value(serde_json::json!({
+            "workspace": dir, "off_limits": [data], "off_limits_except": [data.join("scratch")]
+        }))
+        .unwrap();
+        let sibling = dir.join("first.txt");
         let file = dir.join("data");
-        let mut open = cache.search_files(&policy, None);
+        fs::write(&sibling, "sibling").unwrap();
         fs::write(&file, "first").unwrap();
+        cache.read_file(&sibling, &policy).unwrap();
         assert_eq!(&*cache.read_file(&file, &policy).unwrap(), b"first");
+        let mut open = cache.search_files(&policy, None);
+        open(&sibling).unwrap();
         let SearchInput::Bytes(first) = open(&file).unwrap() else {
             panic!("expected cached bytes");
         };
         assert_eq!(&**first, b"first");
-        assert_eq!(cache.stats().file_hits, 1);
+        assert_eq!(cache.stats().file_hits, 2);
+        #[cfg(windows)]
+        assert_eq!(cache.stats().parent_reuses, 1);
         fs::write(&file, "changed").unwrap();
         let SearchInput::Bytes(changed) = open(&file).unwrap() else {
             panic!("expected updated bytes");
         };
         assert_eq!(&**changed, b"changed");
+        assert_eq!(cache.stats().file_misses, 3);
         assert_eq!(&*cache.read_file(&file, &policy).unwrap(), b"changed");
         fs::remove_file(&file).unwrap();
         assert!(open(&file).is_err());
         assert!(cache.read_file(&file, &policy).is_err());
+        #[cfg(windows)]
+        assert_eq!(cache.stats().parent_reuses, 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sh_plus_siblings_recheck_the_child_and_data_exceptions() {
+        let dir = strip_verbatim_prefix(&fs::canonicalize(test_temp_dir("siblings")).unwrap());
+        let data = dir.join("synthetic-data");
+        fs::create_dir(&data).unwrap();
+        let first = dir.join("first.txt");
+        let ordinary = dir.join("second.txt");
+        let blocked = dir.join("blocked.txt");
+        let excepted = data.join("allowed.txt");
+        let key = data.join("config.json");
+        for file in [&first, &ordinary, &blocked, &excepted, &key] {
+            fs::write(file, "synthetic fixture").unwrap();
+        }
+        let mut policy: AccessPolicy = serde_json::from_value(serde_json::json!({
+            "workspace": dir, "off_limits": [data], "off_limits_except": [data]
+        }))
+        .unwrap();
+        let cache = WorkspaceCache::new();
+        cache.watcher.lock().unwrap().take();
+        // Warm the child before a later request protects just this file.
+        for file in [&ordinary, &blocked, &excepted] {
+            cache.read_file(file, &policy).unwrap();
+        }
+        policy.off_limits.push(blocked.clone());
+        let mut siblings = windows::Siblings::default();
+        assert!(siblings.metadata(&first, &policy).is_none());
+        assert!(siblings.metadata(&ordinary, &policy).is_some());
+        assert!(siblings.metadata(&blocked, &policy).is_none());
+        for ambiguous in [
+            dir.join(".").join("second.txt"),
+            data.join("..").join("second.txt"),
+            dir.join("second.txt:stream"),
+            dir.join("SECOND~1.TXT"),
+        ] {
+            assert!(siblings.metadata(&ambiguous, &policy).is_none());
+        }
+        let mut missing = policy.clone();
+        missing.off_limits.push(dir.join("missing"));
+        assert!(siblings.metadata(&ordinary, &missing).is_some());
+        missing.off_limits.push(dir.join("missing").join("unknown"));
+        assert!(siblings.metadata(&ordinary, &missing).is_none());
+        assert!(siblings.metadata(&key, &policy).is_none());
+        assert!(siblings.metadata(&excepted, &policy).is_none());
+
+        let mut open = cache.search_files(&policy, None);
+        // A cold file must not resolve the parent for the next cached sibling.
+        open(&first).unwrap();
+        open(&ordinary).unwrap();
+        assert_eq!(cache.stats().parent_reuses, 0);
+        open(&first).unwrap();
+        assert_eq!(cache.stats().parent_reuses, 1);
+        assert!(!policy.is_cacheable_path(&blocked));
+        // An off-limits non-key is readable, but it must bypass even a warm entry.
+        let before = cache.stats();
+        open(&blocked).unwrap();
+        assert_eq!(cache.stats().file_hits, before.file_hits);
+        assert_eq!(cache.stats().file_misses, before.file_misses);
+        open(&excepted).unwrap();
+        assert_eq!(cache.stats().file_hits, before.file_hits + 1);
+        assert!(open(&key).is_err_and(|e| e.contains("blocked by policy: key file")));
+        assert_eq!(cache.stats().parent_reuses, 1);
+
+        // Permission to read the synthetic key still grants no cache access.
+        let mut permitted = policy.clone();
+        permitted.allow_keys = true;
+        let mut read = cache.search_files(&permitted, None);
+        read(&excepted).unwrap();
+        let before = cache.stats();
+        read(&key).unwrap();
+        read(&key).unwrap();
+        let after = cache.stats();
+        assert_eq!(after.file_count, before.file_count);
+        assert_eq!(after.file_hits, before.file_hits);
+        assert_eq!(after.file_misses, before.file_misses);
+        assert_eq!(after.parent_reuses, before.parent_reuses);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1037,6 +1150,75 @@ mod tests {
             .is_err());
         drop(cache);
         let _ = fs::remove_dir_all(ws);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sh_plus_siblings_reject_retargeted_junctions_and_file_links() {
+        let dir = strip_verbatim_prefix(&fs::canonicalize(test_temp_dir("retarget")).unwrap());
+        let view = dir.join("view");
+        let source = view.join("nested");
+        let data = dir.join("fixture").join("nested");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let seed = source.join("first.txt");
+        let child = source.join("config.json");
+        let key = data.join("config.json");
+        for file in [&seed, &child, &key] {
+            fs::write(file, "synthetic fixture").unwrap();
+        }
+        let policy: AccessPolicy = serde_json::from_value(serde_json::json!({
+            "workspace": dir, "off_limits": [data], "off_limits_except": [data]
+        }))
+        .unwrap();
+        let cache = WorkspaceCache::new();
+        cache.watcher.lock().unwrap().take();
+        cache.read_file(&seed, &policy).unwrap();
+        cache.read_file(&child, &policy).unwrap();
+        let mut open = cache.search_files(&policy, None);
+        open(&seed).unwrap();
+        let mut siblings = windows::Siblings::default();
+        assert!(siblings.metadata(&seed, &policy).is_none());
+        assert!(siblings.metadata(&child, &policy).is_some());
+
+        let key_target = fs::canonicalize(&key).unwrap();
+        let link = source.join("link.txt");
+        match std::os::windows::fs::symlink_file(&key, &link) {
+            Ok(()) => {
+                assert_eq!(fs::canonicalize(&link).unwrap(), key_target);
+                assert!(siblings.metadata(&link, &policy).is_none());
+                assert!(open(&link).is_err_and(|e| e.contains("blocked by policy: key file")));
+                fs::remove_file(&link).unwrap();
+            }
+            // Creating symlinks can require developer mode. Junctions do not.
+            Err(e) if e.raw_os_error() == Some(1314) => {
+                eprintln!("Skipping the file symlink case: the OS denied symlink creation");
+            }
+            Err(e) => panic!("failed to create a fixture symlink: {e}"),
+        }
+
+        // Replace an ancestor above the already resolved parent. This must fail
+        // even before a watcher can report the change.
+        fs::rename(&view, dir.join("original")).unwrap();
+        let result = std::process::Command::new("cmd.exe")
+            .current_dir(&dir)
+            .args(["/d", "/c", "mklink", "/J", "view", "fixture"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(fs::canonicalize(&child).unwrap(), key_target);
+        assert!(siblings.metadata(&child, &policy).is_none());
+        assert!(open(&child).is_err_and(|e| e.contains("blocked by policy: key file")));
+        assert_eq!(cache.stats().parent_reuses, 0);
+
+        // The policy root itself can be an alias of an ordinary-looking path.
+        let mut alias = policy.clone();
+        alias.off_limits = vec![source];
+        assert!(!alias.outside_data_roots(&key));
+        assert!(cache.search_files(&alias, None)(&key)
+            .is_err_and(|e| e.contains("blocked by policy: key file")));
+        fs::remove_dir(view).unwrap();
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

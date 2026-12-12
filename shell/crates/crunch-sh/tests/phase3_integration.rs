@@ -117,6 +117,11 @@ fn cache_warm_hits_auto_invalidation_and_key_file_exclusion() {
         stats["file_hits"].as_u64().unwrap() > 0 && stats["tree_hits"].as_u64().unwrap() > 0,
         "expected cache hits: {stats}"
     );
+    #[cfg(windows)]
+    assert!(
+        stats["parent_reuses"].as_u64().unwrap() > 0,
+        "expected warm sibling hits with an off-limits root: {stats}"
+    );
 
     // Built-in sed -i invalidates cache synchronously
     let r_sed = srv.call(
