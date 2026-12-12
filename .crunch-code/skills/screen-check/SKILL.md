@@ -1,6 +1,6 @@
 ---
 name: screen-check
-description: Crunch Code のアプリやサイトを変更したあと、撮影用の環境とヘッドレスの Chrome / Edge で、見た目や幅ごとのはみ出しを確かめる。変更前後の画像と DOM の比較、演出を時間を追って変更前後で撮って 1 枚のシートにする比較（scripts/timeline.mjs）、キャラ工房、新版の帯、README の機能画像の確認にも使う。
+description: Crunch Code のアプリやサイトを変更したあと、ヘッドレスの Chrome / Edge で見た目や幅ごとのはみ出し、変更前後の画像と DOM を確かめる。ARENA の演出別・幅別の画像と FPS・CALM・待ち（30fps）の比較、演出の時系列撮影、キャラ工房、新版の帯、README の機能画像の確認にも使う。
 metadata:
   crunch-icon: "📸"
   crunch-color: "#4fd8ff"
@@ -96,6 +96,23 @@ node "<このスキル>/scripts/isolated-shot.mjs" "<作業場所>" -- --phone -
 6. 結果（どの値が「前 → 後」でどう変わったか）を、返事か作業メモに書く。
 
 よく使うオプション: `--phone`（スマホ幅）、`--query guild=skills`、`--hash <セッション id>`、`--lang en`、`--rev <コミット>`（HEAD 以外を前にする）、`--before <フォルダ>`（作ってあるコピーを使う）、`--only before|after`（片方だけ）、`--json <作業場所>/dom.json`（結果を保存）。
+
+## ARENA の演出を幅ごとに撮り、FPS を前後で比べる
+
+1. リポジトリのルートで、撮る組み合わせを確認する。既定は通常の PC（1440×900）、狭い PC（1000×700）、スマホ（390×844 の STATUS）。下の例で全 54 枚を撮れる。
+
+   ```powershell
+   node "<このスキル>/scripts/arena-compare.mjs" --scenes idle,taps,raid,chant,litecast,release,clear,calm,wait --widths desk,narrow,phone --dry-run
+   ```
+
+2. `--dry-run` を外して実行する。短く試すなら `--scenes litecast,release --widths phone` に絞る。最後のコミット（`git archive HEAD` のコピー）と作業中のファイルで同じ組み合わせを順に撮る。テスト用サーバーは 3949・3950 を使う。使用中なら `--port 3975` で連続した空きポートを指定する。3939 は使わない。
+3. 表示された `CRUNCH_SCRATCH` 内の新しい `arena-*` フォルダで、演出ごとの `sheet-<演出>.png` を開く。左が前、右が後。上から幅の指定順。文字の切れ、重なり、演出の欠けを見る。原寸は `<演出>/<幅>/before-00.png` と `after-00.png` にある。
+4. `comparison.md` の「前 → 後」を読む。`*` は見落としやすい軽量の詠唱（litecast）と発動（release）。省いたときは `skipped` に出る。数値が近くても画像を見る。ページエラーや撮影失敗は終了コード 1。途中で止まった JSON は全件の結果として扱わない。
+5. 気になる行は `before.json` と `after.json` で描画回数と計測時間を確認する。同じ条件でも負荷や乱数で変わるため、差が大きい演出と幅だけ再測定し、画像と数値を添えて報告する。
+
+FPS は ARENA の描画回数を実測秒数で割った値。計測は 1.2 秒、短い release は 0.35 秒。CALM % は描画間隔の目標が約 10fps 以下だった時間の割合。30fps % は目標が 30fps だった時間の割合で、待ち以外でも上がる。待ちの実測は `wait` 行の FPS を見る。
+
+`wait` は思考の文字が届く前の待ち。`calm` は ARENA の演出量を CALM にして連打する。`chant`・`litecast`・`release` はテスト画面だけでカードの経過を 21 秒に進める。実際のコマンドやモデルは呼ばない。シート作成には ffmpeg が必要。PATH に無ければ環境変数 `FFMPEG` に実行ファイルを指定する。
 
 ## 演出を時間を追って、変更の前と後で撮り、1 枚のシートで比べる
 
