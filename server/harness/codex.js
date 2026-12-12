@@ -472,7 +472,10 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let failed = null;
   let done = null;
   const items = new Map(); // item id → item (fileChange diffs for their approval card)
+  const streamedMessages = new Set();
   const turnOver = new Promise((resolve) => (done = resolve));
+  // The app-server can finish before a choice arrives. Close the cards before closing stdin.
+  const questions = new AbortController();
   // the outcome guard (server/outcome.js; O4), when the session gives it: a command Codex asks to run (escalated out of
   // its read-only sandbox) gets its files looked at before (after the approval) and after (item/completed). A command
   // the sandbox runs without asking cannot write, so it gets no window. A protected file changed: turn/interrupt, and
@@ -587,6 +590,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
       case 'item/agentMessage/delta':
         if (!p.delta) break;
+        streamedMessages.add(p.itemId);
         endPrefill();
         closeThinking();
         emit({ type: 'text.delta', text: p.delta });
@@ -619,6 +623,19 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         } else if (item.type === 'agentMessage') {
           finalText = String(merged.text || finalText);
           closeThinking();
+          // Codex 0.177.3 ItemCompletedNotification: AsyncUserInputQuestion has a title and
+          // optional string choices. This notification has no RPC request id to answer.
+          if (asks && Array.isArray(merged.questions)) {
+            const shown = merged.questions.filter((q) => typeof q?.title === 'string' && q.title.trim()).map((q) => ({
+              question: q.title,
+              options: (Array.isArray(q.options) ? q.options : []).filter((s) => typeof s === 'string' && s.trim()).map((label) => ({ label })),
+            }));
+            if (shown.length) {
+              endPrefill();
+              const context = streamedMessages.has(item.id) ? '' : String(merged.text || '').trim();
+              emit({ type: 'question.display', id: item.id, source: 'codex', questions: shown, ...(context && !shown.some((q) => q.question === context) ? { title: context } : {}) });
+            }
+          }
         } else if (item.type === 'reasoning') {
           closeThinking();
         } else if (toolCallFor(merged)) {
@@ -699,6 +716,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         failed = String((p.error && p.error.message) || 'Codex reported an error');
         break;
       case 'turn/completed': {
+        questions.abort();
         const turn = p.turn || {};
         steerOff = true;
         if (turn.status === 'failed') failed = failed || String((turn.error && turn.error.message) || 'Codex turn failed');
@@ -777,15 +795,18 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     // the model asks the user with choices (request_user_input): a card (server/questions.js). Without anyone to
     // answer, or with nothing to show, an empty answer
     if (msg.method === 'item/tool/requestUserInput') {
+      if (questions.signal.aborted) return;
       const q = asks ? cleanQuestions(p, 'codex') : null;
       if (!q) return s.respond(msg.id, { answers: {} });
       let answer = { how: 'aborted' };
       try {
-        answer = await ask({ id: p.itemId || `ask-${msg.id}`, source: 'codex', title: '', questions: q.questions, signal });
+        // Codex 0.177.3: isBlocking describes the turn. The RPC still needs the user's actual answer.
+        answer = await ask({ id: p.itemId || `ask-${msg.id}`, source: 'codex', title: '', questions: q.questions, isBlocking: p.isBlocking, signal: questions.signal });
       } catch {
         answer = { how: 'aborted' };
       }
-      return s.respond(msg.id, codexAnswers(q.questions, answer));
+      if (!questions.signal.aborted) s.respond(msg.id, codexAnswers(q.questions, answer));
+      return;
     }
     if (msg.method === 'mcpServer/elicitation/request') {
       // Codex asking before an MCP tool runs: a BOSS like any other (the equipment's RELIC WARDEN); other
@@ -813,6 +834,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   // turn/interrupt, and when the app-server has exited (the turn is over, its stdin closed), or 6 s on, whatever of
   // them still runs is stopped (proc-tree.js)
   const onAbort = () => {
+    questions.abort();
     s.stopping = stopTurnTree(s.child, {
       graceMs: 6000,
       polite: () => {
@@ -916,6 +938,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     if (failed || status === 'failed') emit({ type: 'error', message: failed || 'Codex turn failed' });
     else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText || headline(finalText) }] });
   } finally {
+    questions.abort();
     if (signal) signal.removeEventListener('abort', onAbort);
     steerOff = true;
     offPush();

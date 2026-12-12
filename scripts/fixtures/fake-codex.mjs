@@ -26,6 +26,7 @@
 // "[sandbox-test]": a test run with or without the sandbox words (scripts/codex-sandbox-test.mjs; see runTurn).
 // "[outcome-…]": commands whose files the outcome guard looks at (scripts/lib/outcome-checks.mjs; see outcomeTurn).
 // "[ask-user]": request_user_input (item/tool/requestUserInput), only with -c features.default_mode_request_user_input=true
+// "[ask-message]": async questions in a completed agentMessage, with no server request
 // and initialize's experimentalApi, as Codex 0.172 does; the answer echoes what came back (a secret one as its length).
 // A Swarm agent (CRUNCH_SWARM_AGENT set, -c mcp_servers.crunch.url=…): the board is the MCP server "crunch", reached
 // over HTTP with the token from the variable bearer_token_env_var names, each call asked first (elicitation) when
@@ -433,21 +434,41 @@ async function runTurn(params, thread, turnId) {
     answerOut(`crunch-sh | present=yes | tools=${(init.tools || []).length} | token_env=${tokenVar} | hide_token=${hideTok ? 'yes' : 'no'} | cli_ok=${cliOk ? 'yes' : 'no'} | isError=${callRes.isError ? 'yes' : 'no'}${tokPart} | text=${String(callRes.text || '').replace(/\s+/g, ' ').slice(0, 400)}`);
     return;
   }
+  if (text.includes('[ask-message]')) {
+    const item = { type: 'agentMessage', id: 'm1', delivery: 'async', text: 'Proposed groups', questions: [
+      { title: 'Which plan?', options: ['One', 'Two'] },
+      { title: 'Any notes?', options: null },
+    ] };
+    notify('item/started', { threadId, turnId, item: { ...item, text: '' } });
+    if (text.includes('[with-delta]')) notify('item/agentMessage/delta', { threadId, turnId, itemId: item.id, delta: item.text });
+    notify('item/completed', { threadId, turnId, item });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   if (text.includes('[ask-user]')) {
     const flag = argOf('features.default_mode_request_user_input') === 'true';
     let said = 'request_user_input is unavailable in Default mode';
     if (flag && experimentalApi) {
-      const r = await ask('item/tool/requestUserInput', {
+      // Exercise the schema's non-blocking case without assuming a second RPC method.
+      const endEarly = text.includes('[ask-end]');
+      const pendingAnswer = ask('item/tool/requestUserInput', {
         threadId,
         turnId,
         itemId: 'ui1',
-        isBlocking: true,
+        isBlocking: !endEarly,
         autoResolutionMs: null,
         questions: [
           { id: 'way', header: 'Way', question: 'Which way?', options: [{ label: 'A (Recommended)', description: 'a small fix' }, { label: 'B', description: 'a rebuild' }], isOther: true, isSecret: false },
           { id: 'token', header: 'Token', question: 'Paste the deploy token', options: null, isOther: true, isSecret: true },
         ],
       });
+      if (endEarly) {
+        notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+        current = null;
+        return;
+      }
+      const r = await pendingAnswer;
       if (current.interrupted) return;
       const answers = (r && r.answers) || {};
       const shown = Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, k === 'token' ? `secret(len ${((v && v.answers) || []).join('').length})` : v && v.answers]));
