@@ -32,7 +32,7 @@ const FX_PRESETS = [
   },
   {
     id: 'devPick',
-    prefs: { fx: 2, arenaOff: false, shake: false, lowFlash: false, cutin: true, muted: false, music: true, typingSound: true, colorFix: 'auto', colorOff: [5, 6], kujira: true },
+    prefs: { fx: 0, arenaOff: false, shake: false, lowFlash: false, cutin: true, muted: false, music: true, typingSound: true, colorFix: 'auto', colorOff: [5, 6], kujira: true },
   },
   {
     id: 'focus',
