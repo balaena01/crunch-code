@@ -22,6 +22,13 @@
 .ask-state { margin-left: auto; flex: none; font: 11px var(--mono); color: var(--dim); }
 .ask-card[data-state="wait"] .ask-state { color: var(--lemon); }
 .ask-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+.ask-card[data-state="display"] :is(.ask-text, .ask-read-options, .ask-reply) { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.ask-card[data-state="display"] .ask-q > .ask-text { font-weight: 700; }
+.ask-reply { font-size: 13px; color: var(--ink2, var(--ink)); }
+.ask-details summary { cursor: pointer; color: var(--ask); font-size: 13px; padding: 7px 0; }
+.ask-read-options { margin: 0; padding: 0 0 0 1.7em; list-style: decimal outside; font-size: 14px; color: var(--ink); }
+.ask-read-options li { padding: 5px 0; border-top: 1px solid var(--line); }
+.ask-read-options li::marker { color: var(--ask); font-weight: 700; }
 .ask-q { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .ask-q + .ask-q { border-top: 1px solid var(--line); padding-top: 8px; }
 .ask-qhead { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
