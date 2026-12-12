@@ -190,6 +190,12 @@ fn canonical_best_effort(p: &Path) -> PathBuf {
 
 fn norm_key(p: &Path) -> String {
     let cleaned = strip_verbatim_prefix(&lexical_clean(p));
+    key_from_clean_path(&cleaned)
+}
+
+// Paths returned by check_for_cache are already canonical and prefix-stripped.
+// Avoid walking and allocating all their components again for each lookup.
+fn key_from_clean_path(cleaned: &Path) -> String {
     #[cfg(windows)]
     let s = cleaned.to_string_lossy().replace('\\', "/");
     #[cfg(not(windows))]
@@ -389,6 +395,29 @@ pub enum SearchInput {
     KnownAbsent,
 }
 
+// The walker produces absolute paths under a resolved root. On Windows, resolving
+// the final path of every regular sibling requires another file handle per hit.
+// Verify the parent once per run of siblings, and still stat each leaf on every
+// search. Never reuse this check across requests, aliases or protected roots.
+#[cfg(windows)]
+fn regular_sibling(path: &Path, last_dir: &mut PathBuf) -> Option<fs::Metadata> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let parent = path.parent()?;
+    if !path.is_absolute() || path.to_str().is_none() {
+        return None;
+    }
+    if parent != last_dir.as_path() {
+        let canonical = strip_verbatim_prefix(&fs::canonicalize(parent).ok()?);
+        if canonical != parent {
+            return None;
+        }
+        *last_dir = canonical;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    (meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).then_some(meta)
+}
+
 pub struct WorkspaceCache {
     inner: Arc<Mutex<CacheInner>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
@@ -501,27 +530,24 @@ impl WorkspaceCache {
         }
     }
 
-    fn watch_root_for(&self, path: &Path, policy: &AccessPolicy) {
-        let fast_key = norm_key(path);
+    fn watch_root_for(&self, path: &Path, key: &str, policy: &AccessPolicy) {
         if let Ok(guard) = self.inner.lock() {
-            if guard.is_watched(&fast_key) {
+            if guard.is_watched(key) {
                 return;
             }
         }
-        let p_canon = canonical_best_effort(path);
-        let p_key = norm_key(&p_canon);
         if let Some(ref ws) = policy.workspace {
             let ws_canon = canonical_best_effort(ws);
             let ws_key = norm_key(&ws_canon);
-            if path_is_within(&ws_key, &p_key) && policy.is_cacheable_path(&ws_canon) {
+            if path_is_within(&ws_key, key) && policy.is_cacheable_path(&ws_canon) {
                 self.ensure_watched(&ws_canon);
                 return;
             }
         }
-        let dir = if p_canon.is_dir() {
-            p_canon.as_path()
+        let dir = if path.is_dir() {
+            path
         } else {
-            p_canon.parent().unwrap_or(p_canon.as_path())
+            path.parent().unwrap_or(path)
         };
         if policy.is_cacheable_path(dir) {
             self.ensure_watched(dir);
@@ -529,7 +555,7 @@ impl WorkspaceCache {
     }
 
     pub fn read_file(&self, path: &Path, policy: &AccessPolicy) -> Result<Arc<Vec<u8>>, String> {
-        match self.load_input(path, policy, false, None)? {
+        match self.load_input(path, policy, false, None, None)? {
             SearchInput::Bytes(bytes) => Ok(bytes),
             _ => unreachable!("buffered reads always return bytes"),
         }
@@ -541,7 +567,25 @@ impl WorkspaceCache {
         policy: &AccessPolicy,
         literal: Option<&str>,
     ) -> Result<SearchInput, String> {
-        self.load_input(path, policy, true, literal)
+        self.load_input(path, policy, true, literal, None)
+    }
+
+    pub fn search_files<'a>(
+        &'a self,
+        policy: &'a AccessPolicy,
+        literal: Option<&'a str>,
+    ) -> impl FnMut(&Path) -> Result<SearchInput, String> + 'a {
+        #[cfg(windows)]
+        let mut last_dir = PathBuf::new();
+        move |path| {
+            #[cfg(windows)]
+            if policy.off_limits.is_empty() {
+                if let Some(meta) = regular_sibling(path, &mut last_dir) {
+                    return self.load_input(path, policy, true, literal, Some(meta));
+                }
+            }
+            self.search_input(path, policy, literal)
+        }
     }
 
     fn load_input(
@@ -550,11 +594,17 @@ impl WorkspaceCache {
         policy: &AccessPolicy,
         stream_large: bool,
         literal: Option<&str>,
+        sibling: Option<fs::Metadata>,
     ) -> Result<SearchInput, String> {
-        let (clean, cacheable) = policy.check_for_cache(path, PathAccess::Read)?;
         // Check metadata outside the shared lock, including on watched roots. A
         // notification may not have arrived yet when searching immediately after a save.
-        let meta = fs::metadata(&clean).ok();
+        let (clean, cacheable, meta) = if let Some(meta) = sibling {
+            (path.to_owned(), true, Some(meta))
+        } else {
+            let (clean, cacheable) = policy.check_for_cache(path, PathAccess::Read)?;
+            let meta = fs::metadata(&clean).ok();
+            (clean, cacheable, meta)
+        };
         if stream_large
             && meta
                 .as_ref()
@@ -570,8 +620,7 @@ impl WorkspaceCache {
             return Ok(SearchInput::Bytes(Arc::new(raw)));
         }
 
-        self.watch_root_for(&clean, policy);
-        let key = norm_key(&clean);
+        let key = key_from_clean_path(&clean);
         let mut generation = None;
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(entry) = guard.files.get_mut(&key) {
@@ -607,6 +656,8 @@ impl WorkspaceCache {
             generation = Some(guard.generation);
         }
 
+        // Only a miss can need a new watch. Evicting a root invalidates its files.
+        self.watch_root_for(&clean, &key, policy);
         let raw =
             fs::read(&clean).map_err(|e| format!("failed to read {}: {e}", clean.display()))?;
         let arc = Arc::new(raw);
@@ -637,11 +688,12 @@ impl WorkspaceCache {
             return Err("search root is not a directory or does not exist".into());
         }
         let cacheable = clean.to_str().is_some() && permitted;
+        let root_key = key_from_clean_path(&clean);
         if cacheable {
-            self.watch_root_for(&clean, policy);
+            self.watch_root_for(&clean, &root_key, policy);
         }
         let tkey = TreeKey {
-            root_key: norm_key(&clean),
+            root_key,
             options: options.clone(),
             off_limits: policy.off_limits.clone(),
             exceptions: policy.off_limits_except.clone(),
@@ -918,13 +970,26 @@ mod tests {
     fn sh_plus_immediate_save_is_seen_without_waiting_for_notifications() {
         let dir = test_temp_dir("immediate");
         let cache = WorkspaceCache::new();
+        // Exercise metadata validation even when no OS event has been delivered.
+        cache.watcher.lock().unwrap().take();
         let policy = AccessPolicy::default();
         let file = dir.join("data");
+        let mut open = cache.search_files(&policy, None);
         fs::write(&file, "first").unwrap();
         assert_eq!(&*cache.read_file(&file, &policy).unwrap(), b"first");
+        let SearchInput::Bytes(first) = open(&file).unwrap() else {
+            panic!("expected cached bytes");
+        };
+        assert_eq!(&**first, b"first");
+        assert_eq!(cache.stats().file_hits, 1);
         fs::write(&file, "changed").unwrap();
+        let SearchInput::Bytes(changed) = open(&file).unwrap() else {
+            panic!("expected updated bytes");
+        };
+        assert_eq!(&**changed, b"changed");
         assert_eq!(&*cache.read_file(&file, &policy).unwrap(), b"changed");
         fs::remove_file(&file).unwrap();
+        assert!(open(&file).is_err());
         assert!(cache.read_file(&file, &policy).is_err());
         let _ = fs::remove_dir_all(dir);
     }
@@ -975,21 +1040,64 @@ mod tests {
     }
 
     #[test]
-    fn cache_hits_invalidate_on_external_write_and_never_caches_key_files() {
+    fn sh_plus_key_file_exclusion_bypasses_lookup_and_storage() {
+        let dir = test_temp_dir("key_exclusion");
+        let data = dir.join("synthetic-data");
+        fs::create_dir_all(&data).unwrap();
+        let key = data.join("config.json");
+        let ordinary = data.join("ordinary.txt");
+        fs::write(&key, b"synthetic fixture\n").unwrap();
+        fs::write(&ordinary, b"ordinary fixture\n").unwrap();
+
+        // Deserialize the same defaults as the protocol. Allow this directory's
+        // ordinary files so only the key rule can exclude the protected fixture.
+        let mut policy: AccessPolicy = serde_json::from_value(serde_json::json!({
+            "workspace": dir, "off_limits": [data], "off_limits_except": [data]
+        }))
+        .unwrap();
+        let cache = WorkspaceCache::new();
+        // Keep admission deterministic. The process-level test uses real watchers.
+        cache.watcher.lock().unwrap().take();
+        assert!(policy.is_key_path(&key));
+        assert!(cache.read_file(&key, &policy).is_err());
+        assert!(cache.search_files(&policy, None)(&key).is_err());
+        policy.allow_keys = true;
+        assert!(!policy.is_cacheable_path(&key));
+        assert!(policy.is_cacheable_path(&ordinary));
+        let key_id = norm_key(&canonical_best_effort(&key));
+        for _ in 0..2 {
+            assert_eq!(
+                &**cache.read_file(&key, &policy).unwrap(),
+                b"synthetic fixture\n"
+            );
+            let SearchInput::Bytes(bytes) = cache.search_files(&policy, None)(&key).unwrap() else {
+                panic!("expected a small synthetic file");
+            };
+            assert_eq!(&**bytes, b"synthetic fixture\n");
+            let inner = cache.inner.lock().unwrap();
+            assert!(!inner.files.contains_key(&key_id));
+            assert_eq!(
+                (inner.file_hits, inner.file_misses, inner.file_bytes),
+                (0, 0, 0)
+            );
+        }
+        let first = cache.read_file(&ordinary, &policy).unwrap();
+        let second = cache.read_file(&ordinary, &policy).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        drop(cache);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cache_hits_invalidate_on_external_write() {
         let dir = test_temp_dir("basic");
         let ws = dir.join("ws");
-        let data = dir.join(".crunch-code");
         fs::create_dir_all(&ws).unwrap();
-        fs::create_dir_all(&data).unwrap();
         let f = ws.join("a.txt");
-        let key = data.join("config.json");
         fs::write(&f, "hello v1\n").unwrap();
-        fs::write(&key, "{\"apiKey\":\"secret\"}\n").unwrap();
 
         let policy = AccessPolicy {
             workspace: Some(ws.clone()),
-            off_limits: vec![data.clone()],
-            allow_keys: true, // even with allow_keys, key files must NEVER enter cache
             ..Default::default()
         };
 
@@ -999,12 +1107,6 @@ mod tests {
         let b2 = cache.read_file(&f, &policy).unwrap();
         assert_eq!(&*b2, b"hello v1\n");
         assert!(cache.stats().file_hits >= 1);
-
-        // Key file read works (allow_keys=true) but NEVER enters cache.
-        let before_count = cache.stats().file_count;
-        let kb = cache.read_file(&key, &policy).unwrap();
-        assert!(String::from_utf8_lossy(&kb).contains("secret"));
-        assert_eq!(cache.stats().file_count, before_count);
 
         // External write invalidates cache automatically via OS watcher.
         fs::write(&f, "hello v2\n").unwrap();
