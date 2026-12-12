@@ -12,7 +12,7 @@ import { questionCard, questionDone, syncReplyButtons } from './question.js';
 import { gmToolLabel, noticeLines } from './gm.js';
 import { gmToolName } from './gm-tool-names.js';
 import { api } from './api.js';
-import { renderMarkdown } from './markdown.js';
+import { renderLogMarkdown } from './markdown.js';
 import { look, lookStage } from './look.js';
 import { sizeText } from './savepoint.js';
 import { createWorkflowRunCard, updateWorkflowRunCard } from './workflow-ui.js';
@@ -984,6 +984,9 @@ class AssistantView {
     let media = [];
     for (let n = end; n; n = n.previousElementSibling) {
       if (n.classList.contains('turn-work')) continue;
+      // A usage limit or context update can follow the last delta. Only skip trailing
+      // status lines: a notice between progress and the answer still separates them.
+      if (!finalSet.size && n.matches('.notice, .ctx-line, .crunch-line')) continue;
       if (n.classList.contains('md')) {
         for (const x of [n, ...media]) addFinal(x);
         media = [];
@@ -1453,7 +1456,7 @@ class AssistantView {
           return;
         }
         m.classList.remove('gm-quiet');
-        m.innerHTML = renderMarkdown(m.src);
+        renderLogMarkdown(m, m.src);
         m.rendered = m.src.length;
         const pics = imagesInMarkdown(m.src);
         const row = pics.length ? addThumbs(m, this.tr.sid, pics, { seen: this.pics, announce: !this.tr.quiet }) : null;
