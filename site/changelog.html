@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Changelog — Crunch Code</title>
-  <meta name="description" content="Crunch Code turns working with AI coding agents into a game: every keystroke charges a combo, every risky command is a boss fight, every parallel run is a raid. Claude Code, Codex, Grok Build, Antigravity and 10 more agents on trial, Gemini CLI, or your own model.">
+  <meta name="description" content="New features, fixes and releases for Crunch Code, the open-source app for working with multiple AI coding agents.">
   <meta name="theme-color" content="#08090a">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Crunch Code — code like a combo">
-  <meta property="og:description" content="A game-like harness for AI coding agents. The screen starts black and white, and earns its colour.">
+  <meta property="og:title" content="Changelog — Crunch Code">
+  <meta property="og:description" content="New features, fixes and releases for Crunch Code, the open-source app for working with multiple AI coding agents.">
   <meta property="og:url" content="https://crunchcode.app/changelog">
   <meta property="og:image" content="https://crunchcode.app/assets/img/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -18,59 +18,73 @@
   <link rel="icon" href="/assets/img/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/img/icon-32.png">
   <link rel="apple-touch-icon" href="/assets/img/apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=M+PLUS+1+Code:wght@400;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DotGothic16&amp;family=M+PLUS+1+Code:wght@400;700&amp;display=swap">
 </head>
 <body>
   <a class="skip" href="#main" data-i18n="skip">Skip to content</a>
-  <div class="crt" aria-hidden="true"></div>
-  <canvas id="fx" aria-hidden="true"></canvas>
-  <div id="colorwash" aria-hidden="true"><span class="cw-label"></span></div>
-  <div id="cutin" aria-hidden="true"><div class="ci-band"></div><img class="ci-face" alt=""><span class="ci-text"></span></div>
-
   <header class="top">
-    <a class="brand" href="/" aria-label="Crunch Code">
-      <img src="/assets/img/icon-32.png" width="26" height="26" alt="">
-      <span class="brand-text">CRUNCH CODE<small>code · combo · crunch</small></span>
-    </a>
-    <nav class="nav" aria-label="Sections">
-      <a href="/#boss" data-i18n="nav.boss">Boss fights</a>
-      <a href="/#raid" data-i18n="nav.raid">Raids</a>
-      <a href="/#gm">GameMaster</a>
-      <a href="/#kernel" data-i18n="nav.kernel">Kernel</a>
-      <a href="/#faq" data-i18n="nav.faq">FAQ</a>
-      <a href="/changelog" data-i18n="nav.log">Changelog</a>
-    </nav>
-    <div class="hud" aria-live="off">
-      <div class="hud-l"><span class="hud-k">COMBO</span><b id="hud-combo">0</b></div>
-      <div class="hud-m"><span class="hud-x">×<b id="hud-mult">1.00</b></span><div class="heat"><i id="hud-heat"></i></div></div>
-      <div class="hud-r"><span class="hud-k">COLOR</span><b id="hud-stage">MONO</b></div>
+    <div class="wrap bar">
+      <a class="brand" href="/" aria-label="Crunch Code">
+        <img src="/assets/img/icon-32.png" width="32" height="32" alt="">
+        <span class="brand-text"><b>CRUNCH</b> CODE<small>code · combo · crunch</small></span>
+      </a>
+      <nav class="nav" id="nav" aria-label="Main" data-i18n-attr="aria-label:nav.main">
+        <a href="/#raid" data-i18n="nav.raid">Try a raid</a>
+        <a href="/#features" data-i18n="nav.features">Features</a>
+        <a href="/changelog" aria-current="page" data-i18n="nav.log">Changelog</a>
+        <a href="/#faq" data-i18n="nav.faq">FAQ</a>
+        <span class="foot-sup" hidden><a href="/#support" data-i18n="foot.support">Support</a></span>
+      </nav>
+      <div class="tools">
+        <a id="design-switch" class="tbtn design-switch" href="/legacy/changelog"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 5h13m-4-4 4 4-4 4M15 11H2m4-4-4 4 4 4"/></svg><span>Legacy</span></a>
+
+        <button class="tbtn" id="lang" type="button" aria-label="Switch to Japanese">JA / EN</button>
+        <a class="tbtn github" href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.8 11.8 0 0 0-3.7 23c.6.1.8-.25.8-.56v-2.26c-3.3.72-4-1.39-4-1.39-.54-1.36-1.32-1.73-1.32-1.73-1.08-.74.08-.72.08-.72 1.19.08 1.82 1.23 1.82 1.23 1.06 1.82 2.78 1.3 3.46 1 .11-.77.42-1.29.76-1.59-2.64-.3-5.41-1.31-5.41-5.85 0-1.29.46-2.35 1.22-3.18-.12-.3-.53-1.5.12-3.13 0 0 1-.32 3.26 1.21a11.24 11.24 0 0 1 5.94 0c2.26-1.53 3.26-1.21 3.26-1.21.65 1.63.24 2.83.12 3.13a4.61 4.61 0 0 1 1.22 3.18c0 4.55-2.78 5.54-5.42 5.84.43.37.81 1.09.81 2.2v3.27c0 .31.22.67.81.56A11.8 11.8 0 0 0 12 .5Z"/></svg><span>GitHub</span><i aria-hidden="true">↗</i></a>
+        <a class="tbtn get" href="/#get" data-i18n="nav.get">Get started</a>
+        <button type="button" class="tbtn" id="menu" aria-expanded="false" aria-controls="nav" aria-label="Menu" data-i18n-attr="aria-label:nav.menu"><span></span></button>
+      </div>
     </div>
-    <div class="tools">
-      <button class="tbtn" id="sound" type="button" aria-pressed="false"><i class="px" data-icon="bell"></i><span data-i18n="sound.off">SOUND OFF</span></button>
-      <button class="tbtn" id="lang" type="button" aria-label="Language">JA / EN</button>
-      <a class="tbtn get" href="/#get" data-i18n="nav.get">GET</a>
-    </div>
+
   </header>
 
-
-  <main id="main" class="cl wrap">
-    <p class="sec-k"><span>LOG</span> CHANGELOG</p>
-    <h1 class="cl-h" data-i18n="cl.h">What changed</h1>
-    <p class="lede" data-i18n="cl.p">New things in Crunch Code, newest first.</p>
-    <div id="changelog"></div>
+  <main id="main" class="wrap cl">
+    <div class="cl-head">
+      <div>
+        <p class="eyebrow"><i class="px" data-icon="scroll"></i> RELEASE LOG</p>
+        <h1 data-i18n="cl.h">Changelog</h1>
+        <p class="lede" data-i18n="cl.p">New features, fixes and releases, newest first.</p>
+      </div>
+      <img src="/assets/img/cutin-go.png" width="224" height="238" alt="">
+    </div>
+    <div class="history">
+      <aside class="cl-side">
+        <label for="search" data-i18n="cl.search">Search the log</label>
+        <div class="search-field"><i class="px" data-icon="search"></i><input type="search" id="search" autocomplete="off" placeholder="Version or feature" data-i18n-attr="placeholder:cl.hint"></div>
+        <p id="cl-status" role="status" class="fine"></p>
+        <a class="inline" href="https://github.com/balaena01/crunch-code/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>
+      </aside>
+      <div id="changelog" aria-busy="true"></div>
+    </div>
   </main>
 
   <footer class="foot wrap">
-    <div class="foot-brand"><img src="/assets/img/icon-32.png" width="22" height="22" alt=""><b>CRUNCH CODE</b><span>code · combo · crunch</span></div>
-    <p class="foot-c"><a class="dev" href="/changelog" data-i18n="nav.log">Changelog</a> · <a class="dev" href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener">GitHub</a> · <a class="dev" href="https://x.com/crunchcode_" target="_blank" rel="noopener">X @crunchcode_</a><span class="foot-sup" hidden> · <a class="dev" href="/#support" data-i18n="foot.support">Support</a></span></p>
-    <p class="foot-l" data-i18n="foot.l">A game-like harness for AI coding agents. Windows, macOS and Linux.</p>
-    <p class="foot-c"><span data-i18n="foot.dev">Made by</span> <a class="dev" href="https://x.com/balaena01" target="_blank" rel="noopener">X @balaena01</a></p>
-    <p class="foot-c">© 2026 Crunch Code · <span data-i18n="foot.mascot">Mascot:</span> <a class="dev" href="https://www.youtube.com/@YasekiKujira" target="_blank" rel="noopener">Yaseki Kujira (夜汐くじら)</a></p>
+    <a class="foot-brand" href="/"><img src="/assets/img/crunch-logo.webp" loading="lazy" width="225" height="75" alt="Crunch Code"></a>
+    <div class="foot-c">
+      <a href="/#get" data-i18n="nav.get">Get started</a>
+      <a href="/changelog" data-i18n="nav.log">Changelog</a>
+      <a href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/README.md" target="_blank" rel="noopener" data-i18n="nav.guide" data-i18n-attr="href:guide.url">Guide</a>
+      <span class="foot-sup" hidden><a href="/#support" data-i18n="foot.support">Support</a></span>
+      <a href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://x.com/crunchcode_" target="_blank" rel="noopener">X @crunchcode_</a>
+    </div>
+    <div class="credits">
+      <span>© 2026 Crunch Code</span>
+      <span><span data-i18n="foot.dev">Made by</span> <a href="https://x.com/balaena01" target="_blank" rel="noopener">@balaena01</a></span>
+      <span><span data-i18n="foot.mascot">Mascot</span> <a href="https://www.youtube.com/@YasekiKujira" target="_blank" rel="noopener" data-i18n="more.kujiraH">Yaseki Kujira</a></span>
+    </div>
   </footer>
-
   <script src="/main.js" defer></script>
+  <script src="/design.js" defer></script>
 </body>
 </html>
