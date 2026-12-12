@@ -264,6 +264,57 @@ mod tests {
     }
 
     #[test]
+    fn scratch_media_and_cleanup_only_flag_key_access() {
+        let media = r#"ffprobe -v error "C:/Users/me/.crunch-code/scratch/abc123/out/movie.mp4" && ffmpeg -i "C:/Users/me/.crunch-code/scratch/abc123/out/movie.mp4" -f hash - && node -e 'const dir="C:/Users/me/.crunch-code/scratch/abc123/out"; const inputs=files.map(f=>dir+"/"+f); spawnSync("ffmpeg",[...inputs, "$label",dir+"/sheet.png"])'"#;
+        let cleanup = r#"pwsh -Command '$root = (Resolve-Path $env:CRUNCH_SCRATCH).ProviderPath; if ($root -ne "C:\\Users\\me\\.crunch-code\\scratch\\abc123") { throw "bad root" }; Remove-Item -LiteralPath $root/ci -Recurse -Force'"#;
+        let mut failures = Vec::new();
+        let spread = r#"node -e 'const dir="C:/Users/me/.crunch-code/scratch/abc123"; const fn=(...args)=>Math.max(...args); const opts={...defaults,dir,label:"$label"}'"#;
+        for (cmd, dialect) in [(media, "posix"), (cleanup, "pwsh"), (spread, "posix")] {
+            let mut r = win_req(cmd, dialect);
+            r.check_keys = true;
+            if let Some(hit) = evaluate_guard(&r).keys {
+                failures.push(hit.word);
+            }
+            for suffix in ["config.json", "run/test.json", "equipments/demo/env.json", "scratch/abc123/../../config.json"] {
+                r.op.command = Some(format!("{cmd}; cat C:/Users/me/.crunch-code/{suffix}"));
+                assert!(evaluate_guard(&r).keys.is_some(), "{suffix}");
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn scratch_link_to_key_folder_is_not_an_exception() {
+        use std::fs;
+        let base = std::env::temp_dir().canonicalize().unwrap().join(format!("guard-link-{}", std::process::id()));
+        let data = base.join(".crunch-code");
+        let scratch = data.join("scratch");
+        fs::create_dir(&base).unwrap();
+        let storage = base.join("storage");
+        fs::create_dir(&storage).unwrap();
+        std::os::unix::fs::symlink(&storage, &data).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir(data.join("run")).unwrap();
+        std::os::unix::fs::symlink(&data, scratch.join("linked")).unwrap();
+        for target in ["linked/run/new.json", "linked/config.json"] {
+            let req = EvaluateRequest {
+                op: Operation {
+                    kind: "command".into(),
+                    command: Some(format!("cat \"{}\"", scratch.join(target).display())),
+                    dialect: Some("posix".into()),
+                    ..Default::default()
+                },
+                check_keys: true,
+                data_dir: Some(data.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            assert!(evaluate_guard(&req).keys.is_some(), "{target}");
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn guards_home_skills_and_allows_scratch_and_repo_skills() {
         let mut r_rm = win_req("rm -rf ~/.crunch-code/skills/demo", "posix");
         r_rm.check_skills = true;
