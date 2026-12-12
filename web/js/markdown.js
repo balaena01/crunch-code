@@ -8,6 +8,7 @@
 import { ic } from './icons.js';
 import { t } from './i18n.js';
 import { isVideo, textLinkOf } from './media.js';
+import { enhanceDiagram } from './flowchart.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -384,7 +385,7 @@ export function renderMarkdown(src, opts = {}) {
     const line = lines[i];
     if (code) {
       if (/^```/.test(line)) {
-        out.push(codeHtml(code.lang, code.lines, false));
+        out.push(codeHtml(code.lang, code.lines, false, code.plainText && /^```\s*$/.test(line)));
         code = null;
       } else code.lines.push(line);
       continue;
@@ -393,7 +394,7 @@ export function renderMarkdown(src, opts = {}) {
     if (fence) {
       flushPara();
       flushList();
-      code = { lang: fence[1] || '', lines: [] };
+      code = { lang: fence[1] || '', lines: [], plainText: /^```text\s*$/i.test(line) };
       continue;
     }
     const q = line.match(QUOTE);
@@ -563,6 +564,32 @@ function plainInline(s) {
   return t;
 }
 
+// Streaming rebuilds the Markdown on each draw. Reuse completed diagrams so
+// panning and the user's choice of diagram or source survive later deltas.
+export function renderLogMarkdown(el, src) {
+  const html = renderMarkdown(src);
+  const selector = '.md-code:not(.open) > pre:is([data-lang="mermaid" i], [data-interval-candidate])';
+  const previous = /data-lang="mermaid"|data-interval-candidate/i.test(html) ? el.querySelectorAll(selector) : null;
+  // Detaching a scroller can reset its offsets even when the node is reused.
+  const panned = [];
+  if (previous?.length) {
+    for (const node of el.querySelectorAll('.md-flow-graph, .md-interval-row')) {
+      const { scrollLeft, scrollTop } = node;
+      if (scrollLeft || scrollTop) panned.push({ node, scrollLeft, scrollTop });
+    }
+  }
+  el.innerHTML = html;
+  if (!previous) return;
+  el.querySelectorAll(selector).forEach((pre, i) => {
+    const old = previous[i];
+    if (old && old.dataset.lang === pre.dataset.lang && old.textContent === pre.textContent) pre.parentElement.replaceWith(old.parentElement);
+    else enhanceDiagram(pre);
+  });
+  for (const { node, scrollLeft, scrollTop } of panned) {
+    if (el.contains(node)) node.scrollTo(scrollLeft, scrollTop);
+  }
+}
+
 // ── code blocks: the COPY button ──
 // Every code block gets its language and a COPY button over its top right corner, in a band of its own above the
 // first line (style.css), outside the <pre> so they stay put when the code scrolls sideways. The button copies the
@@ -581,11 +608,12 @@ function copyButton(text, ariaKey) {
   const state = lastCopy && lastCopy.text === text && Date.now() < lastCopy.until ? lastCopy.state : '';
   return `<button type="button" class="md-copy${state ? ` ${state}` : ''}" aria-label="${esc(t(ariaKey))}">${esc(copyLabel(state))}</button>`;
 }
-function codeHtml(lang, lines, open) {
+function codeHtml(lang, lines, open, plainText = false) {
   listenCopy();
   const text = lines.join('\n');
   const bar = `<div class="md-code-bar">${lang ? `<span class="md-code-lang">${esc(lang)}</span>` : ''}${copyButton(text, 'tr.code.copyAria')}</div>`;
-  return `<div class="md-code${open ? ' open' : ''}"><pre data-lang="${esc(lang)}"${open ? ' class="open"' : ''}><code>${esc(text)}</code></pre>${bar}</div>`;
+  const candidate = plainText && text.length <= 16000 && /^\s*\[/.test(text) && text.includes('|<-');
+  return `<div class="md-code${open ? ' open' : ''}"><pre data-lang="${esc(lang)}"${candidate ? ' data-interval-candidate' : ''}${open ? ' class="open"' : ''}><code>${esc(text)}</code></pre>${bar}</div>`;
 }
 
 function listenCopy() {
@@ -600,7 +628,7 @@ function listenCopy() {
 const paintCopy = (btn, state) => {
   btn.classList.remove('ok', 'fail');
   if (state) btn.classList.add(state);
-  btn.textContent = copyLabel(state);
+  btn.textContent = !state && btn.closest('.md-flow') ? t('tr.flow.copy') : copyLabel(state);
   const quote = !btn.closest('.md-code') && btn.closest('.md-quote');
   btn.title = state === 'fail' ? t(quote ? 'tr.quote.copySelected' : 'tr.code.copySelected') : '';
 };
@@ -616,6 +644,7 @@ async function copyCode(btn) {
   const ok = await copyText(text);
   // nothing reached the clipboard: the code (the quote) is selected instead, for Ctrl+C or the long-press menu
   if (!ok) {
+    if (node.parentElement.hidden) box.querySelector('.md-flow-source')?.click();
     const r = document.createRange();
     r.selectNodeContents(node);
     const sel = document.getSelection();
