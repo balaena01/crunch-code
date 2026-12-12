@@ -38,14 +38,24 @@ export function questionCard(ev, { onSend } = {}) {
   card.dataset.id = ev.id;
   card.dataset.state = 'wait';
   card.append(head(ev));
-  if (ev.title) card.append(el('div', 'ask-title ask-text', ev.title));
   if (ev.type === 'question.display') {
     card.dataset.state = 'display';
     card.querySelector('.ask-state').textContent = t('ask.card.readOnly');
-    showQuestions(card, qs);
-    card.append(el('div', 'ask-note', t('ask.card.replyInChat')));
+    card.append(el('div', 'ask-reply', t('ask.card.replyInChat')));
+    // Codex sometimes echoes all questions and choices as plain message text.
+    // Compare only the complete text, preserving any distinct context.
+    const compact = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const context = compact(ev.title);
+    const copies = (bullet) => compact(qs.map((q) => [q.question, ...(q.options || []).map((o, i) =>
+      (bullet === null ? (i + 1) + '. ' : bullet) + o.label)].join(' ')).join(' '));
+    if (context && !qs.some((q) => context === compact(q.question)) &&
+        !['', '- ', '* ', '• ', null].some((mark) => context === copies(mark))) {
+      card.append(disclosure(ev.title, 'ask.card.context'));
+    }
+    showQuestions(card, qs, true);
     return card;
   }
+  if (ev.title) card.append(el('div', 'ask-title ask-text', ev.title));
   const quick = qs.length === 1 && qs[0].kind === 'choice' && !qs[0].multi;
   if (quick) card.append(el('div', 'ask-note', t('ask.card.quick')));
   const fields = new Map(); // question id → { picked: Set, text: () => string }
@@ -183,12 +193,29 @@ export function questionCard(ev, { onSend } = {}) {
 }
 
 // Use only the public questions, never form values (they may contain unsent or secret text).
-function showQuestions(card, qs) {
+function disclosure(text, key) {
+  const details = el('details', 'ask-details');
+  details.append(el('summary', '', t(key)), el('div', 'ask-text', text));
+  return details;
+}
+
+function showQuestions(card, qs, display = false) {
   for (const q of qs) {
     const box = el('div', 'ask-q');
-    box.append(el('div', 'ask-text', q.question));
+    const text = String(q.question || '').trim();
+    // Prefer the actual question. Keep the rest verbatim, even for old LOG entries.
+    const end = display && text.length > 110 ? text.search(/[?？]/) : -1;
+    const split = end >= 0 && end < 110 ? end + 1 : 0;
+    const long = display && text.length > 110;
+    const prefix = !long ? text : split ? text.slice(0, split) : Array.from(text).slice(0, 90).join('');
+    box.append(el('div', 'ask-text', long && !split ? prefix + '…' : prefix));
     if (q.note) box.append(el('div', 'ask-note', q.note));
-    if (!q.secret) {
+    if (long) box.append(disclosure(text.slice(prefix.length).trim(), 'ask.card.details'));
+    if (!q.secret && display && q.options?.length) {
+      const list = el('ol', 'ask-read-options');
+      for (const o of q.options) list.append(el('li', '', o.label));
+      box.append(list);
+    } else if (!q.secret) {
       for (const o of q.options || []) box.append(el('div', 'ask-note', o.description ? `• ${o.label} — ${o.description}` : `• ${o.label}`));
     }
     card.append(box);

@@ -77,6 +77,17 @@ try {
   // Run browser-side Transcript / AssistantView tests with real computed CSS inside the loaded app
   const suiteRes = await page.eval(`(async () => {
     const { Transcript, isUserReplyText } = await import('/js/transcript.js');
+    const { questionCard } = await import('/js/question.js');
+    const question = 'Push both changes? ' + 'long-file-name.rs '.repeat(16);
+    const options = [{ label: 'Push both' }, { label: 'Keep local' }];
+    const display = { type: 'question.display', source: 'codex', id: 'display', questions: [{ question, options }] };
+    const sample = questionCard({ ...display, title: question + '\\n- Push both\\n- Keep local' });
+    if (sample.querySelectorAll('details').length !== 1 || sample.querySelector('details').open ||
+        sample.querySelectorAll('li').length !== 2 || sample.querySelector('button, input, textarea') ||
+        !sample.querySelector('.ask-reply') || !sample.textContent.includes('long-file-name.rs') ||
+        sample.querySelector('.ask-q > .ask-text').textContent !== 'Push both changes?') throw new Error('Read-only question layout');
+    const distinct = questionCard({ ...display, title: 'Keep this extra context' });
+    if (!distinct.textContent.includes('Keep this extra context')) throw new Error('Missing question context');
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const waitMd = () => new Promise((r) => setTimeout(r, 120));
 
