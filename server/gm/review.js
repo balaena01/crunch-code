@@ -41,7 +41,7 @@ export function groupOf(x) {
   const k = x.k || x.kind;
   const sub = x.sub != null ? x.sub : k === 'end' ? x.outcome : k === 'ci' ? x.result : null;
   if (k === 'end') return sub === 'ok' ? 'end.ok' : 'end.error';
-  if (k === 'ci') return sub === 'success' ? 'ci.success' : 'ci.fail';
+  if (k === 'ci') return sub === 'success' || sub === 'ok' ? 'ci.success' : 'ci.fail';
   return GROUPS.includes(k) ? k : null;
 }
 

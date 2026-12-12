@@ -150,10 +150,11 @@ After a push, it watches that commit's CI (GitHub Actions) and tells GameMaster 
 - **Turning it on**: turn on "Watch CI after a push" in GameMaster settings (right-click or press and hold its tab → "Settings…"). It turns on only when the GitHub CLI (`gh`) is installed on this PC and logged in.
   - Without gh it says "The GitHub CLI (gh) is not found"; logged out, "… Run gh auth login in a terminal, then …"; and it stays OFF. Under the switch it also says "It cannot be ON: the GitHub CLI (gh) is not found" or "… is not logged in".
 - **When a watch starts**:
-  - When a command of GameMaster or of a session it made or watches pushes with `git push` and succeeds (`git push`, `git -C folder push`, a `git push` after `&&` and so on; not `--dry-run` or `--delete`). It watches that folder's current commit (HEAD).
-  - GameMaster's tool `ci_watch { folder?, sha? }` (a reading tool, not asked), for a commit pushed another way. While it is OFF it refuses.
-  - Only for a git repository with a GitHub (github.com) remote. The same commit once. Five at most at a time.
-- **How often**: every 30 seconds it reads the runs with `gh run list --commit <commit>` (every 60 seconds after 10 minutes), so as not to use up GitHub's API calls. gh runs with `execFile`, never through a shell.
+  - When GameMaster or a session it created or watches runs `git push` successfully, Crunch Code watches the destination branch and commit. For `git push origin HEAD:release`, it watches `release`. It skips failed pushes, dry runs, deletions and unchanged refs.
+  - GameMaster gets a notice when a watch starts or is already active. The notice identifies the target. If Crunch Code cannot identify the target or start the watch, it gives the reason. Your notification settings apply.
+  - For other pushes, GameMaster can use `ci_watch { folder?, sha?, branch? }`. This read-only tool needs no approval and is unavailable while monitoring is OFF. A `sha` alone covers all branches for that commit. Without a `sha`, the tool uses the tip of the named local branch or HEAD.
+  - Only GitHub (github.com) repositories qualify. The same repository, branch and commit count as a single watch. Up to five watches can run at once.
+- **Polling** runs every 30 seconds, then every 60 seconds after 10 minutes. Crunch Code adds `--branch <branch>` to `gh run list --commit <commit>` when the branch is known. It runs gh directly with `execFile`.
 - **When it ends**: when every run has ended, it stops and starts GameMaster. It also stops and tells when no run appears within 5 minutes (no workflow runs for this push), when the runs do not end within 2 hours, or when gh cannot read them 3 times in a row. Turning it OFF in the settings stops what is being watched.
 - **What the notice says**:
   - The result: succeeded / failed / cancelled / no run started / not watched after 2 hours / could not be read.

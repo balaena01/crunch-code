@@ -73,6 +73,8 @@ export function noticeClass(ev, { level = 'normal', lastOfWork = false, digest =
   if (Array.isArray(digest) && digest.includes(groupOf(ev))) return 'digest';
   const lv = LEVELS.includes(level) ? level : 'normal';
   if (lv === 'all') return 'now';
+  // A registration receipt needs to reach GameMaster before the result. Quiet and explicit digests still apply.
+  if (k === 'ci' && ev.registration) return lv === 'quiet' ? 'digest' : 'now';
   if (failure(ev || {})) return lv === 'quiet' ? 'digest' : 'now';
   if (lv === 'quiet') return 'digest';
   return k === 'end' && lastOfWork ? 'now' : 'digest';

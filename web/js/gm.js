@@ -216,8 +216,16 @@ export function noticeLine(x) {
   } else if (x.k === 'boss') line = t(`gmaster.n.boss.${['warning', 'card', 'party', 'review'].includes(x.sub) ? x.sub : 'approval'}`, v);
   // a RAID's or SWARM's problem (server/gm/party.js): a failed task or merge, a stalled AI, no AI can work, 80 % of the time
   else if (x.k === 'party') line = t(`gmaster.n.party.${['taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear'].includes(x.sub) ? x.sub : 'taskFailed'}`, { ...v, kind: x.pkind === 'swarm' ? 'SWARM' : 'RAID' });
-  // a CI watch's end (server/gm/ci.js): "CI が失敗した: demo main @abc1234（#3）· 落ちたジョブ: test / unit"
-  else if (x.k === 'ci') {
+  // Registration (ok/failed) and the eventual CI outcome are separate notices.
+  else if (x.k === 'ci' && (x.sub === 'ok' || x.sub === 'failed')) {
+    const target = [x.repo, x.branch, x.sha && `@${x.sha}`].filter(Boolean).join(' ');
+    const who = x.n ? t('gmaster.n.ci.by', { n: x.n }) : '';
+    const reasons = ['notFolder', 'unknownFolder', 'notGit', 'unknownRemote', 'notGithub', 'unknownRef', 'badSha', 'tooMany'];
+    const reason = reasons.includes(x.detail) ? x.detail : 'unexpected';
+    line = x.sub === 'ok'
+      ? t(x.detail === 'existing' ? 'gmaster.n.ci.existing' : 'gmaster.n.ci.started', { target, who })
+      : t('gmaster.n.ci.notStarted', { target: target ? ` · ${target}` : '', who, reason: t(`gmaster.n.ci.reason.${reason}`) });
+  } else if (x.k === 'ci') {
     const sub = ['success', 'failure', 'cancelled', 'none', 'timeout', 'error'].includes(x.sub) ? x.sub : 'error';
     line = t(`gmaster.n.ci.${sub}`, { repo: x.repo || '?', branch: x.branch ? ` ${x.branch}` : '', sha: x.sha || '', who: x.n ? t('gmaster.n.ci.by', { n: x.n }) : '' });
     if (sub === 'failure' && Array.isArray(x.jobs) && x.jobs.length) line += t('gmaster.n.ci.jobs', { list: x.jobs.join(', ') });

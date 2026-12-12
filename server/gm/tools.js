@@ -16,6 +16,7 @@ import { changedFiles, lastCommitTimes, hunksOf, editsByFile, withLines, ownersO
 import { gitRoot, gitBranch, DATA_DIR } from '../settings.js';
 import { resolveInside, GM_ROOT } from '../tools.js';
 import { TASK_FOOTER } from './prompts.js';
+import { CI_ERRORS } from './ci.js';
 import { msg } from '../i18n.js';
 import { nearLimit, limitHolds } from '../usage.js';
 import { swarmConfig } from '../swarm/run.js';
@@ -107,7 +108,7 @@ export const DEFS = [
   { name: 'workflow_run_status', level: 'read', description: 'Read the status of one pipeline workflow run (by runId) or list recent workflow runs (optionally filtered by session).', properties: { runId: { type: 'string', description: 'A workflow run id ("wr-...").' }, session: { type: 'string', description: 'Optional session id or "#<n>" to filter recent runs.' } } },
   { name: 'gm_review', level: 'normal', description: 'Manage a temporary READ ONLY Audit / Review session with another provider model (kind: review). action: start (create review session and start Round 1; auto-picks a different provider model if model is omitted), reply (send follow-up up to maxRounds), extend (request +4 more rounds up to 24; asked of the user every time, deferred), close (stop if running, record verdict/summary, and auto-archive while keeping the LOG).', properties: { action: { type: 'string', enum: ['start', 'reply', 'extend', 'close'] }, id: { type: 'string', description: 'For reply/extend/close: review session id or "#<n>".' }, folder: { type: 'string', description: "For start: one of the user's folders (path or name; default: user's default folder)." }, title: { type: 'string', description: 'For start: short title (default: "Audit Review").' }, model: { type: 'string', description: 'For start: optional model ref from models_list (default: auto-pick a ready model from a different provider).' }, prompt: { type: 'string', description: 'For start: what to audit or review.' }, maxRounds: { type: 'integer', minimum: 1, maximum: 6, description: 'For start: max rounds (1–6, default 4).' }, text: { type: 'string', description: 'For reply: follow-up message for the next review round.' }, reason: { type: 'string', description: 'For extend: why +4 more rounds are needed.' }, verdict: { type: 'string', enum: ['lgtm', 'fixed', 'aborted'], description: 'For close: final review verdict.' }, summary: { type: 'string', description: 'For close: short summary of findings/resolution (up to 300 characters).' } }, required: ['action'] },
   // CI after a push (server/gm/ci.js): only while the user has it on (GameMaster's menu)
-  { name: 'ci_watch', level: 'read', description: "Watch one commit's CI (GitHub Actions) in one of the user's folders, through the user's gh: you get a notice when its runs end (success; failure with the failed jobs and the end of their log; cancelled). Pushes by you and your sessions are watched by themselves: use it for a commit pushed another way. Only while the user has \"CI after a push\" on in your menu; GitHub only. sha: the commit (default: the folder's HEAD).", properties: { folder: { type: 'string', description: "One of the user's folders (path or name; default: the user's default folder)." }, sha: str } },
+  { name: 'ci_watch', level: 'read', description: "Watch GitHub Actions when CI after a push is on. You receive the result when runs finish. For a push, give the commit SHA and destination branch. A SHA alone watches all branches for that commit. With no SHA, use the named local branch tip or HEAD.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name; default: the user's default folder)." }, sha: str, branch: str } },
   // a running PARTY (server/gm/party.js: the same counts as the "running" line of its TODO)
   { name: 'party_read', level: 'read', description: "A session's running RAID or SWARM in full: progress (tasks done, failed, running, waiting; a RAID's stage and what it waits for: PARTY SELECT, the MERGE TITAN; a SWARM's AIs working, resting, stalled, its time left), each task (a RAID: status, worker, attempts, files, review; a SWARM: status, owner), a SWARM's AIs (state, usage), the BOSS the user answered. With none running: the last PARTY turn's result.", properties: { id }, required: ['id'] },
   { name: 'party_cancel_task', level: 'danger', description: "Stop one task of a session's running RAID (task: its id from party_read, e.g. t2). Tasks that wait for it stop too. The user is asked every time: use it only when the user asked for it. A SWARM's tasks are its AIs': tell them with session_tell, or stop the turn. " + DEFER, properties: { id, task: str }, required: ['id', 'task'] },
@@ -644,17 +645,13 @@ export function handlers(deps) {
     ci_watch: async (a = {}) => {
       const fo = folderOf(a.folder);
       if (fo.err) return fail(fo.err);
-      const r = await host.ciWatch({ folder: fo.dir, sha: a.sha ? String(a.sha).trim() : null });
-      const why = {
-        off: 'CI after a push is off: the user turns it on in your menu (right-click on your tab). Do not run gh yourself to wait for it.',
-        notFolder: `${fo.dir} is not there.`,
-        notGit: `${fo.dir} is not a git repository.`,
-        notGithub: `${fo.dir} has no GitHub remote (github.com): only GitHub Actions can be watched.`,
-        badSha: `No commit "${short(a.sha, 40)}" in ${fo.dir}.`,
-        tooMany: 'Five commits are watched already: wait for one to end.',
-      };
-      if (r.error) return fail(why[r.error] || r.error, r.error);
-      return ok({ watching: r.watch, ...(r.again ? { note: 'It was watched already.' } : {}), note2: 'You get a notice when its runs end.' }, `CI ${r.watch.repo} @${r.watch.sha}`);
+      const sha = a.sha == null ? null : String(a.sha).trim();
+      const branch = a.branch == null ? null : String(a.branch).trim().replace(/^refs\/heads\//, '');
+      const r = await host.ciWatch({ folder: fo.dir, sha, branch });
+      if (r.error) return fail(CI_ERRORS[r.error] || CI_ERRORS.unexpected, r.error);
+      const note = r.again ? 'Already watching.' : 'Watch started.';
+      const w = r.watch;
+      return ok({ watching: w, again: !!r.again, note: `${note} You get a notice when its runs end.` }, `CI ${w.repo}${w.branch ? ` ${w.branch}` : ''} @${w.sha}`);
     },
 
     // a running RAID or SWARM (server/gm/party.js: the same counts as its TODO's line); none: the last PARTY turn's result

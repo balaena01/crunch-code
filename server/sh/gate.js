@@ -6,19 +6,21 @@ import { keyHit, getFenceOf, prepareGuardRequest } from '../approvals.js';
 import { inspectToParsed, evaluateGuardViaSh, buildCommandDetails } from './adapter.js';
 import { buildPolicy, buildCommandEnv } from './policy.js';
 import { sharedShMetrics } from './metrics.js';
-import { matchPush } from '../gm/ci.js';
+import { matchPush, pushTargets } from '../gm/ci-push.js';
 
 function recordMetric(ctx, entry) {
   const m = ctx && ctx.metrics && typeof ctx.metrics.record === 'function' ? ctx.metrics : sharedShMetrics;
   m.record(entry);
 }
 
-function notifyPush(ctx, cmd, cwd) {
+function notifyPush(ctx, cmd, cwd, result) {
   if (!ctx || typeof ctx.onPush !== 'function') return;
-  const hit = matchPush(cmd, cwd);
-  if (!hit) return;
   try {
-    ctx.onPush({ scope: ctx.scope || '', cwd: hit.cwd || cwd, dir: hit.dir || null });
+    const hit = matchPush(cmd, cwd);
+    if (!hit) return;
+    for (const push of [hit, ...(hit.more || [])]) {
+      ctx.onPush({ scope: ctx.scope || '', ...push, targets: pushTargets(push, result) });
+    }
   } catch {
     /* best effort */
   }
@@ -258,7 +260,7 @@ export async function runGuarded(ctx, args = {}) {
   const returnedBytes = Buffer.byteLength(formatted.output, 'utf8');
   recordMetric(ctx, { kind: 'run', ok: formatted.ok, rawBytes, returnedBytes });
   if (formatted.ok && formatted.exit_code === 0) {
-    notifyPush(ctx, cmd, cwd);
+    notifyPush(ctx, cmd, cwd, res);
   }
   return {
     ...formatted,
@@ -466,8 +468,8 @@ export async function runBatchGuarded(ctx, args = {}) {
   recordMetric(ctx, { kind: 'run_batch', ok: allOk, rawBytes, returnedBytes });
   for (let i = 0; i < prepared.length; i++) {
     const r = results[i];
-    if (r && r.exit_code === 0 && !r.timed_out) {
-      notifyPush(ctx, prepared[i].cmd, prepared[i].cwd);
+    if (r && r.exit_code === 0 && !r.timed_out && !r.cancelled && !ctx.signal?.aborted) {
+      notifyPush(ctx, prepared[i].cmd, prepared[i].cwd, r);
     }
   }
   const passed = results.length - failedCount;
