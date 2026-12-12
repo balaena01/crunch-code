@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-tier="0">
+<html lang="en" data-tier="0" data-keep-tier data-page="404">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,27 +7,69 @@
   <meta name="robots" content="noindex">
   <meta name="theme-color" content="#08090a">
   <link rel="icon" href="/assets/img/favicon.ico" sizes="any">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=M+PLUS+1+Code:wght@400;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DotGothic16&amp;family=M+PLUS+1+Code:wght@400;700&amp;display=swap">
 </head>
 <body>
-  <div class="crt" aria-hidden="true"></div>
+  <a class="skip" href="#main" data-i18n="skip">Skip to content</a>
   <header class="top">
-    <a class="brand" href="/" aria-label="Crunch Code">
-      <img src="/assets/img/icon-32.png" width="26" height="26" alt="">
-      <span class="brand-text">CRUNCH CODE<small>code · combo · crunch</small></span>
-    </a>
+    <div class="wrap bar">
+      <a class="brand" href="/" aria-label="Crunch Code">
+        <img src="/assets/img/icon-32.png" width="32" height="32" alt="">
+        <span class="brand-text"><b>CRUNCH</b> CODE<small>code · combo · crunch</small></span>
+      </a>
+      <nav class="nav" id="nav" aria-label="Main" data-i18n-attr="aria-label:nav.main">
+        <a href="/#raid" data-i18n="nav.raid">Try a raid</a>
+        <a href="/#features" data-i18n="nav.features">Features</a>
+        <a href="/changelog" data-i18n="nav.log">Changelog</a>
+        <a href="/#faq" data-i18n="nav.faq">FAQ</a>
+        <span class="foot-sup" hidden><a href="/#support" data-i18n="foot.support">Support</a></span>
+      </nav>
+      <div class="tools">
+        <a id="design-switch" class="tbtn design-switch" href="/legacy/404"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 5h13m-4-4 4 4-4 4M15 11H2m4-4-4 4 4 4"/></svg><span>Legacy</span></a>
+
+        <button class="tbtn" id="lang" type="button" aria-label="Switch to Japanese">JA / EN</button>
+        <a class="tbtn github" href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.8 11.8 0 0 0-3.7 23c.6.1.8-.25.8-.56v-2.26c-3.3.72-4-1.39-4-1.39-.54-1.36-1.32-1.73-1.32-1.73-1.08-.74.08-.72.08-.72 1.19.08 1.82 1.23 1.82 1.23 1.06 1.82 2.78 1.3 3.46 1 .11-.77.42-1.29.76-1.59-2.64-.3-5.41-1.31-5.41-5.85 0-1.29.46-2.35 1.22-3.18-.12-.3-.53-1.5.12-3.13 0 0 1-.32 3.26 1.21a11.24 11.24 0 0 1 5.94 0c2.26-1.53 3.26-1.21 3.26-1.21.65 1.63.24 2.83.12 3.13a4.61 4.61 0 0 1 1.22 3.18c0 4.55-2.78 5.54-5.42 5.84.43.37.81 1.09.81 2.2v3.27c0 .31.22.67.81.56A11.8 11.8 0 0 0 12 .5Z"/></svg><span>GitHub</span><i aria-hidden="true">↗</i></a>
+        <a class="tbtn get" href="/#get" data-i18n="nav.get">Get started</a>
+        <button type="button" class="tbtn" id="menu" aria-expanded="false" aria-controls="nav" aria-label="Menu" data-i18n-attr="aria-label:nav.menu"><span></span></button>
+      </div>
+    </div>
+
   </header>
-  <main class="lost wrap">
-    <img class="lost-face" src="/assets/img/cutin-oops.png" width="384" height="416" alt="">
+
+  <main id="main" class="lost wrap">
+    <div class="lost-art">
+      <span aria-hidden="true">404</span>
+      <img src="/assets/img/cutin-oops.png" width="354" height="386" alt="">
+    </div>
     <div>
-      <p class="sec-k"><span>404</span> TASK NOT FOUND</p>
-      <h1>COMBO BREAK.</h1>
-      <p class="lede">This page is not here. 　このページは見つかりません。</p>
-      <a class="btn primary" href="/">RETRY ▶</a>
+      <p class="eyebrow"><i class="px" data-icon="flag"></i> 404 / COMBO BREAK</p>
+      <h1 data-i18n="lost.h">Page not found.</h1>
+      <p class="lede" data-i18n="lost.p">This page may have moved. You can return to the arena or catch up on recent changes.</p>
+      <div class="ctas">
+        <a class="btn primary" href="/" data-i18n="lost.home">Back to Crunch Code</a>
+        <a class="btn" href="/changelog" data-i18n="nav.log">Changelog</a>
+      </div>
     </div>
   </main>
+
+  <footer class="foot wrap">
+    <a class="foot-brand" href="/"><img src="/assets/img/crunch-logo.webp" loading="lazy" width="225" height="75" alt="Crunch Code"></a>
+    <div class="foot-c">
+      <a href="/#get" data-i18n="nav.get">Get started</a>
+      <a href="/changelog" data-i18n="nav.log">Changelog</a>
+      <a href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/README.md" target="_blank" rel="noopener" data-i18n="nav.guide" data-i18n-attr="href:guide.url">Guide</a>
+      <span class="foot-sup" hidden><a href="/#support" data-i18n="foot.support">Support</a></span>
+      <a href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://x.com/crunchcode_" target="_blank" rel="noopener">X @crunchcode_</a>
+    </div>
+    <div class="credits">
+      <span>© 2026 Crunch Code</span>
+      <span><span data-i18n="foot.dev">Made by</span> <a href="https://x.com/balaena01" target="_blank" rel="noopener">@balaena01</a></span>
+      <span><span data-i18n="foot.mascot">Mascot</span> <a href="https://www.youtube.com/@YasekiKujira" target="_blank" rel="noopener" data-i18n="more.kujiraH">Yaseki Kujira</a></span>
+    </div>
+  </footer>
+  <script src="/main.js" defer></script>
+  <script src="/design.js" defer></script>
 </body>
 </html>
