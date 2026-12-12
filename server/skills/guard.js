@@ -36,7 +36,8 @@
 import path from 'node:path';
 import { DATA_DIR } from '../settings.js';
 import { SKILLS_DIR, LINKS_ROOT } from './index.js';
-import { commandWrites, commandWritesFromParsed, placeWord, codeWrites, PS_LOOK } from '../prohibit-match.js';
+import { parseCommand, commandWritesFromParsed, placeWord, codeWrites, PS_LOOK } from '../prohibit-match.js';
+import { realPathSync, SCRATCH_ROOT } from '../tools.js';
 
 export { codeWrites };
 
@@ -51,6 +52,17 @@ const insideHome = (abs) => {
   const a = norm(abs);
   return ROOTS().some((r) => a === r || a.startsWith(`${r}/`));
 };
+// A new output can still go through a junction in scratch. Resolve the
+// existing parent and the roots, including a data folder that is itself linked.
+const writesHome = (abs) => {
+  if (insideHome(abs)) return true;
+  if (!norm(abs).startsWith(`${norm(SCRATCH_ROOT)}/`)) return false;
+  const real = norm(realPathSync(abs));
+  return [SKILLS_DIR, LINKS_ROOT].some((d) => {
+    const root = norm(realPathSync(d));
+    return real === root || real.startsWith(`${root}/`);
+  });
+};
 // a quick look before reading the command: its text names the folders (the full path, or ~/.crunch-code/skills,
 // $HOME/.crunch-code/skill-links …: the data folder's name followed by skills / skill-links). Compared up to the
 // folder's end (a separator, a quote, a space …): ~/.crunch-code/skills-old or skill-backup is another folder
@@ -58,15 +70,15 @@ const NAME = path.basename(DATA_DIR).toLowerCase();
 const ENDS = '(?=$|[/"\'\\s;|&),*?`$}])';
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const namesHome = (text) => {
-  const t = String(text || '').replace(/\\/g, '/');
+  const t = String(text || '').replace(/[\\/]+/g, '/');
   const low = WIN ? t.toLowerCase() : t;
   if (ROOTS().some((r) => new RegExp(`${esc(r)}${ENDS}`).test(low))) return true;
   return new RegExp(`${esc(NAME)}/(skills|skill-links)${ENDS}`).test(low.toLowerCase());
 };
 // the text names the data folder itself (its full path, or its name as a folder: cd ~/.crunch-code && mkdir -p
 // skills/z, C=~/.crunch-code && rm -rf $C/skills/y): the command is read too, and what it writes is placed.
-// A command that only names non-skill exception folders (scratch/, worktrees/, gamemaster/, partners/) with no ".."
-// anywhere cannot reach skills/ from them, so it is skipped here.
+// A non-skill exception by itself does not taint a variable. For writes
+// under scratch, writesHome also checks where the target lands.
 const DATA_EXCEPT = new Set(['scratch', 'worktrees', 'gamemaster', 'partners']);
 const HAS_DOTDOT = /(?:^|[\\/"'\s;|&(,=])\.\.(?=$|[\\/"'\s;|&),*?`$}])/;
 const HAS_SKILL_WORD = /(?:^|[\\/"'\s;|&(,=])(skills|skill-links)(?=$|[\\/"'\s;|&),*?`$}])/i;
@@ -172,7 +184,7 @@ function namedLeft(command, w, ctx) {
 export function skillsHomeWrite(op) {
   if (!op || typeof op !== 'object') return null;
   if (op.kind === 'write') {
-    const hit = (op.paths || []).filter(insideHome);
+    const hit = (op.paths || []).filter(writesHome);
     return hit.length ? { paths: hit } : null;
   }
   if (op.kind !== 'command' || !op.command) return null;
@@ -180,23 +192,22 @@ export function skillsHomeWrite(op) {
   // a command that names a folder variable Crunch Code gave it (op.vars: CRUNCH_SCRATCH, inside the data folder) is read
   // too: "$CRUNCH_SCRATCH/../../skills/x" names no folder, its value does
   const viaVars = Object.keys(op.vars && typeof op.vars === 'object' ? op.vars : {}).some((k) => new RegExp(`\\$\\{?(env:)?${k}(?![A-Za-z0-9_])|%${k}%`, 'i').test(op.command));
-  if (!names && !namesData(op.command) && !viaVars) return null;
-  let w;
+  if (!names && !viaVars && !namesData(op.command) && !/[\\/]scratch[\\/]/i.test(op.command)) return null;
+  let parsed, w;
   try {
     // (op.vars: the folders Crunch Code gave the session's commands, CRUNCH_SCRATCH: read as their values)
-    w = op.parsed
-      ? commandWritesFromParsed(op.parsed, op.cwd || null)
-      : commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true, vars: op.vars });
+    parsed = op.parsed || parseCommand(op.command, op.dialect || 'both', op.cwd || null, { followVars: true, vars: op.vars });
+    w = commandWritesFromParsed(parsed, op.cwd || null);
   } catch {
     return names ? { paths: [SKILLS_DIR] } : null; // a command we could not read that names the folder: asked
   }
-  const hit = w.paths.filter(insideHome);
+  const hit = w.paths.filter(writesHome);
   if (op.cwd && insideHome(op.cwd)) for (const r of w.rels) hit.push(path.resolve(op.cwd, r));
   // a word written with variables this command gave values (C=~/.crunch-code && mkdir -p $C/skills/z): any of them
   // that lands in the folders
-  for (const x of w.varWords || []) hit.push(...valuePlaces(x, w).filter(insideHome));
+  for (const x of w.varWords || []) hit.push(...valuePlaces(x, w).filter(writesHome));
   if (hit.length) return { paths: hit, why: 'path' };
-  const ctx = { homeBase: homeBase(op.command), cwds: w.cwds || [op.cwd || null], ps: PS_LOOK.test(op.command), command: op.command, cwd: op.cwd || null, vars: op.vars || null };
+  const ctx = { parsed, homeBase: homeBase(op.command), cwds: w.cwds || [op.cwd || null], ps: PS_LOOK.test(op.command), command: op.command, cwd: op.cwd || null, vars: op.vars || null };
   const why = unplaced(w, namedLeft(op.command, w, ctx), ctx);
   return why ? { paths: [SKILLS_DIR], why } : null;
 }
@@ -282,6 +293,54 @@ const callsVar = (command, n) => new RegExp(`(^|[\\s;|&({])(&|\\.|iex|Invoke-Exp
 const PIPE_VARS = new Set(['_', 'psitem']);
 const READS_FILE = /(^|[\s|;&(])(cat|head|tail|type|gc|get-content|less|more|tac|sed|awk|jq|sort|uniq|cut|grep|rg|findstr|select-string|xargs)\b|</i;
 
+// PowerShell: $r = "node"; & $r "<skill script>" ... . Only the first argument is
+// the script. Require one unconditional binding immediately before this call in
+// the same shell. Keep unknown programs, outputs, redirections and opaque text.
+function boundScriptCall(vp, w, ctx) {
+  if (!vp.callOp || vp.pipeFrom.length || !/^\$\w+$/.test(vp.text)) return false;
+  if (w.paths.length || w.rels.length || w.varWords.length || w.others.length || w.codes.length || ctx.parsed.funcs?.size) return false;
+  const [script, ...args] = vp.args;
+  if (!script || !path.isAbsolute(script) || !insideHome(script) || HAS_DOTDOT.test(script)) return false;
+  if (!/^[\p{L}\p{N}_ .:/\\-]+\.[cm]?js$/iu.test(script) || args.some((a) => !/^[\w.-]+$/.test(a))) return false;
+  // A turn's link may point to a repository skill. It must still lead to
+  // the same script in that skill, including through any nested links.
+  const abs = norm(script);
+  const tail = abs.match(/\/skills\/[\w-]+\/scripts\/[\w.-]+$/i)?.[0];
+  if (!tail) return false;
+  const real = norm(realPathSync(abs));
+  if (real !== abs && real !== norm(realPathSync(DATA_DIR)) + tail
+    && (!ctx.cwd || real !== norm(realPathSync(ctx.cwd)) + '/.crunch-code' + tail)) return false;
+  // Test adjacency on the decoded -Command argument, not the outer shell's quoting.
+  let body = ctx.command;
+  if (vp.via.length) {
+    if (vp.via.length !== 1 || !/^(pwsh|powershell) -Command$/.test(vp.via[0])) return false;
+    const outer = ctx.parsed.units.filter((u) => !u.via?.length);
+    if (outer.length !== 1 || outer[0].args.at(-2)?.alt?.toLowerCase() !== '-command') return false;
+    body = outer[0].args.at(-1).text;
+  }
+  // Another use of the protected path (including syntax the write scanner
+  // does not understand) must keep the original warning.
+  const call = ctx.parsed.units.find((u) => u.callOp && u.first === vp.text);
+  const line = body.trimEnd().replace(/;(\s*exit\s+\$LASTEXITCODE)?$/i, '').trimEnd();
+  if (!call?.src || !line.endsWith(call.src) || /[#`]/.test(line)) return false;
+  const before = line.slice(0, -call.src.length);
+  if (namesHome(before)) return false;
+  const name = vp.text.slice(1).toLowerCase();
+  const bindings = w.assigns.filter((a) => a.names.some((n) => n.toLowerCase() === name));
+  if (bindings.length !== 1 || bindings[0].dialect !== 'pwsh' || !bindings[0].ps) return false;
+  const binding = bindings[0].src;
+  if (!/^\$\w+\s*=\s*(?:"node(?:\.exe)?"|'node(?:\.exe)?'|\(Get-Command\s+node(?:\.exe)?\)\.Source)$/i.test(binding)) return false;
+  // Permit only setup and the path assertion before the binding. Other
+  // commands could redefine the runner or prevent the assignment.
+  const setup = /^(?:\$(?:env:)?\w+\s*=\s*(?:["'$]|Join-Path\s)|\$\w+(?:$|\s+-[ci]?(?:eq|ne)\s)|throw\s|Get-Command\s+node(?:\.exe)?$)/i;
+  for (const u of ctx.parsed.units) {
+    if (u === call || u.src === binding || (vp.via.length && !u.via?.length)) continue;
+    if (!setup.test(u.src)) return false;
+  }
+  if ((line.match(new RegExp(`\\$${name}\\b`, 'gi')) || []).length !== 2) return false;
+  return new RegExp(`(?:^|;)\\s*${esc(binding)}\\s*[;\\n]\\s*$`).test(before);
+}
+
 // Statement-level taint tracking for unplaced writes (commandWrites):
 // only variables, pipes, block calls, or command substitutions tainted by the home skills folders
 // trigger an unplaced write warning. Unrelated environment variables ($OLDPWD, $SCRATCH, etc.)
@@ -362,6 +421,7 @@ function unplaced(w, named, ctx) {
     if (!given.has(low)) return (vp.args || []).some((a) => holdsHome(a)) || pipeHoldsHome(vp.pipeFrom, null);
     const vals = values.get(low) || [];
     if (vals.length && vals.every((v) => v && v.block)) return false;
+    if (boundScriptCall(vp, w, ctx)) return false;
     const oneWord = (v) => !!v && !/\s/.test(String(v.text || '').trim()) && !/\s/.test(String(v.alt || '').trim()) && !namesHome(v.text) && !namesHome(v.alt) && !carved(v.text) && !varsIn(v.text).some((m) => home.has(m.toLowerCase()));
     if (vals.length && vals.every(oneWord)) return (vp.args || []).some((a) => holdsHome(a));
     if (vals.some((v) => !v || !plain(v.text) || !plain(v.alt))) return home.has(low) || (vp.args || []).some((a) => holdsHome(a));

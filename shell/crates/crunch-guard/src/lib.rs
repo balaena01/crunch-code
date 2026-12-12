@@ -311,7 +311,62 @@ mod tests {
             };
             assert!(evaluate_guard(&req).keys.is_some(), "{target}");
         }
+        fs::create_dir(data.join("skills")).unwrap();
+        let req = EvaluateRequest {
+            op: Operation {
+                kind: "command".into(),
+                command: Some(format!("echo x > \"{}\"", scratch.join("linked/skills/new.txt").display())),
+                dialect: Some("posix".into()),
+                ..Default::default()
+            },
+            check_skills: true,
+            data_dir: Some(data.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        assert!(evaluate_guard(&req).skills.is_some());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn powershell_scratch_and_skill_script() {
+        let setup = r#"$lab=Join-Path $env:CRUNCH_SCRATCH "finish167"; if ($lab -ne "C:\\Users\\me\\.crunch-code\\scratch\\abc123\\finish167") { throw "wrong folder" }; $env:CRUNCH_DATA_DIR="$lab\data"; $env:CRUNCH_BROWSER_PROFILES="$lab\browser-profiles"; $env:USERPROFILE="$lab\home";"#;
+        let script = "C:/Users/me/.crunch-code/skill-links/turn/.claude/skills/demo/scripts/scenario.mjs";
+        let invoke = format!(r#"& $r "{script}" --port 3944"#);
+        let run = format!(r#"$r="node"; {invoke}"#);
+        let check = |body: &str| {
+            let mut req = win_req(&format!(r#"pwsh.exe -Command '{setup} {body}'"#), "posix");
+            req.check_keys = true;
+            req.check_skills = true;
+            evaluate_guard(&req)
+        };
+        for body in [
+            r#"$r="node"; & $r "$lab\driver.mjs" --screen"#.to_string(),
+            format!(r#"node "{script}""#),
+            run.clone(),
+            run.replace('/', r"\\"),
+            format!("$r=(Get-Command node).Source; {invoke}"),
+        ] {
+            let result = check(&body);
+            assert!(result.keys.is_none() && result.skills.is_none(), "{body}");
+        }
+        for body in [
+            invoke.clone(),
+            invoke.replace('/', r"\\"),
+            invoke.replace("/skill-links/", "//skill-links//"),
+            format!("$r=$env:UNKNOWN; {invoke}"),
+            format!("$false && {run}"),
+            format!("Set-Alias node Remove-Item; {run}"),
+            format!("Invoke-Expression $unknown; {run}"),
+            format!(r#"$r="Remove-Item"; {invoke}"#),
+            format!("{run} --out $unknown"),
+            format!("{run} > {script}"),
+            format!("{run}; Remove-Item {script}"),
+            format!(r#"{run}; [IO.File]::Delete("{script}")"#),
+            run.replace("scripts/", "scripts/../scripts/"),
+        ] {
+            assert!(check(&body).skills.is_some(), "{body}");
+        }
+        assert!(check(&format!("{run}; Get-Content ~/.crunch-code/config.json")).keys.is_some());
     }
 
     #[test]

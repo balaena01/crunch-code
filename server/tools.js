@@ -54,6 +54,16 @@ const within = (dir, p) => {
 function offLimits(p) {
   return OFF_LIMITS.some((d) => within(d, p)) && !OFF_LIMITS_EXCEPT.some((d) => within(d, p));
 }
+// Only resolve links for paths that would otherwise get a data-folder exception.
+// Map a linked data root back to its configured name before checking the target.
+function reachesData(p) {
+  if (!OFF_LIMITS.some((d) => within(d, p))) return false;
+  if (!OFF_LIMITS_EXCEPT.some((d) => within(d, p))) return true;
+  const real = realPathSync(p);
+  if (sameDir(p, real)) return false;
+  const root = realPathSync(DATA_DIR);
+  return offLimits(real) || (within(root, real) && offLimits(path.resolve(DATA_DIR, path.relative(root, real))));
+}
 // a file a harness writes (Claude Code's Write / Edit, harness/claude.js): in the data folder outside its exceptions,
 // by its text or where it really lands (a link)? Asked every time then, except in FULL, as a command naming it is
 export const inDataFolder = (p) => offLimits(path.resolve(p)) || offLimits(realPathSync(path.resolve(p)));
@@ -126,7 +136,8 @@ function globReaches(globAbs) {
   // ".." to climb out: everything the glob can match is inside it too (ls <worktree>/src/*.js)
   const lead = String(globAbs).replace(/\\/g, '/').startsWith('/') ? '/' : '';
   const fixed = g.slice(0, g.findIndex((s) => /[*?]/.test(s)));
-  if (fixed.length && !g.includes('..') && OFF_LIMITS_EXCEPT.some((d) => within(d, lead + fixed.join('/')))) return false;
+  const parent = lead + fixed.join('/');
+  if (fixed.length && !g.includes('..') && OFF_LIMITS_EXCEPT.some((d) => within(d, parent))) return reachesData(parent);
   return OFF_LIMITS.some((d) => {
     const ds = segs(d);
     if (g.length < ds.length) return false;
@@ -155,7 +166,7 @@ function exceptOnly(word) {
 }
 
 // a command line read for places (the rules above). rule: { place(abs, cdTarget) → bool, glob(globAbs) → bool,
-// named(src) → bool: is the data folder named by its name enough? } → the word that matched, or null
+// named(src, part, names) → bool: is the name enough? } → the word that matched, or null
 function scanCommand(text, cwd, rule) {
   const src = String(text || '');
   const names = OFF_LIMITS.map((d) => path.basename(d).toLowerCase());
@@ -201,7 +212,7 @@ function scanCommand(text, cwd, rule) {
     // the words of a quoted command, and the paths inside code (readFileSync('C:/…/config.json'))
     const parts = /\s/.test(word) ? word.split(/\s+/).filter(Boolean) : [word];
     for (const part of parts) {
-      if (byName(part) && rule.named(src)) return part;
+      if (byName(part) && rule.named(src, part, names)) return part;
       if (part !== word && byPlace(part)) return part;
       if (PLAIN_WORD.test(part)) continue;
       for (const piece of part.split(/[\s"'`;&|()<>,+=[\]]+/)) if (piece && piece !== part && byPlace(piece)) return piece;
@@ -209,8 +220,25 @@ function scanCommand(text, cwd, rule) {
   }
   return null;
 }
-export function touchesDataDir(text, cwd = null) {
-  return !!scanCommand(text, cwd, { place: (p) => offLimits(p), glob: globReaches, named: () => true });
+// A literal selector such as \.crunch-line looks like a path after slash
+// normalization. Only discount distinct identifiers, never paths or globs.
+function dataName(_src, part, names) {
+  // A quoted argument inside -Command still has its pair of quotes here.
+  const word = /^(['"])(.*)\1$/.exec(part)?.[2] ?? part;
+  return word.toLowerCase().split('|').some((s) => {
+    if (!/^(?:\\*\.)?[\w-]+$/.test(s)) return true;
+    const id = s.replace(/^\\+/, '');
+    return names.some((n) => n.startsWith(id) || id.startsWith(n));
+  });
+}
+export function touchesDataDir(text, cwd = null, scratch = null) {
+  const rule = { place: reachesData, glob: globReaches, named: dataName };
+  if (scanCommand(text, cwd, rule)) return true;
+  // Also check the session's known path through junctions and "..". Never
+  // substitute away an unrecognized path or a risk in the original command.
+  if (!scratch) return false;
+  const expanded = String(text || '').replace(/\$(?:\{(?:env:)?CRUNCH_SCRATCH\}|(?:env:)?CRUNCH_SCRATCH\b)|%CRUNCH_SCRATCH%/gi, () => scratch);
+  return expanded !== text && !!scanCommand(expanded, cwd, rule);
 }
 // Does a parsed command (prohibit-match.js parseCommand, or future crunch-sh AST) reach a key file?
 // Exported so approvals.js keyHit can parse once and pass the parsed command directly.
@@ -1885,7 +1913,7 @@ export async function describeForApproval(name, rawArgs, workspace, opts = {}) {
     // first: harness/claude.js, codex.js, acp.js, agent.js)
     const scratch = roots.find((r) => r && within(SCRATCH_ROOT, path.resolve(String(r))) && path.resolve(String(r)) !== path.resolve(SCRATCH_ROOT));
     const op = { kind: 'command', command: cmd, dialect, cwd: workspace, ...(scratch ? { vars: { CRUNCH_SCRATCH: path.resolve(String(scratch)) } } : {}) };
-    if (touchesDataDir(cmd, workspace)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (sessions, settings): asked every time, except in FULL`, risk: 'high', sensitive: true, op, ...always };
+    if (touchesDataDir(cmd, workspace, scratch)) return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})\n⚠ names the app's own data folder (sessions, settings): asked every time, except in FULL`, risk: 'high', sensitive: true, op, ...always };
     return { target: cmd, preview: `$ ${cmd}\n(cwd: ${workspace})`, risk: isHighRisk(cmd) ? 'high' : 'medium', op, ...always };
   }
   if (name === 'write_file') {

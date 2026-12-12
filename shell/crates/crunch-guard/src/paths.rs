@@ -540,6 +540,18 @@ pub fn real_or_lexical(p: &str, is_win: bool) -> String {
     lex
 }
 
+/// Follow links in the existing part of a path, including for a new output.
+pub fn real_through_parent(abs: &str, is_win: bool) -> Option<String> {
+    let target = Path::new(abs);
+    let mut parent = target;
+    while !parent.exists() {
+        parent = parent.parent()?;
+    }
+    let real = real_or_lexical(&parent.to_string_lossy(), is_win);
+    let resolved = Path::new(&real).join(target.strip_prefix(parent).ok()?);
+    Some(resolved.to_string_lossy().into_owned())
+}
+
 /// Checks if a remote/target string is a remote URL (`https://...`, `git@host:path`).
 pub fn is_remote_url(u: &str) -> bool {
     static PROTO_RE: OnceLock<Regex> = OnceLock::new();
