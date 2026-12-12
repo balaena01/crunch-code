@@ -145,6 +145,8 @@ dependencies = [
  "crunch-img",
  "crunch-proc",
  "deno_task_shell",
+ "encoding_rs",
+ "encoding_rs_io",
  "futures",
  "grep-matcher",
  "grep-regex",

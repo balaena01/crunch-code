@@ -336,6 +336,414 @@ fn sed_jq_awk_outline_and_smart_digest_builtins_work_and_inspect_accurately() {
 }
 
 #[test]
+fn sh_plus_job_timeout_is_local_and_batch_deadline_cancels_queued_jobs() {
+    let dir = scratch_dir("batch_timeout");
+    let mut srv = ServeClient::spawn();
+    for dag in [false, true] {
+        let mut jobs = json!([
+            {"cmd":"echo partial && sleep 2", "timeout_ms":100},
+            {"cmd":"sleep 0.15 && echo finished"},
+            {"cmd":"echo next"}
+        ]);
+        if dag {
+            jobs[0]["id"] = json!("slow");
+            jobs[2]["after_any"] = json!(["slow"]);
+            jobs.as_array_mut()
+                .unwrap()
+                .push(json!({"cmd":"echo no", "after":["slow"]}));
+        }
+        let resp = srv.call(
+            "run_batch",
+            json!({
+                "cwd":dir, "spill_dir":dir, "jobs":jobs, "max_concurrency":2, "timeout_ms":3000
+            }),
+        );
+        let result = &resp["result"];
+        assert_eq!(result["timed_out"], false, "{resp}");
+        let rows = &result["results"];
+        assert_eq!(rows[0]["exit_code"], 124, "{resp}");
+        assert_eq!(rows[0]["timed_out"], true);
+        assert_eq!(rows[0]["stdout"].as_str().unwrap().trim(), "partial");
+        assert_eq!(rows[1]["exit_code"], 0);
+        assert_eq!(rows[1]["stdout"].as_str().unwrap().trim(), "finished");
+        assert_eq!(rows[2]["exit_code"], 0);
+        if dag {
+            assert_eq!(rows[3]["exit_code"], 125);
+        }
+    }
+    for dag in [false, true] {
+        for fail_fast in [false, true] {
+            let cmd = if fail_fast { "exit 7" } else { "sleep 2" };
+            let mut jobs = json!([{"cmd":cmd}, {"cmd":"echo late > late.txt"}]);
+            if dag {
+                jobs[0]["id"] = json!("first");
+            }
+            let resp = srv.call(
+                "run_batch",
+                json!({
+                    "cwd":dir, "spill_dir":dir, "jobs":jobs, "max_concurrency":1,
+                    "fail_fast":fail_fast, "batch_timeout_ms":if fail_fast { 3000 } else { 80 }
+                }),
+            );
+            let result = &resp["result"];
+            assert_eq!(result["timed_out"], !fail_fast, "{resp}");
+            assert_eq!(result["results"][1]["exit_code"], 125, "{resp}");
+            assert!(!dir.join("late.txt").exists());
+        }
+    }
+    let collision = srv.call(
+        "run_batch",
+        json!({
+            "cwd":dir, "jobs":[{"id":"a-b","cmd":"echo a"},{"id":"a_b","cmd":"echo b"}]
+        }),
+    );
+    assert_eq!(collision["ok"], false);
+    assert!(collision["error"].as_str().unwrap().contains("overwrite"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sh_plus_output_preserves_full_spills_and_prioritizes_failure() {
+    let dir = scratch_dir("preview");
+    let mut srv = ServeClient::spawn();
+    let raw = format!(
+        "{}日本語\n{}END\n",
+        "a".repeat(16383),
+        "test a ... ok\n".repeat(4000)
+    );
+    fs::write(dir.join("input"), &raw).unwrap();
+    let run = srv.call(
+        "run",
+        json!({
+            "cwd":dir, "cmd":"cat input && echo diagnostic >&2", "output_mode":"preview",
+            "max_output_bytes":512, "spill_dir":dir
+        }),
+    );
+    let result = &run["result"];
+    assert_eq!(result["exit_code"], 0, "{}", result["text"]);
+    assert!(result["text"].as_str().unwrap().len() <= 512);
+    assert!(result["text"].as_str().unwrap().contains("diagnostic"));
+    assert_eq!(result["stdout"], "");
+    assert_eq!(result["stderr"], "");
+    assert_eq!(result["raw_bytes"], raw.len() + "diagnostic\n".len());
+    let full = fs::read_to_string(result["spilled_path"].as_str().unwrap()).unwrap();
+    assert!(full == format!("{raw}[stderr]\ndiagnostic\n"));
+    let run = srv.call(
+        "run_batch",
+        json!({
+            "cwd":dir, "output_mode":"preview", "spill_dir":dir, "max_output_bytes":1024, "jobs":[
+                {"cmd":"cat input", "max_output_bytes":300},
+                {"cmd":"echo failure-detail && exit 8"},
+                {"cmd":"cat input"}
+            ]
+        }),
+    );
+    let result = &run["result"];
+    let text = result["text"].as_str().unwrap();
+    assert!(
+        text.len() <= 1024 && text.contains("failure-detail") && text.contains("0,8,0"),
+        "{text}"
+    );
+    assert!(result["results"][0]["spilled_path"].is_string());
+    assert!(result["results"][0]["stdout"] == "" && result["results"][0]["text"] == "");
+    let full = fs::read_to_string(result["spilled_path"].as_str().unwrap()).unwrap();
+    assert_eq!(full.matches(&raw).count(), 2);
+
+    let run = srv.call("run_batch", json!({
+        "cwd":dir, "output_mode":"preview", "spill_dir":dir, "max_output_bytes":4096, "compact":true, "jobs":[
+            {"cmd":"cat input", "id":"gen", "max_output_bytes":512},
+            {"cmd":"rg -c test \"$FILE_gen\"", "after":["gen"]}
+        ]
+    }));
+    let result = &run["result"];
+    let text = result["text"].as_str().unwrap();
+    assert!(
+        text.contains(":4000") && result["failed_count"] == 0,
+        "{text}"
+    );
+    // A file cannot serve as a scratch directory. Do not run an 'after' job with missing input.
+    let blocked = srv.call(
+        "run_batch",
+        json!({
+            "cwd":dir, "output_mode":"preview", "spill_dir":dir.join("input"), "jobs":[
+                {"cmd":"cat input", "id":"gen", "max_output_bytes":512},
+                {"cmd":"echo bad > missing-input", "after":["gen"]}
+            ]
+        }),
+    );
+    assert_eq!(blocked["result"]["results"][0]["exit_code"], 1, "{blocked}");
+    assert_eq!(blocked["result"]["results"][1]["exit_code"], 125);
+    assert!(!dir.join("missing-input").exists());
+    let run = srv.call("run", json!({
+        "cwd":dir, "cmd":"cat input", "compact":true, "max_output_bytes":9000, "output_mode":"preview", "spill_dir":dir
+    }));
+    let text = run["result"]["text"].as_str().unwrap();
+    assert!(text.contains("folded 4000") && text.contains("END"));
+    assert!(fs::read_to_string(run["result"]["spilled_path"].as_str().unwrap()).unwrap() == raw);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sh_plus_log_digest_counts_all_errors_and_retains_bounded_examples() {
+    let dir = scratch_dir("log");
+    let mut srv = ServeClient::spawn();
+    let mut data = "[INFO] success\n".repeat(10000);
+    for n in 1..=30 {
+        data.push_str(&format!("error code {n}\r\n"));
+    }
+    data.push_str("warning: last");
+    fs::write(dir.join("log"), data).unwrap();
+    for cmd in [
+        "smart_digest log",
+        "cat log | smart_digest -f log",
+        "cat log | smart_digest",
+    ] {
+        let r = srv.call("run", json!({"cwd":dir, "cmd":cmd}));
+        let text = r["result"]["text"].as_str().unwrap();
+        assert!(
+            text.contains("10031 lines · 30 error lines · 1 warnings"),
+            "{text}"
+        );
+        assert!(text.contains("L10025: error code 25"));
+        assert!(!text.contains("error code 26"));
+    }
+    const BLOCK: usize = 16 * 1024;
+    let data = format!(
+        "{} errorless\n{} error: split 日本語\r\n{} warning\n{} fatal",
+        "a".repeat(BLOCK - 6),
+        "a".repeat(BLOCK * 7 - 3),
+        "a".repeat(BLOCK - 4),
+        "a".repeat(BLOCK - 6),
+    );
+    fs::write(dir.join("log"), data).unwrap();
+    let r = srv.call("run", json!({"cwd":dir, "cmd":"smart_digest -f log log"}));
+    let text = r["result"]["stdout"].as_str().unwrap();
+    assert!(
+        text.contains("4 lines · 2 error lines · 1 warnings"),
+        "{text}"
+    );
+    assert!(text.contains("error: split 日本語") && text.contains("fatal"));
+    assert!(text.len() < 9000);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sh_plus_partial_reads_and_decoding() {
+    let dir = scratch_dir("partial");
+    let mut srv = ServeClient::spawn();
+    let log = format!(
+        "first\r\n{}penultimate\nlast",
+        "other line\n".repeat(50_000)
+    );
+    fs::write(dir.join("long"), &log).unwrap();
+    fs::write(dir.join("short"), "one\r\ntwo\r\nthree\r\n").unwrap();
+    fs::write(dir.join("sjis"), [0x93u8, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 10]).unwrap();
+    let wide = "\u{feff}一行目\n二行目\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    fs::write(dir.join("utf16"), wide).unwrap();
+    for (cmd, expected) in [
+        ("head -n0 long", ""),
+        ("head -n1 long", "first\r\n"),
+        ("head -c3 long", "fir"),
+        ("tail -c4 long", "last"),
+        ("tail -n0 long", ""),
+        ("tail -2 long", "penultimate\nlast"),
+        ("tail -n +50002 long", "penultimate\nlast"),
+        ("tail -n1 short", "three\r\n"),
+        ("tail -n -1 short", "three\r\n"),
+        (
+            "cat -n short",
+            "     1\tone\r\n     2\ttwo\r\n     3\tthree\r\n",
+        ),
+        ("cat short | tail -n2", "two\r\nthree\r\n"),
+        ("cat short | tail -c3", "e\r\n"),
+        ("cat long | head -1", "first\r\n"),
+        ("slice long:1-2", "    1: first\n    2: other line\n"),
+        ("slice long:50003-", "50003: last\n"),
+        ("cat --encoding cp932 sjis", "日本語\n"),
+        ("head --encoding=shift_jis -n1 sjis", "日本語\n"),
+        ("tail --encoding auto -n1 utf16", "二行目\n"),
+        ("slice --encoding utf-16le utf16:1", "    1: 一行目\n"),
+        ("rg -E cp932 日本 sjis", "sjis:1:日本語\n"),
+        ("rg -E auto 二 utf16", "utf16:2:二行目\n"),
+    ] {
+        let r = srv.call("run", json!({"cwd":dir, "cmd":cmd, "timeout_ms":4000}));
+        assert_eq!(
+            r["result"]["exit_code"], 0,
+            "{cmd} {:?}",
+            r["result"]["stderr"]
+        );
+        assert_eq!(r["result"]["stdout"], expected, "{cmd}");
+    }
+    let first = "x".repeat(8191);
+    let second = "あ".repeat(8000);
+    fs::write(dir.join("chunks"), format!("{first}\r\n{second}\nlast")).unwrap();
+    for (cmd, expected) in [
+        (
+            "slice chunks:1-2",
+            format!("    1: {first}\n    2: {second}\n"),
+        ),
+        (
+            "cat -n chunks",
+            format!("     1\t{first}\r\n     2\t{second}\n     3\tlast"),
+        ),
+    ] {
+        let r = srv.call("run", json!({"cwd":dir, "cmd":cmd, "timeout_ms":4000}));
+        assert_eq!(r["result"]["exit_code"], 0);
+        assert!(r["result"]["stdout"].as_str() == Some(&expected), "{cmd}");
+    }
+    for cmd in [
+        "cat --encoding xyz sjis",
+        "head -n bad long",
+        "rg -E xyz one short",
+    ] {
+        let r = srv.call("run", json!({"cwd":dir, "cmd":cmd}));
+        assert_eq!(r["result"]["exit_code"], 2, "{cmd}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sh_plus_literal_index_checks_candidates_and_invalidates_with_contents() {
+    let ws = scratch_dir("literal_filter");
+    let path = ws.join("file");
+    fs::write(&path, "abc\n".repeat(4096)).unwrap();
+    let mut srv = ServeClient::spawn();
+    let search = |cmd: &str| json!({"cmd":cmd, "cwd":ws});
+    let cmd = "rg --literal-index -F 日本 file";
+    for _ in 0..2 {
+        let r = srv.call("run", search(cmd));
+        assert_eq!(r["result"]["exit_code"], 1, "{r}");
+    }
+    let stats = srv.call("cache_stats", json!({}));
+    assert_eq!(stats["result"]["literal_skips"], 1, "{stats}");
+    assert_eq!(stats["result"]["literal_index_bytes"], 512);
+    fs::write(&path, format!("{}日本語\n", "abc\n".repeat(4096))).unwrap();
+    for _ in 0..2 {
+        let r = srv.call("run", search(cmd));
+        assert_eq!(r["result"]["stdout"], "file:4097:日本語\n", "{r}");
+    }
+    // All trigrams are present but the two words do not occur consecutively.
+    fs::write(&path, "abcd bcde cdef\n".repeat(1024)).unwrap();
+    for _ in 0..2 {
+        let r = srv.call("run", search("rg --literal-index -F abcdef file"));
+        assert_eq!(r["result"]["exit_code"], 1, "{r}");
+    }
+    let utf16 = std::iter::once(0xfeffu16)
+        .chain("abc\n".repeat(2000).encode_utf16())
+        .chain("日本\n".encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    fs::write(&path, utf16).unwrap();
+    for _ in 0..2 {
+        let r = srv.call("run", search(cmd));
+        assert_eq!(r["result"]["stdout"], "file:2001:日本\n", "{r}");
+    }
+    let _ = fs::remove_dir_all(ws);
+}
+
+#[test]
+fn sh_plus_search_options_and_empty_input() {
+    let ws = scratch_dir("search_flags");
+    fs::create_dir(ws.join("sub")).unwrap();
+    fs::write(ws.join("a.rs"), "needle1 needle2\n").unwrap();
+    fs::write(ws.join("b.js"), "needle3\n").unwrap();
+    fs::write(ws.join("sub/x.rs"), "needle4\n").unwrap();
+    let mut srv = ServeClient::spawn();
+    let mut run = |cmd: &str| srv.call("run", json!({"cmd":cmd, "cwd":ws}))["result"].clone();
+    for (cmd, want) in [
+        ("rg --files -t rust --max-depth 1", "a.rs\n"),
+        ("rg --files -g '!*.js'", "a.rs\nsub/x.rs\n"),
+        ("rg --files -g '!sub'", "a.rs\nb.js\n"),
+        ("rg --files -0 -t rust", "a.rs\0sub/x.rs\0"),
+        ("rg -l0 needle", "a.rs\0b.js\0sub/x.rs\0"),
+        ("rg --files -T rust", "b.js\n"),
+        ("rg --files --glob=*.rs sub", "sub/x.rs\n"),
+        ("rg -INo 'needle[0-9]' a.rs", "needle1\nneedle2\n"),
+        ("rg -l -e needle1 -e needle4", "a.rs\nsub/x.rs\n"),
+        ("fd -tf -d1 -e rs", "a.rs\n"),
+        ("fd --extension=js", "b.js\n"),
+        ("fd -tf -E sub -0", "a.rs\0b.js\0"),
+        ("fd -tf --max-results=1", "a.rs\n"),
+        ("fd -tf", "a.rs\nb.js\nsub/x.rs\n"),
+    ] {
+        let r = run(cmd);
+        assert_eq!(r["exit_code"], 0, "{cmd}: {r}");
+        assert_eq!(r["stdout"], want, "{cmd}");
+    }
+    for cmd in [
+        "rg --wrong needle",
+        "rg -X needle",
+        "rg -m nope needle",
+        "rg --files -m 1",
+        "rg -ov needle",
+        "rg --literal-index -iF needle",
+        "rg -l -c needle",
+        "rg -g '!' needle",
+        "rg -g",
+        "rg -t notarealtype needle",
+        "fd --wrong",
+        "fd -x",
+        "fd -t unknown",
+        "fd -d junk",
+    ] {
+        let r = run(cmd);
+        assert_eq!(r["exit_code"], 2, "{cmd}: {r}");
+        assert!(!r["stderr"].as_str().unwrap().is_empty());
+        assert_eq!(r["stdout"], "");
+    }
+    let piped = run("printf '' | rg needle");
+    assert_eq!(piped["exit_code"], 1, "{piped}");
+    assert_eq!(piped["stdout"], "");
+    fs::write(ws.join("sample"), "first\nhit one\nnext\nhit two\nend\n").unwrap();
+    for cmd in ["rg -m1 -A1 hit sample", "grep -n -m 1 -A 1 hit sample"] {
+        let r = run(cmd);
+        assert_eq!(r["exit_code"], 0, "{cmd}: {r}");
+        let lines = r["stdout"].as_str().unwrap();
+        assert!(
+            lines.contains("hit one") && lines.contains("next") && !lines.contains("hit two"),
+            "{cmd}: {lines}"
+        );
+    }
+    let j = run("rg --json needle a.rs");
+    let line: Value = serde_json::from_str(j["stdout"].as_str().unwrap().trim()).unwrap();
+    assert_eq!(line["data"]["path"]["text"], "a.rs");
+    assert_eq!(line["data"]["submatches"].as_array().unwrap().len(), 2);
+    let bounded = srv.call(
+        "run",
+        json!({
+            "cmd":"rg needle .", "cwd":ws, "search_limits":{"skip_dirs":["sub"],"max_results":1}
+        }),
+    );
+    assert_eq!(bounded["result"]["stdout"], "a.rs:1:needle1 needle2\n");
+    let full = srv.call(
+        "run",
+        json!({
+            "cmd":"rg needle .", "cwd":ws, "search_limits":{"skip_dirs":["sub"]}
+        }),
+    );
+    assert_eq!(
+        full["result"]["stdout"],
+        "a.rs:1:needle1 needle2\nb.js:1:needle3\n"
+    );
+    fs::write(ws.join("large"), "needle x\n".repeat(60000)).unwrap();
+    for cmd in [
+        "rg -c needle large",
+        "cat large | rg -c needle",
+        "grep -c needle large",
+    ] {
+        let r = srv.call("run", json!({"cmd":cmd,"cwd":ws}));
+        assert!(
+            r["result"]["stdout"].as_str().unwrap().ends_with("60000\n"),
+            "{cmd}"
+        );
+    }
+    let _ = fs::remove_dir_all(ws);
+}
+
+#[test]
 fn grep_and_rg_context_flags_no_line_num_and_external_pipes_work() {
     let dir = scratch_dir("grep_rg");
     let ws = dir.join("ws");

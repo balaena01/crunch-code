@@ -590,39 +590,37 @@ export async function shPhase3Checks({ check }) {
     }
 
     // ── 3. Warm vs Cold 64 MB RAM cache benchmark on repo's server/ + web/ ──
-    const benchClient = new CrunchShClient();
-    try {
-      const benchPolicy = { workspace: ROOT, extra_roots: [], off_limits: [], off_limits_except: [], key_files: [], write_fence: null, allow_keys: false };
-      const tColdRg0 = performance.now();
-      const rColdRg = await benchClient.run({ cmd: 'rg requestApproval server web', cwd: ROOT, policy: benchPolicy });
-      const coldRgMs = performance.now() - tColdRg0;
-
-      // Average 5 warm runs
-      const tWarmRg0 = performance.now();
-      for (let i = 0; i < 5; i++) {
-        await benchClient.run({ cmd: 'rg requestApproval server web', cwd: ROOT, policy: benchPolicy });
+    // Isolate startup and each command's tree cache. The OS file cache is shared.
+    const measure = async (cmd) => {
+      const client = new CrunchShClient();
+      try {
+        const payload = { cmd, cwd: ROOT, policy: { workspace: ROOT } };
+        const start = performance.now();
+        await client.ensureReady();
+        const coldStart = performance.now();
+        const cold = await client.run(payload);
+        const coldMs = performance.now() - coldStart;
+        const samples = [];
+        let equal = cold.exit_code === 0;
+        for (let i = 0; i < 5; i++) {
+          const t = performance.now();
+          const warm = await client.run(payload);
+          samples.push(performance.now() - t);
+          equal &&= warm.exit_code === cold.exit_code && warm.stdout === cold.stdout && warm.stderr === cold.stderr;
+        }
+        const medianMs = samples.sort((a, b) => a - b)[2];
+        const stats = await client.cacheStats();
+        const report = `startup=${(coldStart - start).toFixed(1)}ms cold=${coldMs.toFixed(1)}ms warm median=${medianMs.toFixed(1)}ms`;
+        return { equal, stats, report, speedup: coldMs / Math.max(0.05, medianMs) };
+      } finally {
+        client.close();
       }
-      const warmRgMs = (performance.now() - tWarmRg0) / 5;
-
-      const tColdFd0 = performance.now();
-      await benchClient.run({ cmd: 'fd "\\.js$" server web', cwd: ROOT, policy: benchPolicy });
-      const coldFdMs = performance.now() - tColdFd0;
-
-      const tWarmFd0 = performance.now();
-      for (let i = 0; i < 5; i++) {
-        await benchClient.run({ cmd: 'fd "\\.js$" server web', cwd: ROOT, policy: benchPolicy });
-      }
-      const warmFdMs = (performance.now() - tWarmFd0) / 5;
-
-      const cStats = await benchClient.cacheStats();
-      const rgSpeedup = coldRgMs / Math.max(0.05, warmRgMs);
-      check(
-        rColdRg.exit_code === 0 && cStats.file_hits > 0 && cStats.tree_hits > 0 && rgSpeedup >= 2.0,
-        `warm cache speedup >= 2x (rg cold=${coldRgMs.toFixed(1)}ms -> warm=${warmRgMs.toFixed(1)}ms [${rgSpeedup.toFixed(1)}x]; fd cold=${coldFdMs.toFixed(1)}ms -> warm=${warmFdMs.toFixed(1)}ms; file_hits=${cStats.file_hits}, tree_hits=${cStats.tree_hits})`,
-      );
-    } finally {
-      benchClient.close();
-    }
+    };
+    const rg = await measure('rg requestApproval server web');
+    const fd = await measure('fd "\\.js$" server web');
+    check(rg.equal && fd.equal && rg.stats.file_hits > 0 && rg.stats.tree_hits > 0 && fd.stats.tree_hits > 0,
+      'rg and fd return identical results on cold and warm reads with cache hits');
+    check(rg.speedup >= 2.0, `warm cache speedup >= 2x (rg ${rg.report} [${rg.speedup.toFixed(1)}x], fd ${fd.report})`);
   } finally {
     lease.revoke();
     forgetScope(scope);

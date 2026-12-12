@@ -1,6 +1,6 @@
 # Dedicated Rust shell (crunch-sh) release workflow.
-# Push a tag `sh-v<version>` to build and test crunch-sh on Linux (x64), Windows (x64), and macOS (arm64),
-# then publish all three binaries with SHA256SUMS, SOURCE, and THIRD_PARTY_LICENSES.txt as a GitHub Release
+# Build and test Linux, macOS and Windows (x64 and arm64) on a sh-v* tag.
+# Publish the binaries with SHA256SUMS, SOURCE, and THIRD_PARTY_LICENSES.txt as a GitHub Release
 # on this same repository (balaena01/crunch-code) with `--latest=false` using the built-in GITHUB_TOKEN.
 # After publishing, run `node scripts/sh-release.mjs pin <tag>` to update shell/release.json.
 name: sh-release
@@ -14,7 +14,13 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-14]
+        include:
+          - { os: ubuntu-latest, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: windows-latest, platform: win32-x64 }
+          - { os: windows-11-arm, platform: win32-arm64 }
+          - { os: macos-latest, platform: darwin-arm64 }
+          - { os: macos-15-intel, platform: darwin-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -22,6 +28,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          architecture: ${{ endsWith(matrix.platform, '-arm64') && 'arm64' || 'x64' }}
+      - name: Select native Rust host on Windows Arm
+        if: matrix.platform == 'win32-arm64'
+        run: rustup set default-host aarch64-pc-windows-msvc
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -34,6 +44,8 @@ jobs:
       - name: Build release binary
         working-directory: shell
         run: cargo build --release --locked
+      - name: Verify binary platform and shell integration
+        run: node scripts/sh-focused-test.mjs ${{ matrix.platform }}
       - name: Stage platform binary
         shell: bash
         run: |
@@ -67,6 +79,7 @@ jobs:
           cd dist && sha256sum crunch-sh-* > SHA256SUMS && cat SHA256SUMS && cd ..
           node --input-type=module -e "import('./server/sh/release.js').then((m) => process.stdout.write(m.sourceHash() + '\n'))" > dist/SOURCE
           cat dist/SOURCE
+          node scripts/sh-release.mjs check-dist
       - name: Publish release (--latest=false, same repo)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,5 +92,5 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --target main --latest=false \
               --title "crunch-sh $GITHUB_REF_NAME" \
-              --notes "Prebuilt Crunch Code dedicated shell binaries (Linux x64, Windows x64, macOS arm64), built and tested by CI from $GITHUB_REPOSITORY@$GITHUB_SHA. Verify with SHA256SUMS and SOURCE (pinned in shell/release.json)."
+              --notes "Prebuilt Crunch Code dedicated shell binaries (Linux, macOS and Windows x64/arm64), built and tested by CI from $GITHUB_REPOSITORY@$GITHUB_SHA. Verify with SHA256SUMS and SOURCE before pinning in shell/release.json."
           fi

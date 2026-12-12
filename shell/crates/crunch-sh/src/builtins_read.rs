@@ -12,26 +12,93 @@ use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
 use ignore::WalkBuilder;
 
-use crate::builtins::{arg_strings, read_pipe_all, regex_escape, write_pipes_async, ExecCtx};
+use crate::builtins::{arg_strings, regex_escape, write_pipes_async, ExecCtx, PipeReadAdapter};
+use crate::cache::SearchInput;
 use crate::policy::PathAccess;
 
 pub(crate) struct SearchFormat<'a> {
+    pub writer: &'a mut deno_task_shell::ShellPipeWriter,
+    pub rg: Option<&'a crate::search_args::RgArgs>,
     pub display_name: Option<&'a str>,
     pub show_line_num: bool,
     pub count_only: bool,
     pub files_with_matches: bool,
-    pub max_count: Option<u64>,
+    // Only the host's cross-file budget cuts output immediately. Let grep-searcher
+    // enforce per-file -m so that the final match still has its trailing context.
+    pub result_limit: Option<u64>,
     pub emit_context_break: bool,
 }
 
-struct FormatSink<'a> {
+struct FormatSink<'a, M> {
+    matcher: &'a M,
     fmt: SearchFormat<'a>,
     out: &'a mut String,
     count: u64,
     emitted_any: bool,
 }
 
-impl Sink for FormatSink<'_> {
+impl<M: Matcher> FormatSink<'_, M> {
+    fn flush_pending(&mut self) -> std::io::Result<()> {
+        if self.out.len() >= 16 * 1024 {
+            self.fmt.writer.write_all(self.out.as_bytes())?;
+            self.out.clear();
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, text: &str, number: u64) {
+        if let Some(name) = self.fmt.display_name {
+            self.out.push_str(name);
+            self.out.push(':');
+        }
+        if self.fmt.show_line_num {
+            self.out.push_str(&format!("{number}:"));
+        }
+        self.out.push_str(text);
+        if !text.ends_with('\n') {
+            self.out.push('\n');
+        }
+    }
+
+    // A JSON line per match/context. Offsets always refer to decoded bytes.
+    fn json_line(&mut self, kind: &str, bytes: &[u8], number: Option<u64>, offset: u64) {
+        let text = String::from_utf8_lossy(bytes);
+        let preview = self.fmt.rg.and_then(|opts| opts.preview_chars);
+        let mut parts = Vec::new();
+        if preview.is_none() && kind == "match" && !self.fmt.rg.is_some_and(|a| a.invert) {
+            let _ = self
+                .matcher
+                .find_iter(bytes.strip_suffix(b"\n").unwrap_or(bytes), |m| {
+                    parts.push(serde_json::json!({
+                        "match": { "text": String::from_utf8_lossy(&bytes[m.start()..m.end()]) },
+                        "start": m.start(), "end": m.end(),
+                    }));
+                    true
+                });
+        }
+        // The host only displays a short excerpt, even for a single minified line.
+        let excerpt = if let Some(limit) = preview {
+            let start = text.trim_start();
+            &start[..start
+                .char_indices()
+                .nth(limit)
+                .map_or(start.len(), |(i, _)| i)]
+        } else {
+            &text
+        };
+        let line = serde_json::json!({
+            "type": kind, "data": {
+                "path": { "text": self.fmt.display_name.unwrap_or("<stdin>") },
+                "lines": { "text": excerpt },
+                "line_number": number, "absolute_offset": offset, "submatches": parts,
+            }
+        });
+        self.out.push_str(&line.to_string());
+        self.out.push('\n');
+    }
+}
+
+impl<M: Matcher> Sink for FormatSink<'_, M> {
     type Error = std::io::Error;
 
     fn matched(&mut self, _searcher: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
@@ -40,20 +107,30 @@ impl Sink for FormatSink<'_> {
             return Ok(false);
         }
         if !self.fmt.count_only {
-            let line = String::from_utf8_lossy(mat.bytes());
-            let lnum = mat.line_number().unwrap_or(0);
-            match (self.fmt.display_name, self.fmt.show_line_num) {
-                (Some(name), true) => self.out.push_str(&format!("{name}:{lnum}:{line}")),
-                (Some(name), false) => self.out.push_str(&format!("{name}:{line}")),
-                (None, true) => self.out.push_str(&format!("{lnum}:{line}")),
-                (None, false) => self.out.push_str(&line),
-            }
-            if !line.ends_with('\n') {
-                self.out.push('\n');
+            let number = mat.line_number().unwrap_or(0);
+            if self.fmt.rg.is_some_and(|a| a.json) {
+                self.json_line(
+                    "match",
+                    mat.bytes(),
+                    mat.line_number(),
+                    mat.absolute_byte_offset(),
+                );
+            } else if self.fmt.rg.is_some_and(|a| a.only_matching) {
+                let bytes = mat.bytes().strip_suffix(b"\n").unwrap_or(mat.bytes());
+                let matcher = self.matcher;
+                let _ = matcher.find_iter(bytes, |m| {
+                    if !m.is_empty() {
+                        self.line(&String::from_utf8_lossy(&bytes[m.start()..m.end()]), number);
+                    }
+                    true
+                });
+            } else {
+                self.line(&String::from_utf8_lossy(mat.bytes()), number);
             }
             self.emitted_any = true;
         }
-        Ok(self.fmt.max_count.is_none_or(|m| self.count < m))
+        self.flush_pending()?;
+        Ok(self.fmt.result_limit.is_none_or(|m| self.count < m))
     }
 
     fn context(
@@ -62,6 +139,16 @@ impl Sink for FormatSink<'_> {
         ctx: &SinkContext<'_>,
     ) -> Result<bool, Self::Error> {
         if self.fmt.count_only || self.fmt.files_with_matches {
+            return Ok(true);
+        }
+        if self.fmt.rg.is_some_and(|a| a.json) {
+            self.json_line(
+                "context",
+                ctx.bytes(),
+                ctx.line_number(),
+                ctx.absolute_byte_offset(),
+            );
+            self.flush_pending()?;
             return Ok(true);
         }
         let line = String::from_utf8_lossy(ctx.bytes());
@@ -76,6 +163,7 @@ impl Sink for FormatSink<'_> {
             self.out.push('\n');
         }
         self.emitted_any = true;
+        self.flush_pending()?;
         Ok(true)
     }
 
@@ -91,24 +179,41 @@ impl Sink for FormatSink<'_> {
     }
 }
 
-pub(crate) fn search_bytes_with_context<M: Matcher>(
+pub(crate) fn search_with_context<M: Matcher>(
     searcher: &mut Searcher,
     matcher: &M,
-    bytes: &[u8],
+    source: SearchInput,
+    ctx: &ExecCtx,
     fmt: SearchFormat<'_>,
     out: &mut String,
-) -> u64 {
+) -> std::io::Result<u64> {
+    if fmt.result_limit == Some(0) || searcher.max_matches() == Some(0) {
+        return Ok(0);
+    }
     let mut sink = FormatSink {
+        matcher,
         fmt,
         out,
         count: 0,
         emitted_any: false,
     };
-    let _ = searcher.search_slice(matcher, bytes, &mut sink);
-    sink.count
+    match source {
+        SearchInput::KnownAbsent => return Ok(0),
+        SearchInput::Bytes(bytes) => searcher.search_slice(matcher, &bytes, &mut sink)?,
+        SearchInput::Stream(reader) => searcher.search_reader(
+            matcher,
+            crate::read_stream::CheckedReader(reader, ctx),
+            &mut sink,
+        )?,
+    }
+    Ok(sink.count)
 }
 
-pub(crate) fn parse_context_num(tool: &str, flag: &str, raw: Option<&str>) -> Result<usize, String> {
+pub(crate) fn parse_context_num(
+    tool: &str,
+    flag: &str,
+    raw: Option<&str>,
+) -> Result<usize, String> {
     let val = raw.ok_or_else(|| format!("{tool}: option '{flag}' requires a numeric argument"))?;
     val.parse::<usize>()
         .map_err(|_| format!("{tool}: invalid context length argument '{val}' for '{flag}'"))
@@ -127,8 +232,9 @@ impl ShellCommand for GrepCommand {
         async move {
             let args = arg_strings(&context.args);
             let cwd = context.state.cwd().clone();
-            let mut stdin = context.stdin;
+            let stdin = context.stdin;
             let stdout = context.stdout;
+            let mut stream = stdout.clone();
             let stderr = context.stderr;
 
             let (code, out, err) = tokio::task::spawn_blocking(move || {
@@ -359,6 +465,7 @@ impl ShellCommand for GrepCommand {
                 let mut sb = SearcherBuilder::new();
                 sb.binary_detection(BinaryDetection::quit(b'\x00'))
                     .invert_match(invert_match)
+                    .max_matches(max_count)
                     .line_number(true)
                     .before_context(if use_ctx { before_ctx } else { 0 })
                     .after_context(if use_ctx { after_ctx } else { 0 });
@@ -372,21 +479,26 @@ impl ShellCommand for GrepCommand {
 
                 if paths.is_empty() || (paths.len() == 1 && paths[0] == "-") {
                     if !recursive {
-                        let buf = read_pipe_all(&mut stdin);
-                        let count = search_bytes_with_context(
+                        let count = search_with_context(
                             &mut searcher,
                             &matcher,
-                            &buf,
+                            SearchInput::Stream(Box::new(PipeReadAdapter(stdin))),
+                            &ctx,
                             SearchFormat {
+                                writer: &mut stream,
+                                rg: None,
                                 display_name: None,
                                 show_line_num,
                                 count_only,
                                 files_with_matches,
-                                max_count,
+                                result_limit: None,
                                 emit_context_break: emit_break,
                             },
                             &mut out,
                         );
+                        let Ok(count) = count else {
+                            return (2, Vec::new(), b"grep: failed to search input\n".to_vec());
+                        };
                         any_match = count > 0;
                         if count_only {
                             out.push_str(&format!("{count}\n"));
@@ -456,23 +568,33 @@ impl ShellCommand for GrepCommand {
                     if ctx.abort.is_aborted() {
                         break;
                     }
-                    let Ok(bytes) = ctx.cache.read_file(&fp, &ctx.policy) else {
+                    let Ok(source) = ctx.cache.search_input(&fp, &ctx.policy, None) else {
+                        had_error = true;
+                        err.push_str("grep: could not read a file\n");
                         continue;
                     };
-                    let count = search_bytes_with_context(
+                    let count = search_with_context(
                         &mut searcher,
                         &matcher,
-                        &bytes,
+                        source,
+                        &ctx,
                         SearchFormat {
+                            writer: &mut stream,
+                            rg: None,
                             display_name: if show_name { Some(&disp) } else { None },
                             show_line_num,
                             count_only,
                             files_with_matches,
-                            max_count,
+                            result_limit: None,
                             emit_context_break: emit_break,
                         },
                         &mut out,
                     );
+                    let Ok(count) = count else {
+                        had_error = true;
+                        err.push_str("grep: could not search a file\n");
+                        continue;
+                    };
                     if count > 0 {
                         any_match = true;
                     }
@@ -725,121 +847,7 @@ pub struct HeadCommand {
 
 impl ShellCommand for HeadCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
-        self.ctx.stats.used_builtin.store(true, Ordering::Relaxed);
-        let ctx = self.ctx.clone();
-        async move {
-            let args = arg_strings(&context.args);
-            let cwd = context.state.cwd().clone();
-            let mut stdin = context.stdin;
-            let stdout = context.stdout;
-            let stderr = context.stderr;
-
-            let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let mut lines_limit: usize = 10;
-                let mut bytes_limit: Option<usize> = None;
-                let mut quiet = false;
-                let mut files: Vec<String> = Vec::new();
-                let mut i = 0;
-                while i < args.len() {
-                    let a = &args[i];
-                    if a == "--" {
-                        files.extend(args[i + 1..].iter().cloned());
-                        break;
-                    }
-                    if a == "-q" || a == "--quiet" {
-                        quiet = true;
-                    } else if a == "-n" || a == "--lines" {
-                        i += 1;
-                        if let Some(v) = args.get(i) {
-                            lines_limit = v.parse().unwrap_or(10);
-                        }
-                    } else if let Some(rest) = a.strip_prefix("-n") {
-                        lines_limit = rest.parse().unwrap_or(10);
-                    } else if a == "-c" || a == "--bytes" {
-                        i += 1;
-                        if let Some(v) = args.get(i) {
-                            bytes_limit = v.parse().ok();
-                        }
-                    } else if let Some(rest) = a.strip_prefix('-') {
-                        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-                            lines_limit = rest.parse().unwrap_or(10);
-                        }
-                    } else {
-                        files.push(a.clone());
-                    }
-                    i += 1;
-                }
-
-                let take_head = |data: &[u8]| -> Vec<u8> {
-                    if let Some(b) = bytes_limit {
-                        return data[..data.len().min(b)].to_vec();
-                    }
-                    let mut count = 0usize;
-                    for (idx, &byte) in data.iter().enumerate() {
-                        if byte == b'\n' {
-                            count += 1;
-                            if count >= lines_limit {
-                                return data[..=idx].to_vec();
-                            }
-                        }
-                    }
-                    if lines_limit == 0 {
-                        Vec::new()
-                    } else {
-                        data.to_vec()
-                    }
-                };
-
-                let mut out = Vec::new();
-                let mut err = Vec::new();
-                let mut code = 0;
-
-                if files.is_empty() {
-                    let buf = read_pipe_all(&mut stdin);
-                    out.extend_from_slice(&take_head(&buf));
-                    return (0, out, err);
-                }
-
-                let multi = files.len() > 1 && !quiet;
-                for (idx, f) in files.iter().enumerate() {
-                    if f == "-" {
-                        let buf = read_pipe_all(&mut stdin);
-                        out.extend_from_slice(&take_head(&buf));
-                        continue;
-                    }
-                    let resolved = match ctx.policy.check_path(&cwd, f, PathAccess::Read) {
-                        Ok(p) => p,
-                        Err(msg) => {
-                            err.extend_from_slice(format!("head: {msg}\n").as_bytes());
-                            code = 1;
-                            continue;
-                        }
-                    };
-                    match ctx.cache.read_file(&resolved, &ctx.policy) {
-                        Ok(data) => {
-                            if multi {
-                                if idx > 0 {
-                                    out.push(b'\n');
-                                }
-                                out.extend_from_slice(format!("==> {f} <==\n").as_bytes());
-                            }
-                            out.extend_from_slice(&take_head(&data));
-                        }
-                        Err(e) => {
-                            err.extend_from_slice(format!("head: {f}: {e}\n").as_bytes());
-                            code = 1;
-                        }
-                    }
-                }
-                (code, out, err)
-            })
-            .await
-            .unwrap_or((1, Vec::new(), b"head: internal error\n".to_vec()));
-
-            write_pipes_async(stdout, stderr, out, err).await;
-            ExecuteResult::from_exit_code(code)
-        }
-        .boxed_local()
+        crate::read_stream::execute("head", self.ctx.clone(), context)
     }
 }
 
@@ -851,121 +859,7 @@ pub struct TailCommand {
 
 impl ShellCommand for TailCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
-        self.ctx.stats.used_builtin.store(true, Ordering::Relaxed);
-        let ctx = self.ctx.clone();
-        async move {
-            let args = arg_strings(&context.args);
-            let cwd = context.state.cwd().clone();
-            let mut stdin = context.stdin;
-            let stdout = context.stdout;
-            let stderr = context.stderr;
-
-            let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let mut lines_spec = "10".to_string();
-                let mut bytes_limit: Option<usize> = None;
-                let mut quiet = false;
-                let mut files: Vec<String> = Vec::new();
-                let mut i = 0;
-                while i < args.len() {
-                    let a = &args[i];
-                    if a == "--" {
-                        files.extend(args[i + 1..].iter().cloned());
-                        break;
-                    }
-                    if a == "-q" || a == "--quiet" {
-                        quiet = true;
-                    } else if a == "-n" || a == "--lines" {
-                        i += 1;
-                        if let Some(v) = args.get(i) {
-                            lines_spec = v.clone();
-                        }
-                    } else if let Some(rest) = a.strip_prefix("-n") {
-                        lines_spec = rest.to_string();
-                    } else if a == "-c" || a == "--bytes" {
-                        i += 1;
-                        if let Some(v) = args.get(i) {
-                            bytes_limit = v.parse().ok();
-                        }
-                    } else if let Some(rest) = a.strip_prefix('-') {
-                        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-                            lines_spec = rest.to_string();
-                        }
-                    } else {
-                        files.push(a.clone());
-                    }
-                    i += 1;
-                }
-
-                let take_tail = |data: &[u8]| -> Vec<u8> {
-                    if let Some(b) = bytes_limit {
-                        let start = data.len().saturating_sub(b);
-                        return data[start..].to_vec();
-                    }
-                    let text = String::from_utf8_lossy(data);
-                    let all: Vec<&str> = text.split_inclusive('\n').collect();
-                    if let Some(plus) = lines_spec.strip_prefix('+') {
-                        let start = plus.parse::<usize>().unwrap_or(1).saturating_sub(1);
-                        return all
-                            .get(start..)
-                            .unwrap_or(&[])
-                            .concat()
-                            .into_bytes();
-                    }
-                    let n = lines_spec.parse::<usize>().unwrap_or(10);
-                    let start = all.len().saturating_sub(n);
-                    all[start..].concat().into_bytes()
-                };
-
-                let mut out = Vec::new();
-                let mut err = Vec::new();
-                let mut code = 0;
-
-                if files.is_empty() {
-                    let buf = read_pipe_all(&mut stdin);
-                    out.extend_from_slice(&take_tail(&buf));
-                    return (0, out, err);
-                }
-
-                let multi = files.len() > 1 && !quiet;
-                for (idx, f) in files.iter().enumerate() {
-                    if f == "-" {
-                        let buf = read_pipe_all(&mut stdin);
-                        out.extend_from_slice(&take_tail(&buf));
-                        continue;
-                    }
-                    let resolved = match ctx.policy.check_path(&cwd, f, PathAccess::Read) {
-                        Ok(p) => p,
-                        Err(msg) => {
-                            err.extend_from_slice(format!("tail: {msg}\n").as_bytes());
-                            code = 1;
-                            continue;
-                        }
-                    };
-                    match ctx.cache.read_file(&resolved, &ctx.policy) {
-                        Ok(data) => {
-                            if multi {
-                                if idx > 0 {
-                                    out.push(b'\n');
-                                }
-                                out.extend_from_slice(format!("==> {f} <==\n").as_bytes());
-                            }
-                            out.extend_from_slice(&take_tail(&data));
-                        }
-                        Err(e) => {
-                            err.extend_from_slice(format!("tail: {f}: {e}\n").as_bytes());
-                            code = 1;
-                        }
-                    }
-                }
-                (code, out, err)
-            })
-            .await
-            .unwrap_or((1, Vec::new(), b"tail: internal error\n".to_vec()));
-
-            write_pipes_async(stdout, stderr, out, err).await;
-            ExecuteResult::from_exit_code(code)
-        }
-        .boxed_local()
+        crate::read_stream::execute("tail", self.ctx.clone(), context)
     }
 }
 
@@ -1219,7 +1113,7 @@ pub struct SliceCommand {
     pub ctx: ExecCtx,
 }
 
-fn parse_slice_spec(args: &[String]) -> Result<(String, usize, usize), String> {
+pub(crate) fn parse_slice_spec(args: &[String]) -> Result<(String, usize, usize), String> {
     if args.is_empty() {
         return Err("usage: slice <file>:<start>-<end> | slice <file> <start> <end>".to_string());
     }
@@ -1260,7 +1154,7 @@ fn parse_slice_spec(args: &[String]) -> Result<(String, usize, usize), String> {
     Ok((file, start, end))
 }
 
-const SLICE_HELP: &str = "\
+pub(crate) const SLICE_HELP: &str = "\
 Usage: slice <file>:<start>-<end>
        slice <file> <start> [end]
 
@@ -1271,64 +1165,12 @@ Examples:
   slice src/main.rs 10 40
 
 Options:
+  --encoding NAME  Decode before selecting lines (auto for BOM, utf-16le, cp932, ...)
   -h, --help  Show this help
 ";
 
 impl ShellCommand for SliceCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
-        self.ctx.stats.used_builtin.store(true, Ordering::Relaxed);
-        let ctx = self.ctx.clone();
-        async move {
-            let args = arg_strings(&context.args);
-            let cwd = context.state.cwd().clone();
-            let stdout = context.stdout;
-            let stderr = context.stderr;
-
-            let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let mut positional = Vec::new();
-                let mut after_dd = false;
-                for a in &args {
-                    if !after_dd && a == "--" {
-                        after_dd = true;
-                        continue;
-                    }
-                    if !after_dd && (a == "-h" || a == "--help") {
-                        return (0, SLICE_HELP.as_bytes().to_vec(), Vec::new());
-                    }
-                    positional.push(a.clone());
-                }
-                let (file, start, end) = match parse_slice_spec(&positional) {
-                    Ok(v) => v,
-                    Err(e) => return (2, Vec::new(), format!("{e}\n").into_bytes()),
-                };
-                let resolved = match ctx.policy.check_path(&cwd, &file, PathAccess::Read) {
-                    Ok(p) => p,
-                    Err(msg) => return (1, Vec::new(), format!("slice: {msg}\n").into_bytes()),
-                };
-                let bytes = match ctx.cache.read_file(&resolved, &ctx.policy) {
-                    Ok(b) => b,
-                    Err(e) => return (1, Vec::new(), format!("slice: {file}: {e}\n").into_bytes()),
-                };
-                let text = String::from_utf8_lossy(&bytes);
-                let mut out = String::new();
-                for (idx, line) in text.lines().enumerate() {
-                    let lnum = idx + 1;
-                    if lnum < start {
-                        continue;
-                    }
-                    if lnum > end {
-                        break;
-                    }
-                    out.push_str(&format!("{lnum:>5}: {line}\n"));
-                }
-                (0, out.into_bytes(), Vec::new())
-            })
-            .await
-            .unwrap_or((1, Vec::new(), b"slice: internal error\n".to_vec()));
-
-            write_pipes_async(stdout, stderr, out, err).await;
-            ExecuteResult::from_exit_code(code)
-        }
-        .boxed_local()
+        crate::read_stream::execute("slice", self.ctx.clone(), context)
     }
 }

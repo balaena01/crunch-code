@@ -29,7 +29,18 @@ const CLIP_LIMIT = 60000;
 
 function clipText(s) {
   const str = String(s || '');
-  return str.length > CLIP_LIMIT ? `${str.slice(0, CLIP_LIMIT)}\n… [truncated ${str.length - CLIP_LIMIT} chars]` : str;
+  if (str.length <= CLIP_LIMIT) return str;
+  // Older engines may return unbounded text. Keep final diagnostics and whole code points.
+  let head = Math.floor(CLIP_LIMIT * 0.6);
+  let tail = str.length - (CLIP_LIMIT - head);
+  if (/[\uDC00-\uDFFF]/.test(str[head])) head--;
+  if (/[\uDC00-\uDFFF]/.test(str[tail])) tail++;
+  return `${str.slice(0, head)}\n… [truncated ${tail - head} chars]\n${str.slice(tail)}`;
+}
+
+function outputLimit(ctx, bytes) {
+  // Let the engine spill the full result before the UI would have clipped it.
+  return bytes ? Math.max(256, Math.min(ctx.preview ? CLIP_LIMIT : 262144, Number(bytes))) : undefined;
 }
 
 export function formatRunOutput(res, timeoutMs = 60000, outcomeNote = '', aborted = false) {
@@ -41,6 +52,7 @@ export function formatRunOutput(res, timeoutMs = 60000, outcomeNote = '', aborte
     body = parts.join(parts.length > 1 && !parts[0].endsWith('\n') ? '\n' : '');
   }
   if (!body) body = '(no output)';
+  body = clipText(body);
   const spillPath = res.spilled_path || res.spill_path || null;
   if (spillPath && !body.includes(spillPath)) {
     body += `\n… [output spilled to ${spillPath}]`;
@@ -51,7 +63,6 @@ export function formatRunOutput(res, timeoutMs = 60000, outcomeNote = '', aborte
   else if (detachedId) killed = `timed out after ${timeoutMs} ms; detached to session ${detachedId} (use session({ action: "read"|"write"|"signal"|"kill", session_id: "${detachedId}" }))`;
   else if (res.timed_out) killed = `killed after ${timeoutMs} ms`;
   if (killed) body += `\n… ${killed}`;
-  body = clipText(body);
   const code = res.exit_code == null ? (res.timed_out ? 124 : aborted ? 130 : 1) : res.exit_code;
   const output = `${body}\n[exit ${code}]${outcomeNote || ''}`;
   const ok = code === 0 && !res.timed_out && !aborted && !res.cancelled;
@@ -133,7 +144,7 @@ export async function runGuarded(ctx, args = {}) {
   if (!cmd) return { ok: false, output: 'error: empty command', summary: 'empty command' };
   const cwd = resolveCwd(ctx.workspace, args.cwd);
   const timeout = Math.max(1000, Math.min(300000, Number(args.timeout_ms) || 60000));
-  const maxOutputBytes = args.max_output_bytes ? Math.max(256, Math.min(262144, Number(args.max_output_bytes))) : undefined;
+  const maxOutputBytes = outputLimit(ctx, args.max_output_bytes);
   const env = buildCommandEnv({ scratch: ctx.scratch, extraEnv: ctx.env });
   const vars = ctx.scratch ? { CRUNCH_SCRATCH: path.resolve(String(ctx.scratch)) } : null;
   const callId = ctx.callId || `sh_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -202,6 +213,8 @@ export async function runGuarded(ctx, args = {}) {
         env,
         policy,
         timeout_ms: timeout,
+        ...(ctx.preview ? { output_mode: 'preview' } : {}),
+        ...(args.compact === true ? { compact: true } : {}),
         ...(detachOnTimeout ? { detach_on_timeout: true } : {}),
         ...(maxOutputBytes ? { max_output_bytes: maxOutputBytes } : {}),
         ...(ctx.scratch ? { spill_dir: path.resolve(String(ctx.scratch)) } : {}),
@@ -242,7 +255,7 @@ export async function runGuarded(ctx, args = {}) {
     typeof res.raw_bytes === 'number'
       ? res.raw_bytes
       : Buffer.byteLength(`${res.stdout || ''}${res.stderr || ''}`, 'utf8');
-  const returnedBytes = Buffer.byteLength(typeof res.text === 'string' ? res.text : '', 'utf8');
+  const returnedBytes = Buffer.byteLength(formatted.output, 'utf8');
   recordMetric(ctx, { kind: 'run', ok: formatted.ok, rawBytes, returnedBytes });
   if (formatted.ok && formatted.exit_code === 0) {
     notifyPush(ctx, cmd, cwd);
@@ -267,8 +280,9 @@ export async function runBatchGuarded(ctx, args = {}) {
   const batchCwd = resolveCwd(ctx.workspace, args.cwd);
   const timeout = Math.max(1000, Math.min(300000, Number(args.timeout_ms) || 60000));
   const maxConcurrency = Math.max(1, Math.min(8, Number(args.max_concurrency) || 4));
+  const batchTimeout = args.batch_timeout_ms ? Math.max(1000, Math.min(900000, Number(args.batch_timeout_ms))) : undefined;
   const failFast = !!args.fail_fast;
-  const maxOutputBytes = args.max_output_bytes ? Math.max(256, Math.min(262144, Number(args.max_output_bytes))) : undefined;
+  const maxOutputBytes = outputLimit(ctx, args.max_output_bytes);
   const env = buildCommandEnv({ scratch: ctx.scratch, extraEnv: ctx.env });
   const vars = ctx.scratch ? { CRUNCH_SCRATCH: path.resolve(String(ctx.scratch)) } : null;
   const callId = ctx.callId || `shb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -389,7 +403,10 @@ export async function runBatchGuarded(ctx, args = {}) {
         policy,
         max_concurrency: maxConcurrency,
         fail_fast: failFast,
+        ...(ctx.preview ? { output_mode: 'preview' } : {}),
+        ...(args.compact === true ? { compact: true } : {}),
         timeout_ms: timeout,
+        ...(batchTimeout ? { batch_timeout_ms: batchTimeout } : {}),
         ...(maxOutputBytes ? { max_output_bytes: maxOutputBytes } : {}),
         ...(ctx.scratch ? { spill_dir: path.resolve(String(ctx.scratch)) } : {}),
         ...(ctx.turnId ? { turn_id: ctx.turnId } : {}),
@@ -419,7 +436,7 @@ export async function runBatchGuarded(ctx, args = {}) {
 
   const results = Array.isArray(res.results) ? res.results : [];
   const failedCount = typeof res.failed_count === 'number' ? res.failed_count : results.filter((r) => r.exit_code !== 0 || r.timed_out).length;
-  const allOk = failedCount === 0 && results.length === prepared.length;
+  const allOk = !res.timed_out && failedCount === 0 && results.length === prepared.length;
   let output = res.text ? clipText(res.text) : '';
   if (!output) {
     const lines = results.map((r, idx) => {
@@ -432,6 +449,7 @@ export async function runBatchGuarded(ctx, args = {}) {
   if (res.spilled_path && !output.includes(res.spilled_path)) {
     output += `\n… [output spilled to ${res.spilled_path}]`;
   }
+  if (res.timed_out) output += `\n… [batch timed out after ${batchTimeout} ms]`;
   output += outcomeNote;
   const rawBytes =
     typeof res.raw_bytes === 'number'
@@ -444,7 +462,7 @@ export async function runBatchGuarded(ctx, args = {}) {
               : Buffer.byteLength(`${r.stdout || ''}${r.stderr || ''}`, 'utf8')),
           0,
         );
-  const returnedBytes = Buffer.byteLength(typeof res.text === 'string' ? res.text : output, 'utf8');
+  const returnedBytes = Buffer.byteLength(output, 'utf8');
   recordMetric(ctx, { kind: 'run_batch', ok: allOk, rawBytes, returnedBytes });
   for (let i = 0; i < prepared.length; i++) {
     const r = results[i];
@@ -456,6 +474,7 @@ export async function runBatchGuarded(ctx, args = {}) {
   return {
     ok: allOk,
     all_ok: allOk,
+    timed_out: !!res.timed_out,
     duration_ms: res.total_elapsed_ms || 0,
     spill_path: res.spilled_path || null,
     results,
@@ -463,6 +482,18 @@ export async function runBatchGuarded(ctx, args = {}) {
     summary: `${passed}/${prepared.length} ok`,
     outcome_note: outcomeNote,
   };
+}
+
+function sessionNotes(res, peek = false) {
+  const notes = [];
+  if (res.matched != null) {
+    notes.push(res.matched ? 'condition matched' : res.exited ? 'exited without a match' : 'wait timed out');
+  }
+  if (res.dropped_bytes) notes.push(`${res.dropped_bytes} earlier bytes unavailable`);
+  if (peek && res.next_cursor != null) {
+    notes.push(`next_cursor=${res.next_cursor}`, res.has_more ? 'more available' : 'caught up');
+  }
+  return notes.length ? `\n[${notes.join(', ')}]` : '';
 }
 
 export async function sessionGuarded(ctx, args = {}) {
@@ -482,11 +513,12 @@ export async function sessionGuarded(ctx, args = {}) {
         if (owner && owner.scope === scope) allowedIds.push(sid);
       }
       if (!allowedIds.length) {
-        recordMetric(ctx, { kind: 'session', ok: true });
+        const output = 'no active sessions';
+        recordMetric(ctx, { kind: 'session', ok: true, returnedBytes: Buffer.byteLength(output) });
         return {
           ok: true,
           sessions: [],
-          output: 'no active sessions',
+          output,
           summary: '0 sessions',
           raw: { sessions: [] },
         };
@@ -513,11 +545,12 @@ export async function sessionGuarded(ctx, args = {}) {
       const state = s.exited ? `exit ${s.exit_code ?? 0}` : 'running';
       return `${s.id} pid=${s.pid} (${state}) buf=${s.buf_bytes}B cwd=${s.cwd} cmd=${s.cmd}`;
     });
-    recordMetric(ctx, { kind: 'session', ok: true });
+    const output = lines.length ? lines.join('\n') : 'no active sessions';
+    recordMetric(ctx, { kind: 'session', ok: true, returnedBytes: Buffer.byteLength(output) });
     return {
       ok: true,
       sessions,
-      output: lines.length ? lines.join('\n') : 'no active sessions',
+      output,
       summary: `${sessions.length} session${sessions.length === 1 ? '' : 's'}`,
       raw: { ...res, sessions },
     };
@@ -586,6 +619,7 @@ export async function sessionGuarded(ctx, args = {}) {
           cwd,
           env,
           policy,
+          ...(args.direct === true ? { direct: true } : {}),
           ...(args.wait_for ? { wait_for: String(args.wait_for) } : {}),
           ...(args.timeout_ms ? { timeout_ms: clampWaitTimeout(args.timeout_ms) } : {}),
           ...(ctx.turnId ? { turn_id: ctx.turnId } : {}),
@@ -594,11 +628,18 @@ export async function sessionGuarded(ctx, args = {}) {
       );
     } catch (err) {
       recordMetric(ctx, { kind: 'session', ok: false });
-      throw err;
+      if (win) {
+        try {
+          await outcome.after(callId, { signal: ctx.signal });
+        } catch {
+          /* preserve the launch error */
+        }
+      }
+      return { ok: false, output: `error: ${err?.message || err}`, summary: 'session did not start' };
     }
 
     const sid = res && res.id ? res.id : null;
-    if (owned && sid) owned.set(sid, { scope, turnId: ctx.turnId || null });
+    if (owned && sid && !res.exited) owned.set(sid, { scope, turnId: ctx.turnId || null });
 
     let outcomeNote = '';
     if (win) {
@@ -611,14 +652,15 @@ export async function sessionGuarded(ctx, args = {}) {
 
     const running = !res.exited;
     const body = `${res.text || ''}${outcomeNote}`;
-    recordMetric(ctx, { kind: 'session', ok: true });
+    const output = `session ${sid} (${running ? 'running' : `exit ${res.exit_code}`})${sessionNotes(res)}${body ? `\n${body}` : ''}`;
+    recordMetric(ctx, { kind: 'session', ok: true, rawBytes: res.read_bytes, returnedBytes: Buffer.byteLength(output) });
     return {
       ok: true,
       session_id: sid,
       running,
       matched: !!res.matched,
       exit_code: res.exit_code ?? null,
-      output: `session ${sid} (${running ? 'running' : `exit ${res.exit_code}`})${body ? `\n${body}` : ''}`,
+      output,
       summary: `session ${sid}`,
       raw: res,
     };
@@ -634,6 +676,13 @@ export async function sessionGuarded(ctx, args = {}) {
   }
 
   let tailLines;
+  const peek = action === 'read' && (args.peek === true || args.cursor != null || args.max_bytes != null);
+  if (peek && args.cursor != null && (!Number.isSafeInteger(args.cursor) || args.cursor < 0)) {
+    return { ok: false, output: 'error: cursor must be a non-negative integer', summary: 'bad cursor' };
+  }
+  if (peek && args.max_bytes != null && (!Number.isInteger(args.max_bytes) || args.max_bytes < 4 || args.max_bytes > 1048576)) {
+    return { ok: false, output: 'error: max_bytes must be an integer from 4 to 1048576', summary: 'bad max_bytes' };
+  }
   if (action === 'read' && args.tail_lines !== undefined && args.tail_lines !== null) {
     const n = Number(args.tail_lines);
     if (!Number.isInteger(n) || n < 0) {
@@ -660,6 +709,9 @@ export async function sessionGuarded(ctx, args = {}) {
       {
         action,
         id: sessionId,
+        ...(peek ? { peek: true } : {}),
+        ...(peek && args.cursor != null ? { cursor: args.cursor } : {}),
+        ...(peek && args.max_bytes != null ? { max_bytes: args.max_bytes } : {}),
         ...(args.input != null ? { input: String(args.input) } : {}),
         ...(action === 'write' && args.eof ? { eof: true } : {}),
         ...(sigName ? { signal: sigName } : {}),
@@ -675,18 +727,19 @@ export async function sessionGuarded(ctx, args = {}) {
     return { ok: false, output: `error: ${(err && err.message) || err}`, summary: `session ${action} error` };
   }
   const running = !res.exited;
-  if (owned && (action === 'kill' || !running)) owned.delete(sessionId);
+  if (owned && (action === 'kill' || (!running && !peek))) owned.delete(sessionId);
 
   const state = running ? 'running' : `exit ${res.exit_code ?? 0}`;
   const noteLine = res.signal_note ? `\n[${res.signal_note}]` : '';
-  recordMetric(ctx, { kind: 'session', ok: true });
+  const output = `session ${res.id || sessionId} (${state})${sessionNotes(res, peek)}${noteLine}${res.text ? `\n${res.text}` : ''}`;
+  recordMetric(ctx, { kind: 'session', ok: true, rawBytes: res.read_bytes, returnedBytes: Buffer.byteLength(output) });
   return {
     ok: true,
     session_id: res.id || sessionId,
     running,
     matched: !!res.matched,
     exit_code: res.exit_code ?? null,
-    output: `session ${res.id || sessionId} (${state})${noteLine}${res.text ? `\n${res.text}` : ''}`,
+    output,
     summary: `session ${action}`,
     raw: res,
   };

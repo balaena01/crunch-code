@@ -28,6 +28,35 @@ export const RELEASE_FILE = path.join(SH_DIR, 'release.json');
 
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
+// New releases must contain this complete matrix. Older pins are still resolved per platform.
+export const SH_TARGETS = ['win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64'];
+
+export function checkShAssets(source, sums, expectedSource = sourceHash()) {
+  if (!/^[a-f0-9]{64}$/.test(source) || source !== expectedSource) {
+    throw new Error('Release source differs from the checkout. No pin was written.');
+  }
+  const files = {};
+  for (const line of sums.trim().split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(crunch-sh-((?:win32|linux|darwin)-(?:x64|arm64))(?:\.exe)?)$/);
+    if (!m || m[2].endsWith('.exe') !== m[3].startsWith('win32-')) throw new Error('Invalid crunch-sh checksum entry');
+    if (files[m[3]]) throw new Error(`Duplicate asset for ${m[3]}`);
+    files[m[3]] = { name: m[2], sha256: m[1] };
+  }
+  const missing = SH_TARGETS.filter((key) => !files[key]);
+  if (missing.length) throw new Error(`Missing crunch-sh assets for ${missing.join(', ')}`);
+  return files;
+}
+
+// Rust and Node use different OS and architecture names.
+export function checkShPlatform(hello, expected = PLATFORM) {
+  const [os, arch] = expected.split('-');
+  const rustOs = { win32: 'windows', darwin: 'macos', linux: 'linux' }[os];
+  const rustArch = { x64: 'x86_64', arm64: 'aarch64' }[arch];
+  if (!SH_TARGETS.includes(expected) || !rustOs || !rustArch || hello?.engine !== 'crunch-sh' || hello.platform !== `${rustOs}-${rustArch}`) {
+    throw new Error(`Expected a crunch-sh build for ${expected}`);
+  }
+}
+
 // Deterministic ordered list of Rust workspace sources that define crunch-sh behavior.
 export function shSources(shDir = SH_DIR) {
   const out = [];

@@ -6,10 +6,13 @@ mod builtins_probe;
 mod builtins_read;
 mod builtins_text;
 mod cache;
+mod capture;
 mod engine;
 mod output;
 mod policy;
 mod protocol;
+mod read_stream;
+mod search_args;
 mod session;
 
 use std::ffi::OsString;

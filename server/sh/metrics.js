@@ -13,6 +13,7 @@ export class ShMetrics {
     this.calls = { total: 0, run: 0, run_batch: 0, session: 0 };
     this.rawBytes = 0;
     this.returnedBytes = 0;
+    this.deliveredBytes = 0;
     this.savedBytes = 0;
     this.errors = 0;
     this.startedAt = Date.now();
@@ -28,6 +29,8 @@ export class ShMetrics {
     }
     const raw = Math.max(0, Math.floor(Number(rawBytes) || 0));
     const ret = Math.max(0, Math.floor(Number(returnedBytes) || 0));
+    // Include status lines and notices even when they exceed the raw payload.
+    this.deliveredBytes += ret;
     if (raw > 0) {
       const effectiveRet = Math.min(raw, ret);
       this.rawBytes += raw;
@@ -42,6 +45,7 @@ export class ShMetrics {
       calls: { ...this.calls },
       rawBytes: this.rawBytes,
       returnedBytes: this.returnedBytes,
+      deliveredBytes: this.deliveredBytes,
       savedBytes: this.savedBytes,
       savedPct,
       activeSessions: Math.max(0, Math.floor(Number(activeSessions) || 0)),

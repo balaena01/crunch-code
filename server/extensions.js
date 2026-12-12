@@ -126,12 +126,14 @@ export class ExtensionsManager {
       expectedSource: this._expectedShSource,
     });
     const downloaded = hasDownloadedSh(this.dataDir);
-    const releaseReady = isShReleaseReady(rel, this.platformKey);
+    const sourceMismatch = sel.source === 'missing' && classifyShError(sel.why) === 'sourceMismatch';
+    const releaseReady = !sourceMismatch && isShReleaseReady(rel, this.platformKey);
     const locks = (this.settings && this.settings.env && this.settings.env.locks) || {};
     const metrics = this.shHost && typeof this.shHost.getMetrics === 'function' ? this.shHost.getMetrics() : getShMetrics();
     return {
       id: 'crunch-sh',
       name: 'Crunch Sh',
+      sourceMismatch,
       recommended: true,
       supported: true,
       installed: !!sel.path,

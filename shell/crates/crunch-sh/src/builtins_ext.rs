@@ -2445,46 +2445,28 @@ impl ShellCommand for OutlineCommand {
                         } else {
                             None
                         };
-                        let has_positive_glob = globs.iter().any(|g| !g.starts_with('!'));
-
-                        match ctx.cache.walk_tree(&resolved, false, true, &ctx.policy) {
-                            Ok(entries) => {
-                                let mut candidates: Vec<(String, std::path::PathBuf)> = Vec::new();
-                                for ent in entries.iter().filter(|e| e.is_file) {
-                                    if let Some(d) = max_depth {
-                                        if ent.depth > d {
-                                            continue;
-                                        }
-                                    }
-                                    let rel_to_root =
-                                        ent.abs_path.strip_prefix(&resolved).unwrap_or(&ent.abs_path);
-                                    if outline_path_excluded(rel_to_root)
-                                        || outline_is_binary_ext(&ent.abs_path)
-                                        || !outline_matches_exts(&ent.abs_path, &exts)
-                                    {
-                                        continue;
-                                    }
-                                    if let Some(ref ov) = overrides {
-                                        let m = ov.matched(&ent.abs_path, false);
-                                        let keep = if m.is_ignore() {
-                                            false
-                                        } else if m.is_whitelist() {
-                                            true
-                                        } else {
-                                            !has_positive_glob
-                                        };
-                                        if !keep {
-                                            continue;
-                                        }
-                                    }
-                                    let disp = ent
-                                        .abs_path
-                                        .strip_prefix(&cwd)
-                                        .unwrap_or(&ent.abs_path)
-                                        .to_string_lossy()
-                                        .replace('\\', "/");
-                                    candidates.push((disp, ent.abs_path.clone()));
-                                }
+                        let options = crate::cache::TreeOptions {
+                            respect_ignore: true,
+                            max_depth,
+                            ..Default::default()
+                        };
+                        let mut candidates = Vec::new();
+                        let walk = ctx.cache.walk_tree(&resolved, &options, &ctx.policy, &ctx.abort, |ent| {
+                            let path = &ent.abs_path;
+                            if ent.is_file
+                                && !outline_path_excluded(path.strip_prefix(&resolved).unwrap_or(path))
+                                && !outline_is_binary_ext(path)
+                                && outline_matches_exts(path, &exts)
+                                && !overrides.as_ref().is_some_and(|ov| ov.matched(path, false).is_ignore())
+                            {
+                                let disp = path.strip_prefix(&cwd).unwrap_or(path)
+                                    .to_string_lossy().replace('\\', "/");
+                                candidates.push((disp, path.clone()));
+                            }
+                            true
+                        });
+                        match walk {
+                            Ok(()) => {
                                 candidates.sort_by(|a, b| a.0.cmp(&b.0));
                                 total_eligible_files += candidates.len();
 
@@ -2611,7 +2593,177 @@ fn json_skeleton(v: &Value, depth: usize) -> String {
     }
 }
 
-fn digest_text(text: &str, format_hint: &str) -> String {
+// Bound even a single unterminated log line. Keep an overlap for a split UTF-8
+// character, a diagnostic word and both of its word boundaries.
+#[derive(Default)]
+struct LogLine {
+    block: Vec<u8>,
+    example: String,
+    error: bool,
+    warning: bool,
+}
+
+impl LogLine {
+    fn read(&mut self, reader: &mut impl std::io::BufRead, ctx: &ExecCtx) -> std::io::Result<bool> {
+        use std::io::{BufRead, Read};
+        use std::sync::LazyLock;
+        static ERR: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)\b(error|failed|panic|exception|fatal|traceback)\b").unwrap()
+        });
+        static WARN: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\b(warning|warn)\b").unwrap());
+        const BLOCK: u64 = 16 * 1024;
+        const OVERLAP: usize = 96;
+        const LIMIT: usize = crate::output::DEFAULT_MAX_LINE_BYTES;
+        self.error = false;
+        self.warning = false;
+        self.block.clear();
+        self.example.clear();
+        let mut bytes = 0usize;
+        loop {
+            if ctx.abort.is_aborted() {
+                return Err(std::io::Error::other("cancelled"));
+            }
+            let n = reader
+                .by_ref()
+                .take(BLOCK)
+                .read_until(b'\n', &mut self.block)?;
+            if n == 0 && bytes == 0 {
+                return Ok(false);
+            }
+            let first = bytes == 0;
+            bytes += n;
+            let done = n < BLOCK as usize || self.block.ends_with(b"\n");
+            let len = if done {
+                self.block.len()
+            } else {
+                crate::capture::complete_utf8_len(&self.block)
+            };
+            let raw = String::from_utf8_lossy(&self.block[..len]);
+            let text = raw
+                .strip_suffix("\r\n")
+                .or_else(|| raw.strip_suffix('\n'))
+                .unwrap_or(&raw);
+            // An artificial chunk edge is not a word boundary. The previous block
+            // has already checked words in the first half of the overlap.
+            let find = |re: &Regex| {
+                re.find_iter(text)
+                    .find(|m| (first || m.start() >= OVERLAP / 2) && (done || m.end() < text.len()))
+                    .map(|m| m.start())
+            };
+            let hit = if !self.error { find(&ERR) } else { None };
+            if hit.is_some() {
+                self.error = true;
+            } else if !self.error && !self.warning && find(&WARN).is_some() {
+                self.warning = true;
+            }
+            if first || hit.is_some() {
+                let pos = hit.unwrap_or(0);
+                let start = if pos > LIMIT - 128 {
+                    text.floor_char_boundary(pos - 128)
+                } else {
+                    0
+                };
+                self.example.clear();
+                if !first || start > 0 {
+                    self.example.push_str("... ");
+                }
+                let sample = &text[start..];
+                self.example
+                    .push_str(&sample[..sample.floor_char_boundary(LIMIT)]);
+            }
+            if done {
+                let body_bytes = bytes - (raw.len() - text.len());
+                if body_bytes > LIMIT || self.example.len() > LIMIT {
+                    let marker = format!(" ... [line truncated, {body_bytes} bytes]");
+                    self.example
+                        .truncate(self.example.floor_char_boundary(LIMIT - marker.len()));
+                    self.example.push_str(&marker);
+                }
+                return Ok(true);
+            }
+            let at = self.block.len() - OVERLAP;
+            self.block.copy_within(at.., 0);
+            self.block.truncate(OVERLAP);
+        }
+    }
+}
+
+fn digest_log(reader: impl std::io::Read, ctx: &ExecCtx) -> std::io::Result<String> {
+    use std::collections::VecDeque;
+    let mut reader = std::io::BufReader::new(reader);
+    let mut line = LogLine::default();
+    let mut tail = VecDeque::with_capacity(10);
+    let mut samples = String::new();
+    let (mut lines, mut errors, mut warnings) = (0usize, 0usize, 0usize);
+    while line.read(&mut reader, ctx)? {
+        lines += 1;
+        if line.error {
+            errors += 1;
+            if errors <= 25 {
+                samples.push_str(&format!("L{lines}: {}\n", line.example.trim()));
+            }
+        } else {
+            warnings += usize::from(line.warning);
+            if errors == 0 {
+                if tail.len() == 10 {
+                    tail.pop_front();
+                }
+                tail.push_back(format!("L{lines}: {}\n", line.example));
+            }
+        }
+    }
+    let mut out =
+        format!("[digest:log · {lines} lines · {errors} error lines · {warnings} warnings]\n");
+    if errors == 0 {
+        for line in tail {
+            out.push_str(&line);
+        }
+    } else {
+        out.push_str(&samples);
+    }
+    Ok(out)
+}
+
+fn digest_reader(
+    mut reader: impl std::io::Read,
+    hint: &str,
+    ctx: &ExecCtx,
+) -> std::io::Result<String> {
+    use std::io::Read;
+    if hint == "log" {
+        return digest_log(reader, ctx);
+    }
+    let mut data = Vec::new();
+    if hint == "auto" {
+        // Probe the same lines used by auto detection. Keep ambiguous JSON on the parser path.
+        const PROBE: u64 = 64 * 1024;
+        reader.by_ref().take(PROBE).read_to_end(&mut data)?;
+        let prefix = String::from_utf8_lossy(&data);
+        let trimmed = prefix.trim_start();
+        let json = trimmed.starts_with(['{', '['])
+            && serde_json::from_str::<serde::de::IgnoredAny>(trimmed)
+                .map_or_else(|e| e.is_eof(), |_| true);
+        let diff = prefix
+            .lines()
+            .take(30)
+            .any(|l| l.starts_with("diff --git ") || l.starts_with("@@ ") || l.starts_with("+++ "));
+        let md = prefix
+            .lines()
+            .take(40)
+            .filter(|l| l.starts_with('#'))
+            .count()
+            >= 2;
+        let complete = data.len() < PROBE as usize || prefix.lines().nth(40).is_some();
+        if complete && !trimmed.is_empty() && !json && !diff && !md {
+            return digest_log(data.as_slice().chain(reader), ctx);
+        }
+    }
+    reader.read_to_end(&mut data)?;
+    digest_text(&String::from_utf8_lossy(&data), hint, ctx)
+}
+
+fn digest_text(text: &str, format_hint: &str, ctx: &ExecCtx) -> std::io::Result<String> {
     let lines: Vec<&str> = text.lines().collect();
     let trimmed = text.trim_start();
     let kind = match format_hint {
@@ -2621,11 +2773,9 @@ fn digest_text(text: &str, format_hint: &str) -> String {
                 && serde_json::from_str::<Value>(trimmed).is_ok()
             {
                 "json"
-            } else if lines
-                .iter()
-                .take(30)
-                .any(|l| l.starts_with("diff --git ") || l.starts_with("@@ ") || l.starts_with("+++ "))
-            {
+            } else if lines.iter().take(30).any(|l| {
+                l.starts_with("diff --git ") || l.starts_with("@@ ") || l.starts_with("+++ ")
+            }) {
                 "diff"
             } else if lines.iter().take(40).filter(|l| l.starts_with('#')).count() >= 2 {
                 "md"
@@ -2635,7 +2785,7 @@ fn digest_text(text: &str, format_hint: &str) -> String {
         }
     };
 
-    match kind {
+    Ok(match kind {
         "json" => match serde_json::from_str::<Value>(trimmed) {
             Ok(v) => format!(
                 "[digest:json · {} lines · {} bytes]\n{}\n",
@@ -2697,37 +2847,8 @@ fn digest_text(text: &str, format_hint: &str) -> String {
                 summary.join("\n")
             )
         }
-        _ => {
-            let err_re = Regex::new(r"(?i)\b(error|failed|panic|exception|fatal|traceback)\b|^error\[E\d+\]").unwrap();
-            let warn_re = Regex::new(r"(?i)\b(warning|warn)\b").unwrap();
-            let mut errors = Vec::new();
-            let mut warnings = 0usize;
-            for (idx, l) in lines.iter().enumerate() {
-                if err_re.is_match(l) {
-                    errors.push(format!("L{}: {}", idx + 1, l.trim()));
-                } else if warn_re.is_match(l) {
-                    warnings += 1;
-                }
-            }
-            let mut out = format!(
-                "[digest:log · {} lines · {} error lines · {} warnings]\n",
-                lines.len(),
-                errors.len(),
-                warnings
-            );
-            for e in errors.iter().take(25) {
-                out.push_str(e);
-                out.push('\n');
-            }
-            if errors.is_empty() {
-                let tail_start = lines.len().saturating_sub(10);
-                for (i, l) in lines[tail_start..].iter().enumerate() {
-                    out.push_str(&format!("L{}: {}\n", tail_start + i + 1, l));
-                }
-            }
-            out
-        }
-    }
+        _ => return digest_log(text.as_bytes(), ctx),
+    })
 }
 
 const SMART_DIGEST_HELP: &str = "\
@@ -2747,7 +2868,7 @@ impl ShellCommand for SmartDigestCommand {
         async move {
             let args = arg_strings(&context.args);
             let cwd = context.state.cwd().clone();
-            let mut stdin = context.stdin;
+            let stdin = context.stdin;
             let stdout = context.stdout;
             let stderr = context.stderr;
 
@@ -2780,10 +2901,21 @@ impl ShellCommand for SmartDigestCommand {
                     i += 1;
                 }
 
+                if !matches!(
+                    format_hint.as_str(),
+                    "auto" | "json" | "md" | "diff" | "log"
+                ) {
+                    return (2, Vec::new(), b"smart_digest: unknown format\n".to_vec());
+                }
                 if files.is_empty() {
-                    let buf = read_pipe_all(&mut stdin);
-                    let res = digest_text(&String::from_utf8_lossy(&buf), &format_hint);
-                    return (0, res.into_bytes(), Vec::new());
+                    return match digest_reader(
+                        crate::builtins::PipeReadAdapter(stdin),
+                        &format_hint,
+                        &ctx,
+                    ) {
+                        Ok(res) => (0, res.into_bytes(), Vec::new()),
+                        Err(err) => (1, Vec::new(), format!("smart_digest: {err}\n").into_bytes()),
+                    };
                 }
 
                 let mut out = String::new();
@@ -2798,10 +2930,12 @@ impl ShellCommand for SmartDigestCommand {
                             continue;
                         }
                     };
-                    match ctx.cache.read_file(&resolved, &ctx.policy) {
-                        Ok(bytes) => {
+                    let result = fs::File::open(&resolved)
+                        .and_then(|file| digest_reader(file, &format_hint, &ctx));
+                    match result {
+                        Ok(summary) => {
                             out.push_str(&format!("== {f} ==\n"));
-                            out.push_str(&digest_text(&String::from_utf8_lossy(&bytes), &format_hint));
+                            out.push_str(&summary);
                         }
                         Err(msg) => {
                             err.push_str(&format!("smart_digest: {msg}\n"));
@@ -2845,7 +2979,10 @@ mod tests {
         );
         let java_joined = java_hits.join("\n");
         assert!(java_joined.contains("public class App"), "{java_joined}");
-        assert!(java_joined.contains("public static void main"), "{java_joined}");
+        assert!(
+            java_joined.contains("public static void main"),
+            "{java_joined}"
+        );
 
         let (cs_hits, _) = outline_file_with_more(
             "Svc.cs",
@@ -2854,8 +2991,14 @@ mod tests {
         );
         let cs_joined = cs_hits.join("\n");
         assert!(cs_joined.contains("namespace Demo.Core"), "{cs_joined}");
-        assert!(cs_joined.contains("public sealed record Item"), "{cs_joined}");
-        assert!(cs_joined.contains("public async Task RunAsync"), "{cs_joined}");
+        assert!(
+            cs_joined.contains("public sealed record Item"),
+            "{cs_joined}"
+        );
+        assert!(
+            cs_joined.contains("public async Task RunAsync"),
+            "{cs_joined}"
+        );
 
         let (sh_hits, _) = outline_file_with_more(
             "deploy.sh",
@@ -2883,7 +3026,10 @@ mod tests {
         );
         let css_joined = css_hits.join("\n");
         assert!(css_joined.contains(".card {"), "{css_joined}");
-        assert!(css_joined.contains("@media (max-width: 600px)"), "{css_joined}");
+        assert!(
+            css_joined.contains("@media (max-width: 600px)"),
+            "{css_joined}"
+        );
         assert!(!css_joined.contains("ignored"), "{css_joined}");
 
         let (html_hits, _) = outline_file_with_more(
@@ -2896,11 +3042,8 @@ mod tests {
         assert!(html_joined.contains("<div id=\"panel\">"), "{html_joined}");
         assert!(!html_joined.contains("<span>plain</span>"), "{html_joined}");
 
-        let (yaml_hits, _) = outline_file_with_more(
-            "ci.yml",
-            "name: CI\non:\n  push:\njobs:\n  test:\n",
-            50,
-        );
+        let (yaml_hits, _) =
+            outline_file_with_more("ci.yml", "name: CI\non:\n  push:\njobs:\n  test:\n", 50);
         let yaml_joined = yaml_hits.join("\n");
         assert!(yaml_joined.contains("name: CI"), "{yaml_joined}");
         assert!(yaml_joined.contains("jobs:"), "{yaml_joined}");
@@ -2919,14 +3062,13 @@ mod tests {
 
     #[test]
     fn outline_reports_truncation_flag_and_excludes_dirs() {
-        let (hits, more) = outline_file_with_more(
-            "lib.rs",
-            "pub fn a() {}\npub fn b() {}\npub fn c() {}\n",
-            2,
-        );
+        let (hits, more) =
+            outline_file_with_more("lib.rs", "pub fn a() {}\npub fn b() {}\npub fn c() {}\n", 2);
         assert_eq!(hits.len(), 2);
         assert!(more);
-        assert!(outline_path_excluded(Path::new("node_modules/pkg/index.js")));
+        assert!(outline_path_excluded(Path::new(
+            "node_modules/pkg/index.js"
+        )));
         assert!(outline_path_excluded(Path::new("sub/target/debug/x.rs")));
         assert!(outline_path_excluded(Path::new("dist/bundle.js")));
         assert!(!outline_path_excluded(Path::new("src/main.rs")));

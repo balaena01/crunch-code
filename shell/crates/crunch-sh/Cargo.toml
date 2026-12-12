@@ -15,6 +15,8 @@ crunch-guard = { path = "../crunch-guard" }
 crunch-img = { path = "../crunch-img" }
 crunch-proc = { path = "../crunch-proc" }
 deno_task_shell = "0.33"
+encoding_rs = "0.8"
+encoding_rs_io = "0.1"
 futures = "0.3"
 grep-matcher = "0.1"
 grep-regex = "0.1"

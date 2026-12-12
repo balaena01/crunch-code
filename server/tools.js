@@ -1619,23 +1619,27 @@ async function grepWithCrunchSh({ pattern, root, workspace, shownFrom, max, acce
   } catch {
     return null;
   }
-  const baseCwd = shownFrom ? path.resolve(shownFrom) : path.resolve(root);
-  const relTarget = shownFrom ? path.relative(baseCwd, path.resolve(root)).replace(/\\/g, '/') || '.' : '.';
-  const cmd = `rg -i -n --hidden --no-ignore -- ${shSingleQuote(pattern)} ${shSingleQuote(relTarget)}`;
+  const rootIsFile = fsSync.statSync(absRoot, { throwIfNoEntry: false })?.isFile();
+  const baseCwd = shownFrom ? path.resolve(shownFrom) : rootIsFile ? path.dirname(absRoot) : absRoot;
+  const relTarget = path.relative(baseCwd, absRoot).split(path.sep).join('/') || '.';
   const policy = buildPolicy({
     workspace,
     scratch: ctx.scratch || null,
     roots: ctx.roots || [],
     allowKeys: false,
   });
-  let res;
+  let res, structured;
   try {
+    await client.ensureReady?.();
+    structured = !!client.hasFeature?.('search_limits');
+    const cmd = `rg -i -n --hidden --no-ignore ${structured ? '--json ' : ''}-- ${shSingleQuote(pattern)} ${shSingleQuote(relTarget)}`;
     res = await client.run(
       {
         cmd,
         cwd: baseCwd,
         env: {},
         policy,
+        ...(structured ? { search_limits: { skip_dirs: [...SKIP_DIRS], max_results: Math.floor(max), preview_chars: 200 } } : {}),
         timeout_ms: timeoutMs,
         compact: false,
         max_output_bytes: 262144,
@@ -1650,20 +1654,12 @@ async function grepWithCrunchSh({ pattern, root, workspace, shownFrom, max, acce
     throw new Error(`the search took longer than ${timeoutMs / 1000} s and was stopped (a simpler pattern, or a narrower path, will do)`);
   }
   // Exit code 2 indicates regex syntax unsupported by Rust `regex` (e.g. lookahead/backreference) or path error: fall back.
-  if (res.exit_code === 2) return null;
+  if (res.exit_code !== 0 && res.exit_code !== 1) return null;
   const raw = String(res.stdout || '');
   const hits = [];
   const files = new Set();
-  const rootAbs = path.resolve(root);
-  const rootIsFile = (() => {
-    try {
-      return fsSync.statSync(rootAbs).isFile();
-    } catch {
-      return false;
-    }
-  })();
   const inSkipDir = (absPath) => {
-    const rel = path.relative(rootAbs, absPath);
+    const rel = path.relative(absRoot, absPath);
     if (!rel || rel.startsWith('..')) return false;
     const parts = rel.split(/[\\/]+/);
     // Check directory segments (exclude the filename itself).
@@ -1674,23 +1670,38 @@ async function grepWithCrunchSh({ pattern, root, workspace, shownFrom, max, acce
   };
   for (const line of raw.split(/\r?\n/)) {
     if (!line || hits.length >= max) break;
-    // Match `<file>:<line>:<text>` (handles Windows drive prefixes like `C:/...`).
-    const m = /^((?:[A-Za-z]:)?[^:]+):(\d+):(.*)$/.exec(line);
-    if (!m) continue;
-    const rawFile = m[1];
-    const lineNo = m[2];
-    const text = m[3];
+    let rawFile, lineNo, text;
+    if (structured) {
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        return null;
+      }
+      if (row.type !== 'match') continue;
+      rawFile = row.data?.path?.text;
+      lineNo = row.data?.line_number;
+      text = row.data?.lines?.text;
+      if (!rawFile || !Number.isInteger(lineNo) || typeof text !== 'string') return null;
+    } else {
+      // Older engines return <file>:<line>:<text>, including Windows drive prefixes.
+      const m = /^((?:[A-Za-z]:)?[^:]+):(\d+):(.*)$/.exec(line);
+      if (!m) continue;
+      [, rawFile, lineNo, text] = m;
+    }
     const absHit = path.isAbsolute(rawFile) ? path.resolve(rawFile) : path.resolve(baseCwd, rawFile);
+    if (absHit !== absRoot && (rootIsFile || !within(absRoot, absHit))) continue;
     if (inSkipDir(absHit)) continue;
     if (!access.full && offLimits(absHit)) continue;
     if (keyShapeIn(OFF_LIMITS, absHit)) continue;
     const displayFile = shownFrom
       ? path.relative(shownFrom, absHit)
       : rootIsFile
-        ? rootAbs
+        ? absRoot
         : absHit;
     files.add(absHit);
-    hits.push(`${displayFile}:${lineNo}: ${text.trim().slice(0, 200)}`);
+    const excerpt = text.trim().slice(0, 200).replace(/[\uD800-\uDBFF]$/, '');
+    hits.push(`${displayFile}:${lineNo}: ${excerpt}`);
   }
   return { output: hits.join('\n') || '(no matches)', summary: `${hits.length} hits · ${files.size} files · crunch-sh` };
 }
