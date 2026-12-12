@@ -41,7 +41,7 @@
   // ── the trailer's YouTube video ids: set both IDs here (docs/website.md) ──
   // en / ja: the id for each language of the page (the part after "v=" in a YouTube URL). One alone is used for both.
   // Both empty: the trailer section and its button stay hidden. To try the section: ?trailer=<id>
-  const TRAILER = { en: 'MCHPUhM2Cc8', ja: 'LIe-GXS58Eo' };
+  const TRAILER = { en: 'B6iIaIlOc2I', ja: 'rmmU75nCOUE' };
 
   // ── GitHub Sponsors: set the profile URL here (docs/website.md) ──
   // Put the page's URL here once GitHub has approved it (https://github.com/sponsors/<name>).
