@@ -8,7 +8,7 @@ import { ic, equipGlyph, skillGlyph } from './icons.js';
 import { imagesInArgs, imagesInMarkdown, addThumbs, textLinkOf } from './media.js';
 import { scanCard } from './rules-review.js';
 import { makerLine, makerNowLine } from './skill-smith.js';
-import { questionCard, questionDone } from './question.js';
+import { questionCard, questionDone, syncReplyButtons } from './question.js';
 import { gmToolLabel, noticeLines } from './gm.js';
 import { gmToolName } from './gm-tool-names.js';
 import { api } from './api.js';
@@ -272,6 +272,7 @@ export class Transcript {
     this.root = el; // el is swapped while older turns are built off-page (prepend); root never is
     this.sid = null; // the session shown here: pictures in the log are fetched from its folders
     this.onQuestion = null; // (sessionId, body) → Promise: an answer from a choice card (main.js posts it)
+    this.replyDraft = null;
     this.onFinish = null; // (view) → a turn was drawn to its end, with its id (web/js/gm-cards.js rateOne)
     this.quiet = false; // true while old turns are drawn: their pictures don't call for attention
     // Following the newest line is decided by what you did, not measured after a line was added (a tall block
@@ -322,6 +323,10 @@ export class Transcript {
       if (el.parentNode) el.parentNode.appendChild(b);
       this.newBtn = b;
     }
+  }
+
+  syncReplies(items) {
+    syncReplyButtons(this.root, items);
   }
 
   clear() {
@@ -2168,7 +2173,10 @@ class AssistantView {
       return;
     }
     const sid = String(ev.id || '').split(':')[0];
-    const card = questionCard(ev, { onSend: (body) => (this.tr.onQuestion ? this.tr.onQuestion(sid, body) : Promise.reject(new Error('offline'))) });
+    const card = questionCard(ev, {
+      draft: ev.type === 'question.display' ? this.tr.replyDraft?.() : null,
+      onSend: (body) => (this.tr.onQuestion ? this.tr.onQuestion(sid, body) : Promise.reject(new Error('offline'))),
+    });
     this.questions.set(ev.id, card);
     this.push(card, 'ask');
   }

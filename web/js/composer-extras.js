@@ -56,19 +56,22 @@ export function initComposerExtras(deps) {
       items.forEach((it, i) => {
         const chip = document.createElement('span');
         chip.className = 'chip-att';
-        if (it.kind === 'todo') {
+        if (it.kind === 'todo' || it.kind === 'reply') {
+          const reply = it.kind === 'reply';
+          const ask = reply || it.todoKind === 'ask';
           // GameMaster's TODO item (gm-todo.js): its mark, its words, TODO (or the question's ?), ×
           chip.classList.add('chip-todo');
-          if (it.todoKind === 'ask') chip.classList.add('ask');
+          if (ask) chip.classList.add('ask');
           // (its words cut shorter than a file's name: two tags fit beside the buttons; the whole text is its tooltip)
-          chip.innerHTML = `${ic(it.todoKind === 'ask' ? 'question' : 'scroll')}<span></span><small></small>`;
-          chip.querySelector('span').textContent = it.name.length > 14 ? `${it.name.slice(0, 13)}…` : it.name;
-          chip.querySelector('small').textContent = t(it.todoKind === 'ask' ? 'gmaster.todo.tag.ask' : 'gmaster.todo.tag.later');
-          chip.title = it.name;
+          chip.innerHTML = `${ic(ask ? 'question' : 'scroll')}<span></span><small></small>`;
+          chip.querySelector('span').textContent = reply || it.name.length <= 14 ? it.name : `${it.name.slice(0, 13)}…`;
+          chip.querySelector('small').textContent = t(reply ? 'ask.card.replyChip' : ask ? 'gmaster.todo.tag.ask' : 'gmaster.todo.tag.later');
+          chip.title = reply ? it.question + '\n' + it.name : it.name;
+          if (reply) chip.classList.add('chip-reply');
           const x = document.createElement('button');
           x.type = 'button';
           x.textContent = '×';
-          x.title = t('gmaster.todo.tag.remove');
+          x.title = reply ? t('ask.card.removeReply', { answer: it.name }) : t('gmaster.todo.tag.remove');
           x.setAttribute('aria-label', x.title);
           x.addEventListener('click', () => attachments.remove(i));
           chip.appendChild(x);
@@ -95,6 +98,7 @@ export function initComposerExtras(deps) {
         box.appendChild(chip);
       });
       gmTodo.sync(); // (the TODO marks the items on the input)
+      deps.syncReplies?.(items);
       // a phone's composer: a file wakes it; the last one taken off lets it rest (after the tap: composerRest)
       if (items.length) setTimeout(() => wakeComposer(), 0);
       else setTimeout(() => composerRest(), 650);

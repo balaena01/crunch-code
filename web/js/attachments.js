@@ -52,9 +52,30 @@ export class Attachments {
     return this.items.length;
   }
 
-  // the files and images only (the TODO tags aside)
+  // Only files and images count against the upload limit.
   get files() {
-    return this.items.filter((i) => i.kind !== 'todo');
+    return this.items.filter((i) => i.kind === 'image' || i.kind === 'file');
+  }
+
+  // A display-only Codex question has no RPC to answer. Keep a removable draft
+  // per question, separate from TODO ids and the user's typed text.
+  toggleReply(id, question, label) {
+    const i = this.items.findIndex((it) => it.kind === 'reply' && it.id === id);
+    if (i >= 0 && this.items[i].name === label) return this.remove(i);
+    const item = { kind: 'reply', id, question, name: label };
+    if (i < 0) this.items.push(item);
+    else this.items[i] = item;
+    this.onAdded(item);
+    this.onChange(this.items);
+  }
+
+  promptWithReplies(text) {
+    const lines = this.items.filter((it) => it.kind === 'reply')
+      .map((it) => t('ask.card.replyText', { question: it.question, answer: it.name }));
+    return {
+      text: [...lines, text].filter(Boolean).join('\n'),
+      sent: this.items.filter((it) => it.kind !== 'reply'),
+    };
   }
 
   // a TODO item of GameMaster's ({ id, kind, text }) as a tag. → 'added', 'there' (already on), or 'full'

@@ -88,6 +88,26 @@ try {
         sample.querySelector('.ask-q > .ask-text').textContent !== 'Push both changes?') throw new Error('Read-only question layout');
     const distinct = questionCard({ ...display, title: 'Keep this extra context' });
     if (!distinct.textContent.includes('Keep this extra context')) throw new Error('Missing question context');
+    const { Attachments } = await import('/js/attachments.js');
+    const { syncReplyButtons } = await import('/js/question.js');
+    let sends = 0;
+    const draft = new Attachments({ onChange: (items) => syncReplyButtons(picker, items) });
+    const picker = questionCard({ ...display, questions: [...display.questions, { question: 'When?', options: [{ label: 'Later' }] }] }, {
+      draft: { items: draft.items, pick: (...args) => draft.toggleReply(...args) },
+      onSend: () => sends++,
+    });
+    const [a, b, later] = picker.querySelectorAll('.ask-pick');
+    a.click();
+    if (a.getAttribute('aria-pressed') !== 'true' || !draft.promptWithReplies('').text.includes('Push both')) throw new Error('Reply-only draft');
+    b.click();
+    later.click();
+    const withNote = draft.promptWithReplies('extra note');
+    if (sends || draft.count !== 2 || draft.files.length || draft.todoTags().length || withNote.sent.length ||
+        a.getAttribute('aria-pressed') !== 'false' || !withNote.text.includes('Keep local') ||
+        !withNote.text.includes('Later') || !withNote.text.endsWith('extra note')) throw new Error('Reply draft replacement');
+    b.click();
+    draft.remove(0);
+    if (draft.count || picker.querySelector('[aria-pressed="true"]')) throw new Error('Reply draft removal');
     const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const waitMd = () => new Promise((r) => setTimeout(r, 120));
 
