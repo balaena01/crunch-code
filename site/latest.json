@@ -1,36 +1,33 @@
 {
-  "version": "0.4.3",
+  "version": "0.5.0",
   "date": "2026-12-12",
   "notes": {
     "ja": [
-      "WORKFLOWS パイプライン（GUILD → WORKFLOWS・/workflow）: テストの並列実行・別モデルによる監査・承認待ちなどの決まった開発手順を保存し、ボタンひとつで順番に進められる。ビジュアルエディタ・Dry Run（事前確認）・失敗項目だけの再実行・続きからの再開・フォルダ切替に対応し、GameMaster からも実行できる",
-      "GameMaster の独立レビュー機能: GameMaster が別プロバイダーの AI に変更差分・設計案・リリースノートなどを読み取り専用（READ ONLY）で監査させ、指摘を直してから記録を残して閉じられる",
-      "Crunch Mouse（GUI 操作拡張・mouse-v0.2.0）: OPTIONS → EXTENSIONS や初回 SETUP からワンクリック導入できる GUI 操作拡張が、Windows に加えて Linux（X11 / AT-SPI2 / Xvfb 隔離画面）と macOS（AXUIElement / .app 不要の透明カーソル / 非常停止ホットキー）にも対応できるようになった",
-      "GameMaster の連続自動起床設定: セッション完了通知などで GameMaster が続けて起きる上限が既定で無制限になり、GM 設定画面から無制限 / 10 / 25 / 50 を選べるようになった。確認カードや承認に答えるたびにカウントがリセットされる",
-      "LOG の作業過程折り畳み: まとまった解説や承認後の大事なやり取りを折り畳みに巻き込まず表示できるようになり、開いた作業過程の下端にある閉じるバーからすぐ折り畳めるようになった",
-      "LAN / ヘッドレス Linux 運用: 環境変数 CRUNCH_HOST・CRUNCH_PORT で待ち受けアドレスとポートを指定できるようになり（tailnet.mjs も対応）、ホスト許可リスト（CRUNCH_ALLOWED_HOSTS）の設定漏れ時は起動時警告と 421 エラー案内が出るようになった",
-      "USAGE の 7 日間グラフ: グラフの 3 本上限を解除し、Antigravity の 1週間の枠 (Gemini Models) など 4 枠以上あるプロバイダーもすべての枠を線と凡例に表示できるようになった",
-      "PREFILL（BREAKTHROUGH）のドリル演出: 連打や長押しに合わせてドリルが破壊中の壁へ食い込み、回転速度と噴射エフェクトが滑らかに加速するようになった",
-      "そのほか: REWIND / SAVEPOINT モーダルにも画面の CRT 走査線エフェクトが正しく重なるよう調整した"
+      "Crunch Sh v0.1.4（配布）: Windows・Linux・macOS の各 x64 / arm64 配布を確認した",
+      "Crunch Sh v0.1.4（実行と検索）: 検索・文字コード対応・並列実行のタイムアウト分離・長い出力の保存を改善した",
+      "Crunch Mouse v0.3.0: 二重入力の防止、同一ウィンドウの順序保証と別ウィンドウの並行操作、画面転送の効率化、停止時の解放に対応した",
+      "GameMaster の CI 監視: 実際の push 先を監視し、監視登録の結果を知らせるようにした",
+      "Codex の質問表示: ターン終了後も未回答の質問を LOG に残し、非同期の質問は閲覧のみにした",
+      "公式サイトの刷新と Legacy: 公式サイトのデザインを刷新し、旧デザインに切り替えられる Legacy 表示を用意した",
+      "ARENA の港演出: 港の演出を更新した",
+      "ARENA の描画軽量化: スマホでの描画を軽くし、動きを減らす設定に対応した",
+      "DOUBLE UP: テンポを調整し、連勝演出を追加した",
+      "HOLD'EM: CPU の判断を改善し、勝ち札を表示するようにした",
+      "SHIP IT: リーチ演出を追加し、パッチを調整した"
     ],
     "en": [
-      "WORKFLOWS Pipelines (GUILD → WORKFLOWS & /workflow): save repeatable multi-step procedures—parallel checks, cross-provider reviews, approval gates, and waits—and run them from one button, /workflow, or GameMaster, with visual editor, Dry Run preview, failed-job retry, resume, and folder switching",
-      "GameMaster Independent Review: ask an AI from another provider to audit diffs, plans, or release notes inside a temporary READ ONLY session with a lock bar, resolve findings, and close while keeping the audit log",
-      "Crunch Mouse 3-OS Support (mouse-v0.2.0): one-click installation from OPTIONS → EXTENSIONS and SETUP now supports Linux (X11 / AT-SPI2 / Xvfb isolated display + emergency-stop hotkey) and macOS (AXUIElement / .app-less transparent cursor + emergency-stop hotkey) alongside Windows",
-      "GameMaster Auto-Wake Limit Setting: consecutive auto-wakes now default to Unlimited with a GM Settings selector (Unlimited / 10 / 25 / 50), and answering choice, approval, or deferred cards resets the streak",
-      "LOG Work Folding: keeps substantial explanations and post-wait exchanges unfolded, and adds a bottom collapse bar so long work logs close in one click",
-      "LAN & Headless Linux Setup: added CRUNCH_HOST and CRUNCH_PORT support (including tailnet.mjs), clearer startup warnings, and actionable 421 guidance for CRUNCH_ALLOWED_HOSTS",
-      "USAGE 7-Day History Chart: removed the 3-series cap so providers with 4+ quota windows (such as Antigravity 7-day Gemini) render every series and legend item",
-      "PREFILL (BREAKTHROUGH) Drill Boost: the drill now tracks the breaking wall and smoothly ramps spin speed and thruster bursts as you tap or hold",
-      "Other: adjusted modal stacking so the CRT scanline overlay renders consistently over REWIND and SAVEPOINT dialogs"
+      "Crunch Sh v0.1.4 (distribution): verified release builds for Windows, Linux, and macOS on both x64 and arm64",
+      "Crunch Sh v0.1.4 (search & execution): improved search, character encoding support, per-job timeout isolation in parallel runs, and saving long output",
+      "Crunch Mouse v0.3.0: prevented duplicate input, ordered same-window actions while running different windows in parallel, improved screen transfer efficiency, and released targets on stop",
+      "GameMaster CI watch: monitors CI for the actual push destination and reports watch registration results",
+      "Codex questions in LOG: keeps unanswered questions visible in LOG after a turn ends and keeps asynchronous questions read-only",
+      "Official website refresh & Legacy: refreshed the official site design and added a Legacy switch for the previous layout",
+      "ARENA harbor effects: updated the harbor animation",
+      "ARENA rendering & motion: reduced mobile rendering work and respected the reduced-motion setting",
+      "DOUBLE UP: tuned pacing and added win-streak effects",
+      "HOLD'EM: improved CPU decisions and displayed the winning hand",
+      "SHIP IT: added near-win reach effects and adjusted patches"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.4.3",
-  "desktop": {
-    "win32_x64": {
-      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.4.3/CrunchCode_0.4.3_x64-setup.exe",
-      "sha256": "d88996834fd4f976cc674b56c8ea049046701f123613e51eb241bb68eea3b747",
-      "size": 36058252
-    }
-  }
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.5.0"
 }
