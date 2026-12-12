@@ -541,7 +541,7 @@ PUT    /api/skills/settings {find}              候補を探す頻度（off | lo
 
 どれもターンごとに1プロセス。
 - Claude Code: `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --permission-mode default`。Claude Agent SDK と同じ制御プロトコル（`initialize` でモデル一覧、`can_use_tool` で承認、`interrupt` で中断）。
-- Codex: `codex app-server`（JSON-RPC。`model/list`・`account/read`・`thread/start`・`turn/start`・`item/*/requestApproval`・`turn/interrupt`）。
+- Codex: `codex app-server`（JSON-RPC。`model/list`・`account/read`・`thread/start`・`thread/resume`・`turn/start`・`item/*/requestApproval`・`turn/interrupt`）。ターンごとにプロセスを起動するので、開始と再開の両方で `developerInstructions` を渡す。Codex CLI 0.177.3 では、通常の再開は履歴の指示をそのまま使い、手動・自動圧縮で今の指示を developer として 1 回入れ直す。
 - Grok Build / Gemini CLI: **ACP**（Agent Client Protocol。JSON-RPC 2.0）。1つの仕組み（`server/harness/acp.js`）で両方を動かす。`initialize` → `session/new`（続きは `session/load`）→ `session/prompt`。返事・考え・ツールは `session/update` で届き、STOP は `session/cancel`。ACP に対応したほかの CLI も、同じ仕組みで足せる。
   - Grok Build: `grok agent stdio`。ログインは `grok login`（ブラウザ / `--device-auth`）か `XAI_API_KEY`。状態の確認では、保存済みのログインで黙ってサインインできるかを試す。モデル一覧は `grok models`。
   - Gemini CLI: `gemini --experimental-acp`（モデルは `-m`。一覧は auto / pro / flash / flash-lite）。ログインは Google アカウント（初回に gemini を開くと聞かれる）か `GEMINI_API_KEY`。状態の確認ではブラウザが開かないよう、保存済みのログインとキーがあるかだけを見る。Node.js 20 以上が必要。
@@ -585,7 +585,8 @@ PUT    /api/skills/settings {find}              候補を探す頻度（off | lo
 **セッションへの反映**（`sessions.js`）
 - 1. の `context` イベントは `crunch.replace: {n, messages}` を持つ。`onEvent` が `s.messages` の先頭 `n` 個を `messages` に置き換え、`run.mark` をずらし、`replace` を外してから記録と配信をする。`n` が `run.mark`（このターンのプロンプトの前）を超えるときは置き換えない。RAID の窓口のターンも同じ（`deskTurn` の emit）。
 - LOG はターンの記録（`s.turns`）から描くので、消えない。進み具合（`phase: 'progress'`）は記録に残さない（`compact`）。
-- `/compact`（`skills/command.js compactCommand`。後ろの言葉は「残してほしいこと」として要約の指示に入る）: 自前のループとモックのセッションでは、プロンプトも reminder も会話に足さず、`crunchSession` だけのターンになる。今までのターンを全部まとめる。ハーネスのセッションでは、そのまま渡す。GameMaster とスキルのセッションでは使わない。
+- `/compact`（`skills/command.js compactCommand`）。自前のループとモックの通常セッションでは、プロンプトも reminder も会話に足さず、`crunchSession` だけのターンになる。今までのターンを全部まとめ、コマンドの後ろの文を要約の指示に入れる。GameMaster とスキルのセッションではこの処理を通さない。ハーネスにはコマンドをそのまま渡す。
+- Codex は `harness/codex.js` で入力を判定し、再開後に `thread/compact/start` を送る。追加の指示は使えない。GameMaster でも `/compact` が入力の先頭に届けば動く。保留中の報告や選んだ TODO が先に付くと通常のターンになる（[復旧手順](guide/sessions.md#codex-の圧縮で抜けた指示を戻す)）。
 
 **上限**（`contextLimit`）: `CRUNCH_CONTEXT_LIMIT` → モデルの設定の `context`（`settings.js cleanModel`）→ エンドポイントごと: Ollama は `GET /api/ps` の `context_length`（読み込み中のモデルが実際に使う長さ。OpenAI 互換の口では `num_ctx` を送れないため）、なければ `POST /api/show` の `parameters` の `num_ctx`、どちらもなければ「まだ分からない」として、そのステップは確かめない（60 秒覚える）。ollama.com は `/api/show` の `model_info` の `*.context_length`。OpenRouter は `GET <Base URL>/models`（キーは送らない。6 時間覚える）。DeepSeek は 128,000。そのほかは 128,000（`DEFAULT_LIMIT`）。
 

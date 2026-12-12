@@ -181,6 +181,23 @@ When the conversation sent to the model comes near the model's limit, its old pa
 
 **Compaction by a linked harness**: when Claude Code, Codex or Grok Build compacts its conversation by itself, the same CRUNCH line shows (for example `CRUNCH · Claude Code · auto · 156k → 31k tok`). Codex does not say the size after compaction, so only the size before shows. Gemini CLI sends no notice over ACP, so no line shows.
 
+### Restore instructions lost during Codex compaction
+
+An older version of Crunch Code could lose instructions when Codex compacted a conversation. These include GameMaster's role, when to delegate work and how to run shell commands. Once the server is running the fixed version, the next manual or automatic compaction restores the current instructions. Resuming alone does not restore them. If the conversation has already been compacted on the fixed version, you can skip these steps.
+
+To restore the instructions now, compact only the affected conversation. Compaction counts toward your model's usage limit. Save any important details first because the summary may leave them out.
+
+If Codex needs to know about an action blocked by a prohibition or the result of the last RAID, ask about it in a regular turn first. Sending `/compact` first can clear a one-time notice before Codex sees it.
+
+1. Check that the server is running the fixed version. If you only updated the code, wait for the [server restart](start.md#restarting-the-server-options--data) to finish. Select Codex in the same conversation.
+2. In GameMaster, if **Read now** appears above the input box, press it and wait for that turn to finish. Remove any TODO tags from the input box. If a report or a tag adds text before the command, Codex treats it as a regular prompt.
+3. When the current turn ends, type `/compact` on its own and send it with no attachments. GameMaster's menu does not list this command. **TELL NOW** cannot compact a running turn. Codex ignores extra instructions after the command.
+4. When the turn ends, click **show** on that turn's **WORK** row in the LOG. Look for `Codex · /compact` on the CRUNCH line. Continue your work if the turn finished without an error or a “There is no Codex conversation to compact yet” notice. The compaction turn has no regular reply.
+
+If you only get a regular reply, manual compaction did not start. Even when **Read now** is missing, GameMaster may add a batch of unread reports before the command. Wait for the reply to finish, remove any TODO tags and attachments, and send `/compact` on its own again.
+
+If you see “There is no Codex conversation to compact yet”, Codex could not resume a conversation on that turn. A new Codex conversation gets its instructions from the start.
+
 ## Sessions
 
 Sessions run on the server. Switch tabs or close the browser, and the sessions in the background keep working (when one waits for approval, it waits until you answer). Each session has its own working folder and model. Each session is stored as its own folder (`~/.crunch-code/sessions/<id>/`: header, index, `messages`, and one file per turn), so opening, saving and switching sessions read only the needed turns. Old single-file sessions are migrated automatically: copies stay in `sessions-v1/` and deleted sessions' folders go to `sessions-trash/` (both are listed in OPTIONS → DATA → STORAGE and deleted only when you tick them).

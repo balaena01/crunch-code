@@ -361,7 +361,7 @@ To ask for a change to a prohibition, call request_prohibition_change.
 - GameMaster の文（`server/prohibitions.js` の `gmMaterial`、`server/prompt.js` の `gmProhibitionRules`）: 組み込みの禁則事項（`[checked]`。`builtin:gamemaster` は入れない: 自分のフォルダのため）のあとに、自分のフォルダとユーザーのフォルダごとに `### Folder "<リポジトリの根元>"` の見出しで、有効な禁則事項を並べる。`stopGameMaster` で形のあるものは `[checked]`、ほかは `[instruction]`。「`[instruction]` は止めないが、そのフォルダでのユーザーの指示なので守る。ほかのセッションは全部で止まるので、指示に書く」と入れる。禁則事項を変えたいときは、ユーザーに GRIMOIRE で変えてもらうように書く。
 - 自前のループ: AGENTS.md と同じく `<system-reminder>` で、中身が変わったときだけ足す（system prompt は変えない）。
 - Claude Code・Gemini CLI・Grok: 毎ターンの付け足しの文に入れる。
-- Codex: スレッドの最初は `developerInstructions` に入る。途中で変わったら、そのターンの入力の前に足す。
+- Codex はスレッドの開始と再開で `developerInstructions` に入れる。再開時の指示が履歴に反映されるのは次の圧縮時なので、禁則事項が変わったときはそのターンの入力の前にも変更を知らせる。
 
 ## AI から禁則事項の変更を頼む
 
