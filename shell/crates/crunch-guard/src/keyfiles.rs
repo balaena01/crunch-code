@@ -8,7 +8,7 @@ use regex::Regex;
 
 use crate::parser::prog_name_of;
 use crate::paths::{
-    glob_to_regex, is_abs_str, path_basename, place_word, real_or_lexical, relative_fwd,
+    glob_to_regex, is_abs_str, path_basename, place_word, real_or_lexical, real_through_parent, relative_fwd,
     resolve_path_str,
 };
 use crate::types::{KeyHit, Operation, ParsedCommand, Unit, Word};
@@ -728,14 +728,9 @@ pub fn check_keys(
         // An exception is lexical. Follow links under it, including the existing
         // parent of a new output, before treating the path as harmless.
         if off_limits_except.iter().any(|root| below(root, abs, is_win).is_some()) {
-            let mut path = std::path::Path::new(abs);
-            while !path.exists() {
-                path = path.parent()?;
-            }
-            let real = real_or_lexical(&path.to_string_lossy(), is_win);
-            let resolved = std::path::Path::new(&real).join(std::path::Path::new(abs).strip_prefix(path).ok()?);
+            let resolved = real_through_parent(abs, is_win)?;
             let roots = real_roots.get_or_init(|| off_limits.iter().map(|r| real_or_lexical(r, is_win)).collect());
-            return classify(roots, &resolved.to_string_lossy(), allow_holder);
+            return classify(roots, &resolved, allow_holder);
         }
         None
     };
