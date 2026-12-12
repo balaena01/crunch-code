@@ -136,7 +136,7 @@ function globReaches(globAbs) {
 // a word that names the data folder by its name only on the way into one of its exceptions
 // (…/.crunch-code/scratch/<id>/…, …/.crunch-code/worktrees/…), with no ".." after it: the exception, not the data folder
 function exceptOnly(word) {
-  const w = String(word || '').replace(/\\/g, '/').toLowerCase();
+  const w = String(word || '').replace(/[\\/]+/g, '/').toLowerCase();
   if (/\.crunch[^/\s"'`]*\*/.test(w)) return false; // a glob of the name (.crunch*) can be anything in it
   let seen = false;
   for (const d of OFF_LIMITS) {
@@ -223,13 +223,20 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
   const homeSaid = HOME_WORDS.test(src) || HOME_WORDS_CASED.test(src);
   let holder = false;
 
-  const checkPlace = (abs, allowHolder) => {
-    if (keyShapeIn(OFF_LIMITS, abs)) return true;
-    if (allowHolder && holdsKeysIn(OFF_LIMITS, abs)) {
+  let realRoots;
+  const classify = (roots, abs, allowHolder) => {
+    if (keyShapeIn(roots, abs)) return true;
+    if (allowHolder && holdsKeysIn(roots, abs)) {
       holder = true;
       return true;
     }
     return false;
+  };
+  const checkPlace = (abs, allowHolder) => {
+    if (classify(OFF_LIMITS, abs, allowHolder)) return true;
+    if (!OFF_LIMITS_EXCEPT.some((root) => within(root, abs))) return false;
+    realRoots ??= OFF_LIMITS.map(realPathSync);
+    return classify(realRoots, realPathSync(abs), allowHolder);
   };
   const checkWord = (raw, baseCwd, allowHolder) => {
     const s = String(raw || '').trim();

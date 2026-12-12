@@ -111,6 +111,34 @@ export async function keyFileUnitChecks({ check, sleep }) {
       return { decision: await p, req, auto: evs.find((e) => e.type === 'approval.auto' && e.id === `${S}:${id}`) || null };
     };
     const command = async (c) => tools.describeForApproval('run_command', { command: c }, ws, { dialect: 'posix', roots: [sc] });
+    // Inspect synthetic commands only. Never run the cleanup or invoke media tools.
+    const dir = fwd(sc);
+    const media = `ffprobe -v error "${dir}/movie.mp4" && ffmpeg -i "${dir}/movie.mp4" -f hash - && node -e 'const dir="${dir}"; spawnSync("ffmpeg",[...inputs,"$label",dir+"/sheet.png"])'`;
+    const cleanup = `pwsh -Command '$root = (Resolve-Path $env:CRUNCH_SCRATCH).ProviderPath; if ($root -ne "${dir.replaceAll("/", "\\\\")}") { throw "bad root" }; Remove-Item -LiteralPath $root/ci -Recurse -Force'`;
+    const op = (text, dialect) => ({ kind: 'command', cwd: ws, command: text, dialect, vars: { CRUNCH_SCRATCH: sc } });
+    check(!ap.keyHit(op(media, 'posix')) && !ap.keyHit(op(cleanup, 'pwsh')), 'media, contact sheet and guarded scratch cleanup do not read keys');
+    const removal = await ask('scratch-remove', 'run_command', await command('Remove-Item -LiteralPath "' + dir + '/ci" -Recurse -Force'), 'ask');
+    check(removal.req && !removal.req.prohibited && removal.decision === 'deny', 'scratch cleanup still requires ordinary approval in ASK');
+    const link = path.join(sc, 'linked');
+    fs.symlinkSync(data, link, WIN ? 'junction' : 'dir');
+    try {
+      for (const target of [dir + '/../../config.json', dir + '/linked/config.json', dir + '/linked/run/new.json', fwd(config)]) {
+        check(!!ap.keyHit(op(media + ' && cat "' + target + '"', 'posix')), 'mixed command still guards ' + target);
+      }
+      const alias = path.join(base, 'alias');
+      fs.symlinkSync(data, alias, WIN ? 'junction' : 'dir');
+      OFF_LIMITS[0] = alias;
+      OFF_LIMITS_EXCEPT.push(path.join(alias, 'scratch'));
+      try {
+        check(!!ap.keyHit(op('cat "' + fwd(path.join(alias, 'scratch', 'aaaaaaaaaaaa', 'linked', 'config.json')) + '"', 'posix')), 'a linked data folder still guards keys reached via scratch');
+      } finally {
+        OFF_LIMITS[0] = data;
+        OFF_LIMITS_EXCEPT.pop();
+        fs.unlinkSync(alias);
+      }
+    } finally {
+      fs.unlinkSync(link);
+    }
     const fullData = await ask('f1', 'run_command', await command(`cat ${msys(session)}`), 'full');
     const fullKey = await ask('f2', 'run_command', await command(`cat ${msys(config)}`), 'full');
     const fullLs = await ask('f3', 'run_command', await command(`ls -la ${msys(data)}`), 'full');

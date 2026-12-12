@@ -536,7 +536,11 @@ fn is_plain_word(w: &str) -> bool {
 
 fn except_only(s: &str, names: &[String], except_names: &[String]) -> bool {
     let norm = s.replace('\\', "/").to_ascii_lowercase();
-    if norm.contains("..") {
+    // The parser may pass an entire inline program. Array spreads such as
+    // [...inputs] are not parent paths. Keep rejecting traversal anywhere.
+    static SPREAD: OnceLock<Regex> = OnceLock::new();
+    let spread = SPREAD.get_or_init(|| Regex::new(r"[\[,({]\s*\.\.\.[a-z_$]").unwrap());
+    if norm.contains("..") && spread.replace_all(&norm, "").contains("..") {
         return false;
     }
     let mut saw = false;
@@ -553,9 +557,10 @@ fn except_only(s: &str, names: &[String], except_names: &[String]) -> bool {
             } else {
                 return false;
             };
-            let after = &norm[after_start..];
+            // Quoted PowerShell passed through another shell can double separators.
+            let after = norm[after_start..].trim_start_matches('/');
             let seg = after
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .split(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '\x60' | ';' | ')' | ',' | '|' | '&' | '>' | '}' | ']'))
                 .next()
                 .unwrap_or("");
             if seg.is_empty() || !except_names.iter().any(|e| e == seg) {
@@ -705,12 +710,32 @@ pub fn check_keys(
     let name_said = name_word_match(src, &names);
     let home_said = home_words_match(src);
 
-    let check_place = |abs: &str, allow_holder: bool| -> Option<bool> {
-        if key_shape_in(off_limits, abs, is_win).is_some() {
+    let real_roots = OnceLock::<Vec<String>>::new();
+    let classify = |roots: &[String], abs: &str, allow_holder: bool| -> Option<bool> {
+        if key_shape_in(roots, abs, is_win).is_some() {
             return Some(false);
         }
-        if allow_holder && holds_keys_in(off_limits, abs, is_win) {
+        if allow_holder && holds_keys_in(roots, abs, is_win) {
             return Some(true);
+        }
+        None
+    };
+
+    let check_place = |abs: &str, allow_holder: bool| -> Option<bool> {
+        if let Some(hit) = classify(off_limits, abs, allow_holder) {
+            return Some(hit);
+        }
+        // An exception is lexical. Follow links under it, including the existing
+        // parent of a new output, before treating the path as harmless.
+        if off_limits_except.iter().any(|root| below(root, abs, is_win).is_some()) {
+            let mut path = std::path::Path::new(abs);
+            while !path.exists() {
+                path = path.parent()?;
+            }
+            let real = real_or_lexical(&path.to_string_lossy(), is_win);
+            let resolved = std::path::Path::new(&real).join(std::path::Path::new(abs).strip_prefix(path).ok()?);
+            let roots = real_roots.get_or_init(|| off_limits.iter().map(|r| real_or_lexical(r, is_win)).collect());
+            return classify(roots, &resolved.to_string_lossy(), allow_holder);
         }
         None
     };
