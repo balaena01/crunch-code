@@ -87,7 +87,7 @@ pub fn hello_payload() -> Value {
         "version": VERSION,
         "platform": platform,
         "builtins": BUILTIN_NAMES,
-        "features": ["ndjson", "inspect", "evaluate_guard", "crunch_fs", "crunch_img", "run", "run_batch", "dag", "session", "cancel", "wrap", "policy", "cache"],
+        "features": ["ndjson", "inspect", "evaluate_guard", "crunch_fs", "crunch_img", "run", "run_batch", "dag", "session", "cancel", "wrap", "policy", "cache", "batch_timeout", "search_limits", "preview", "session_cursor", "session_direct", "literal_index"],
     })
 }
 

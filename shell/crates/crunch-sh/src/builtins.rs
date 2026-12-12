@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -26,14 +26,15 @@ use crate::builtins_fs::{
 };
 use crate::builtins_probe::ProbeCommand;
 use crate::builtins_read::{
-    parse_context_num, search_bytes_with_context, DuCommand, FindCommand, GrepCommand, HeadCommand,
+    search_with_context, DuCommand, FindCommand, GrepCommand, HeadCommand,
     SearchFormat, SliceCommand, StatCommand, TailCommand,
 };
 use crate::builtins_text::{
     CutCommand, DiffCommand, EnvCommand, NlCommand, PathUtilCommand, PathUtilKind, PrintfCommand,
     SortCommand, TeeCommand, TrCommand, UniqCommand, WhichCommand, XargsCommand,
 };
-use crate::cache::WorkspaceCache;
+use crate::cache::{SearchInput, WorkspaceCache};
+use crate::search_args::{FdArgs, RgArgs, SearchLimits, FD_HELP, RG_HELP};
 use crate::policy::{AccessPolicy, PathAccess};
 
 #[derive(Debug, Default)]
@@ -50,6 +51,7 @@ pub struct ExecCtx {
     pub policy: Arc<AccessPolicy>,
     pub abort: AbortHandle,
     pub cache: Arc<WorkspaceCache>,
+    pub search_limits: SearchLimits,
 }
 
 pub(crate) fn arg_strings(args: &[OsString]) -> Vec<String> {
@@ -78,7 +80,7 @@ pub(crate) async fn write_pipes_async(
     .await;
 }
 
-struct PipeReadAdapter(ShellPipeReader);
+pub(crate) struct PipeReadAdapter(pub ShellPipeReader);
 
 impl io::Read for PipeReadAdapter {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -481,85 +483,7 @@ struct CatCommand {
 
 impl ShellCommand for CatCommand {
     fn execute(&self, context: ShellCommandContext) -> LocalBoxFuture<'static, ExecuteResult> {
-        self.ctx.stats.used_builtin.store(true, Ordering::Relaxed);
-        let ctx = self.ctx.clone();
-        async move {
-            let args = arg_strings(&context.args);
-            let cwd = context.state.cwd().clone();
-            let mut stdin = context.stdin;
-            let stdout = context.stdout;
-            let stderr = context.stderr;
-
-            let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let mut number_lines = false;
-                let mut files = Vec::new();
-                let mut after_dd = false;
-                for a in args {
-                    if !after_dd && a == "--" {
-                        after_dd = true;
-                        continue;
-                    }
-                    if !after_dd && a == "-n" {
-                        number_lines = true;
-                        continue;
-                    }
-                    files.push(a);
-                }
-
-                let mut out = Vec::new();
-                let mut err = Vec::new();
-                let mut code = 0;
-                let mut line_no = 1usize;
-
-                let write_data = |data: &[u8], out: &mut Vec<u8>, line_no: &mut usize| {
-                    if !number_lines {
-                        out.extend_from_slice(data);
-                        return;
-                    }
-                    let text = String::from_utf8_lossy(data);
-                    for line in text.split_inclusive('\n') {
-                        out.extend_from_slice(format!("{:>6}\t{}", *line_no, line).as_bytes());
-                        *line_no += 1;
-                    }
-                };
-
-                if files.is_empty() {
-                    let buf = read_pipe_all(&mut stdin);
-                    write_data(&buf, &mut out, &mut line_no);
-                    return (0, out, err);
-                }
-
-                for f in files {
-                    if f == "-" {
-                        let buf = read_pipe_all(&mut stdin);
-                        write_data(&buf, &mut out, &mut line_no);
-                        continue;
-                    }
-                    let resolved = match ctx.policy.check_path(&cwd, &f, PathAccess::Read) {
-                        Ok(p) => p,
-                        Err(msg) => {
-                            err.extend_from_slice(format!("cat: {msg}\n").as_bytes());
-                            code = 1;
-                            continue;
-                        }
-                    };
-                    match ctx.cache.read_file(&resolved, &ctx.policy) {
-                        Ok(data) => write_data(&data, &mut out, &mut line_no),
-                        Err(e) => {
-                            err.extend_from_slice(format!("cat: {f}: {e}\n").as_bytes());
-                            code = 1;
-                        }
-                    }
-                }
-                (code, out, err)
-            })
-            .await
-            .unwrap_or((1, Vec::new(), b"cat: internal error\n".to_vec()));
-
-            write_pipes_async(stdout, stderr, out, err).await;
-            ExecuteResult::from_exit_code(code)
-        }
-        .boxed_local()
+        crate::read_stream::execute("cat", self.ctx.clone(), context)
     }
 }
 
@@ -836,51 +760,14 @@ impl ShellCommand for FdCommand {
             let stderr = context.stderr;
 
             let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let mut hidden = false;
-                let mut no_ignore = false;
-                let mut max_depth: Option<usize> = None;
-                let mut want_file = false;
-                let mut want_dir = false;
-                let mut exts: Vec<String> = Vec::new();
-                let mut positional: Vec<String> = Vec::new();
-                let mut i = 0;
-
-                while i < args.len() {
-                    let a = &args[i];
-                    match a.as_str() {
-                        "-H" | "--hidden" => hidden = true,
-                        "-I" | "--no-ignore" => no_ignore = true,
-                        "-t" | "--type" => {
-                            i += 1;
-                            if let Some(t) = args.get(i) {
-                                match t.as_str() {
-                                    "f" | "file" => want_file = true,
-                                    "d" | "directory" => want_dir = true,
-                                    _ => {}
-                                }
-                            }
-                        }
-                        "-e" | "--extension" => {
-                            i += 1;
-                            if let Some(e) = args.get(i) {
-                                exts.push(e.trim_start_matches('.').to_ascii_lowercase());
-                            }
-                        }
-                        "-d" | "--max-depth" => {
-                            i += 1;
-                            if let Some(d) = args.get(i) {
-                                max_depth = d.parse().ok();
-                            }
-                        }
-                        "--" => {
-                            positional.extend(args[i + 1..].iter().cloned());
-                            break;
-                        }
-                        s if s.starts_with('-') => {}
-                        _ => positional.push(a.clone()),
-                    }
-                    i += 1;
+                let opts = match FdArgs::parse(&args) {
+                    Ok(opts) => opts,
+                    Err(e) => return (2, Vec::new(), format!("fd: {e}\n").into_bytes()),
+                };
+                if opts.help {
+                    return (0, FD_HELP.as_bytes().to_vec(), Vec::new());
                 }
+                let positional = opts.positional;
 
                 let (pattern, search_paths): (Option<String>, Vec<String>) =
                     if positional.is_empty() {
@@ -897,19 +784,23 @@ impl ShellCommand for FdCommand {
                     };
 
                 let matcher = match pattern.as_deref() {
-                    Some(p) if !p.is_empty() && p != "." => match RegexMatcherBuilder::new()
-                        .case_smart(true)
-                        .build(p)
-                    {
-                        Ok(m) => Some(m),
-                        Err(e) => {
-                            return (
-                                2,
-                                Vec::new(),
-                                format!("fd: invalid pattern '{p}': {e}\n").into_bytes(),
-                            );
+                    Some(p) if !p.is_empty() && (opts.fixed || p != ".") => {
+                        match RegexMatcherBuilder::new()
+                            .fixed_strings(opts.fixed)
+                            .case_smart(opts.ignore_case.is_none())
+                            .case_insensitive(opts.ignore_case.unwrap_or(false))
+                            .build(p)
+                        {
+                            Ok(m) => Some(m),
+                            Err(e) => {
+                                return (
+                                    2,
+                                    Vec::new(),
+                                    format!("fd: invalid pattern '{p}': {e}\n").into_bytes(),
+                                );
+                            }
                         }
-                    },
+                    }
                     _ => None,
                 };
 
@@ -917,7 +808,11 @@ impl ShellCommand for FdCommand {
                 let mut err = String::new();
                 let mut code = 0;
 
+                let limit = opts.max_results.unwrap_or(usize::MAX);
                 for raw in search_paths {
+                    if results.len() >= limit {
+                        break;
+                    }
                     let root = match ctx.policy.check_path(&cwd, &raw, PathAccess::List) {
                         Ok(p) => p,
                         Err(msg) => {
@@ -926,57 +821,50 @@ impl ShellCommand for FdCommand {
                             continue;
                         }
                     };
-                    let tree = match ctx.cache.walk_tree(&root, hidden, !no_ignore, &ctx.policy) {
-                        Ok(t) => t,
-                        Err(msg) => {
-                            err.push_str(&format!("fd: {msg}\n"));
-                            code = 1;
-                            continue;
-                        }
-                    };
-                    for ent in tree.iter() {
-                        if ctx.abort.is_aborted() {
-                            break;
-                        }
-                        if max_depth.is_some_and(|d| ent.depth > d) {
-                            continue;
-                        }
-                        if (want_file || want_dir)
-                            && !((want_file && ent.is_file) || (want_dir && ent.is_dir))
-                        {
-                            continue;
-                        }
-                        if !exts.is_empty() {
-                            let ext = ent
-                                .abs_path
-                                .extension()
-                                .and_then(|e| e.to_str())
-                                .map(|e| e.to_ascii_lowercase())
-                                .unwrap_or_default();
-                            if !exts.contains(&ext) {
-                                continue;
-                            }
-                        }
-                        let rel = ent
-                            .abs_path
-                            .strip_prefix(&cwd)
-                            .unwrap_or(&ent.abs_path)
-                            .to_string_lossy()
-                            .replace('\\', "/");
-                        if let Some(ref m) = matcher {
-                            if !m.is_match(rel.as_bytes()).unwrap_or(false) {
-                                continue;
-                            }
-                        }
-                        results.push(rel);
+                    let walk =
+                        ctx.cache
+                            .walk_tree(&root, &opts.tree, &ctx.policy, &ctx.abort, |ent| {
+                                if (opts.files || opts.dirs)
+                                    && !((opts.files && ent.is_file) || (opts.dirs && ent.is_dir))
+                                {
+                                    return true;
+                                }
+                                if !opts.extensions.is_empty() {
+                                    let ext = ent
+                                        .abs_path
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .map(str::to_ascii_lowercase)
+                                        .unwrap_or_default();
+                                    if !opts.extensions.contains(&ext) {
+                                        return true;
+                                    }
+                                }
+                                let path = if opts.absolute {
+                                    &ent.abs_path
+                                } else {
+                                    ent.abs_path.strip_prefix(&cwd).unwrap_or(&ent.abs_path)
+                                };
+                                let rel = display_search_path(path);
+                                if matcher
+                                    .as_ref()
+                                    .is_none_or(|m| m.is_match(rel.as_bytes()).unwrap_or(false))
+                                {
+                                    results.push(rel);
+                                }
+                                results.len() < limit
+                            });
+                    if let Err(msg) = walk {
+                        err.push_str(&format!("fd: {msg}\n"));
+                        code = 1;
                     }
                 }
                 results.sort();
-                let out = if results.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}\n", results.join("\n"))
-                };
+                let mut out = String::new();
+                for name in results {
+                    out.push_str(&name);
+                    out.push(if opts.null { '\0' } else { '\n' });
+                }
                 (code, out.into_bytes(), err.into_bytes())
             })
             .await
@@ -991,6 +879,17 @@ impl ShellCommand for FdCommand {
 
 // ── rg ───────────────────────────────────────────────────────────────────────
 
+fn display_search_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        path.to_string_lossy().replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
 struct RgCommand {
     ctx: ExecCtx,
 }
@@ -1002,404 +901,232 @@ impl ShellCommand for RgCommand {
         async move {
             let args = arg_strings(&context.args);
             let cwd = context.state.cwd().clone();
-            let mut stdin = context.stdin;
+            let stdin = context.stdin;
             let stdout = context.stdout;
+            let mut stream = stdout.clone();
             let stderr = context.stderr;
 
             let (code, out, err) = tokio::task::spawn_blocking(move || {
-                let mut ignore_case = false;
-                let mut fixed_strings = false;
-                let mut show_line_num = true;
-                let mut files_with_matches = false;
-                let mut count_only = false;
-                let mut invert_match = false;
-                let mut word_regexp = false;
-                let mut hidden = false;
-                let mut no_ignore = false;
-                let mut max_count: Option<u64> = None;
-                let mut before_ctx: usize = 0;
-                let mut after_ctx: usize = 0;
-                let mut globs: Vec<String> = Vec::new();
-                let mut patterns: Vec<String> = Vec::new();
-                let mut paths: Vec<String> = Vec::new();
-
-                let mut i = 0;
-                while i < args.len() {
-                    let a = &args[i];
-                    match a.as_str() {
-                        "-i" | "--ignore-case" => ignore_case = true,
-                        "-F" | "--fixed-strings" => fixed_strings = true,
-                        "-n" | "--line-number" => show_line_num = true,
-                        "-N" | "--no-line-number" => show_line_num = false,
-                        "-l" | "--files-with-matches" => files_with_matches = true,
-                        "-c" | "--count" => count_only = true,
-                        "-v" | "--invert-match" => invert_match = true,
-                        "-w" | "--word-regexp" => word_regexp = true,
-                        "--hidden" => hidden = true,
-                        "--no-ignore" => no_ignore = true,
-                        "-e" | "--regexp" => {
-                            i += 1;
-                            let Some(p) = args.get(i) else {
-                                return (2, Vec::new(), b"rg: option '-e' requires an argument\n".to_vec());
-                            };
-                            patterns.push(p.clone());
-                        }
-                        "-g" | "--glob" => {
-                            i += 1;
-                            if let Some(g) = args.get(i) {
-                                globs.push(g.clone());
-                            }
-                        }
-                        "-m" | "--max-count" => {
-                            i += 1;
-                            if let Some(v) = args.get(i) {
-                                max_count = v.parse().ok();
-                            }
-                        }
-                        "-A" | "--after-context" => {
-                            i += 1;
-                            match parse_context_num("rg", a, args.get(i).map(String::as_str)) {
-                                Ok(n) => after_ctx = n,
-                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
-                            }
-                        }
-                        "-B" | "--before-context" => {
-                            i += 1;
-                            match parse_context_num("rg", a, args.get(i).map(String::as_str)) {
-                                Ok(n) => before_ctx = n,
-                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
-                            }
-                        }
-                        "-C" | "--context" => {
-                            i += 1;
-                            match parse_context_num("rg", a, args.get(i).map(String::as_str)) {
-                                Ok(n) => {
-                                    before_ctx = n;
-                                    after_ctx = n;
-                                }
-                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
-                            }
-                        }
-                        s if s.starts_with("--after-context=") => {
-                            let val = s.strip_prefix("--after-context=");
-                            match parse_context_num("rg", "--after-context", val) {
-                                Ok(n) => after_ctx = n,
-                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
-                            }
-                        }
-                        s if s.starts_with("--before-context=") => {
-                            let val = s.strip_prefix("--before-context=");
-                            match parse_context_num("rg", "--before-context", val) {
-                                Ok(n) => before_ctx = n,
-                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
-                            }
-                        }
-                        s if s.starts_with("--context=") => {
-                            let val = s.strip_prefix("--context=");
-                            match parse_context_num("rg", "--context", val) {
-                                Ok(n) => {
-                                    before_ctx = n;
-                                    after_ctx = n;
-                                }
-                                Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
-                            }
-                        }
-                        s if s.starts_with("--max-count=") => {
-                            if let Some(v) = s.strip_prefix("--max-count=") {
-                                max_count = v.parse().ok();
-                            }
-                        }
-                        s if s.starts_with("--regexp=") => {
-                            if let Some(p) = s.strip_prefix("--regexp=") {
-                                patterns.push(p.to_string());
-                            }
-                        }
-                        s if s.starts_with("--glob=") => {
-                            if let Some(g) = s.strip_prefix("--glob=") {
-                                globs.push(g.to_string());
-                            }
-                        }
-                        "--" => {
-                            for rest in &args[i + 1..] {
-                                if patterns.is_empty() {
-                                    patterns.push(rest.clone());
-                                } else {
-                                    paths.push(rest.clone());
-                                }
-                            }
-                            break;
-                        }
-                        s if s.starts_with('-') && !s.starts_with("--") && s.len() > 1 => {
-                            let flags = &s[1..];
-                            for (idx, ch) in flags.char_indices() {
-                                let tail = &flags[idx + ch.len_utf8()..];
-                                match ch {
-                                    'i' => ignore_case = true,
-                                    'F' => fixed_strings = true,
-                                    'n' => show_line_num = true,
-                                    'N' => show_line_num = false,
-                                    'l' => files_with_matches = true,
-                                    'c' => count_only = true,
-                                    'v' => invert_match = true,
-                                    'w' => word_regexp = true,
-                                    'e' => {
-                                        if !tail.is_empty() {
-                                            patterns.push(tail.to_string());
-                                        } else {
-                                            i += 1;
-                                            let Some(p) = args.get(i) else {
-                                                return (2, Vec::new(), b"rg: option '-e' requires an argument\n".to_vec());
-                                            };
-                                            patterns.push(p.clone());
-                                        }
-                                        break;
-                                    }
-                                    'g' => {
-                                        if !tail.is_empty() {
-                                            globs.push(tail.to_string());
-                                        } else {
-                                            i += 1;
-                                            if let Some(g) = args.get(i) {
-                                                globs.push(g.clone());
-                                            }
-                                        }
-                                        break;
-                                    }
-                                    'm' => {
-                                        let v = if !tail.is_empty() {
-                                            Some(tail)
-                                        } else {
-                                            i += 1;
-                                            args.get(i).map(String::as_str)
-                                        };
-                                        if let Some(raw) = v {
-                                            max_count = raw.parse().ok();
-                                        }
-                                        break;
-                                    }
-                                    'A' | 'B' | 'C' => {
-                                        let v = if !tail.is_empty() {
-                                            Some(tail)
-                                        } else {
-                                            i += 1;
-                                            args.get(i).map(String::as_str)
-                                        };
-                                        match parse_context_num("rg", &format!("-{ch}"), v) {
-                                            Ok(n) => match ch {
-                                                'A' => after_ctx = n,
-                                                'B' => before_ctx = n,
-                                                _ => {
-                                                    before_ctx = n;
-                                                    after_ctx = n;
-                                                }
-                                            },
-                                            Err(msg) => return (2, Vec::new(), format!("{msg}\n").into_bytes()),
-                                        }
-                                        break;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        s if s.starts_with("--") => {}
-                        _ => {
-                            if patterns.is_empty() {
-                                patterns.push(a.clone());
-                            } else {
-                                paths.push(a.clone());
-                            }
-                        }
-                    }
-                    i += 1;
-                }
-
-                if patterns.is_empty() {
-                    return (
-                        2,
-                        Vec::new(),
-                        b"rg: missing search pattern\n".to_vec(),
-                    );
-                }
-
-                let combined_pat = if patterns.len() == 1 {
-                    patterns[0].clone()
-                } else if fixed_strings {
-                    patterns
-                        .iter()
-                        .map(|p| regex_escape(p))
-                        .collect::<Vec<_>>()
-                        .join("|")
-                } else {
-                    patterns
-                        .iter()
-                        .map(|p| format!("(?:{p})"))
-                        .collect::<Vec<_>>()
-                        .join("|")
+                let mut opts = match RgArgs::parse(&args) {
+                    Ok(opts) => opts,
+                    Err(e) => return (2, Vec::new(), format!("rg: {e}\n").into_bytes()),
                 };
-
-                let mut mb = RegexMatcherBuilder::new();
-                mb.case_insensitive(ignore_case)
-                    .fixed_strings(fixed_strings && patterns.len() == 1)
-                    .word(word_regexp);
-                let matcher = match mb.build(&combined_pat) {
+                if opts.help {
+                    return (0, RG_HELP.as_bytes().to_vec(), Vec::new());
+                }
+                opts.tree.skip_dirs = ctx.search_limits.skip_dirs.clone();
+                opts.preview_chars = ctx.search_limits.preview_chars;
+                let mut remaining = ctx.search_limits.max_results.unwrap_or(u64::MAX);
+                let mut paths = std::mem::take(&mut opts.paths);
+                let matcher = match RegexMatcherBuilder::new()
+                    .case_insensitive(opts.ignore_case)
+                    .case_smart(opts.smart_case)
+                    .fixed_strings(opts.fixed)
+                    .word(opts.word)
+                    .build_many(&opts.patterns)
+                {
                     Ok(m) => m,
                     Err(e) => {
                         return (
                             2,
                             Vec::new(),
                             format!("rg: invalid pattern: {e}\n").into_bytes(),
-                        );
+                        )
                     }
                 };
-
-                let use_ctx = !count_only && !files_with_matches;
+                let context_lines = !opts.count && !opts.names_only && !opts.only_matching;
                 let mut sb = SearcherBuilder::new();
-                sb.binary_detection(BinaryDetection::quit(b'\x00'))
-                    .invert_match(invert_match)
+                sb.invert_match(opts.invert)
+                    .max_matches(opts.max_count)
                     .line_number(true)
-                    .before_context(if use_ctx { before_ctx } else { 0 })
-                    .after_context(if use_ctx { after_ctx } else { 0 });
+                    .encoding(opts.encoding.clone())
+                    .before_context(if context_lines { opts.before } else { 0 })
+                    .after_context(if context_lines { opts.after } else { 0 });
+                if !opts.text {
+                    sb.binary_detection(BinaryDetection::quit(b'\x00'));
+                }
                 let mut searcher = sb.build();
-
                 let mut out = String::new();
                 let mut err = String::new();
                 let mut any_match = false;
-                let mut had_error = false;
-                let emit_break = use_ctx && (before_ctx > 0 || after_ctx > 0);
-
-                // Search stdin if explicitly "-" or if no paths were given and stdin received piped data.
-                let stdin_buf = if paths.len() == 1 && paths[0] == "-" {
-                    Some(read_pipe_all(&mut stdin))
-                } else if paths.is_empty() {
-                    let buf = read_pipe_all(&mut stdin);
-                    if !buf.is_empty() {
-                        Some(buf)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                if let Some(buf) = stdin_buf {
-                    let count = search_bytes_with_context(
+                let mut read_errors = 0;
+                let mut search = |source: SearchInput,
+                                  name: Option<&str>,
+                                  out: &mut String,
+                                  remaining: &mut u64,
+                                  stream: &mut ShellPipeWriter| {
+                    let count = search_with_context(
                         &mut searcher,
                         &matcher,
-                        &buf,
+                        source,
+                        &ctx,
                         SearchFormat {
-                            display_name: None,
-                            show_line_num,
-                            count_only,
-                            files_with_matches,
-                            max_count,
-                            emit_context_break: emit_break,
+                            writer: stream,
+                            rg: Some(&opts),
+                            display_name: if opts.no_filename && !opts.json {
+                                None
+                            } else {
+                                name
+                            },
+                            show_line_num: opts.line_numbers,
+                            count_only: opts.count,
+                            files_with_matches: opts.names_only,
+                            result_limit: ctx.search_limits.max_results.map(|_| *remaining),
+                            emit_context_break: !opts.json
+                                && context_lines
+                                && (opts.before > 0 || opts.after > 0),
                         },
-                        &mut out,
-                    );
-                    any_match = count > 0;
-                    if count_only {
+                        out,
+                    )?;
+                    *remaining = remaining.saturating_sub(count);
+                    if count > 0 && opts.names_only {
+                        out.push_str(name.unwrap_or("<stdin>"));
+                        out.push(if opts.null { '\0' } else { '\n' });
+                    } else if opts.count && (count > 0 || name.is_none()) {
+                        if let Some(path) = name.filter(|_| !opts.no_filename) {
+                            out.push_str(path);
+                            out.push(':');
+                        }
                         out.push_str(&format!("{count}\n"));
                     }
-                    return (
-                        if any_match { 0 } else { 1 },
-                        out.into_bytes(),
-                        err.into_bytes(),
-                    );
-                }
+                    Ok::<_, io::Error>(count > 0)
+                };
 
+                // An empty pipe is still input. The engine's default stdin is a null device.
+                let piped = match &stdin {
+                    ShellPipeReader::OsPipe(_) => true,
+                    ShellPipeReader::StdFile(f) => f.metadata().is_ok_and(|m| m.is_file()),
+                };
+                if !opts.files && ((paths.is_empty() && piped) || paths == ["-"]) {
+                    return match search(
+                        SearchInput::Stream(Box::new(PipeReadAdapter(stdin))),
+                        None,
+                        &mut out,
+                        &mut remaining,
+                        &mut stream,
+                    ) {
+                        Ok(found) => (i32::from(!found), out.into_bytes(), Vec::new()),
+                        Err(e) => (2, Vec::new(), format!("rg: {e}\n").into_bytes()),
+                    };
+                }
                 if paths.is_empty() {
                     paths.push(".".to_string());
                 }
-
-                let mut files_to_search: Vec<PathBuf> = Vec::new();
+                // A sorted single-root walk feeds the matcher directly. Multiple roots
+                // still require a global sort to keep the existing ordering.
+                let mut process = |file: &Path| {
+                    if ctx.abort.is_aborted() || remaining == 0 {
+                        return false;
+                    }
+                    let name = display_search_path(file.strip_prefix(&cwd).unwrap_or(file));
+                    if opts.files {
+                        out.push_str(&name);
+                        out.push(if opts.null { '\0' } else { '\n' });
+                        any_match = true;
+                        remaining -= 1;
+                    } else {
+                        let literal = opts.literal_index.then(|| opts.patterns[0].as_str());
+                        match ctx.cache.search_input(file, &ctx.policy, literal) {
+                            Ok(source) => match search(
+                                source,
+                                Some(&name),
+                                &mut out,
+                                &mut remaining,
+                                &mut stream,
+                            ) {
+                                Ok(found) => any_match |= found,
+                                Err(_) => read_errors += 1,
+                            },
+                            Err(_) => read_errors += 1,
+                        }
+                    }
+                    if out.len() >= 16 * 1024 {
+                        if stream.write_all(out.as_bytes()).is_err() {
+                            return false;
+                        }
+                        out.clear();
+                    }
+                    remaining != 0
+                };
+                let multiple = paths.len() > 1;
+                let mut files_to_search = Vec::new();
+                let mut visit = |file: &Path| {
+                    if multiple {
+                        files_to_search.push(file.to_path_buf());
+                        true
+                    } else {
+                        process(file)
+                    }
+                };
                 for raw in paths {
                     let resolved = match ctx.policy.check_path(&cwd, &raw, PathAccess::Read) {
                         Ok(p) => p,
                         Err(msg) => {
                             err.push_str(&format!("rg: {msg}\n"));
-                            had_error = true;
                             continue;
+                        }
+                    };
+                    let mut ob = OverrideBuilder::new(&resolved);
+                    for g in &opts.globs {
+                        if let Err(e) = ob.add(g) {
+                            return (
+                                2,
+                                Vec::new(),
+                                format!("rg: invalid glob: {e}\n").into_bytes(),
+                            );
+                        }
+                    }
+                    let ov = match ob.build() {
+                        Ok(ov) => ov,
+                        Err(e) => {
+                            return (
+                                2,
+                                Vec::new(),
+                                format!("rg: invalid glob: {e}\n").into_bytes(),
+                            )
                         }
                     };
                     if resolved.is_file() {
-                        files_to_search.push(resolved);
+                        visit(&resolved);
                         continue;
                     }
-                    let overrides = if !globs.is_empty() {
-                        let mut ob = OverrideBuilder::new(&resolved);
-                        for g in &globs {
-                            let _ = ob.add(g);
-                        }
-                        ob.build().ok()
-                    } else {
-                        None
-                    };
-                    let tree = match ctx.cache.walk_tree(&resolved, hidden, !no_ignore, &ctx.policy) {
-                        Ok(t) => t,
-                        Err(msg) => {
-                            err.push_str(&format!("rg: {msg}\n"));
-                            had_error = true;
-                            continue;
-                        }
-                    };
-                    for ent in tree.iter() {
-                        if ctx.abort.is_aborted() {
-                            break;
-                        }
-                        if !ent.is_file {
-                            continue;
-                        }
-                        if let Some(ref ov) = overrides {
-                            if !ov.matched(&ent.abs_path, false).is_whitelist() {
-                                continue;
+                    let walk = ctx.cache.walk_tree(
+                        &resolved,
+                        &opts.tree,
+                        &ctx.policy,
+                        &ctx.abort,
+                        |ent| {
+                            if ent.is_file
+                                && !ov.matched(&ent.abs_path, false).is_ignore()
+                                && !opts
+                                    .types
+                                    .as_ref()
+                                    .is_some_and(|t| t.matched(&ent.abs_path, false).is_ignore())
+                            {
+                                return visit(&ent.abs_path);
                             }
-                        }
-                        files_to_search.push(ent.abs_path.clone());
+                            true
+                        },
+                    );
+                    if let Err(msg) = walk {
+                        err.push_str(&format!("rg: {msg}\n"));
                     }
                 }
                 files_to_search.sort();
-
-                for file_path in files_to_search {
-                    if ctx.abort.is_aborted() {
+                for file in files_to_search {
+                    if !process(&file) {
                         break;
                     }
-                    let Ok(bytes) = ctx.cache.read_file(&file_path, &ctx.policy) else {
-                        continue;
-                    };
-                    let display_path = file_path
-                        .strip_prefix(&cwd)
-                        .unwrap_or(&file_path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    let count = search_bytes_with_context(
-                        &mut searcher,
-                        &matcher,
-                        &bytes,
-                        SearchFormat {
-                            display_name: Some(&display_path),
-                            show_line_num,
-                            count_only,
-                            files_with_matches,
-                            max_count,
-                            emit_context_break: emit_break,
-                        },
-                        &mut out,
-                    );
-                    if count > 0 {
-                        any_match = true;
-                        if files_with_matches {
-                            out.push_str(&format!("{display_path}\n"));
-                        } else if count_only {
-                            out.push_str(&format!("{display_path}:{count}\n"));
-                        }
-                    }
                 }
-
-                let code = if had_error {
+                if read_errors > 0 {
+                    err.push_str(&format!(
+                        "rg: incomplete search: could not read {read_errors} files\n"
+                    ));
+                }
+                let code = if !err.is_empty() {
                     2
-                } else if any_match {
-                    0
                 } else {
-                    1
+                    i32::from(!any_match)
                 };
                 (code, out.into_bytes(), err.into_bytes())
             })

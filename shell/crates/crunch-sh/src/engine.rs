@@ -16,6 +16,7 @@ use tokio::sync::{Notify, Semaphore};
 use crate::ast;
 use crate::builtins::{build_custom_commands, ExecCtx, ExecStats};
 use crate::cache::WorkspaceCache;
+use crate::capture::{Captured, Completed, Config, OutputMode};
 use crate::output;
 use crate::policy::{AccessPolicy, PathAccess};
 use crate::session::SessionManager;
@@ -41,6 +42,12 @@ pub struct RunParams {
     pub turn_id: Option<String>,
     #[serde(default)]
     pub detach_on_timeout: Option<bool>,
+    #[serde(default)]
+    pub search_limits: crate::search_args::SearchLimits,
+    #[serde(default)]
+    pub output_mode: OutputMode,
+    #[serde(skip)]
+    pub dag_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -61,6 +68,8 @@ pub struct RunOutput {
     pub detached_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached_pid: Option<u32>,
+    #[serde(skip)]
+    pub dag_path: Option<PathBuf>,
 }
 
 fn quick_error(start: Instant, msg: &str, exit_code: i32) -> RunOutput {
@@ -84,6 +93,7 @@ fn quick_error(start: Instant, msg: &str, exit_code: i32) -> RunOutput {
         spilled_path: None,
         detached_session_id: None,
         detached_pid: None,
+        dag_path: None,
     }
 }
 
@@ -213,7 +223,7 @@ pub async fn run_command_with_detach(
 
     RunOutput {
         exit_code,
-        stdout: clean_out,
+        stdout: if params.output_mode == OutputMode::Preview { String::new() } else { clean_out },
         stderr: String::new(),
         text: capped.text,
         raw_bytes,
@@ -227,6 +237,7 @@ pub async fn run_command_with_detach(
             .map(|p| p.to_string_lossy().into_owned()),
         detached_session_id,
         detached_pid,
+        dag_path: None,
     }
 }
 
@@ -345,7 +356,15 @@ pub async fn run_command_with_cache(
     let cmd_read_only = info.read_only;
     let cwd_for_inval = resolved_cwd.clone();
 
-    let exec_res = tokio::task::spawn_blocking(move || -> Result<(i32, String, String), String> {
+    let capture = Config {
+        mode: params.output_mode,
+        limit: params
+            .max_output_bytes
+            .unwrap_or(output::DEFAULT_RUN_MAX_OUTPUT_BYTES),
+        compact: params.compact.unwrap_or(false),
+        scratch: spill_dir,
+    };
+    let exec_res = tokio::task::spawn_blocking(move || -> Result<(i32, Completed), String> {
         let local = tokio::task::LocalSet::new();
         handle.block_on(local.run_until(async move {
             let ctx = ExecCtx {
@@ -353,16 +372,28 @@ pub async fn run_command_with_cache(
                 policy: policy_run,
                 abort: abort_run.clone(),
                 cache: cache_run,
+                search_limits: params.search_limits,
             };
             let custom_commands = build_custom_commands(&ctx, &info, deadline);
             let kill_signal = KillSignal::default();
-            let state = ShellState::new(env_vars, resolved_cwd, custom_commands, kill_signal.clone());
+            let state =
+                ShellState::new(env_vars, resolved_cwd, custom_commands, kill_signal.clone());
 
             let stdin = open_null_stdin();
             let (stdout_r, stdout_w) = pipe();
             let (stderr_r, stderr_w) = pipe();
-            let stdout_handle = stdout_r.pipe_to_string_handle();
-            let stderr_handle = stderr_r.pipe_to_string_handle();
+            let drain = |pipe, config: Config| {
+                tokio::task::spawn_blocking(move || {
+                    Captured::read(crate::builtins::PipeReadAdapter(pipe), config)
+                })
+            };
+            let mut stdout_config = capture.clone();
+            if stdout_config.scratch.is_none() {
+                // A DAG still needs the complete stdout even without a preview spill directory.
+                stdout_config.scratch = params.dag_dir.clone();
+            }
+            let stdout_handle = drain(stdout_r, stdout_config);
+            let stderr_handle = drain(stderr_r, capture.clone());
 
             // Cancel watcher: wakes on explicit cancel notification.
             let ks_cancel = kill_signal.clone();
@@ -370,8 +401,9 @@ pub async fn run_command_with_cache(
             let st_cancel = stats_run.clone();
             let notify_clone = cancel_notify.clone();
             let cancel_task = tokio::task::spawn_local(async move {
+                let notified = notify_clone.notified();
                 if !ab_cancel.is_aborted() {
-                    notify_clone.notified().await;
+                    notified.await;
                 }
                 st_cancel.timed_out.store(true, Ordering::Relaxed);
                 ab_cancel.trigger();
@@ -395,7 +427,9 @@ pub async fn run_command_with_cache(
 
             let exec_fut = execute_with_pipes(list, state, stdin, stdout_w, stderr_w);
             let code = if let Some(ms) = timeout_ms {
-                match tokio::time::timeout(Duration::from_millis(ms.saturating_add(1000)), exec_fut).await {
+                match tokio::time::timeout(Duration::from_millis(ms.saturating_add(1000)), exec_fut)
+                    .await
+                {
                     Ok(c) => {
                         if stats_run.timed_out.load(Ordering::Relaxed) || abort_run.is_aborted() {
                             124
@@ -424,48 +458,35 @@ pub async fn run_command_with_cache(
                 t.abort();
             }
 
-            let stdout = stdout_handle.await.unwrap_or_default();
-            let stderr = stderr_handle.await.unwrap_or_default();
-            Ok((code, stdout, stderr))
+            let (stdout, stderr) = tokio::join!(stdout_handle, stderr_handle);
+            let stdout = stdout
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            let stderr = stderr
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok((
+                code,
+                stdout.finish(stderr, &capture, params.dag_dir.as_deref()),
+            ))
         }))
     })
     .await;
 
-    let (exit_code, raw_stdout, raw_stderr) = match exec_res {
-        Ok(Ok(triple)) => triple,
+    let (
+        exit_code,
+        Completed {
+            bytes: raw_bytes,
+            stdout: clean_out,
+            stderr: clean_err,
+            capped,
+            dag_path,
+        },
+    ) = match exec_res {
+        Ok(Ok(pair)) => pair,
         Ok(Err(e)) => return quick_error(start, &e, 1),
         Err(e) => return quick_error(start, &format!("execution join error: {e}"), 1),
     };
-
-    let raw_bytes = raw_stdout.len().saturating_add(raw_stderr.len());
-    let mut clean_out = output::strip_ansi(&raw_stdout);
-    let mut clean_err = output::strip_ansi(&raw_stderr);
-    if params.compact.unwrap_or(false) {
-        clean_out = output::fold_compact(&clean_out);
-        clean_err = output::fold_compact(&clean_err);
-    }
-
-    let mut combined = String::new();
-    if !clean_out.is_empty() {
-        combined.push_str(&clean_out);
-        if !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-    }
-    if !clean_err.is_empty() {
-        if !combined.is_empty() {
-            combined.push_str("[stderr]\n");
-        }
-        combined.push_str(&clean_err);
-        if !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-    }
-
-    let cap = params
-        .max_output_bytes
-        .unwrap_or(output::DEFAULT_RUN_MAX_OUTPUT_BYTES);
-    let capped = output::cap_output(combined, cap, spill_dir.as_deref());
 
     let used_external = stats.used_external.load(Ordering::Relaxed);
     for t in &write_redirect_targets {
@@ -494,6 +515,7 @@ pub async fn run_command_with_cache(
             .map(|p| p.to_string_lossy().into_owned()),
         detached_session_id: None,
         detached_pid: None,
+        dag_path,
     }
 }
 
@@ -510,6 +532,8 @@ pub struct BatchJobParam {
     pub cwd: Option<String>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_output_bytes: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -524,6 +548,10 @@ pub struct BatchParams {
     pub env: Option<HashMap<String, String>>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub batch_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub output_mode: OutputMode,
     #[serde(default)]
     pub max_concurrency: Option<usize>,
     #[serde(default)]
@@ -547,6 +575,7 @@ pub struct BatchOutput {
     pub raw_bytes: usize,
     pub total_elapsed_ms: u128,
     pub failed_count: usize,
+    pub timed_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spilled_path: Option<String>,
 }
@@ -584,6 +613,56 @@ pub async fn run_batch_with_cache(
     cancel_notify: Arc<Notify>,
     cache: Arc<WorkspaceCache>,
 ) -> Result<BatchOutput, String> {
+    let limit = params.batch_timeout_ms;
+    let batch = execute_batch(params, abort.clone(), cancel_notify.clone(), cache);
+    let Some(limit) = limit else {
+        return batch.await;
+    };
+    tokio::pin!(batch);
+    match tokio::time::timeout(Duration::from_millis(limit), &mut batch).await {
+        Ok(result) => result,
+        Err(_) => {
+            // Let workers flush partial output and reap their own children before replying.
+            abort.trigger();
+            cancel_notify.notify_waiters();
+            let mut result = batch.await?;
+            result.timed_out = true;
+            Ok(result)
+        }
+    }
+}
+// Cancellation flows from the batch to each job. A job timer must never set the parent flag.
+async fn run_batch_job(
+    params: RunParams,
+    parent: AbortHandle,
+    cancel_notify: Arc<Notify>,
+    cache: Arc<WorkspaceCache>,
+) -> RunOutput {
+    let cancelled = cancel_notify.notified();
+    if parent.is_aborted() {
+        return quick_error(Instant::now(), "batch cancelled", 125);
+    }
+    let abort = AbortHandle::new();
+    let notify = Arc::new(Notify::new());
+    let job = run_command_with_cache(params, abort.clone(), notify.clone(), cache);
+    tokio::pin!(job);
+    tokio::select! {
+        biased;
+        _ = cancelled => {
+            abort.trigger();
+            notify.notify_waiters();
+            job.await
+        }
+        output = &mut job => output,
+    }
+}
+
+async fn execute_batch(
+    params: BatchParams,
+    abort: AbortHandle,
+    cancel_notify: Arc<Notify>,
+    cache: Arc<WorkspaceCache>,
+) -> Result<BatchOutput, String> {
     let start = Instant::now();
     let mut job_list: Vec<BatchJobParam> = Vec::new();
     if let Some(cmds) = params.cmds {
@@ -595,6 +674,7 @@ pub async fn run_batch_with_cache(
                 after_any: None,
                 cwd: params.cwd.clone(),
                 timeout_ms: params.timeout_ms,
+                max_output_bytes: None,
             });
         }
     }
@@ -607,6 +687,7 @@ pub async fn run_batch_with_cache(
                 after_any: j.after_any,
                 cwd: j.cwd.or_else(|| params.cwd.clone()),
                 timeout_ms: j.timeout_ms.or(params.timeout_ms),
+                max_output_bytes: j.max_output_bytes,
             });
         }
     }
@@ -628,6 +709,15 @@ pub async fn run_batch_with_cache(
     let fail_fast = params.fail_fast.unwrap_or(false);
     let failed_flag = Arc::new(AtomicBool::new(false));
     let compact = params.compact.unwrap_or(false);
+    let mode = params.output_mode;
+    let budget = params
+        .max_output_bytes
+        .unwrap_or(output::DEFAULT_BATCH_MAX_OUTPUT_BYTES);
+    let job_budget = if mode == OutputMode::Preview {
+        budget
+    } else {
+        0
+    };
     let shared_env = params.env;
     let shared_policy = params.policy;
     let spill_dir = params.spill_dir.or_else(|| {
@@ -638,13 +728,15 @@ pub async fn run_batch_with_cache(
             .or_else(|| std::env::var_os("CRUNCH_SCRATCH").map(PathBuf::from))
     });
 
-    let results: Vec<RunOutput> = if has_dag {
+    let mut results: Vec<RunOutput> = if has_dag {
         run_dag_jobs(
             &job_list,
-            sem,
+            concurrency,
             fail_fast,
             failed_flag,
             compact,
+            mode,
+            job_budget,
             shared_env,
             shared_policy,
             spill_dir.clone(),
@@ -662,6 +754,8 @@ pub async fn run_batch_with_cache(
             let job_cmd = job.cmd.clone();
             let job_cwd = job.cwd.clone();
             let job_timeout = job.timeout_ms;
+            let cap = job.max_output_bytes.unwrap_or(job_budget);
+            let dir = spill_dir.clone();
             let env_c = shared_env.clone();
             let policy_c = shared_policy.clone();
             let cache_c = cache.clone();
@@ -679,28 +773,14 @@ pub async fn run_batch_with_cache(
             if abort_c.is_aborted() || (fail_fast && failed_c.load(Ordering::Acquire)) {
                 drop(permit);
                 handles.push(tokio::spawn(async {
-                    RunOutput {
-                        exit_code: 125,
-                        stdout: String::new(),
-                        stderr: "cancelled\n".to_string(),
-                        text: "cancelled\n".to_string(),
-                        raw_bytes: "cancelled\n".len(),
-                        elapsed_ms: 0,
-                        used_builtin: false,
-                        used_external: false,
-                        reaped_helpers: 0,
-                        timed_out: true,
-                        spilled_path: None,
-                        detached_session_id: None,
-                        detached_pid: None,
-                    }
+                    quick_error(Instant::now(), "batch cancelled", 125)
                 }));
                 continue;
             }
 
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
-                let res = run_command_with_cache(
+                let res = run_batch_job(
                     RunParams {
                         cmd: job_cmd,
                         cwd: job_cwd,
@@ -708,10 +788,10 @@ pub async fn run_batch_with_cache(
                         timeout_ms: job_timeout,
                         policy: policy_c,
                         compact: Some(compact),
-                        max_output_bytes: Some(0),
-                        spill_dir: None,
-                        turn_id: None,
-                        detach_on_timeout: None,
+                        max_output_bytes: Some(cap),
+                        spill_dir: dir,
+                        output_mode: mode,
+                        ..Default::default()
                     },
                     abort_c.clone(),
                     notify_c.clone(),
@@ -729,9 +809,9 @@ pub async fn run_batch_with_cache(
 
         let mut out_vec = Vec::with_capacity(handles.len());
         for h in handles {
-            let out = h
-                .await
-                .unwrap_or_else(|e| quick_error(Instant::now(), &format!("batch task error: {e}"), 1));
+            let out = h.await.unwrap_or_else(|e| {
+                quick_error(Instant::now(), &format!("batch task error: {e}"), 1)
+            });
             out_vec.push(out);
         }
         out_vec
@@ -743,8 +823,15 @@ pub async fn run_batch_with_cache(
         .filter(|r| r.exit_code != 0 || r.timed_out)
         .count();
 
+    let footer = format!(
+        "\n[batch: {} jobs · {} failed · {}ms]\n",
+        results.len(),
+        failed_count,
+        total_elapsed_ms
+    );
     let mut combined = String::new();
-    for (idx, (job, res)) in job_list.iter().zip(results.iter()).enumerate() {
+    let mut body_ranges = Vec::with_capacity(results.len());
+    for (idx, (job, res)) in job_list.iter().zip(&results).enumerate() {
         if idx > 0 {
             combined.push('\n');
         }
@@ -753,30 +840,77 @@ pub async fn run_batch_with_cache(
             None => format!("[{}]", idx + 1),
         };
         combined.push_str(&format!("=== {label} {} ===\n", job.cmd));
-        if !res.text.is_empty() {
-            combined.push_str(&res.text);
-            if !combined.ends_with('\n') {
-                combined.push('\n');
-            }
+        let start = combined.len();
+        combined.push_str(&res.text);
+        body_ranges.push(start..combined.len());
+        if !combined.ends_with('\n') {
+            combined.push('\n');
         }
-        combined.push_str(&format!("[exit {} · {}ms]\n", res.exit_code, res.elapsed_ms));
+        combined.push_str(&format!(
+            "[exit {} · {}ms]\n",
+            res.exit_code, res.elapsed_ms
+        ));
     }
-    combined.push_str(&format!(
-        "\n[batch: {} jobs · {} failed · {}ms]\n",
-        results.len(),
-        failed_count,
-        total_elapsed_ms
-    ));
-
+    combined.push_str(&footer);
     let text_children_len: usize = results.iter().map(|r| r.text.len()).sum();
     let raw_children_len: usize = results.iter().map(|r| r.raw_bytes).sum();
     let overhead = combined.len().saturating_sub(text_children_len);
     let raw_bytes = raw_children_len.saturating_add(overhead);
-
-    let budget = params
-        .max_output_bytes
-        .unwrap_or(output::DEFAULT_BATCH_MAX_OUTPUT_BYTES);
-    let capped = output::cap_output(combined, budget, spill_dir.as_deref());
+    let has_spills = results.iter().any(|r| r.spilled_path.is_some());
+    let overflow = budget != 0 && combined.len() > budget;
+    let mut capped = if has_spills {
+        let saved = spill_dir
+            .as_deref()
+            .and_then(|dir| save_batch_report(dir, &combined, &body_ranges, &results).ok());
+        if budget == 0 {
+            output::CappedText {
+                text: combined,
+                spilled_path: saved,
+            }
+        } else {
+            output::cap_preview(combined, budget, raw_bytes, saved)
+        }
+    } else {
+        output::cap_output(combined, budget, spill_dir.as_deref())
+    };
+    if mode == OutputMode::Preview {
+        if overflow {
+            // Keep every exit code visible and surface failed jobs before verbose successes.
+            let codes = results
+                .iter()
+                .map(|r| r.exit_code.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut preview = format!("{}[exit codes: {codes}]\n", footer.trim_start());
+            let mut order: Vec<_> = (0..results.len()).collect();
+            order.sort_by_key(|&i| results[i].exit_code == 0 && !results[i].timed_out);
+            for i in order {
+                let r = &results[i];
+                let title = format!("[{}] {} [exit {}]\n", i + 1, job_list[i].cmd, r.exit_code);
+                let remaining = budget.saturating_sub(preview.len());
+                if remaining < 24 {
+                    break;
+                }
+                let title = output::truncate_utf8_fence_safe(&title, (remaining / 3).max(24));
+                let body = output::cap_output(
+                    r.text.clone(),
+                    remaining.saturating_sub(title.len()).max(1),
+                    None,
+                );
+                preview.push_str(&title);
+                preview.push_str(&body.text);
+                if !preview.ends_with('\n') {
+                    preview.push('\n');
+                }
+            }
+            capped.text = output::truncate_utf8_fence_safe(&preview, budget);
+        }
+        for result in &mut results {
+            result.stdout = String::new();
+            result.stderr = String::new();
+            result.text = String::new();
+        }
+    }
 
     Ok(BatchOutput {
         results,
@@ -784,19 +918,43 @@ pub async fn run_batch_with_cache(
         raw_bytes,
         total_elapsed_ms,
         failed_count,
+        timed_out: false,
         spilled_path: capped
             .spilled_path
             .map(|p| p.to_string_lossy().into_owned()),
     })
 }
 
+// Replace per-job previews with their complete output without loading those files into RAM.
+fn save_batch_report(
+    dir: &Path,
+    combined: &str,
+    ranges: &[std::ops::Range<usize>],
+    results: &[RunOutput],
+) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    output::write_spill(dir, |file| {
+        let mut at = 0;
+        for (range, res) in ranges.iter().zip(results) {
+            if let Some(saved) = &res.spilled_path {
+                file.write_all(&combined.as_bytes()[at..range.start])?;
+                std::io::copy(&mut File::open(saved)?, file)?;
+                at = range.end;
+            }
+        }
+        file.write_all(&combined.as_bytes()[at..])
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_dag_jobs(
     job_list: &[BatchJobParam],
-    sem: Arc<Semaphore>,
+    concurrency: usize,
     fail_fast: bool,
     failed_flag: Arc<AtomicBool>,
     compact: bool,
+    mode: OutputMode,
+    job_budget: usize,
     shared_env: Option<HashMap<String, String>>,
     shared_policy: Option<AccessPolicy>,
     spill_dir: Option<PathBuf>,
@@ -807,6 +965,7 @@ async fn run_dag_jobs(
     let n = job_list.len();
     let mut ids: Vec<String> = Vec::with_capacity(n);
     let mut id_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut variable_names = std::collections::HashSet::new();
     for (i, j) in job_list.iter().enumerate() {
         let id = match &j.id {
             Some(raw) => sanitize_dag_id(raw)?,
@@ -814,6 +973,14 @@ async fn run_dag_jobs(
         };
         if id_to_idx.insert(id.clone(), i).is_some() {
             return Err(format!("duplicate job id '{id}' in run_batch DAG"));
+        }
+        let suffix = env_var_suffix(&id);
+        #[cfg(windows)]
+        let suffix = suffix.to_ascii_uppercase();
+        if !variable_names.insert(suffix) {
+            return Err(format!(
+                "job id '{id}' would overwrite another job's output variables"
+            ));
         }
         ids.push(id);
     }
@@ -875,21 +1042,21 @@ async fn run_dag_jobs(
     }
 
     let dag_file_dir = spill_dir.clone().unwrap_or_else(std::env::temp_dir);
-    let _ = std::fs::create_dir_all(&dag_file_dir);
-    let dag_nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-
     let mut done_results: Vec<Option<RunOutput>> = vec![None; n];
     let mut out_vars: HashMap<String, String> = HashMap::new();
     let mut started: Vec<bool> = vec![false; n];
     let mut finished_count = 0usize;
+    let mut running = 0usize;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(usize, RunOutput)>();
 
     while finished_count < n {
         let mut launched = false;
         for i in 0..n {
+            // Reserve a slot in input order before spawning. Workers must not race to
+            // start a later job while a failure or cancellation is still being handled.
+            if running >= concurrency {
+                break;
+            }
             if started[i] {
                 continue;
             }
@@ -899,6 +1066,7 @@ async fn run_dag_jobs(
                 continue;
             }
             started[i] = true;
+            running += 1;
             launched = true;
 
             // Check if any `after` dependency failed.
@@ -922,7 +1090,8 @@ async fn run_dag_jobs(
                 job_env.insert(k.clone(), v.clone());
             }
             let job = job_list[i].clone();
-            let sem_c = sem.clone();
+            let dag_dir = (!adj[i].is_empty()).then(|| dag_file_dir.clone());
+            let dir = spill_dir.clone();
             let abort_c = abort.clone();
             let notify_c = cancel_notify.clone();
             let failed_c = failed_flag.clone();
@@ -931,11 +1100,8 @@ async fn run_dag_jobs(
             let tx_c = tx.clone();
 
             tokio::spawn(async move {
-                let Ok(_permit) = sem_c.acquire_owned().await else {
-                    let _ = tx_c.send((i, quick_error(Instant::now(), "batch cancelled", 125)));
-                    return;
-                };
-                let res = run_command_with_cache(
+                let needs_file = dag_dir.is_some();
+                let mut res = run_batch_job(
                     RunParams {
                         cmd: job.cmd,
                         cwd: job.cwd,
@@ -943,16 +1109,25 @@ async fn run_dag_jobs(
                         timeout_ms: job.timeout_ms,
                         policy: policy_c,
                         compact: Some(compact),
-                        max_output_bytes: Some(0),
-                        spill_dir: None,
-                        turn_id: None,
-                        detach_on_timeout: None,
+                        max_output_bytes: Some(job.max_output_bytes.unwrap_or(job_budget)),
+                        spill_dir: dir,
+                        output_mode: mode,
+                        dag_dir,
+                        ..Default::default()
                     },
                     abort_c.clone(),
                     notify_c.clone(),
                     cache_c,
                 )
                 .await;
+                if needs_file && res.exit_code == 0 && res.dag_path.is_none() {
+                    res.exit_code = 1;
+                    let msg = "run_batch: failed to save stdout for dependent jobs\n";
+                    res.text.insert_str(0, msg);
+                    if mode == OutputMode::Full {
+                        res.stderr.push_str(msg);
+                    }
+                }
                 if fail_fast && (res.exit_code != 0 || res.timed_out) {
                     failed_c.store(true, Ordering::Release);
                     abort_c.trigger();
@@ -962,7 +1137,8 @@ async fn run_dag_jobs(
             });
         }
 
-        if let Some((idx, res)) = rx.recv().await {
+        if let Some((idx, mut res)) = rx.recv().await {
+            running -= 1;
             let suffix = env_var_suffix(&ids[idx]);
             let trimmed_out = res.stdout.trim_end_matches(['\r', '\n']);
             let capped_var = if trimmed_out.len() > MAX_DAG_OUT_VAR_BYTES {
@@ -971,14 +1147,14 @@ async fn run_dag_jobs(
                 trimmed_out
             };
             out_vars.insert(format!("OUT_{suffix}"), capped_var.to_string());
-            if !adj[idx].is_empty() {
-                let out_file = dag_file_dir.join(format!("crunch-dag-{dag_nonce}-{suffix}.txt"));
-                if std::fs::write(&out_file, res.stdout.as_bytes()).is_ok() {
-                    out_vars.insert(
-                        format!("FILE_{suffix}"),
-                        out_file.to_string_lossy().replace('\\', "/"),
-                    );
-                }
+            if let Some(out_file) = res.dag_path.take() {
+                out_vars.insert(
+                    format!("FILE_{suffix}"),
+                    out_file.to_string_lossy().replace('\\', "/"),
+                );
+            }
+            if mode == OutputMode::Preview {
+                res.stdout = String::new();
             }
             done_results[idx] = Some(res);
             finished_count += 1;

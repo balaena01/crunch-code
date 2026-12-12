@@ -252,14 +252,22 @@ fn is_within(dir: &Path, candidate: &Path) -> bool {
 }
 
 impl AccessPolicy {
-    /// Checks if `abs` falls under any configured `key_files` shape inside `off_limits`.
-    pub fn matched_key_shape(&self, abs: &Path) -> Option<String> {
+    // Compute key protection and cache exclusion together. Resolve every configured
+    // root afresh for each lookup, including when it is a symlink or junction.
+    fn data_match(&self, abs: &Path) -> (Option<String>, bool) {
+        let mut inside = false;
         for root in &self.off_limits {
-            let root_real = canonicalize_best_effort(root);
-            let Some(segs) = segments_below(root, abs).or_else(|| segments_below(&root_real, abs))
-            else {
+            let Some(segs) = segments_below(root, abs).or_else(|| {
+                let real = canonicalize_best_effort(root);
+                if real == *root {
+                    None
+                } else {
+                    segments_below(&real, abs)
+                }
+            }) else {
                 continue;
             };
+            inside = true;
             if segs.is_empty() {
                 continue;
             }
@@ -283,11 +291,11 @@ impl AccessPolicy {
                             .all(|(p, s)| pattern_seg_eq(p, s))
                 };
                 if matched {
-                    return Some(shape.clone());
+                    return (Some(shape.clone()), true);
                 }
             }
         }
-        None
+        (None, inside)
     }
 
     /// Returns true when `path` (or its symlink/junction target) points to a protected key file/folder.
@@ -295,34 +303,38 @@ impl AccessPolicy {
         if self.allow_keys {
             return false;
         }
-        if self.matched_key_shape(path).is_some() {
+        if self.data_match(path).0.is_some() {
             return true;
         }
         let real = canonicalize_best_effort(path);
-        self.matched_key_shape(&real).is_some()
+        self.data_match(&real).0.is_some()
     }
 
-    fn is_in_off_limits_non_except(&self, abs: &Path) -> bool {
-        let in_off = self.off_limits.iter().any(|r| {
-            is_within(r, abs) || is_within(&canonicalize_best_effort(r), abs)
-        });
-        if !in_off {
-            return false;
+    fn is_excepted(&self, abs: &Path) -> bool {
+        self.off_limits_except
+            .iter()
+            .any(|e| is_within(e, abs) || is_within(&canonicalize_best_effort(e), abs))
+    }
+
+    fn data_restrictions(&self, lex: &Path, real: &Path) -> (Option<String>, bool) {
+        let (key, inside) = self.data_match(lex);
+        let blocked = inside && !self.is_excepted(lex);
+        if key.is_some() || lex == real {
+            return (key, blocked);
         }
-        let in_except = self.off_limits_except.iter().any(|e| {
-            is_within(e, abs) || is_within(&canonicalize_best_effort(e), abs)
-        });
-        !in_except
+        let (key, real_inside) = self.data_match(real);
+        (key, blocked || (real_inside && !self.is_excepted(real)))
     }
 
     /// Returns false for any key file or non-excepted off-limits path (ignoring `allow_keys`),
     /// guaranteeing sensitive files are never placed into the in-memory cache.
     pub fn is_cacheable_path(&self, abs: &Path) -> bool {
-        if self.matched_key_shape(abs).is_some() || self.is_in_off_limits_non_except(abs) {
-            return false;
+        // Both tests below are scoped exclusively to off_limits roots.
+        if self.off_limits.is_empty() {
+            return true;
         }
-        let real = canonicalize_best_effort(abs);
-        self.matched_key_shape(&real).is_none() && !self.is_in_off_limits_non_except(&real)
+        let (key, blocked) = self.data_restrictions(abs, &canonicalize_best_effort(abs));
+        key.is_none() && !blocked
     }
 
     fn is_within_write_fence(&self, abs: &Path) -> bool {
@@ -332,32 +344,32 @@ impl AccessPolicy {
         if dirs.is_empty() {
             return false;
         }
-        dirs.iter().any(|d| {
-            is_within(d, abs) || is_within(&canonicalize_best_effort(d), abs)
-        })
+        dirs.iter()
+            .any(|d| is_within(d, abs) || is_within(&canonicalize_best_effort(d), abs))
     }
 
     /// Validates `raw` resolved from `cwd` for the requested `access` level.
     /// Checks both lexical and canonical (symlink / NTFS junction resolved) paths.
-    pub fn check_path(
-        &self,
-        cwd: &Path,
-        raw: &str,
-        access: PathAccess,
-    ) -> Result<PathBuf, String> {
+    pub fn check_path(&self, cwd: &Path, raw: &str, access: PathAccess) -> Result<PathBuf, String> {
         let candidate = lexical_clean(&resolve_arg_path(cwd, raw));
         self.check_abs_path(&candidate, access)
     }
 
     pub fn check_abs_path(&self, candidate: &Path, access: PathAccess) -> Result<PathBuf, String> {
+        self.check_for_cache(candidate, access)
+            .map(|(path, _)| path)
+    }
+
+    pub fn check_for_cache(
+        &self,
+        candidate: &Path,
+        access: PathAccess,
+    ) -> Result<(PathBuf, bool), String> {
         let lex = lexical_clean(candidate);
         let real = canonicalize_best_effort(&lex);
-
+        let (key, blocked) = self.data_restrictions(&lex, &real);
         if !self.allow_keys {
-            if let Some(shape) = self
-                .matched_key_shape(&lex)
-                .or_else(|| self.matched_key_shape(&real))
-            {
+            if let Some(ref shape) = key {
                 return Err(format!(
                     "[blocked by policy: key file '{shape}' is protected]"
                 ));
@@ -371,10 +383,7 @@ impl AccessPolicy {
                     lex.display()
                 ));
             }
-            if !self.allow_keys
-                && (self.is_in_off_limits_non_except(&lex)
-                    || self.is_in_off_limits_non_except(&real))
-            {
+            if !self.allow_keys && blocked {
                 return Err(format!(
                     "[blocked by policy: cannot modify off-limits data folder '{}']",
                     lex.display()
@@ -382,7 +391,7 @@ impl AccessPolicy {
             }
         }
 
-        Ok(real)
+        Ok((real, key.is_none() && !blocked))
     }
 }
 

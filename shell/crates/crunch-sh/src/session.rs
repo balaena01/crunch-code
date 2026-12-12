@@ -57,6 +57,14 @@ pub struct SessionParams {
     pub signal: Option<String>,
     #[serde(default)]
     pub eof: Option<bool>,
+    #[serde(default)]
+    pub peek: bool,
+    #[serde(default)]
+    pub direct: bool,
+    #[serde(default)]
+    pub cursor: Option<u64>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -87,6 +95,17 @@ pub struct SessionResponse {
     pub sessions: Option<Vec<SessionSummary>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signal_note: Option<String>,
+    #[serde(flatten)]
+    progress: ReadProgress,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct ReadProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<u64>,
+    dropped_bytes: u64,
+    read_bytes: usize,
+    has_more: bool,
 }
 
 fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -137,6 +156,7 @@ fn port_is_ready(port: u16) -> bool {
     TcpStream::connect_timeout(&v6, Duration::from_millis(60)).is_ok()
 }
 
+#[derive(Default)]
 struct SessionOutputState {
     buf: VecDeque<u8>,
     exited: bool,
@@ -144,6 +164,8 @@ struct SessionOutputState {
     stdout_eof: bool,
     stderr_eof: bool,
     generation: u64,
+    next_cursor: u64,
+    consumed: u64,
 }
 
 impl SessionOutputState {
@@ -151,35 +173,71 @@ impl SessionOutputState {
         self.exited && self.stdout_eof && self.stderr_eof
     }
 
-    fn push_bytes(&mut self, data: &[u8]) {
-        if !data.is_empty() {
-            self.generation = self.generation.wrapping_add(1);
+    fn push_text(&mut self, data: &str) {
+        if data.is_empty() {
+            return;
         }
-        for &b in data {
-            if self.buf.len() >= MAX_SESSION_BUF_BYTES {
-                self.buf.pop_front();
-            }
-            self.buf.push_back(b);
+        self.generation = self.generation.wrapping_add(1);
+        self.next_cursor += data.len() as u64;
+        let skip = data.len().saturating_sub(MAX_SESSION_BUF_BYTES);
+        let keep = &data[data.ceil_char_boundary(skip)..];
+        let remove = (self.buf.len() + keep.len()).saturating_sub(MAX_SESSION_BUF_BYTES);
+        self.buf.drain(..remove);
+        while self.buf.front().is_some_and(|byte| byte & 0xc0 == 0x80) {
+            self.buf.pop_front();
         }
+        self.buf.extend(keep.as_bytes());
     }
 
-    fn snapshot_string(&self) -> String {
-        if self.buf.is_empty() {
-            return String::new();
-        }
-        let mut bytes = Vec::with_capacity(self.buf.len());
-        let (a, b) = self.buf.as_slices();
-        bytes.extend_from_slice(a);
-        bytes.extend_from_slice(b);
-        String::from_utf8_lossy(&bytes).into_owned()
+    fn base(&self) -> u64 {
+        self.next_cursor - self.buf.len() as u64
     }
 
-    fn drain_string(&mut self) -> String {
-        if self.buf.is_empty() {
-            return String::new();
+    fn offset(&self, cursor: Option<u64>) -> Result<usize, String> {
+        let Some(cursor) = cursor else { return Ok(0) };
+        if cursor > self.next_cursor {
+            return Err("cursor is past the end of the session log".into());
         }
-        let bytes: Vec<u8> = self.buf.drain(..).collect();
-        String::from_utf8_lossy(&bytes).into_owned()
+        let index = cursor.saturating_sub(self.base()) as usize;
+        if self.buf.get(index).is_some_and(|byte| byte & 0xc0 == 0x80) {
+            return Err("cursor is inside a UTF-8 character".into());
+        }
+        Ok(index)
+    }
+
+    fn chunk(
+        &mut self,
+        cursor: Option<u64>,
+        limit: Option<usize>,
+        peek: bool,
+    ) -> Result<(String, ReadProgress), String> {
+        let start = self.offset(cursor)?;
+        let base = self.base();
+        let dropped_bytes = base.saturating_sub(cursor.unwrap_or(self.consumed));
+        let mut stop = start
+            .saturating_add(limit.unwrap_or(usize::MAX))
+            .min(self.buf.len());
+        while stop > start && self.buf.get(stop).is_some_and(|byte| byte & 0xc0 == 0x80) {
+            stop -= 1;
+        }
+        if stop == start && start < self.buf.len() {
+            return Err("max_bytes is too small for the next UTF-8 character".into());
+        }
+        let next_cursor = base + stop as u64;
+        let text = String::from_utf8_lossy(&self.buf.make_contiguous()[start..stop]).into_owned();
+        if !peek {
+            self.buf.drain(..stop);
+            self.consumed = next_cursor;
+        }
+        Ok((
+            text,
+            ReadProgress {
+                next_cursor: Some(next_cursor),
+                dropped_bytes,
+                read_bytes: stop - start,
+                has_more: next_cursor < self.next_cursor,
+            },
+        ))
     }
 }
 
@@ -276,8 +334,20 @@ impl SessionManager {
         let snapshot: Vec<_> = {
             let map = lock_unpoisoned(&self.sessions);
             map.iter()
-                .filter(|(id, _)| allow_ids.as_ref().is_none_or(|set| set.contains(id.as_str())))
-                .map(|(id, s)| (id.clone(), s.pid, s.cmd.clone(), s.cwd.clone(), s.shared.clone()))
+                .filter(|(id, _)| {
+                    allow_ids
+                        .as_ref()
+                        .is_none_or(|set| set.contains(id.as_str()))
+                })
+                .map(|(id, s)| {
+                    (
+                        id.clone(),
+                        s.pid,
+                        s.cmd.clone(),
+                        s.cwd.clone(),
+                        s.shared.clone(),
+                    )
+                })
                 .collect()
         };
 
@@ -291,7 +361,7 @@ impl SessionManager {
                     pid,
                     cmd,
                     cwd,
-                    exited: g.exited,
+                    exited: g.is_finished(),
                     exit_code: g.exit_code,
                     buf_bytes: g.buf.len(),
                 }
@@ -332,6 +402,7 @@ impl SessionManager {
             matched: None,
             sessions: Some(list),
             signal_note: None,
+            progress: ReadProgress::default(),
         })
     }
 
@@ -358,7 +429,7 @@ impl SessionManager {
 
         let env = build_session_env(params.env.as_ref());
 
-        let mut proc = spawn_session_command(cmd, &cwd, &env)?;
+        let mut proc = spawn_session_command(cmd, &cwd, &env, params.env.as_ref(), params.direct)?;
         let pid = proc.pid;
         let (stdin_w, stdout_r, stderr_r, waiter) = proc
             .take_io()
@@ -372,6 +443,8 @@ impl SessionManager {
                 stdout_eof: false,
                 stderr_eof: false,
                 generation: 0,
+                next_cursor: 0,
+                consumed: 0,
             }),
             Condvar::new(),
         ));
@@ -409,15 +482,23 @@ impl SessionManager {
             .min(MAX_WAIT_FOR_TIMEOUT_MS);
 
         let matched = if let Some(ref spec) = wait_spec {
-            Some(wait_for_condition(&shared, spec, Duration::from_millis(wait_timeout)))
+            Some(wait_for_condition(
+                &shared,
+                spec,
+                Duration::from_millis(wait_timeout),
+                None,
+            ))
         } else if let Some(wms) = params.wait_ms {
-            wait_briefly(&shared, Duration::from_millis(wms.min(MAX_WAIT_MS)));
+            wait_briefly(&shared, Duration::from_millis(wms.min(MAX_WAIT_MS)), None);
             None
         } else {
             None
         };
 
-        let (text, exited, exit_code) = drain_session_state(&shared);
+        let (text, exited, exit_code, progress) = drain_session_state(&shared);
+        if exited {
+            lock_unpoisoned(&self.sessions).remove(&id);
+        }
         Ok(SessionResponse {
             id: Some(id),
             pid: Some(pid),
@@ -427,6 +508,7 @@ impl SessionManager {
             matched,
             sessions: None,
             signal_note: None,
+            progress,
         })
     }
 
@@ -452,6 +534,11 @@ impl SessionManager {
                 .clone()
         };
 
+        let peek = params.peek || params.cursor.is_some() || params.max_bytes.is_some();
+        lock_unpoisoned(&shared.0).offset(params.cursor)?;
+        if params.max_bytes == Some(0) {
+            return Err("max_bytes must be positive".into());
+        }
         let matched = if let Some(ref wf) = params.wait_for {
             let spec = parse_wait_for(wf)?;
             let timeout = params
@@ -459,15 +546,31 @@ impl SessionManager {
                 .or(params.wait_ms)
                 .unwrap_or(DEFAULT_WAIT_FOR_TIMEOUT_MS)
                 .min(MAX_WAIT_FOR_TIMEOUT_MS);
-            Some(wait_for_condition(&shared, &spec, Duration::from_millis(timeout)))
+            Some(wait_for_condition(
+                &shared,
+                &spec,
+                Duration::from_millis(timeout),
+                params.cursor,
+            ))
         } else if let Some(wms) = params.wait_ms {
-            wait_briefly(&shared, Duration::from_millis(wms.min(MAX_WAIT_MS)));
+            wait_briefly(
+                &shared,
+                Duration::from_millis(wms.min(MAX_WAIT_MS)),
+                params.cursor,
+            );
             None
         } else {
             None
         };
 
-        let (text, exited, exit_code) = drain_session_state(&shared);
+        let (text, exited, exit_code, progress) = {
+            let mut state = lock_unpoisoned(&shared.0);
+            let (text, progress) = state.chunk(params.cursor, params.max_bytes, peek)?;
+            (text, state.is_finished(), state.exit_code, progress)
+        };
+        if exited && !peek {
+            lock_unpoisoned(&self.sessions).remove(id);
+        }
         let stripped = output::strip_ansi(&text);
         let filtered = filter_session_output(&stripped, grep_matcher.as_ref(), params.tail_lines);
         Ok(SessionResponse {
@@ -479,6 +582,7 @@ impl SessionManager {
             matched,
             sessions: None,
             signal_note: None,
+            progress,
         })
     }
 
@@ -487,6 +591,7 @@ impl SessionManager {
             .id
             .as_deref()
             .ok_or_else(|| "session write requires `id`".to_string())?;
+        let wait_spec = params.wait_for.as_deref().map(parse_wait_for).transpose()?;
         let close_eof = params.eof.unwrap_or(false);
         let input = params.input.as_deref();
         if input.is_none() && !close_eof {
@@ -514,22 +619,29 @@ impl SessionManager {
             }
         }
 
-        let matched = if let Some(ref wf) = params.wait_for {
-            let spec = parse_wait_for(wf)?;
+        let matched = if let Some(spec) = wait_spec {
             let timeout = params
                 .timeout_ms
                 .or(params.wait_ms)
                 .unwrap_or(DEFAULT_WAIT_FOR_TIMEOUT_MS)
                 .min(MAX_WAIT_FOR_TIMEOUT_MS);
-            Some(wait_for_condition(&shared, &spec, Duration::from_millis(timeout)))
+            Some(wait_for_condition(
+                &shared,
+                &spec,
+                Duration::from_millis(timeout),
+                None,
+            ))
         } else if let Some(wms) = params.wait_ms {
-            wait_briefly(&shared, Duration::from_millis(wms.min(MAX_WAIT_MS)));
+            wait_briefly(&shared, Duration::from_millis(wms.min(MAX_WAIT_MS)), None);
             None
         } else {
             None
         };
 
-        let (text, exited, exit_code) = drain_session_state(&shared);
+        let (text, exited, exit_code, progress) = drain_session_state(&shared);
+        if exited {
+            lock_unpoisoned(&self.sessions).remove(id);
+        }
         Ok(SessionResponse {
             id: Some(id.to_string()),
             pid: None,
@@ -539,6 +651,7 @@ impl SessionManager {
             matched,
             sessions: None,
             signal_note: None,
+            progress,
         })
     }
 
@@ -547,6 +660,7 @@ impl SessionManager {
             .id
             .as_deref()
             .ok_or_else(|| "session signal requires `id`".to_string())?;
+        let wait_spec = params.wait_for.as_deref().map(parse_wait_for).transpose()?;
         let sig_raw = params.signal.as_deref().unwrap_or("SIGINT").trim();
         let sig = parse_process_signal(sig_raw)?;
 
@@ -564,9 +678,13 @@ impl SessionManager {
             .or(params.wait_ms)
             .unwrap_or(200)
             .min(MAX_WAIT_FOR_TIMEOUT_MS);
-        let matched = if let Some(ref wf) = params.wait_for {
-            let spec = parse_wait_for(wf)?;
-            Some(wait_for_condition(&shared, &spec, Duration::from_millis(wait_ms)))
+        let matched = if let Some(spec) = wait_spec {
+            Some(wait_for_condition(
+                &shared,
+                &spec,
+                Duration::from_millis(wait_ms),
+                None,
+            ))
         } else if wait_ms > 0 {
             wait_for_exit_or_timeout(&shared, Duration::from_millis(wait_ms));
             None
@@ -574,11 +692,9 @@ impl SessionManager {
             None
         };
 
-        let (text, exited, exit_code) = drain_session_state(&shared);
+        let (text, exited, exit_code, progress) = drain_session_state(&shared);
         if exited {
-            if let Some(sess) = lock_unpoisoned(&self.sessions).remove(id) {
-                sess.shutdown();
-            }
+            lock_unpoisoned(&self.sessions).remove(id);
         }
         Ok(SessionResponse {
             id: Some(id.to_string()),
@@ -589,6 +705,7 @@ impl SessionManager {
             matched,
             sessions: None,
             signal_note: Some(note),
+            progress,
         })
     }
 
@@ -604,7 +721,7 @@ impl SessionManager {
         let pid = sess.pid;
         let shared = sess.shared.clone();
         sess.shutdown();
-        let (text, _, exit_code) = drain_session_state(&shared);
+        let (text, _, exit_code, progress) = drain_session_state(&shared);
         Ok(SessionResponse {
             id: Some(id.to_string()),
             pid: Some(pid),
@@ -614,6 +731,7 @@ impl SessionManager {
             matched: None,
             sessions: None,
             signal_note: None,
+            progress,
         })
     }
 
@@ -633,7 +751,7 @@ impl SessionManager {
         abort: &AbortHandle,
     ) -> Result<DetachRunResult, String> {
         let env = build_session_env(extra_env);
-        let mut proc = spawn_session_command(cmd, cwd, &env)?;
+        let mut proc = spawn_session_command(cmd, cwd, &env, extra_env, false)?;
         let pid = proc.pid;
         let (stdin_w, stdout_r, stderr_r, waiter) = proc
             .take_io()
@@ -647,6 +765,8 @@ impl SessionManager {
                 stdout_eof: false,
                 stderr_eof: false,
                 generation: 0,
+                next_cursor: 0,
+                consumed: 0,
             }),
             Condvar::new(),
         ));
@@ -700,7 +820,7 @@ impl SessionManager {
 
         if finished {
             live.shutdown();
-            let (text, _, exit_code) = drain_session_state(&shared);
+            let (text, _, exit_code, _) = drain_session_state(&shared);
             return Ok(DetachRunResult {
                 text,
                 exit_code: exit_code.unwrap_or(0),
@@ -711,7 +831,7 @@ impl SessionManager {
 
         if aborted {
             live.shutdown();
-            let (text, _, _) = drain_session_state(&shared);
+            let (text, _, _, _) = drain_session_state(&shared);
             return Ok(DetachRunResult {
                 text,
                 exit_code: 124,
@@ -723,7 +843,7 @@ impl SessionManager {
         // Timed out while still running: promote to a live background session without killing it.
         let id = format!("s{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         lock_unpoisoned(&self.sessions).insert(id.clone(), live);
-        let (text, _, _) = drain_session_state(&shared);
+        let (text, _, _, _) = drain_session_state(&shared);
         Ok(DetachRunResult {
             text,
             exit_code: 124,
@@ -770,16 +890,30 @@ fn spawn_reader_thread(
     is_stdout: bool,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
+        // Each pipe can split a character independently. Decode before merging them.
         let mut buf = [0u8; 8 * 1024];
+        let mut carry = 0;
+        let mut escape = crate::capture::Escape::default();
         loop {
-            let n = reader.read_chunk(&mut buf);
+            let n = reader.read_chunk(&mut buf[carry..]);
+            let end = carry + n;
+            let cut = if n == 0 {
+                end
+            } else {
+                crate::capture::complete_utf8_len(&buf[..end])
+            };
+            let text = String::from_utf8_lossy(&buf[..cut]);
+            let clean = escape.clean(&text);
+            if !clean.is_empty() {
+                let (lock, cvar) = &*shared;
+                lock_unpoisoned(lock).push_text(&clean);
+                cvar.notify_all();
+            }
             if n == 0 {
                 break;
             }
-            let (lock, cvar) = &*shared;
-            let mut g = lock_unpoisoned(lock);
-            g.push_bytes(&buf[..n]);
-            cvar.notify_all();
+            buf.copy_within(cut..end, 0);
+            carry = end - cut;
         }
         let (lock, cvar) = &*shared;
         let mut g = lock_unpoisoned(lock);
@@ -792,12 +926,19 @@ fn spawn_reader_thread(
     })
 }
 
-fn wait_briefly(shared: &Arc<(Mutex<SessionOutputState>, Condvar)>, max_wait: Duration) {
+fn wait_briefly(
+    shared: &Arc<(Mutex<SessionOutputState>, Condvar)>,
+    max_wait: Duration,
+    cursor: Option<u64>,
+) {
     let deadline = Instant::now() + max_wait;
     let (lock, cvar) = &**shared;
     let mut g = lock_unpoisoned(lock);
     let initial_gen = g.generation;
-    while g.buf.is_empty() && g.generation == initial_gen && !g.is_finished() {
+    while cursor.map_or(g.buf.is_empty(), |c| c == g.next_cursor)
+        && g.generation == initial_gen
+        && !g.is_finished()
+    {
         let now = Instant::now();
         if now >= deadline {
             break;
@@ -814,6 +955,7 @@ fn wait_for_condition(
     shared: &Arc<(Mutex<SessionOutputState>, Condvar)>,
     spec: &WaitForSpec,
     max_wait: Duration,
+    cursor: Option<u64>,
 ) -> bool {
     let deadline = Instant::now() + max_wait;
     match spec {
@@ -838,23 +980,19 @@ fn wait_for_condition(
             let (lock, cvar) = &**shared;
             let mut g = lock_unpoisoned(lock);
             loop {
-                let snap = g.snapshot_string();
-                if matcher.is_match(snap.as_bytes()).unwrap_or(false) {
+                let start = g.offset(cursor).unwrap_or(0);
+                if matcher
+                    .is_match(&g.buf.make_contiguous()[start..])
+                    .unwrap_or(false)
+                {
                     return true;
                 }
-                if g.is_finished() {
-                    return false;
-                }
                 let now = Instant::now();
-                if now >= deadline {
+                if g.is_finished() || now >= deadline {
                     return false;
                 }
-                let (ng, res) = wait_timeout_unpoisoned(cvar, g, deadline.duration_since(now));
+                let (ng, _) = wait_timeout_unpoisoned(cvar, g, deadline.duration_since(now));
                 g = ng;
-                if res.timed_out() {
-                    let final_snap = g.snapshot_string();
-                    return matcher.is_match(final_snap.as_bytes()).unwrap_or(false);
-                }
             }
         }
     }
@@ -927,14 +1065,13 @@ fn filter_session_output(
         return text.to_string();
     }
     let had_trailing_nl = text.ends_with('\n');
-    let mut lines: Vec<&str> = text.lines().collect();
-    if let Some(m) = grep_matcher {
-        lines.retain(|l| m.is_match(l.as_bytes()).unwrap_or(false));
-    }
-    if let Some(n) = tail_lines {
-        let start = lines.len().saturating_sub(n);
-        lines.drain(..start);
-    }
+    let mut lines: Vec<&str> = text
+        .lines()
+        .rev()
+        .filter(|l| grep_matcher.is_none_or(|m| m.is_match(l.as_bytes()).unwrap_or(false)))
+        .take(tail_lines.unwrap_or(usize::MAX))
+        .collect();
+    lines.reverse();
     if lines.is_empty() {
         return String::new();
     }
@@ -945,48 +1082,109 @@ fn filter_session_output(
     out
 }
 
-fn drain_session_state(shared: &Arc<(Mutex<SessionOutputState>, Condvar)>) -> (String, bool, Option<i32>) {
-    let (lock, _) = &**shared;
-    let mut g = lock_unpoisoned(lock);
-    let text = g.drain_string();
-    (text, g.exited, g.exit_code)
+fn drain_session_state(
+    shared: &Arc<(Mutex<SessionOutputState>, Condvar)>,
+) -> (String, bool, Option<i32>, ReadProgress) {
+    let mut g = lock_unpoisoned(&shared.0);
+    let (text, progress) = g
+        .chunk(None, None, false)
+        .expect("an unrestricted drain is always valid");
+    (text, g.is_finished(), g.exit_code, progress)
+}
+
+#[cfg(test)]
+#[test]
+fn sh_plus_session_cursor_boundaries_and_overflow() {
+    let mut state = SessionOutputState::default();
+    state.push_text("日a");
+    assert!(state.chunk(Some(1), None, true).is_err());
+    assert!(state.chunk(Some(5), None, true).is_err());
+    let (first, page) = state.chunk(None, Some(3), true).unwrap();
+    assert_eq!(first, "日");
+    assert_eq!(page.next_cursor, Some(3));
+    assert!(page.has_more);
+    assert_eq!(state.chunk(page.next_cursor, None, true).unwrap().0, "a");
+    assert_eq!(state.chunk(None, None, false).unwrap().0, "日a");
+    assert_eq!(state.chunk(None, None, false).unwrap().0, "");
+    state.push_text("開");
+    state.push_text(&"a".repeat(MAX_SESSION_BUF_BYTES - 1));
+    let (text, page) = state.chunk(None, Some(4), true).unwrap();
+    assert_eq!(text, "aaaa");
+    assert_eq!(page.dropped_bytes, 3);
+    assert_eq!(page.next_cursor, Some(11));
+}
+
+// Resolve exactly one foreground command without another shell interpreting its arguments.
+// Use only the variables the caller supplied to inspection, never a second environment lookup.
+fn simple_argv(
+    cmd: &str,
+    vars: Option<&HashMap<String, String>>,
+    strict: bool,
+) -> Option<Vec<String>> {
+    let list = parser::parse(&preprocess_command(cmd)).ok()?;
+    let [item] = list.items.as_slice() else {
+        return None;
+    };
+    let Sequence::Pipeline(pipeline) = &item.sequence else {
+        return None;
+    };
+    let PipelineInner::Command(command) = &pipeline.inner else {
+        return None;
+    };
+    let CommandInner::Simple(simple) = &command.inner else {
+        return None;
+    };
+    if item.is_async
+        || pipeline.negated
+        || command.redirect.is_some()
+        || !simple.env_vars.is_empty()
+    {
+        return None;
+    }
+    let (program, args) = simple.args.split_first()?;
+    let mut argv = vec![literal_word_text(program, None)?];
+    for word in args {
+        for part in word.parts() {
+            match part {
+                // Unquoted variables may be split into several words by the shell.
+                parser::WordPart::Variable(_) => return None,
+                parser::WordPart::Text(s) if strict && s.contains(['*', '?', '[']) => return None,
+                _ => {}
+            }
+        }
+        argv.push(literal_word_text(word, vars)?);
+    }
+    Some(argv)
 }
 
 fn spawn_session_command(
     cmd: &str,
     cwd: &Path,
     env: &HashMap<OsString, OsString>,
+    vars: Option<&HashMap<String, String>>,
+    direct: bool,
 ) -> Result<SessionProcess, String> {
-    let normalized = preprocess_command(cmd);
-    if let Ok(list) = parser::parse(&normalized) {
-        if list.items.len() == 1 {
-            if let Sequence::Pipeline(p) = &list.items[0].sequence {
-                if let PipelineInner::Command(c) = &p.inner {
-                    if c.redirect.is_none() {
-                        if let CommandInner::Simple(s) = &c.inner {
-                            if s.env_vars.is_empty() && !s.args.is_empty() {
-                                let literals: Option<Vec<String>> = s
-                                    .args
-                                    .iter()
-                                    .map(|w| literal_word_text(w, None))
-                                    .collect();
-                                if let Some(parts) = literals {
-                                    if let Ok(exe) = crunch_proc::resolve_executable(
-                                        OsStr::new(&parts[0]),
-                                        cwd,
-                                        env,
-                                    ) {
-                                        let args: Vec<OsString> =
-                                            parts[1..].iter().map(OsString::from).collect();
-                                        return SessionProcess::spawn(&exe, &args, cwd, env);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+    if let Some(parts) = simple_argv(cmd, vars, direct) {
+        if let Ok(exe) = crunch_proc::resolve_executable(OsStr::new(&parts[0]), cwd, env) {
+            #[cfg(windows)]
+            if direct
+                && exe
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("cmd") || s.eq_ignore_ascii_case("bat"))
+            {
+                return Err(
+                    "session direct mode requires a native executable, not a batch file".into(),
+                );
             }
+            let args: Vec<OsString> = parts[1..].iter().map(OsString::from).collect();
+            return SessionProcess::spawn(&exe, &args, cwd, env);
         }
+    }
+    if direct {
+        return Err(
+            "session direct mode needs one executable and simple arguments. No shell was started."
+                .into(),
+        );
     }
     SessionProcess::spawn_shell_raw(cmd, cwd, env)
 }

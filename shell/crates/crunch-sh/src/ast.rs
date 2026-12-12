@@ -744,7 +744,30 @@ fn collect_builtin_path_candidates(
     let mut positional_idx = 0usize;
     let mut has_explicit_e = false;
 
-    if matches!(prog_lower, "rg" | "grep") {
+    if prog_lower == "rg" {
+        if let Ok(parsed) = crate::search_args::RgArgs::parse(args) {
+            for raw in parsed.paths {
+                if raw != "-" {
+                    out.push(
+                        lexical_clean(&resolve_arg_path(cur, &raw))
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
+            return;
+        }
+    } else if prog_lower == "fd" {
+        if let Ok(parsed) = crate::search_args::FdArgs::parse(args) {
+            for (index, raw) in parsed.positional.iter().enumerate() {
+                let path = resolve_arg_path(cur, raw);
+                if index > 0 || (parsed.positional.len() == 1 && path.is_dir()) {
+                    out.push(lexical_clean(&path).to_string_lossy().into_owned());
+                }
+            }
+            return;
+        }
+    } else if prog_lower == "grep" {
         has_explicit_e = args.iter().any(|a| a == "-e" || a == "--regexp");
     }
 
@@ -777,6 +800,7 @@ fn collect_builtin_path_candidates(
                     | ("fd", "-t" | "--type" | "-e" | "--extension" | "-d" | "--max-depth")
                     | ("find", "-name" | "-iname" | "-type" | "-maxdepth" | "-mindepth")
                     | ("head" | "tail", "-n" | "--lines" | "-c" | "--bytes")
+                    | ("cat" | "head" | "tail" | "slice", "--encoding")
                     | ("du", "-d" | "--max-depth")
                     | (
                         "outline",

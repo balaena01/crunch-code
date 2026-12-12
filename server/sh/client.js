@@ -128,6 +128,9 @@ export class CrunchShClient {
         process.once('exit', this._onProcessExit);
       }
       let stderrTail = '';
+      // A UTF-8 character may straddle two OS pipe reads.
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
       child.stdout.on('data', (d) => this._onStdout(d));
       child.stderr.on('data', (d) => {
         if (stderrTail.length < 4000) stderrTail += d.toString('utf8');
@@ -289,11 +292,35 @@ export class CrunchShClient {
   }
 
   async runBatch(payload, { signal = null } = {}) {
+    if (payload.batch_timeout_ms != null || payload.compact) {
+      await this.ensureReady();
+      if (payload.batch_timeout_ms != null && !this.hasFeature('batch_timeout')) {
+        throw new Error('This crunch-sh binary does not support a batch deadline. No jobs were started.');
+      }
+      if (payload.compact && !this.hasFeature('preview')) {
+        throw new Error('This crunch-sh binary cannot compact a batch without changing dependency output.');
+      }
+    }
     const timeout = Math.max(1000, Math.min(300000, Number(payload.timeout_ms) || 60000));
-    return this.request('run_batch', { ...payload, timeout_ms: timeout }, { signal, timeoutMs: timeout + 20000, cancellable: true });
+    // Serial jobs and dependency chains can consume every individual budget.
+    const jobs = [...(payload.cmds || []), ...(payload.jobs || [])];
+    const serial = jobs.reduce((sum, j) => sum + Math.max(1, Number(j?.timeout_ms) || timeout), 0);
+    const deadline = Number(payload.batch_timeout_ms) || serial || timeout;
+    const timeoutMs = Math.min(2147483647, deadline + 20000);
+    return this.request('run_batch', { ...payload, timeout_ms: timeout }, { signal, timeoutMs, cancellable: true });
   }
 
   async session(payload, { signal = null } = {}) {
+    if (payload.direct) {
+      await this.ensureReady();
+      if (!this.hasFeature('session_direct')) throw new Error('This crunch-sh binary does not support direct sessions.');
+    }
+    if (payload.peek || payload.cursor != null || payload.max_bytes != null) {
+      await this.ensureReady();
+      if (!this.hasFeature('session_cursor')) {
+        throw new Error('This crunch-sh binary cannot peek at logs. No output was consumed.');
+      }
+    }
     const defaultTimeout = payload.wait_for ? 30000 : 15000;
     const requested = Number(payload.timeout_ms) || Number(payload.wait_ms) || defaultTimeout;
     const timeout = Math.max(1000, Math.min(120000, requested));

@@ -138,7 +138,7 @@ fn is_pytest_passed_line(trimmed: &str) -> bool {
     tail.is_empty() || tail.starts_with('[')
 }
 
-fn is_build_chatter(trimmed: &str) -> bool {
+pub(crate) fn is_build_chatter(trimmed: &str) -> bool {
     !is_critical_line(trimmed)
         && !is_summary_line(trimmed)
         && (trimmed.starts_with("Compiling ")
@@ -149,7 +149,7 @@ fn is_build_chatter(trimmed: &str) -> bool {
             || trimmed.starts_with("Checking "))
 }
 
-fn is_passing_test_line(trimmed: &str) -> bool {
+pub(crate) fn is_passing_test_line(trimmed: &str) -> bool {
     if is_critical_line(trimmed) || is_summary_line(trimmed) {
         return false;
     }
@@ -342,16 +342,42 @@ pub fn truncate_utf8_fence_safe(text: &str, max_bytes: usize) -> String {
     text[..floor_char_boundary(text, max_bytes)].to_string()
 }
 
-pub fn save_spill_file(spill_dir: &Path, text: &str) -> Result<PathBuf, std::io::Error> {
+pub fn new_spill_file(spill_dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
     std::fs::create_dir_all(spill_dir)?;
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
     let seq = OVERFLOW_SEQ.fetch_add(1, Ordering::Relaxed);
-    let save_path = spill_dir.join(format!("crunch-sh-out-{ms}-{seq}.txt"));
-    std::fs::write(&save_path, text.as_bytes())?;
-    Ok(save_path)
+    let pid = std::process::id();
+    let path = spill_dir.join(format!("crunch-sh-out-{ms}-{pid}-{seq}.txt"));
+    let mut options = std::fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    Ok((path.clone(), options.open(path)?))
+}
+
+pub fn write_spill(
+    spill_dir: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let (path, mut file) = new_spill_file(spill_dir)?;
+    if let Err(e) = write(&mut file).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(path)
+}
+
+pub fn save_spill_file(spill_dir: &Path, text: &str) -> Result<PathBuf, std::io::Error> {
+    use std::io::Write;
+    write_spill(spill_dir, |file| file.write_all(text.as_bytes()))
 }
 
 pub struct CappedText {
@@ -379,6 +405,17 @@ pub fn cap_output(text: String, max_bytes: usize, spill_dir: Option<&Path>) -> C
 
     let orig_len = text.len();
     let spilled_path = spill_dir.and_then(|d| save_spill_file(d, &text).ok());
+    cap_preview(text, max_bytes, orig_len, spilled_path)
+}
+
+// The caller may have already streamed the middle of a long output to disk.
+pub fn cap_preview(
+    text: String,
+    max_bytes: usize,
+    orig_len: usize,
+    spilled_path: Option<PathBuf>,
+) -> CappedText {
+    let has_long = has_line_over(&text, DEFAULT_MAX_LINE_BYTES);
     let work = if has_long {
         cap_long_lines(&text, DEFAULT_MAX_LINE_BYTES)
     } else {
@@ -388,7 +425,7 @@ pub fn cap_output(text: String, max_bytes: usize, spill_dir: Option<&Path>) -> C
     if work.len() <= max_bytes {
         if let Some(ref p) = spilled_path {
             let note = format!(
-                "\n... [long lines truncated; full output ({orig_len} B) saved to: {}]\n",
+                "\n... [output shortened; full output ({orig_len} B) saved to: {}]\n",
                 p.display()
             );
             if work.len() + note.len() <= max_bytes {
@@ -409,9 +446,7 @@ pub fn cap_output(text: String, max_bytes: usize, spill_dir: Option<&Path>) -> C
             "\n... [output capped at {max_bytes} B of {orig_len} B; full output saved to: {}]\n",
             p.display()
         ),
-        None => format!(
-            "\n... [output capped at {max_bytes} B of {orig_len} B]\n",
-        ),
+        None => format!("\n... [output capped at {max_bytes} B of {orig_len} B]\n",),
     };
 
     if notice.len() >= max_bytes {

@@ -24,8 +24,12 @@ function sourceLabel(src) {
 }
 
 function statusMeta(ext) {
+  if (ext.id === 'crunch-sh' && ext.sourceMismatch) return { text: t('ext.sh.sourceMismatch'), cls: 'c-orange' };
   if (!ext.supported) return { text: t('ext.state.unsupported'), cls: 'opt-dim' };
   if (ext.source === 'disabled') return { text: t('ext.state.disabled'), cls: 'opt-dim' };
+  if (ext.id === 'crunch-sh' && !ext.installed && ext.releaseReady === false) {
+    return { text: t('ext.sh.noBuild'), cls: 'opt-dim' };
+  }
   if (!ext.installed) return { text: t('ext.state.notInstalled'), cls: 'opt-dim' };
   if (ext.id === 'crunch-mouse' && ext.computerUse) {
     if (ext.computerUse.emergency_stopped) return { text: t('ext.state.stopped'), cls: 'c-red' };
@@ -137,7 +141,7 @@ export function extensionsSection(parent, { tick = () => {}, flash = () => {} } 
     const actions = el('div', 'opt-inline ext-actions');
     actions.appendChild(el('b', `ext-status ${st.cls}`, st.text));
 
-    if (ext.supported && !ext.installed && ext.source !== 'disabled') {
+    if (ext.supported && !ext.installed && ext.source !== 'disabled' && !(ext.id === 'crunch-sh' && ext.releaseReady === false)) {
       const btn = el('button', 'chip mini', installing ? t('ext.installing') : t('ext.install'));
       btn.type = 'button';
       btn.dataset.extInstall = ext.id;
@@ -345,7 +349,7 @@ export function setupExtensionsStep(body, { toast = () => {} } = {}) {
       const meta = detailLine(ext);
       if (meta) card.appendChild(el('small', 'opt-dim', meta));
 
-      if (ext.supported && !ext.installed && ext.source !== 'disabled') {
+      if (ext.supported && !ext.installed && ext.source !== 'disabled' && !(ext.id === 'crunch-sh' && ext.releaseReady === false)) {
         const isBusy = busy.has(ext.id);
         const btn = el('button', 'su-btn', isBusy ? t('ext.installing') : t('ext.install'));
         btn.type = 'button';

@@ -5,6 +5,7 @@
 //   node scripts/sh-release.mjs fetch       download and verify this platform's binary into DATA_DIR/sh/
 //   node scripts/sh-release.mjs pin <tag>   download SHA256SUMS + SOURCE from a `sh-v*` release and write shell/release.json
 //   node scripts/sh-release.mjs verify      verify pinned release matches source (byte-identical local build, or fetched asset SHA-256 + hello parity)
+//   node scripts/sh-release.mjs check-dist  validate all release artifacts before publication
 //   node scripts/sh-release.mjs place       ensure a verified binary is placed at shell/target/release/ for tests
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,6 +19,7 @@ import {
   DEFAULT_RELEASE_REPO,
   sha256,
   sourceHash,
+  checkShAssets,
   readRelease,
   fetchShBinary,
   resolveShBinary,
@@ -25,13 +27,24 @@ import {
 
 const [cmd, ...args] = process.argv.slice(2);
 
-if (cmd === 'status') {
+if (cmd === 'check-dist') {
+  const dir = path.join(ROOT, 'dist');
+  const source = fs.readFileSync(path.join(dir, 'SOURCE'), 'utf8').trim();
+  const files = checkShAssets(source, fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8'));
+  for (const asset of Object.values(files)) {
+    if (sha256(fs.readFileSync(path.join(dir, asset.name))) !== asset.sha256) {
+      throw new Error(`Invalid SHA-256 for ${asset.name}`);
+    }
+  }
+  console.log(`Verified ${Object.keys(files).length} crunch-sh assets and SOURCE`);
+} else if (cmd === 'status') {
   const r = readRelease();
   const src = sourceHash();
   const sel = resolveShBinary({ release: r });
   console.log(`crunch-sh source ${src.slice(0, 12)}; selected=${sel.source}${sel.tag ? ` (${sel.tag})` : ''}`);
   if (r && r.tag) {
     console.log(`pinned ${r.repo} ${r.tag} (${String(r.source || '').slice(0, 12)}, ${r.source === src ? 'matches' : 'older source'})`);
+    console.log(`source ${r.source === src ? 'matches' : 'mismatch'}, ${PLATFORM} ${r.files?.[PLATFORM] ? 'listed' : 'missing'}`);
     for (const [p, f] of Object.entries(r.files || {})) {
       console.log(`  ${p} ${f.name} ${String(f.sha256 || '').slice(0, 12)}`);
     }
@@ -53,14 +66,7 @@ if (cmd === 'status') {
   try {
     execFileSync('gh', ['release', 'download', tag, '--repo', repo, '--pattern', 'SHA256SUMS', '--pattern', 'SOURCE', '--dir', dir], { cwd: ROOT, stdio: 'inherit' });
     const source = fs.readFileSync(path.join(dir, 'SOURCE'), 'utf8').trim();
-    const files = {};
-    for (const line of fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8').split('\n')) {
-      const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(crunch-sh-((?:win32|linux|darwin)-(?:x64|arm64))(?:\.exe)?)$/);
-      if (m) files[m[3]] = { name: m[2], sha256: m[1] };
-    }
-    if (!Object.keys(files).length) throw new Error('no crunch-sh binaries found in SHA256SUMS');
-    const cur = sourceHash();
-    if (source !== cur) console.log(`::warning::${tag} was built from source ${source.slice(0, 12)}, checkout has ${cur.slice(0, 12)}`);
+    const files = checkShAssets(source, fs.readFileSync(path.join(dir, 'SHA256SUMS'), 'utf8'));
     fs.writeFileSync(RELEASE_FILE, `${JSON.stringify({ repo, tag, source, files }, null, 2)}\n`);
     console.log(`pinned ${tag} (${repo}): ${Object.keys(files).join(', ')}`);
   } finally {
@@ -70,8 +76,10 @@ if (cmd === 'status') {
   const r = readRelease();
   const cur = sourceHash();
   if (!r || !r.tag || r.source !== cur) {
+    if (args.includes('--strict')) throw new Error('The pinned release is missing or built from different sources');
     console.log('::warning::shell/release.json is unpinned or for an older source; tag a sh-v* release and pin it (scripts/sh-release.mjs)');
   } else if (!r.files[PLATFORM]) {
+    if (args.includes('--strict')) throw new Error(`No pinned release for ${PLATFORM}`);
     console.log(`::warning::pinned release has no ${PLATFORM} binary`);
   } else if (!fs.existsSync(LOCAL_BIN)) {
     console.error(`✗ local build missing: ${path.relative(ROOT, LOCAL_BIN)}`);
@@ -135,6 +143,6 @@ if (cmd === 'status') {
     }
   }
 } else {
-  console.error('usage: sh-release.mjs status | fetch | pin <sh-v*> | verify | place');
+  console.error('usage: sh-release.mjs status | fetch | pin <sh-v*> | verify [--strict] | check-dist | place');
   process.exit(2);
 }

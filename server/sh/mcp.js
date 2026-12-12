@@ -15,7 +15,8 @@ export const SH_MCP_TOOLS = [
         cwd: { type: 'string', description: 'Optional working directory (absolute or workspace-relative).' },
         timeout_ms: { type: 'integer', description: 'Timeout in milliseconds (1000..300000, default 60000).' },
         detach_on_timeout: { type: 'boolean', description: 'If true, promote a still-running external command to a background session on timeout instead of killing it, returning session_id and partial output.' },
-        max_output_bytes: { type: 'integer', description: 'Maximum inline output bytes before spilling to CRUNCH_SCRATCH.' },
+        max_output_bytes: { type: 'integer', description: 'Preview bytes before spilling to CRUNCH_SCRATCH (256..60000, default 16384).' },
+        compact: { type: 'boolean', description: 'Fold repeated lines and successful build/test progress in the preview.' },
       },
       required: ['cmd'],
     },
@@ -46,7 +47,7 @@ export const SH_MCP_TOOLS = [
               },
               cwd: { type: 'string', description: 'Optional working directory for this command.' },
               timeout_ms: { type: 'integer', description: 'Optional per-job timeout in milliseconds.' },
-              max_output_bytes: { type: 'integer', description: 'Optional per-job output cap in bytes.' },
+              max_output_bytes: { type: 'integer', description: 'Optional per-job output cap in bytes (256..262144).' },
             },
             required: ['cmd'],
           },
@@ -54,8 +55,10 @@ export const SH_MCP_TOOLS = [
         cwd: { type: 'string', description: 'Default working directory for jobs that omit cwd.' },
         max_concurrency: { type: 'integer', description: 'Maximum parallel workers (1..8, default 4).' },
         fail_fast: { type: 'boolean', description: 'Cancel remaining jobs when any job exits non-zero.' },
-        timeout_ms: { type: 'integer', description: 'Default timeout in milliseconds (1000..300000, default 60000).' },
-        max_output_bytes: { type: 'integer', description: 'Default inline output cap in bytes.' },
+        timeout_ms: { type: 'integer', description: 'Default per-job timeout in milliseconds (1000..300000, default 60000).' },
+        batch_timeout_ms: { type: 'integer', description: 'Optional deadline for the entire batch including queued jobs (1000..900000 ms).' },
+        max_output_bytes: { type: 'integer', description: 'Combined preview limit and default per-job limit in bytes (256..60000, default 8800).' },
+        compact: { type: 'boolean', description: 'Fold repeated lines and passing tests. Dependency output is unchanged.' },
       },
       required: ['jobs'],
     },
@@ -68,6 +71,7 @@ export const SH_MCP_TOOLS = [
       properties: {
         action: { type: 'string', enum: ['start', 'list', 'read', 'write', 'signal', 'kill'], description: 'Session action.' },
         session_id: { type: 'string', description: 'Session ID returned by start or run(detach_on_timeout) (required for read, write, signal, kill).' },
+        direct: { type: 'boolean', description: 'For start, require one executable with POSIX-quoted arguments and reject shell fallback.' },
         cmd: { type: 'string', description: 'Command to start (required for action="start").' },
         cwd: { type: 'string', description: 'Optional working directory for action="start".' },
         input: { type: 'string', description: 'Text to write to stdin for action="write".' },
@@ -76,6 +80,9 @@ export const SH_MCP_TOOLS = [
         wait_for: { type: 'string', description: 'Optional regex or "port:<N>" readiness condition to wait for (default 30s, max 120s).' },
         timeout_ms: { type: 'integer', description: 'Wait timeout in milliseconds (default 30000 for wait_for, max 120000).' },
         tail_lines: { type: 'integer', description: 'Optional: for action="read", return only the last N lines.' },
+        peek: { type: 'boolean', description: 'Read without consuming the log, including lines excluded by grep or tail_lines.' },
+        cursor: { type: 'integer', description: 'Read non-destructively from a previous next_cursor. Unavailable bytes are reported.' },
+        max_bytes: { type: 'integer', description: 'Read a page of 4..1048576 UTF-8 bytes before filtering, without consuming the log.' },
         grep: { type: 'string', description: 'Optional: for action="read", filter output lines matching this regex.' },
       },
       required: ['action'],
@@ -114,7 +121,7 @@ export function shMcpRoute(req, res, { tokens, client, ownedSessions, metrics, o
       if (msg.method === 'tools/call') {
         const name = msg.params && msg.params.name;
         const args = (msg.params && msg.params.arguments) || {};
-        const execCtx = { ...ctx, client, ownedSessions, metrics, onPush: ctx.onPush || onPush || null };
+        const execCtx = { ...ctx, client, ownedSessions, metrics, preview: true, onPush: ctx.onPush || onPush || null };
         let r;
         if (name === 'run') r = await runGuarded(execCtx, args);
         else if (name === 'run_batch') r = await runBatchGuarded(execCtx, args);

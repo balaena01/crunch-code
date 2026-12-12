@@ -1,9 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+use crunch_proc::AbortHandle;
 use ignore::WalkBuilder;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
@@ -13,13 +15,16 @@ use crate::policy::{lexical_clean, strip_verbatim_prefix, AccessPolicy, PathAcce
 pub const MAX_FILE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SINGLE_FILE_BYTES: usize = 512 * 1024;
 pub const MAX_TREE_ENTRIES: usize = 50_000;
+// Byte and entry budgets alone do not limit empty files or empty trees.
+const MAX_CACHED_FILES: usize = 16_384;
+const MAX_CACHED_TREES: usize = 128;
+const MAX_WATCHED_ROOTS: usize = 64;
 
 #[derive(Clone, Debug)]
 pub struct TreeEntry {
     pub abs_path: PathBuf,
     pub is_dir: bool,
     pub is_file: bool,
-    pub depth: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -29,6 +34,8 @@ pub struct CacheStats {
     pub tree_hits: u64,
     pub tree_misses: u64,
     pub file_bytes: usize,
+    pub literal_index_bytes: usize,
+    pub literal_skips: u64,
     pub file_count: usize,
     pub tree_entries: usize,
     pub invalidations: u64,
@@ -37,32 +44,116 @@ pub struct CacheStats {
 
 struct FileEntry {
     bytes: Arc<Vec<u8>>,
+    literals: Option<Arc<OnceLock<Trigrams>>>,
     mtime: Option<SystemTime>,
     len: u64,
     tick: u64,
 }
 
+// A 512-byte membership filter only for hot files >= 8 KiB. The 64 MiB file
+// cache bounds the bitsets to 4 MiB. Eviction and invalidation drop them together.
+struct Trigrams([u64; 64]);
+
+impl Trigrams {
+    fn bit(bytes: &[u8]) -> (usize, u64) {
+        let key = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
+        let index = (key.wrapping_mul(0x9e37_79b1) >> 20) as usize;
+        (index / 64, 1 << (index % 64))
+    }
+
+    fn new(bytes: &[u8]) -> Self {
+        let mut bits = [0u64; 64];
+        for chunk in bytes.windows(3) {
+            let (word, mask) = Self::bit(chunk);
+            bits[word] |= mask;
+        }
+        Self(bits)
+    }
+
+    fn may_contain(&self, needle: &[u8]) -> bool {
+        // Checking a subset bounds the cost for long literals. Every candidate is
+        // still verified by grep-searcher, including collisions and word boundaries.
+        needle.windows(3).take(64).all(|chunk| {
+            let (word, mask) = Self::bit(chunk);
+            self.0[word] & mask != 0
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TreeOptions {
+    pub show_hidden: bool,
+    pub respect_ignore: bool,
+    pub max_depth: Option<usize>,
+    pub skip_dirs: Vec<String>,
+    pub exclusions: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TreeKey {
     root_key: String,
-    show_hidden: bool,
-    respect_ignore: bool,
+    options: TreeOptions,
+    // A resident process can serve callers with different exclusions.
+    off_limits: Vec<PathBuf>,
+    exceptions: Vec<PathBuf>,
+    key_files: Vec<String>,
+}
+
+#[derive(Default)]
+struct TreeSnapshot {
+    entries: Vec<TreeEntry>,
+    // File content changes are checked separately. These stamps cover membership
+    // changes while a create/remove/rename event is still in the OS notification queue.
+    stamps: Vec<(PathBuf, SystemTime, u64)>,
+}
+
+impl TreeSnapshot {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn record_dir(&mut self, dir: &Path, respect_ignore: bool) -> std::io::Result<()> {
+        let meta = fs::metadata(dir)?;
+        self.stamps
+            .push((dir.to_owned(), meta.modified()?, meta.len()));
+        if respect_ignore {
+            for name in [".ignore", ".gitignore"] {
+                let file = dir.join(name);
+                match fs::metadata(&file) {
+                    Ok(meta) => self.stamps.push((file, meta.modified()?, meta.len())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn current(&self, abort: &AbortHandle) -> bool {
+        self.stamps.iter().all(|(path, time, len)| {
+            !abort.is_aborted()
+                && fs::metadata(path)
+                    .is_ok_and(|meta| meta.len() == *len && meta.modified().ok() == Some(*time))
+        })
+    }
 }
 
 struct TreeCacheEntry {
     root_key: String,
-    entries: Arc<Vec<TreeEntry>>,
+    entries: Arc<TreeSnapshot>,
     tick: u64,
 }
 
 #[derive(Default)]
 struct CacheInner {
     tick: u64,
-    files: HashMap<String, FileEntry>,
+    generation: u64,
+    files: BTreeMap<String, FileEntry>,
+    file_lru: BTreeMap<u64, String>,
     file_bytes: usize,
     trees: HashMap<TreeKey, TreeCacheEntry>,
     tree_entries: usize,
-    watched_roots: HashSet<String>,
+    watched_roots: VecDeque<(String, PathBuf)>,
     file_hits: u64,
     file_misses: u64,
     tree_hits: u64,
@@ -99,7 +190,10 @@ fn canonical_best_effort(p: &Path) -> PathBuf {
 
 fn norm_key(p: &Path) -> String {
     let cleaned = strip_verbatim_prefix(&lexical_clean(p));
+    #[cfg(windows)]
     let s = cleaned.to_string_lossy().replace('\\', "/");
+    #[cfg(not(windows))]
+    let s = cleaned.to_string_lossy();
     let trimmed = s.trim_end_matches('/');
     #[cfg(windows)]
     {
@@ -136,22 +230,42 @@ impl CacheInner {
     fn is_watched(&self, path_key: &str) -> bool {
         self.watched_roots
             .iter()
-            .any(|root| path_is_within(root, path_key))
+            .any(|(root, _)| path_is_within(root, path_key))
+    }
+
+    fn remove_file(&mut self, key: &str) -> bool {
+        let Some(entry) = self.files.remove(key) else {
+            return false;
+        };
+        self.file_lru.remove(&entry.tick);
+        self.file_bytes -= entry.bytes.len();
+        true
+    }
+
+    fn touch_file(&mut self, key: &str) {
+        let tick = self.next_tick();
+        if let Some(entry) = self.files.get_mut(key) {
+            if let Some(name) = self.file_lru.remove(&entry.tick) {
+                self.file_lru.insert(tick, name);
+            }
+            entry.tick = tick;
+        }
     }
 
     fn invalidate_key(&mut self, target_key: &str) {
-        let mut removed = false;
-        let matching_files: Vec<String> = self
+        // Even an empty cache can have a read or a walk in flight.
+        self.generation = self.generation.wrapping_add(1);
+        let mut removed = self.remove_file(target_key);
+        // All descendants of this directory form a contiguous range.
+        let prefix = format!("{}/", target_key.trim_end_matches('/'));
+        let matching_files: Vec<_> = self
             .files
-            .keys()
-            .filter(|k| path_is_within(target_key, k))
-            .cloned()
+            .range(prefix.clone()..)
+            .take_while(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, _)| k.clone())
             .collect();
         for k in matching_files {
-            if let Some(entry) = self.files.remove(&k) {
-                self.file_bytes = self.file_bytes.saturating_sub(entry.bytes.len());
-                removed = true;
-            }
+            removed |= self.remove_file(&k);
         }
         let matching_trees: Vec<TreeKey> = self
             .trees
@@ -172,41 +286,59 @@ impl CacheInner {
         }
     }
 
+    fn invalidate_data(&mut self, key: &str) {
+        // Content-only updates do not change directory membership, except ignore rules.
+        let file_name = key.rsplit('/').next().unwrap_or("");
+        if matches!(
+            file_name,
+            ".ignore" | ".gitignore" | ".git" | "exclude" | ".rgignore"
+        ) {
+            self.invalidate_key(key);
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+            if self.remove_file(key) {
+                self.invalidations += 1;
+            }
+        }
+    }
+
     fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.files.clear();
+        self.file_lru.clear();
         self.file_bytes = 0;
         self.trees.clear();
         self.tree_entries = 0;
         self.invalidations += 1;
     }
 
-    fn insert_file(&mut self, key: String, bytes: Arc<Vec<u8>>, mtime: Option<SystemTime>, len: u64) {
+    fn insert_file(
+        &mut self,
+        key: String,
+        bytes: Arc<Vec<u8>>,
+        mtime: Option<SystemTime>,
+        len: u64,
+    ) {
         if bytes.len() > MAX_SINGLE_FILE_BYTES {
             return;
         }
-        if let Some(old) = self.files.remove(&key) {
-            self.file_bytes = self.file_bytes.saturating_sub(old.bytes.len());
-        }
-        while self.file_bytes + bytes.len() > MAX_FILE_CACHE_BYTES && !self.files.is_empty() {
-            if let Some(oldest_key) = self
-                .files
-                .iter()
-                .min_by_key(|(_, e)| e.tick)
-                .map(|(k, _)| k.clone())
-            {
-                if let Some(evicted) = self.files.remove(&oldest_key) {
-                    self.file_bytes = self.file_bytes.saturating_sub(evicted.bytes.len());
-                }
-            } else {
+        self.remove_file(&key);
+        while self.file_bytes + bytes.len() > MAX_FILE_CACHE_BYTES
+            || self.files.len() >= MAX_CACHED_FILES
+        {
+            let Some((_, oldest_key)) = self.file_lru.pop_first() else {
                 break;
-            }
+            };
+            self.remove_file(&oldest_key);
         }
         let tick = self.next_tick();
         self.file_bytes += bytes.len();
+        self.file_lru.insert(tick, key.clone());
         self.files.insert(
             key,
             FileEntry {
                 bytes,
+                literals: None,
                 mtime,
                 len,
                 tick,
@@ -214,14 +346,16 @@ impl CacheInner {
         );
     }
 
-    fn insert_tree(&mut self, key: TreeKey, entries: Arc<Vec<TreeEntry>>) {
+    fn insert_tree(&mut self, key: TreeKey, entries: Arc<TreeSnapshot>) {
         if entries.len() > MAX_TREE_ENTRIES {
             return;
         }
         if let Some(old) = self.trees.remove(&key) {
             self.tree_entries = self.tree_entries.saturating_sub(old.entries.len());
         }
-        while self.tree_entries + entries.len() > MAX_TREE_ENTRIES && !self.trees.is_empty() {
+        while self.tree_entries + entries.len() > MAX_TREE_ENTRIES
+            || self.trees.len() >= MAX_CACHED_TREES
+        {
             if let Some(oldest_key) = self
                 .trees
                 .iter()
@@ -249,9 +383,17 @@ impl CacheInner {
     }
 }
 
+pub enum SearchInput {
+    Bytes(Arc<Vec<u8>>),
+    Stream(Box<dyn std::io::Read>),
+    KnownAbsent,
+}
+
 pub struct WorkspaceCache {
     inner: Arc<Mutex<CacheInner>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
+    tree_limit: usize,
+    literal_skips: AtomicU64,
 }
 
 impl WorkspaceCache {
@@ -259,8 +401,14 @@ impl WorkspaceCache {
         let inner = Arc::new(Mutex::new(CacheInner::default()));
         let inner_cb = Arc::clone(&inner);
         let watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            let data_only = res.as_ref().is_ok_and(|ev| {
+                matches!(
+                    ev.kind,
+                    EventKind::Modify(notify::event::ModifyKind::Data(_))
+                )
+            });
             let keys: Option<Vec<String>> = match res {
-                Ok(ev) => {
+                Ok(ev) if !ev.need_rescan() => {
                     if matches!(ev.kind, EventKind::Access(_)) {
                         return;
                     }
@@ -279,7 +427,7 @@ impl WorkspaceCache {
                         Some(out)
                     }
                 }
-                Err(_) => None,
+                _ => None,
             };
             let Ok(mut guard) = inner_cb.lock() else {
                 return;
@@ -287,7 +435,11 @@ impl WorkspaceCache {
             match keys {
                 Some(list) => {
                     for k in list {
-                        guard.invalidate_key(&k);
+                        if data_only {
+                            guard.invalidate_data(&k);
+                        } else {
+                            guard.invalidate_key(&k);
+                        }
                     }
                 }
                 None => guard.clear(),
@@ -297,6 +449,8 @@ impl WorkspaceCache {
         Arc::new(Self {
             inner,
             watcher: Mutex::new(watcher),
+            tree_limit: MAX_TREE_ENTRIES,
+            literal_skips: AtomicU64::new(0),
         })
     }
 
@@ -320,9 +474,29 @@ impl WorkspaceCache {
         let Some(watcher) = w_guard.as_mut() else {
             return;
         };
+        // Serialize registrations, but never hold the cache lock while calling notify.
+        let evicted = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            if guard.is_watched(&key) {
+                return;
+            }
+            if guard.watched_roots.len() >= MAX_WATCHED_ROOTS {
+                guard.watched_roots.pop_front().map(|(old, dir)| {
+                    guard.invalidate_key(&old);
+                    dir
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(old) = evicted {
+            let _ = watcher.unwatch(&old);
+        }
         if watcher.watch(&canon, RecursiveMode::Recursive).is_ok() {
             if let Ok(mut guard) = self.inner.lock() {
-                guard.watched_roots.insert(key);
+                guard.watched_roots.push_back((key, canon));
             }
         }
     }
@@ -355,131 +529,252 @@ impl WorkspaceCache {
     }
 
     pub fn read_file(&self, path: &Path, policy: &AccessPolicy) -> Result<Arc<Vec<u8>>, String> {
-        let clean = policy.check_abs_path(path, PathAccess::Read)?;
-        if !policy.is_cacheable_path(&clean) {
-            let raw = fs::read(&clean)
-                .map_err(|e| format!("failed to read {}: {e}", clean.display()))?;
-            return Ok(Arc::new(raw));
+        match self.load_input(path, policy, false, None)? {
+            SearchInput::Bytes(bytes) => Ok(bytes),
+            _ => unreachable!("buffered reads always return bytes"),
+        }
+    }
+
+    pub fn search_input(
+        &self,
+        path: &Path,
+        policy: &AccessPolicy,
+        literal: Option<&str>,
+    ) -> Result<SearchInput, String> {
+        self.load_input(path, policy, true, literal)
+    }
+
+    fn load_input(
+        &self,
+        path: &Path,
+        policy: &AccessPolicy,
+        stream_large: bool,
+        literal: Option<&str>,
+    ) -> Result<SearchInput, String> {
+        let (clean, cacheable) = policy.check_for_cache(path, PathAccess::Read)?;
+        // Check metadata outside the shared lock, including on watched roots. A
+        // notification may not have arrived yet when searching immediately after a save.
+        let meta = fs::metadata(&clean).ok();
+        if stream_large
+            && meta
+                .as_ref()
+                .is_some_and(|m| m.len() > MAX_SINGLE_FILE_BYTES as u64)
+        {
+            let file = fs::File::open(&clean)
+                .map_err(|e| format!("failed to open {}: {e}", clean.display()))?;
+            return Ok(SearchInput::Stream(Box::new(file)));
+        }
+        if clean.to_str().is_none() || !cacheable {
+            let raw =
+                fs::read(&clean).map_err(|e| format!("failed to read {}: {e}", clean.display()))?;
+            return Ok(SearchInput::Bytes(Arc::new(raw)));
         }
 
         self.watch_root_for(&clean, policy);
         let key = norm_key(&clean);
-
-        {
-            if let Ok(mut guard) = self.inner.lock() {
-                let watched = guard.is_watched(&key);
-                let hit_data = guard.files.get(&key).map(|e| (Arc::clone(&e.bytes), e.mtime, e.len));
-                if let Some((bytes, mtime, len)) = hit_data {
-                    let valid = if watched {
-                        true
-                    } else {
-                        fs::metadata(&clean)
-                            .map(|m| m.len() == len && m.modified().ok() == mtime)
-                            .unwrap_or(false)
-                    };
-                    if valid {
-                        let tick = guard.next_tick();
-                        if let Some(entry) = guard.files.get_mut(&key) {
-                            entry.tick = tick;
+        let mut generation = None;
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(entry) = guard.files.get_mut(&key) {
+                if meta.as_ref().is_some_and(|m| {
+                    entry.mtime.is_some()
+                        && m.len() == entry.len
+                        && m.modified().ok() == entry.mtime
+                }) {
+                    let bytes = Arc::clone(&entry.bytes);
+                    let index = literal
+                        .filter(|s| {
+                            s.len() >= 3 && !s.contains(['\n', '\r', '\u{fffd}'])
+                            && bytes.len() >= 8192
+                            // BOM-based transcoding can introduce bytes absent from the raw input.
+                            && !bytes.starts_with(b"\xff\xfe") && !bytes.starts_with(b"\xfe\xff")
+                        })
+                        .map(|s| (entry.literals.get_or_insert_with(Arc::default).clone(), s));
+                    guard.touch_file(&key);
+                    guard.file_hits += 1;
+                    drop(guard);
+                    if let Some((index, needle)) = index {
+                        let bits = index.get_or_init(|| Trigrams::new(&bytes));
+                        if !bits.may_contain(needle.as_bytes()) {
+                            self.literal_skips.fetch_add(1, Ordering::Relaxed);
+                            return Ok(SearchInput::KnownAbsent);
                         }
-                        guard.file_hits += 1;
-                        return Ok(bytes);
                     }
-                    guard.invalidate_key(&key);
+                    return Ok(SearchInput::Bytes(bytes));
                 }
-                guard.file_misses += 1;
+                guard.invalidate_key(&key);
             }
+            guard.file_misses += 1;
+            generation = Some(guard.generation);
         }
 
-        let meta = fs::metadata(&clean).ok();
-        let raw = fs::read(&clean)
-            .map_err(|e| format!("failed to read {}: {e}", clean.display()))?;
+        let raw =
+            fs::read(&clean).map_err(|e| format!("failed to read {}: {e}", clean.display()))?;
         let arc = Arc::new(raw);
         if arc.len() <= MAX_SINGLE_FILE_BYTES && policy.is_cacheable_path(&clean) {
             if let Ok(mut guard) = self.inner.lock() {
                 let len = meta.as_ref().map(|m| m.len()).unwrap_or(arc.len() as u64);
                 let mtime = meta.and_then(|m| m.modified().ok());
-                guard.insert_file(key, Arc::clone(&arc), mtime, len);
+                if generation == Some(guard.generation) {
+                    guard.insert_file(key, Arc::clone(&arc), mtime, len);
+                }
             }
         }
-        Ok(arc)
+        Ok(SearchInput::Bytes(arc))
     }
 
+    /// Visit all eligible entries. The cache budget must never limit search results.
+    /// A partial traversal (cancel, read error or early stop) is never cached.
     pub fn walk_tree(
         &self,
         root: &Path,
-        show_hidden: bool,
-        respect_ignore: bool,
+        options: &TreeOptions,
         policy: &AccessPolicy,
-    ) -> Result<Arc<Vec<TreeEntry>>, String> {
-        let clean = policy.check_abs_path(root, PathAccess::List)?;
-        let cacheable = policy.is_cacheable_path(&clean);
+        abort: &AbortHandle,
+        mut visit: impl FnMut(&TreeEntry) -> bool,
+    ) -> Result<(), String> {
+        let (clean, permitted) = policy.check_for_cache(root, PathAccess::List)?;
+        if !clean.is_dir() {
+            return Err("search root is not a directory or does not exist".into());
+        }
+        let cacheable = clean.to_str().is_some() && permitted;
         if cacheable {
             self.watch_root_for(&clean, policy);
         }
         let tkey = TreeKey {
             root_key: norm_key(&clean),
-            show_hidden,
-            respect_ignore,
+            options: options.clone(),
+            off_limits: policy.off_limits.clone(),
+            exceptions: policy.off_limits_except.clone(),
+            key_files: policy.key_files.clone(),
         };
-
+        let mut generation = None;
+        let mut snapshot = None;
         if cacheable {
             if let Ok(mut guard) = self.inner.lock() {
-                let watched = guard.is_watched(&tkey.root_key);
-                if watched {
-                    if let Some(existing) = guard.trees.get(&tkey).map(|e| Arc::clone(&e.entries)) {
-                        let tick = guard.next_tick();
-                        if let Some(entry) = guard.trees.get_mut(&tkey) {
-                            entry.tick = tick;
-                        }
-                        guard.tree_hits += 1;
-                        return Ok(existing);
+                if guard.is_watched(&tkey.root_key) {
+                    generation = Some(guard.generation);
+                    let tick = guard.next_tick();
+                    if let Some(entry) = guard.trees.get_mut(&tkey) {
+                        entry.tick = tick;
+                        snapshot = Some(Arc::clone(&entry.entries));
                     }
                 }
-                guard.tree_misses += 1;
             }
+        }
+        // No filesystem calls under the cache mutex.
+        if snapshot.as_ref().is_some_and(|s| !s.current(abort)) {
+            snapshot = None;
+            if let Ok(mut guard) = self.inner.lock() {
+                guard.invalidate_key(&tkey.root_key);
+                generation = Some(guard.generation);
+            }
+        }
+        if cacheable {
+            if let Ok(mut guard) = self.inner.lock() {
+                if generation != Some(guard.generation) {
+                    snapshot = None;
+                }
+                if snapshot.is_some() {
+                    guard.tree_hits += 1;
+                } else {
+                    guard.tree_misses += 1;
+                }
+            }
+        }
+        if let Some(snapshot) = snapshot {
+            for entry in &snapshot.entries {
+                if abort.is_aborted() {
+                    return Err("search cancelled".into());
+                }
+                if !visit(entry) {
+                    break;
+                }
+            }
+            return Ok(());
         }
 
         let mut wb = WalkBuilder::new(&clean);
-        wb.hidden(!show_hidden)
-            .git_ignore(respect_ignore)
-            .git_global(respect_ignore)
-            .git_exclude(respect_ignore)
-            .ignore(respect_ignore)
-            .follow_links(false);
-
-        let mut entries = Vec::new();
-        for dent in wb.build().flatten() {
-            if dent.depth() == 0 {
-                continue;
+        let respect = options.respect_ignore;
+        wb.hidden(!options.show_hidden)
+            .git_ignore(respect)
+            .git_global(respect)
+            .git_exclude(respect)
+            .ignore(respect)
+            .max_depth(options.max_depth)
+            .follow_links(false)
+            .sort_by_file_name(|a, b| a.cmp(b));
+        if !options.exclusions.is_empty() {
+            let mut builder = ignore::overrides::OverrideBuilder::new(&clean);
+            for glob in &options.exclusions {
+                builder
+                    .add(&format!("!{glob}"))
+                    .map_err(|e| format!("invalid exclusion: {e}"))?;
             }
-            let p = dent.path();
-            if policy.is_key_path(p) || !policy.is_cacheable_path(p) {
+            wb.overrides(builder.build().map_err(|e| e.to_string())?);
+        }
+        if !options.skip_dirs.is_empty() {
+            let skip = options.skip_dirs.clone();
+            wb.filter_entry(move |e| {
+                e.depth() == 0
+                    || !e.file_type().is_some_and(|t| t.is_dir())
+                    || !skip.iter().any(|name| e.file_name() == name.as_str())
+            });
+        }
+
+        let mut entries = generation.map(|_| TreeSnapshot::default());
+        if entries
+            .as_mut()
+            .is_some_and(|s| s.record_dir(&clean, respect).is_err())
+        {
+            entries = None;
+        }
+        let mut errors = 0usize;
+        for item in wb.build() {
+            if abort.is_aborted() {
+                return Err("search cancelled".into());
+            }
+            let Ok(dent) = item else {
+                errors += 1;
+                continue;
+            };
+            if dent.error().is_some() {
+                errors += 1;
+            }
+            if dent.depth() == 0 || !policy.is_cacheable_path(dent.path()) {
                 continue;
             }
             let ft = dent.file_type();
-            let is_dir = ft.as_ref().is_some_and(|t| t.is_dir());
-            let is_file = ft.as_ref().is_some_and(|t| t.is_file());
-            entries.push(TreeEntry {
-                abs_path: p.to_path_buf(),
-                is_dir,
-                is_file,
-                depth: dent.depth(),
-            });
-            if entries.len() >= MAX_TREE_ENTRIES {
+            let entry = TreeEntry {
+                abs_path: dent.path().to_path_buf(),
+                is_dir: ft.is_some_and(|t| t.is_dir()),
+                is_file: ft.is_some_and(|t| t.is_file()),
+            };
+            if !visit(&entry) {
+                entries = None;
                 break;
             }
-        }
-
-        let arc = Arc::new(entries);
-        if cacheable && arc.len() < MAX_TREE_ENTRIES {
-            if let Ok(mut guard) = self.inner.lock() {
-                if guard.is_watched(&tkey.root_key) {
-                    guard.insert_tree(tkey, Arc::clone(&arc));
+            if let Some(saved) = &mut entries {
+                if saved.len() < self.tree_limit
+                    && (!entry.is_dir || saved.record_dir(&entry.abs_path, respect).is_ok())
+                {
+                    saved.entries.push(entry);
+                } else {
+                    // Drop the incomplete snapshot, not the rest of the walk.
+                    entries = None;
                 }
             }
         }
-        Ok(arc)
+        if errors != 0 {
+            return Err(format!(
+                "incomplete search: {errors} directory or ignore-file errors"
+            ));
+        }
+        if let (Some(saved), Ok(mut guard)) = (entries, self.inner.lock()) {
+            if generation == Some(guard.generation) && guard.is_watched(&tkey.root_key) {
+                guard.insert_tree(tkey, Arc::new(saved));
+            }
+        }
+        Ok(())
     }
 
     pub fn invalidate_path(&self, path: &Path) {
@@ -507,6 +802,13 @@ impl WorkspaceCache {
             tree_hits: guard.tree_hits,
             tree_misses: guard.tree_misses,
             file_bytes: guard.file_bytes,
+            literal_index_bytes: guard
+                .files
+                .values()
+                .filter(|e| e.literals.is_some())
+                .count()
+                * std::mem::size_of::<Trigrams>(),
+            literal_skips: self.literal_skips.load(Ordering::Relaxed),
             file_count: guard.files.len(),
             tree_entries: guard.tree_entries,
             invalidations: guard.invalidations,
@@ -530,6 +832,146 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn sh_plus_lru_and_content_invalidation_are_bounded() {
+        let mut cache = CacheInner::default();
+        for name in ["root/a", "root/b", "root/c", "root-2/a"] {
+            cache.insert_file(name.to_string(), Arc::new(vec![0; 10]), None, 10);
+        }
+        cache.touch_file("root/a");
+        assert_eq!(cache.file_lru.first_key_value().unwrap().1, "root/b");
+        let key = TreeKey {
+            root_key: "root".into(),
+            options: TreeOptions {
+                respect_ignore: true,
+                ..Default::default()
+            },
+            off_limits: vec![],
+            exceptions: vec![],
+            key_files: vec![],
+        };
+        cache.insert_tree(key, Arc::new(TreeSnapshot::default()));
+        cache.invalidate_data("root/b");
+        assert_eq!(cache.trees.len(), 1);
+        assert_eq!(cache.file_bytes, 30);
+        cache.invalidate_data("root/.gitignore");
+        assert!(cache.trees.is_empty());
+        cache.invalidate_key("root");
+        assert_eq!(cache.file_bytes, 10);
+        assert_eq!(cache.file_lru.len(), 1);
+        assert!(cache.files.contains_key("root-2/a"));
+        cache.clear();
+        assert!(cache.file_lru.is_empty());
+    }
+
+    #[test]
+    fn sh_plus_tree_checks_nested_changes_before_watch_delivery() {
+        let dir = test_temp_dir("tree_changes");
+        let sub = dir.join("nested");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("old"), "first").unwrap();
+        fs::write(sub.join(".ignore"), "hidden\n").unwrap();
+        let cache = WorkspaceCache::new();
+        // Simulate queued notifications without relying on the OS delivery schedule.
+        cache
+            .inner
+            .lock()
+            .unwrap()
+            .watched_roots
+            .push_back((norm_key(&canonical_best_effort(&dir)), dir.clone()));
+        let options = TreeOptions {
+            respect_ignore: true,
+            ..Default::default()
+        };
+        let list = || {
+            let mut files = Vec::new();
+            cache
+                .walk_tree(
+                    &dir,
+                    &options,
+                    &AccessPolicy::default(),
+                    &AbortHandle::new(),
+                    |entry| {
+                        if entry.is_file {
+                            files.push(entry.abs_path.file_name().unwrap().to_owned());
+                        }
+                        true
+                    },
+                )
+                .unwrap();
+            files
+        };
+        assert_eq!(list(), ["old"]);
+        assert_eq!(list(), ["old"]);
+        assert_eq!(cache.stats().tree_hits, 1);
+        thread::sleep(Duration::from_millis(20));
+        fs::write(sub.join("new"), "second").unwrap();
+        assert_eq!(list(), ["new", "old"]);
+        fs::write(sub.join(".ignore"), "old\n").unwrap();
+        assert_eq!(list(), ["new"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sh_plus_immediate_save_is_seen_without_waiting_for_notifications() {
+        let dir = test_temp_dir("immediate");
+        let cache = WorkspaceCache::new();
+        let policy = AccessPolicy::default();
+        let file = dir.join("data");
+        fs::write(&file, "first").unwrap();
+        assert_eq!(&*cache.read_file(&file, &policy).unwrap(), b"first");
+        fs::write(&file, "changed").unwrap();
+        assert_eq!(&*cache.read_file(&file, &policy).unwrap(), b"changed");
+        fs::remove_file(&file).unwrap();
+        assert!(cache.read_file(&file, &policy).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn walk_budget_does_not_limit_results_or_cache_partial_walks() {
+        let ws = test_temp_dir("walk_limit");
+        for i in 0..7 {
+            fs::write(ws.join(format!("{i}.txt")), b"data").unwrap();
+        }
+        let policy = AccessPolicy {
+            workspace: Some(ws.clone()),
+            ..Default::default()
+        };
+        let mut cache = WorkspaceCache::new();
+        let abort = AbortHandle::new();
+        let options = TreeOptions::default();
+        Arc::get_mut(&mut cache).unwrap().tree_limit = 6;
+        for _ in 0..2 {
+            let mut count = 0;
+            cache
+                .walk_tree(&ws, &options, &policy, &abort, |_| {
+                    count += 1;
+                    true
+                })
+                .unwrap();
+            assert_eq!(count, 7);
+            assert_eq!(cache.stats().tree_entries, 0);
+        }
+        Arc::get_mut(&mut cache).unwrap().tree_limit = 7;
+        cache
+            .walk_tree(&ws, &options, &policy, &abort, |_| false)
+            .unwrap();
+        assert_eq!(cache.stats().tree_entries, 0);
+        cache
+            .walk_tree(&ws, &options, &policy, &abort, |_| {
+                cache.invalidate_path(&ws);
+                true
+            })
+            .unwrap();
+        assert_eq!(cache.stats().tree_entries, 0);
+        abort.trigger();
+        assert!(cache
+            .walk_tree(&ws, &options, &policy, &abort, |_| true)
+            .is_err());
+        drop(cache);
+        let _ = fs::remove_dir_all(ws);
     }
 
     #[test]

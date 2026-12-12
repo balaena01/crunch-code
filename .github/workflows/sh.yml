@@ -1,7 +1,7 @@
 # Dedicated Rust shell (shell/) and desktop shell (desktop/) CI workflow (sister to kernel.yml).
 # Runs on Linux and Windows when shell/, desktop/, server/sh/, guard/storage/outcome/character callers, or the
 # Rust-backed test scripts change (and by hand: workflow_dispatch).
-# macOS release builds run in sh-release.yml on sh-v* tags.
+# Run focused checks on the other native release platforms before tagging.
 name: sh
 on:
   push:
@@ -10,11 +10,15 @@ on:
       - 'shell/**'
       - 'desktop/**'
       - 'server/sh/**'
+      - 'server/tools.js'
+      - 'server/extensions.js'
       - 'server/approvals.js'
       - 'server/outcome.js'
       - 'server/storage.js'
       - 'server/characters/**'
       - 'scripts/sh-release.mjs'
+      - 'scripts/sh-focused-test.mjs'
+      - '.github/workflows/sh-release.yml'
       - 'scripts/sh-test.mjs'
       - 'scripts/lib/sh-*.mjs'
       - 'scripts/*rust-test.mjs'
@@ -25,11 +29,15 @@ on:
       - 'shell/**'
       - 'desktop/**'
       - 'server/sh/**'
+      - 'server/tools.js'
+      - 'server/extensions.js'
       - 'server/approvals.js'
       - 'server/outcome.js'
       - 'server/storage.js'
       - 'server/characters/**'
       - 'scripts/sh-release.mjs'
+      - 'scripts/sh-focused-test.mjs'
+      - '.github/workflows/sh-release.yml'
       - 'scripts/sh-test.mjs'
       - 'scripts/lib/sh-*.mjs'
       - 'scripts/*rust-test.mjs'
@@ -42,6 +50,34 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  sh-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, platform: darwin-arm64 }
+          - { os: macos-15-intel, platform: darwin-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: windows-11-arm, platform: win32-arm64, exe: '.exe' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          architecture: ${{ endsWith(matrix.platform, '-arm64') && 'arm64' || 'x64' }}
+      - name: Select native Rust host on Windows Arm
+        if: matrix.platform == 'win32-arm64'
+        run: rustup set default-host aarch64-pc-windows-msvc
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check search, cache, output and process handling
+        working-directory: shell
+        run: cargo test --locked -p crunch-sh --bin crunch-sh --test phase3_integration -- sh_plus walk_budget cache_warm_hits
+      - name: Test the host against the native binary
+        run: node scripts/sh-focused-test.mjs ${{ matrix.platform }}
+        env:
+          CRUNCH_SH: ${{ github.workspace }}/shell/target/debug/crunch-sh${{ matrix.exe }}
   sh:
     strategy:
       fail-fast: false
@@ -71,6 +107,8 @@ jobs:
         run: node scripts/sh-release.mjs verify
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Focused release and runtime checks
+        run: node scripts/sh-focused-test.mjs
       - name: crunch-sh integration checks
         run: node scripts/sh-test.mjs
         env:
