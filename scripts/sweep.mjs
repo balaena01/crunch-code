@@ -196,7 +196,11 @@ try {
     return p;
   };
   // the screen check, run in the page: cheap tests first, styles only for candidates
-  const probe = `(() => {
+  const probe = `(async () => {
+    // main.js clears this translation after screen shake. Still measure a stuck transform.
+    const app = document.getElementById('app');
+    const deadline = performance.now() + 1500;
+    while (app?.style.transform.startsWith('translate(') && performance.now() < deadline) await new Promise((r) => setTimeout(r, 40));
     const W = innerWidth, H = innerHeight;
     const name = (n) => { const c = typeof n.className === 'string' ? n.className.trim().split(/\\s+/).slice(0, 2).join('.') : ''; return n.tagName.toLowerCase() + (n.id ? '#' + n.id : '') + (c ? '.' + c : ''); };
     const where = (n) => { const out = []; for (let p = n; p && p !== document.body && out.length < 3; p = p.parentElement) out.unshift(name(p)); return out.join(' > '); };
@@ -221,8 +225,10 @@ try {
       }
       if (n.scrollWidth > n.clientWidth + 2 && n !== pager && !/^(PRE|TEXTAREA|INPUT|SELECT)$/.test(n.tagName)) {
         const s = getComputedStyle(n);
+        // casino.css clips the entire 1px live region for screen readers. A visible status still needs checking.
+        const liveOnly = r.width === 1 && r.height === 1 && n.matches('.cz-status[role="status"]') && s.position === 'absolute' && s.clipPath === 'inset(50%)';
         if (/(auto|scroll)/.test(s.overflowX)) { if (!(window.__sweepSideways && n.matches(window.__sweepSideways))) res.sideways.push(where(n) + ' ' + n.scrollWidth + '/' + n.clientWidth); }
-        else if (/(hidden|clip)/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && !n.classList.contains('marq')) {
+        else if (!liveOnly && /(hidden|clip)/.test(s.overflowX) && s.textOverflow !== 'ellipsis' && !n.classList.contains('marq')) {
           // name the widest thing inside, so the report says what to fix
           const box = n.getBoundingClientRect();
           let worst = null;
