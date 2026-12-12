@@ -168,10 +168,10 @@ export class CiWatcher {
 
   // Nothing read from a remote URL, a command, or an exception goes into a notice verbatim.
   clean(text, repo) {
-    let value = String(text || '');
+    // Mask whole addresses and credentials before an owner match can split them.
+    const value = scrub(text, this.secrets());
     const owner = repo?.slug.split('/')[0];
-    if (owner) value = value.replace(new RegExp(`(?<![\\w-])${owner.replaceAll('.', '\\.')}(?![\\w-])`, 'gi'), '[owner]');
-    return scrub(value, this.secrets());
+    return owner ? value.replace(new RegExp(`(?<![\\w-])${owner.replaceAll('.', '\\.')}(?![\\w-])`, 'gi'), '[owner]') : value;
   }
 
   async start({ folder, push = null, sha = null, branch = null, sessionId = null, seq = null, title = '', allowed } = {}) {
