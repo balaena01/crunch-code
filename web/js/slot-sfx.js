@@ -16,6 +16,12 @@ export class SlotSfx {
     return !!(this.sfx && this.sfx.live);
   }
 
+  // A short two-note click for a patch installed successfully.
+  install() {
+    if (!this.live) return;
+    for (const i of [0, 1]) this.sfx.tone({ t: i * 0.055, f: hz(penta(6 + 2 * i)), type: 'triangle', dur: 0.13, vol: 0.045, wet: 0.14 });
+  }
+
   // the reels turning, from now for `dur` seconds: a ratchet's ticks, a little faster at first. from: seconds from now
   reelSpin(dur, from = 0) {
     if (!this.live) return;

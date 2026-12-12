@@ -39,6 +39,15 @@ export async function slotUnitChecks({ check }) {
   const vee = board('KBCTK SKSKC TPKRS');
   const line3 = board('SBCTP CCCKR TPKRS');
   const full = board('SSSSS SSSSS SSSSS');
+  // Reel timing describes a settled result. It must never change the grid or turn a blocked pattern into a reach.
+  const { spinSeconds, reachOf, TIMING } = await import('../../web/js/slot-timing.js');
+  const paid = spin(B0, 1, queued(spinDraws(line5)));
+  const blocked = spin(B0, 1, queued(spinDraws(line5, [7])));
+  const vertical = { pays: [{ cells: [4, 9, 14], pt: 10 }] };
+  const snapshot = JSON.stringify(paid);
+  check(reachOf(paid) && !reachOf(blocked) && !reachOf(vertical) &&
+    Math.abs(spinSeconds(paid) - spinSeconds(blocked) - TIMING.reach) < 1e-9 && JSON.stringify(paid) === snapshot,
+    'SHIP IT timing: only a scoring pattern across the last reel gets a pause, and playback leaves the result alone');
   const samples = [
     ['none', base, '', 0],
     ['LINE 5 of STAR (no LINE 3 / LINE 4 inside it)', line5, 'line5:T', 4 * 80],
@@ -99,7 +108,7 @@ export async function slotUnitChecks({ check }) {
   // ── settling ──
   const owed = [0, 1, 2, 3, 4].map((k) => owedOf(1000, k));
   const bonus = [[200, 200], [249, 200], [250, 200], [349, 200], [400, 200], [5000, 200]].map(([pt, q]) => overBonusOf(pt, q));
-  check(owed.join() === '0,500,1000,2000,4000' && bonus.join() === '0,0,1,2,3,3' && QUOTAS.join() === '200,760,2450,5600' && RETURNS.join() === '0,0.5,1,2,4',
+  check(owed.join() === '0,500,1000,2000,4000' && bonus.join() === '0,0,1,2,3,3' && QUOTAS.join() === '210,860,2300,5600' && RETURNS.join() === '0,0.5,1,2,4',
     `SHIP IT settling: a bet of 1,000 comes back as ${owed.join(' / ')} for 0–4 releases; TICKET for going over the quota: ${bonus.join(', ')} (one per quarter, 3 at most); quotas ${QUOTAS.join(' / ')}`);
 
   // ── the same seed → the same run ──
@@ -177,14 +186,14 @@ export async function slotUnitChecks({ check }) {
   // ── the deadline: a release, a quota missed, v1.0 (the last spin's board set: no pattern, 0 PT) ──
   const atDeadline = (sprint, pt, released) => Object.assign(newRun({ id: 'd', bet: 1000, rand: seeded(1) }), { phase: 'spin', sprint, round: 3, spin: 4, spins: 5, pt, released, offers: null, patches: [] });
   const zero = () => queued(spinDraws(base, [], [99, ...Array(9).fill(0)]));
-  const rel = atDeadline(1, 260, 0);
+  const rel = atDeadline(1, 263, 0);
   const tk = rel.tickets;
   move(rel, 'spin', {}, zero());
   const relOk = rel.phase === 'shop' && rel.released === 1 && rel.release.version === 'v0.1' && rel.release.bonus === 1 && rel.tickets === tk + TICKETS.round + TICKETS.release + 1;
   rel.offers = [];
   move(rel, 'next', {}, zero());
   const sprint2 = rel.sprint === 2 && rel.round === 1 && rel.pt === 0 && rel.release === null;
-  const miss = atDeadline(2, 759, 1);
+  const miss = atDeadline(2, 859, 1);
   move(miss, 'spin', {}, zero());
   const ship = atDeadline(4, 5600, 3);
   move(ship, 'spin', {}, zero());
@@ -192,7 +201,23 @@ export async function slotUnitChecks({ check }) {
   left.phase = 'shop';
   move(left, 'leave', {}, zero());
   check(relOk && sprint2 && miss.done && miss.why === 'missed' && miss.owed === 500 && miss.release.missed === true && ship.done && ship.why === 'shipped' && ship.released === 4 && ship.owed === 4000 && left.done && left.why === 'left' && left.owed === 1000,
-    `SHIP IT deadline: 260 / 200 PT releases v0.1 (TICKET +2 +2 +1) and the next sprint starts at 0 PT; 759 / 760 is a quota missed (bet × 0.5 back after 1 release: ${miss.owed}); v1.0 brings back × 4 (${ship.owed}); LEAVE after 2 releases brings back × 1 (${left.owed})`);
+    `SHIP IT deadline: 263 / 210 PT releases v0.1 (TICKET +2 +2 +1) and the next sprint starts at 0 PT; 859 / 860 is a quota missed (bet × 0.5 back after 1 release: ${miss.owed}); v1.0 brings back × 4 (${ship.owed}); LEAVE after 2 releases brings back × 1 (${left.owed})`);
+  // An unversioned save keeps its targets and effects through the shop and the next sprint.
+  const original = atDeadline(2, 760, 1);
+  delete original.rulesVersion;
+  original.patches = ['stargazer', 'testSuite', 'debugger'].map((id) => ({ id, lv: 1 }));
+  const current = buildOf(original.patches);
+  const legacy = buildOf(original.patches, 0, null, 1);
+  const oldRules = S.rulesFor(original);
+  move(original, 'spin', {}, zero());
+  const legacyRelease = original.phase === 'shop' && original.release.quota === 760 && original.released === 2;
+  move(original, 'next', {}, zero());
+  const oldSpin = move(original, 'spin', {}, queued(spinDraws(line5, [])));
+  check(legacyRelease && viewRun(original).quota === 2450 && oldRules.quotas.join() === '200,760,2450,5600' &&
+    oldRules.patches.find((p) => p.id === 'stargazer').fx.symMul.star === 1 && oldSpin.total === 640 &&
+    scoreOf(line5, none, current).total === 1280 && current.symAdd[0] === 1 && current.symAdd[1] === 1 &&
+    legacy.symAdd[0] === 0 && legacy.symAdd[1] === 0,
+    'SHIP IT: old saves keep the original quotas and patches; new common patches help STAR, ; and {}');
   // what the page sees: symbol names, the quota, what LEAVE brings back now
   const V = viewRun(a);
   check(V && V.last && V.last.grid.length === 15 && typeof V.last.grid[0] === 'string' && V.quota === QUOTAS[Math.min(4, a.sprint) - 1] && V.owedNow === a.owed && viewRun(null) === null,
@@ -205,7 +230,7 @@ export async function slotUnitChecks({ check }) {
   const cz = new CasinoT(P, { rand: seeded(5) });
   const d0 = P.R.dopa;
   let v = cz.act({ game: 'slot', action: 'start', bet: 2000, mascot: 'elena' }).slot;
-  const tookBet = P.R.dopa === d0 - 2000 && v.phase === 'kickoff' && v.bet === 2000 && cz.view().slotRules.quotas.join() === '200,760,2450,5600' && v.mascot === 'elena' && v.fav === 'chip';
+  const tookBet = P.R.dopa === d0 - 2000 && v.phase === 'kickoff' && v.bet === 2000 && cz.view().slotRules.quotas.join() === QUOTAS.join() && v.mascot === 'elena' && v.fav === 'chip';
   const busy = (() => {
     try {
       cz.act({ game: 'slot', action: 'start', bet: 2000 });
@@ -319,7 +344,7 @@ export async function slotServerChecks({ check, request, progressNow, restart = 
   const casino = (body) => request('POST', '/api/casino', body);
   const g0 = await request('GET', '/api/casino');
   const rules = g0.json && g0.json.casino && g0.json.casino.slotRules;
-  check(g0.status === 200 && rules && rules.quotas.join() === '200,760,2450,5600' && rules.returns.join() === '0,0.5,1,2,4' && rules.patches.length === 15 && rules.favorites.kujira === 'coffee' && rules.favoriteBonus === 1,
+  check(g0.status === 200 && rules && rules.quotas.join() === '210,860,2300,5600' && rules.returns.join() === '0,0.5,1,2,4' && rules.patches.length === 15 && rules.favorites.kujira === 'coffee' && rules.favoriteBonus === 1,
     `SHIP IT API: GET /api/casino has the slot run (${g0.json && g0.json.casino && JSON.stringify(g0.json.casino.slot && g0.json.casino.slot.phase)}) and its rules (quotas, returns, 15 patches, the dealers' favourites)`);
   // START: the bet leaves the balance, not the lifetime; the dealer named is the run's
   const c0 = await progressNow();

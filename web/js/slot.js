@@ -11,12 +11,13 @@
 // column by column with a bounce; when the last column will finish a pattern it turns a little longer (a reach: never
 // shown for a pattern that does not come). Then luck turns a cell over, DEBUGGER stamps a BUG and walks it off the
 // board, and the patterns light up one by one: their cells pop, a line runs through them, their PT floats up. A spin
-// worth 15 % of the quota brings the banner, 35 % the dealer's cut-in, 75 % the rainbow and the table's sunburst.
+// worth 15 % of the quota lights the total, 35 % brings the dealer's cut-in, 75 % the rainbow and the table's sunburst.
 // The sounds are slot-sfx.js. FX: CALM and "reduce motion" keep the sounds and the lines and drop the motion.
 import { t } from './i18n.js';
 import { fmt, fmtBig } from './theme.js';
 import { icEl } from './icons.js';
 import { SlotSfx } from './slot-sfx.js';
+import { TIMING, reachOf } from './slot-timing.js';
 
 // the symbols, 16 × 16 like icons.js ('#' the colour, '+' a dimmer tone of it): STAR, CHIP, CROWN and ROCKET are the
 // app's own icons; ;, {} and COFFEE are drawn here. Their colours are the screen's colour stage (slot.css)
@@ -134,19 +135,9 @@ const PATCH_NAME = {
 };
 const SYMS = Object.keys(LOOK);
 
-// a spin's timing in seconds: the reels turn at least `reels` from the press, then the columns stop `stopGap` apart
-// (the last one `reach` later when it finishes a pattern); each cell luck moves, each BUG DEBUGGER fixes and each
-// pattern shown take their time (the patterns payMax at most), then `tail`. scripts/slot-sim.mjs counts a run's length
-// with the same numbers (and the same reach rule: keep them the same)
-export const TIMING = { reels: 0.9, stopGap: 0.12, reach: 0.5, luck: 0.25, fix: 0.25, payEach: 0.35, payMax: 2.4, tail: 0.2 };
-// a reach: a pattern that pays and runs from the other columns into the last one
-export const reachOf = (last) => last.pays.some((p) => p.pt > 0 && p.cells.some((i) => i % 5 === 4) && p.cells.some((i) => i % 5 < 4));
-// the seconds a spin's show takes (from the press, the answer of the server counted as at once)
-export const spinSeconds = (last) => TIMING.reels + 4 * TIMING.stopGap + 0.15 + (reachOf(last) ? TIMING.reach : 0) + last.luck.length * TIMING.luck + last.fixed.length * TIMING.fix + Math.min(TIMING.payMax, last.pays.length * TIMING.payEach) + TIMING.tail;
-// a spin's PT against the quota: 0 below 15 %, 1 the banner, 2 the cut-in (35 %), 3 the rainbow (75 %)
+export { TIMING, reachOf, spinSeconds } from './slot-timing.js';
+// A spin's PT against the quota: 0 below 15 %, 1 the total, 2 the cut-in (35 %), 3 the rainbow (75 %).
 export const tierOf = (pt, quota) => (!quota || pt <= 0 ? 0 : pt >= quota * 0.75 ? 3 : pt >= quota * 0.35 ? 2 : pt >= quota * 0.15 ? 1 : 0);
-// the motion is cut short (FX: CALM, or the system's "reduce motion"): the sounds and the lines stay
-const calm = () => document.body.classList.contains('calm') || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
 function el(tag, cls = '', text = null) {
   const n = document.createElement(tag);
@@ -159,7 +150,12 @@ const releaseTickets = (S, R) => (R.tickets.release || 0) + (S.release.bonus || 
 // a multiplier as written in a formula: 2, 1.25
 const mul = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100));
 export const patchName = (id) => PATCH_NAME[id] || id;
-const patchFx = (id) => t(`casino.slot.patch.${id}`);
+const PATCH_ICON = {
+  linter: 'broom', tallMonitor: 'up', italics: 'bolt', rubberDuck: 'spark', debugger: 'bug',
+  testSuite: 'shield', ultrawide: 'ruler', pixelArt: 'brush', pairProgramming: 'chain',
+  overtime: 'timer', ciPipeline: 'branch', scopeCut: 'cut', greenBuild: 'check',
+};
+const patchIcon = (id) => PATCH_ICON[id] ? icEl(PATCH_ICON[id]) : symMark(id === 'espresso' ? 'coffee' : 'star');
 
 // the dealer's favourite symbol (server/slot.js favoriteOf: its table for the built-in characters, else the same
 // FNV-1a of the character's id). R: the rules the server sends (slotRules); none yet → no favourite shown
@@ -218,8 +214,21 @@ export class SlotTable {
     this.rollFrom = 0; // when this page pressed SPIN (the reels turn from then)
     this.rolling = false;
     this.dropFor = null; // the shop: the patch to buy once one held is chosen to be taken off
-    this.leaveArm = 0; // LEAVE was pressed once: a second press within 3 s settles
     this.snd = new SlotSfx(host.sfx);
+    host.body.addEventListener('click', (e) => {
+      if (host.mode === 'slot' && !e.target.closest('.sl-leave')) this.disarmLeave?.();
+    }, true);
+    host.body.addEventListener('keydown', (e) => {
+      if (host.mode !== 'slot' || e.key !== 'Escape' || e.isComposing || host.pending) return;
+      const close = host.body.querySelector('.sl-back, .sl-swap ~ .cz-acts .dim, .sl-patch[aria-expanded="true"], .sl-total[aria-expanded="true"]');
+      if (!close && !host.body.querySelector('.sl-leave.hot')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (close) {
+        close.focus();
+        close.click();
+      } else this.disarmLeave?.();
+    });
   }
 
   get S() {
@@ -234,8 +243,10 @@ export class SlotTable {
   // the arena's table: its bulbs grow faster as the PT come near the quota (0–10)
   heat() {
     const S = this.S;
-    if (!S || S.done || !S.quota) return 0;
-    return Math.max(0, Math.min(10, Math.floor((S.pt / S.quota) * 10)));
+    const turning = this.host.body.dataset.spin && this.quota;
+    if (!S?.quota || (S.done && !turning)) return 0;
+    const pt = turning ? this.quota.shown : S.pt;
+    return Math.max(0, Math.min(10, Math.floor((pt / S.quota) * 10)));
   }
 
   // called by casino.js render(); `force` draws again even when the run has not moved
@@ -254,13 +265,25 @@ export class SlotTable {
     // turning since the press go on in the same board (nothing is drawn again: a phone keeps its frame rate)
     const spun = H.pressed === 'slot:spin' && same && S.last && prev.step !== S.step;
     if (spun) {
-      const dur = wasTurning ? this.animateSpin(S, S.last, { cells: this.cells, board: this.boardEl, quota: this.quota, spin: this.spinBtn, ptBefore: S.pt - S.last.total }) : this.drawRun(S, { animate: true });
+      let dur = 0;
+      if (H.calm) {
+        // Show the settled board in one frame, including the last spin before a shop.
+        this.rollFrom = 0;
+        this.drawRun(S, { animate: false });
+        this.snd.reelStop(4);
+        this.bigWin(S, S.last, this.payOrder(S.last));
+      } else {
+        dur = wasTurning ? this.animateSpin(S, S.last, { cells: this.cells, board: this.boardEl, quota: this.quota, spin: this.spinBtn, ptBefore: S.pt - S.last.total }) : this.drawRun(S, { animate: true });
+      }
       if (S.phase !== 'spin') {
-        H.lockUntil = performance.now() + (dur + 0.6) * 1000;
-        H.later(dur + 0.6, () => this.drawPhase(S, { fresh: true }));
+        H.lockUntil = performance.now() + (dur + TIMING.roundEnd) * 1000;
+        H.body.inert = true;
+        H.later(dur + TIMING.roundEnd, () => this.drawPhase(S, { fresh: true }));
       }
       return;
     }
+    if (!force) this.dropFor = null;
+    if (H.pressed === 'slot:buy' || H.pressed === 'slot:pick') this.snd.install();
     // (LEAVE pressed on this page: the end and its coins show here)
     this.drawPhase(S, { fresh: H.pressed === 'slot:leave', same });
   }
@@ -285,9 +308,66 @@ export class SlotTable {
     return head;
   }
 
-  done() {
+  done(ready = true) {
     this.host.layoutScene();
     this.host.later(0.7, () => this.host.layoutScene());
+    if (ready) this.host.ready();
+  }
+
+  // A patch can still raise a symbol's value while that symbol is off the reels.
+  removed(sym) {
+    return !!sym && this.S?.patches.some(({ id }) => this.R.patches?.find((p) => p.id === id)?.fx.remove === sym);
+  }
+
+  // Use this run's rules, including old saves. Compare the total effect at each level, not just one copy.
+  patchFx(id, lv = 1, upgrade = false) {
+    const fx = this.R.patches?.find((p) => p.id === id)?.fx;
+    if (!fx) return patchName(id);
+    const effect = (at) => upgrade ? `${at(lv)} → ${at(lv + 1)}` : at(lv);
+    const add = (n, unit = '') => effect((k) => `+${mul(k * n)}${unit}`);
+    const values = {
+      linter: () => add(fx.symAdd.semi),
+      espresso: () => add(fx.symMul.coffee),
+      stargazer: () => add(fx.symMul.star),
+      tallMonitor: () => add(fx.patMul.column),
+      italics: () => add(fx.patMul.diag),
+      rubberDuck: () => add(fx.luck, '%'),
+      debugger: () => effect((k) => k * fx.debug),
+      testSuite: () => effect((k) => `÷${mul(1 / (1 - fx.bugCut) ** k)}`),
+      ultrawide: () => add(fx.patMul.line3),
+      pixelArt: () => add(fx.patMul.block),
+      pairProgramming: () => add(fx.luck, '%'),
+      overtime: () => add(fx.spins),
+      ciPipeline: () => add(fx.ci / 4),
+      scopeCut: () => add(fx.luck, '%'),
+      greenBuild: () => add(fx.allMul),
+    };
+    let desc = t(`casino.slot.patch.${id}`, { n: values[id]?.(), more: fx.patMul?.line4 && add(fx.patMul.line4) });
+    if (id === 'debugger' && fx.symAdd?.brace) desc += t('casino.slot.value', { sym: '{}', n: add(fx.symAdd.brace) });
+    if (fx.symAdd?.brace && this.removed('brace')) return desc + ' · ' + t('casino.slot.removed', { sym: '{}' });
+    if (id === 'testSuite' && fx.symAdd?.semi) return desc + t('casino.slot.value', { sym: ';', n: add(fx.symAdd.semi) });
+    return desc;
+  }
+
+  offerEffect(o) {
+    const S = this.S;
+    const last = S.sprint === this.R.sprints && S.round === this.R.rounds - 1;
+    if (last && o.id === 'ciPipeline') return t('casino.slot.noGrowth');
+    return this.patchFx(o.id, o.lv || 1, !!o.lv);
+  }
+
+  // The release is earned at the deadline, even when the PT crossed the line earlier.
+  track(S) {
+    const row = el('div', 'sl-track');
+    this.R.versions.forEach((v, i) => {
+      const done = i < S.released;
+      const next = !S.done && i === S.released;
+      const node = el('span', done ? 'shipped' : next ? 'target' : '');
+      if (next) node.setAttribute('aria-current', 'step');
+      node.append(icEl(done ? 'check' : next ? 'rocket' : 'flag'), document.createTextNode(v));
+      row.appendChild(node);
+    });
+    return row;
   }
 
   // ── lobby ──────────────────────────────────────────────────────────────
@@ -332,7 +412,7 @@ export class SlotTable {
     const H = this.host;
     const head = this.start();
     head.textContent = `BET ${fmtBig(S.bet)} Cr`;
-    H.body.appendChild(el('div', 'cz-msg', t('casino.slot.kickoff')));
+    H.body.append(this.track(S), el('div', 'cz-msg', t('casino.slot.kickoff', { q: fmtBig(S.quota) })));
     const offers = el('div', 'sl-offers');
     for (const o of S.offers || []) {
       const card = this.offerCard(o, { label: 'FREE', onClick: () => H.send('slot', 'pick', { id: o.id }) });
@@ -386,19 +466,32 @@ export class SlotTable {
       for (const i of L.bugs) if (!fixed.has(i)) bugOn(cells[i]);
       for (const p of L.pays) for (const i of p.cells) cells[i].classList.add(p.bug ? 'bugged' : 'hit');
       // the lines once the board has its size (a reload, the page opened again)
-      requestAnimationFrame(() => this.payOrder(L).forEach((p) => this.drawLine(p, { now: true })));
+      requestAnimationFrame(() => {
+        if (board.isConnected && !this.rolling && !H.body.dataset.spin) this.payOrder(L).forEach((p) => this.drawLine(p, { now: true }));
+      });
     }
     const side = el('div', 'sl-side');
     const quota = this.quotaBox(S, ptBefore);
-    // the patterns' lines; on a phone one line at a time (the newest), all of them on a tap
+    // The total stays visible even on a small phone. Expand it for the individual patterns.
     const pays = el('div', 'sl-pays');
-    pays.addEventListener('click', () => pays.classList.toggle('open'));
+    const summary = H.button('', () => {
+      const open = run.classList.toggle('details');
+      summary.setAttribute('aria-expanded', String(open));
+      pays.tabIndex = open && pays.scrollHeight > pays.clientHeight ? 0 : -1;
+      pays.scrollTop = 0;
+    }, 'sl-total');
+    summary.setAttribute('aria-expanded', 'false');
+    summary.setAttribute('aria-controls', 'sl-breakdown');
+    pays.id = 'sl-breakdown';
+    pays.setAttribute('role', 'region');
+    pays.setAttribute('aria-label', t('casino.slot.details'));
+    this.summary = summary;
     this.pays = pays;
     if (L && !animate && !fresh) this.fillPays(pays, L);
-    else if (fresh) pays.appendChild(el('div', 'sl-pay dim', t('casino.slot.roundStart', { r: S.round })));
-    side.append(quota.box, pays);
+    this.showTotal(fresh || animate ? null : L, S);
+    side.append(quota.box, summary, pays);
     run.append(H.dealerTag(), board, side);
-    H.body.appendChild(run);
+    H.body.append(this.track(S), run);
 
     const acts = el('div', 'cz-acts');
     const spin = H.button(`SPIN ${Math.min(S.spin + 1, S.spins)}/${S.spins}`, () => this.pressSpin(), 'main sl-spin');
@@ -408,9 +501,23 @@ export class SlotTable {
     this.cells = cells;
     this.spinBtn = spin;
     this.quota = quota;
-    this.done();
+    this.done(!animate && S.phase === 'spin');
     if (!animate || !L) return 0;
     return this.animateSpin(S, L, { cells, board, quota, spin, ptBefore });
+  }
+
+  showTotal(L, S) {
+    const summary = this.summary;
+    const hits = L?.pays.filter((p) => p.pt > 0).length || 0;
+    const blocked = (L?.pays.length || 0) - hits;
+    const more = !!(L && (L.pays.length || L.fixed.length || L.luck.length));
+    summary.disabled = !more;
+    summary.classList.toggle('paid', hits > 0);
+    const text = !L ? t('casino.slot.roundStart', { r: S.round })
+      : hits ? t('casino.slot.patterns', { n: hits }) : blocked ? t('casino.slot.blocked') : t('casino.slot.noPattern');
+    summary.replaceChildren(el('span', '', text));
+    if (L) summary.appendChild(el('b', '', `+${fmtBig(L.total)} PT`));
+    if (more) summary.appendChild(el('small', '', t('casino.slot.details')));
   }
 
   // the quota box: the version aimed at, PT / QUOTA with a bar, how much and how many spins are left; TICKET, LUCK, BUG
@@ -424,8 +531,9 @@ export class SlotTable {
     if (S.fav) {
       const n = R.favoriteBonus || 1;
       const fav = el('span', 'sl-fav', 'FAV');
-      fav.title = t('casino.slot.favTitle', { sym: symName(S.fav), n });
-      fav.append(symMark(S.fav), document.createTextNode(`+${n}`));
+      const off = this.removed(S.fav);
+      fav.title = off ? t('casino.slot.removed', { sym: symName(S.fav) }) : t('casino.slot.favTitle', { sym: symName(S.fav), n });
+      fav.append(symMark(S.fav), document.createTextNode(off ? 'OFF' : `+${n}`));
       top.appendChild(fav);
     }
     const bar = el('div', 'sl-bar');
@@ -434,19 +542,29 @@ export class SlotTable {
     const left = el('div', 'sl-left');
     // (the round also shows here on a phone, where the line over the board steps aside for the four mode buttons)
     const info = el('div', 'sl-info');
-    info.append(el('span', 'sl-round', `ROUND ${S.round}/${R.rounds} · `), document.createTextNode(`TICKET ${fmt(S.tickets)} · LUCK ${fmt(S.luck)}% · BUG ${Math.round(S.bugRate * 1000) / 10}%`));
+    // Match the server's one-in-a-million draw. A small remaining chance must not read as zero.
+    const bugPercent = Math.round(S.bugRate * 1e6) / 1e4;
+    info.append(el('span', 'sl-round', `ROUND ${S.round}/${R.rounds} · `), document.createTextNode(`TICKET ${fmt(S.tickets)} · LUCK ${fmt(S.luck)}% · BUG ${bugPercent}%`));
     const sub = el('div', 'sl-qsub');
     sub.append(left, info);
     const spinsLeft = (R.rounds - S.round) * S.spins + (S.spins - S.spin);
+    let shown = pt;
     const set = (v) => {
+      shown = v;
       ptEl.textContent = fmtBig(v);
       fill.style.transform = `scaleX(${Math.min(1, v / S.quota).toFixed(4)})`; // (a transform: no layout each frame)
       bar.classList.toggle('full', v >= S.quota);
-      left.textContent = v >= S.quota ? t('casino.slot.reached', { s: spinsLeft }) : t('casino.slot.toGo', { n: fmtBig(S.quota - v), s: spinsLeft });
+      const bonus = Math.floor((v - S.quota) * 4 / S.quota);
+      if (!spinsLeft) left.textContent = v >= S.quota ? t('casino.slot.met') : t('casino.slot.shortPT', { n: fmtBig(S.quota - v) });
+      else if (v < S.quota) left.textContent = t('casino.slot.toGo', { n: fmtBig(S.quota - v), s: spinsLeft });
+      else if (bonus < R.tickets.overMax && S.sprint < R.sprints) {
+        const gap = Math.ceil(S.quota * (1 + (bonus + 1) / 4)) - v;
+        left.textContent = t('casino.slot.bonus', { n: fmtBig(gap), s: spinsLeft });
+      } else left.textContent = t('casino.slot.reached', { s: spinsLeft });
     };
     set(pt);
     box.append(top, bar, sub);
-    return { box, set };
+    return { box, set, get shown() { return shown; } };
   }
 
   // the last spin's lines: luck, DEBUGGER, each pattern with its formula, the total
@@ -456,8 +574,6 @@ export class SlotTable {
     if (L.fixed.length) box.appendChild(el('div', 'sl-pay fix', t('casino.slot.fixed', { n: L.fixed.length })));
     const order = this.payOrder(L);
     order.slice(0, upTo).forEach((p) => box.appendChild(this.payLine(p)));
-    if (!L.pays.length) box.appendChild(el('div', 'sl-pay dim', t('casino.slot.noPattern')));
-    else if (upTo >= order.length) box.appendChild(el('div', `sl-pay total${L.total ? '' : ' zero'}`, `+${fmtBig(L.total)} PT`));
     box.scrollTop = box.scrollHeight;
   }
 
@@ -485,7 +601,7 @@ export class SlotTable {
 
   // the reels of these columns start turning (a strip each; CALM: the cells only dim)
   turn(cols) {
-    const still = calm();
+    const still = this.host.calm;
     for (const col of cols) {
       if (col.classList.contains('rolling')) continue;
       col.classList.add('rolling');
@@ -498,7 +614,7 @@ export class SlotTable {
     col.classList.remove('rolling', 'reach');
     const strip = col.querySelector('.sl-strip');
     if (strip) strip.remove();
-    if (calm()) return;
+    if (this.host.calm) return;
     col.classList.remove('landed');
     void col.offsetWidth;
     col.classList.add('landed');
@@ -531,7 +647,7 @@ export class SlotTable {
     line.setAttribute('points', pts.map((q) => `${q[0].toFixed(1)},${q[1].toFixed(1)}`).join(' '));
     line.setAttribute('class', `sl-line${p.bug ? ' bug' : ''}`);
     svg.appendChild(line);
-    if (now || calm()) return;
+    if (now || this.host.calm) return;
     let len = 0;
     for (let k = 1; k < pts.length; k++) len += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
     line.style.strokeDasharray = p.bug ? '' : `${len}`;
@@ -544,7 +660,7 @@ export class SlotTable {
   // a pattern's PT floats up from its last cell
   pop(p) {
     const board = this.boardEl;
-    if (!board || calm()) return;
+    if (!board || this.host.calm) return;
     const B = board.getBoundingClientRect();
     const r = this.cells[p.cells[p.cells.length - 1]].getBoundingClientRect();
     const n = el('span', `sl-pop${p.bug ? ' bug' : ''}`, p.bug ? 'BUG' : `+${fmtBig(p.pt)}`);
@@ -552,6 +668,7 @@ export class SlotTable {
     n.style.top = `${r.top - B.top + r.height * 0.2}px`;
     board.appendChild(n);
     n.addEventListener('animationend', () => n.remove());
+    n.addEventListener('animationcancel', () => n.remove());
   }
 
   // the spin's show, in the order of TIMING; the buttons wait until it ends. → seconds
@@ -587,7 +704,7 @@ export class SlotTable {
         snd.reach(T.reach + T.stopGap);
       });
     }
-    let at = first + 4 * T.stopGap + 0.15 + (reach ? T.reach : 0);
+    let at = first + 4 * T.stopGap + T.settle + (reach ? T.reach : 0);
     // luck: a cell turns over to its neighbour's symbol
     for (const l of L.luck) {
       H.later(at, () => {
@@ -636,18 +753,19 @@ export class SlotTable {
       at += each;
     });
     const end = at + T.tail;
+    H.body.inert = true;
     H.lockUntil = performance.now() + end * 1000;
     H.later(end, () => {
-      if (!L.pays.length) this.addPay(el('div', 'sl-pay dim', t('casino.slot.noPattern')));
-      else this.addPay(el('div', `sl-pay total${L.total ? '' : ' zero'}`, `+${fmtBig(L.total)} PT`));
-      quota.set(S.pt);
+      this.showTotal(L, S);
+      // Also update the last board before the shop. No spin or bonus target remains after the deadline.
+      const q = this.quotaBox(S, S.pt);
+      if (quota.box.isConnected) quota.box.replaceWith(q.box);
+      this.quota = q;
       if (S.phase === 'spin') {
-        // the round goes on in the same board: the next SPIN, and the quota box with the spins left now
         spin.textContent = `SPIN ${Math.min(S.spin + 1, S.spins)}/${S.spins}`;
         spin.disabled = false;
-        const q = this.quotaBox(S, S.pt);
-        if (quota.box.isConnected) quota.box.replaceWith(q.box);
-        this.quota = q;
+        H.layoutScene();
+        H.ready();
       }
       board.classList.remove('idle');
       delete H.body.dataset.spin;
@@ -656,29 +774,25 @@ export class SlotTable {
     return end;
   }
 
-  // the spin's PT against the quota: coins always; 15 % the banner, 35 % the dealer's cut-in, 75 % the rainbow and
-  // the table's sunburst (casino.js scene: heat 10, for a moment)
+  // Keep ordinary bonuses at the board. Let the deadline or a release have its own ending.
   bigWin(S, L, order) {
     const H = this.host;
     if (!(L.total > 0)) return;
-    let tier = tierOf(L.total, S.quota);
-    // one big moment at a time: a cut-in, the rainbow and the sunburst again within 6 s would pile up on the last ones
-    // (a phone would drop frames): the banner only, then
-    const now = performance.now();
-    if (tier >= 2 && now - (this.bigAt || 0) < 6000) tier = 1;
-    else if (tier >= 2) this.bigAt = now;
+    const tier = tierOf(L.total, S.quota);
     this.snd.payout(tier, order.length);
-    if (!tier) return;
-    const best = order.filter((p) => !p.bug).sort((a, b) => b.pt - a.pt)[0];
-    const sub = best ? `${KIND_NAME[best.kind] || best.kind} · ${SYM_NAME[best.sym] || best.sym}` : '';
+    if (!tier || H.calm || S.phase !== 'spin') return;
+    this.summary.classList.add('bonus');
+    const now = performance.now();
+    if (tier < 2 || (this.bigAt && now - this.bigAt < 6000)) return;
+    this.bigAt = now;
     const title = `+${fmtBig(L.total)} PT`;
-    H.celebrate(tier === 3 ? 5 : tier + 1, tier === 3 ? `MEGA SPIN ${title}` : tier === 2 ? `BIG SPIN ${title}` : title, { kind: 'money', rainbow: tier === 3, sub });
-    if (tier >= 2) {
-      H.react('fail', 2.2); // the dealer is hit
-      H.later(0.25, () => H.cutin('peak', title));
-      this.shake(tier === 3 ? 8 : 5);
-    }
+    H.react('fail', 2.2);
+    this.shake(tier === 3 ? 8 : 5);
+    if (tier === 2) H.later(0.15, () => H.cutin('peak', `BIG SPIN ${title}`));
     if (tier === 3) {
+      const best = order.filter((p) => !p.bug).sort((a, b) => b.pt - a.pt)[0];
+      const sub = best ? `${KIND_NAME[best.kind] || best.kind} · ${SYM_NAME[best.sym] || best.sym}` : '';
+      H.celebrate(5, `MEGA SPIN ${title}`, { kind: 'money', rainbow: true, sub });
       // the table's sunburst (from heat 5; 6 is what DOUBLE UP's 6th win shows: the same weight on a phone)
       H.later(0.4, () => H.say(t('casino.slot.say.huge')));
       H.scene({ heat: 6 });
@@ -688,7 +802,7 @@ export class SlotTable {
 
   // the panel shakes (casino.css cz-hit; --heat sets how hard)
   shake(heat) {
-    if (calm()) return;
+    if (this.host.calm) return;
     const body = this.host.body;
     body.style.setProperty('--heat', String(heat));
     body.classList.remove('cz-hit');
@@ -713,13 +827,18 @@ export class SlotTable {
     }
     if (this.pays) {
       this.pays.textContent = '';
-      this.pays.classList.remove('open');
+      this.pays.tabIndex = -1;
+      this.pays.closest('.sl-run').classList.remove('details');
+      this.summary.setAttribute('aria-expanded', 'false');
+      this.summary.disabled = true;
+      this.summary.classList.remove('paid', 'bonus');
+      this.summary.textContent = t('casino.slot.spinning');
     }
     this.turn(this.cols || []);
-    this.snd.reelSpin(TIMING.reels + 4 * TIMING.stopGap);
+    if (!H.calm) this.snd.reelSpin(TIMING.reels + 4 * TIMING.stopGap);
     await H.send('slot', 'spin');
     // no new board (the server refused, or could not be reached): the board as it was
-    if (this.rolling) {
+    if (this.rolling && H.mode === 'slot') {
       this.rolling = false;
       this.rollFrom = 0;
       this.render(true);
@@ -730,19 +849,26 @@ export class SlotTable {
   leaveButton(S) {
     const H = this.host;
     const x = this.R.returns[S.released] || 0;
+    let armed = 0;
+    let timer;
+    this.disarmLeave = () => {
+      if (!armed) return;
+      armed = 0;
+      clearTimeout(timer);
+      b.textContent = `LEAVE · ×${mul(x)}`;
+      b.classList.remove('hot');
+    };
     const b = H.button(`LEAVE · ×${mul(x)}`, () => {
-      if (Date.now() - this.leaveArm < 3000) {
-        this.leaveArm = 0;
+      if (armed && Date.now() - armed < 3000) {
+        this.disarmLeave();
         H.send('slot', 'leave');
         return;
       }
-      this.leaveArm = Date.now();
-      b.textContent = `LEAVE? · +${fmtBig(S.owedNow)} Cr`;
+      armed = Date.now();
+      b.textContent = `LEAVE? · ${fmtBig(S.owedNow)} Cr`;
       b.classList.add('hot');
-      H.later(3, () => {
-        b.textContent = `LEAVE · ×${mul(x)}`;
-        b.classList.remove('hot');
-      });
+      timer = setTimeout(this.disarmLeave, 3000);
+      H.timers.push(timer);
     }, 'dim sl-leave');
     b.title = t('casino.slot.leaveTitle', { x: mul(x), n: fmtBig(S.owedNow) });
     return b;
@@ -760,12 +886,16 @@ export class SlotTable {
       }
       const b = el('button', `sl-patch r-${p.rarity}`);
       b.type = 'button';
-      b.append(el('span', '', patchName(p.id)));
+      b.append(patchIcon(p.id), el('span', 'sl-name', patchName(p.id)));
       if (p.lv > 1) b.append(el('i', '', `Lv${p.lv}`));
-      b.title = patchFx(p.id);
+      b.title = this.patchFx(p.id, p.lv);
+      if (pick) b.appendChild(el('span', 'sl-fx', b.title));
+      else b.setAttribute('aria-expanded', 'false');
       b.addEventListener('click', () => {
         if (pick) return pick(p.id);
-        tip.textContent = `${patchName(p.id)}${p.lv > 1 ? ` Lv${p.lv}` : ''}: ${patchFx(p.id)}`;
+        const open = b.getAttribute('aria-expanded') !== 'true';
+        row.querySelectorAll('button').forEach((other) => other.setAttribute('aria-expanded', String(open && other === b)));
+        tip.textContent = open ? `${patchName(p.id)}${p.lv > 1 ? ` Lv${p.lv}` : ''} · ${b.title}` : '';
       });
       row.appendChild(b);
     }
@@ -776,12 +906,16 @@ export class SlotTable {
 
   // a patch offered: its rarity, name, level if held, what it does, and what it costs
   offerCard(o, { label, onClick, disabled = false }) {
+    const S = this.S;
+    const R = this.R;
     const card = el('button', `sl-offer r-${o.rarity}`);
     card.type = 'button';
     const top = el('div', 'sl-otop');
-    top.append(el('span', 'sl-rar', o.rarity.toUpperCase()), el('b', '', patchName(o.id)));
+    top.append(patchIcon(o.id), el('b', '', patchName(o.id)), el('span', 'sl-rar', o.rarity.toUpperCase()));
     if (o.lv) top.append(el('i', 'sl-lv', `Lv${o.lv} → ${o.lv + 1}`));
-    card.append(top, el('span', 'sl-fx', patchFx(o.id)), el('span', 'sl-price', label));
+    const fx = R.patches?.find((p) => p.id === o.id)?.fx;
+    if ((fx?.symMul?.[S.fav] || fx?.symAdd?.[S.fav]) && !this.removed(S.fav)) top.appendChild(el('i', 'sl-lv', 'FAV'));
+    card.append(top, el('span', 'sl-fx', this.offerEffect(o)), el('span', 'sl-price', label));
     card.disabled = disabled;
     card.addEventListener('click', onClick);
     return card;
@@ -793,7 +927,10 @@ export class SlotTable {
     const R = this.R;
     const head = this.start();
     head.textContent = `SPRINT ${S.sprint}/${R.sprints} · ROUND ${S.round}/${R.rounds}`;
+    const chosen = this.dropFor && S.offers.find((o) => o.id === this.dropFor);
+    if (chosen) return this.drawSwap(S, chosen);
     const shop = el('div', 'sl-shop');
+    shop.appendChild(this.track(S));
     // a release first (and its moment, once, on the page that played it)
     if (S.release) {
       const line = el('div', 'cz-msg');
@@ -812,21 +949,25 @@ export class SlotTable {
     const info = el('div', 'sl-info sl-shopinfo');
     const versions = R.versions;
     const held = `PATCH ${S.patches.length}/${R.slots}`;
-    info.textContent = nextSprint
-      ? `TICKET ${fmt(S.tickets)} · ${held} · NEXT ${versions[S.sprint] || ''} · QUOTA ${fmtBig((R.quotas || [])[S.sprint] || 0)} PT`
-      : `TICKET ${fmt(S.tickets)} · ${held} · ${S.version} · ${fmtBig(S.pt)} / ${fmtBig(S.quota)} PT`;
+    const inspect = el('button', 'sl-inspect', held);
+    inspect.type = 'button';
+    inspect.title = t('casino.slot.inventory');
+    inspect.setAttribute('aria-label', `${inspect.title} ${S.patches.length}/${R.slots}`);
+    inspect.addEventListener('click', () => this.drawInventory(S));
+    info.append(el('b', '', `TICKET ${fmt(S.tickets)}`), inspect, el('span', '', nextSprint
+      ? `NEXT ${versions[S.sprint] || ''} · ${fmtBig((R.quotas || [])[S.sprint] || 0)} PT`
+      : `${S.version} · ${fmtBig(S.pt)} / ${fmtBig(S.quota)} PT`));
     shop.appendChild(info);
     const full = S.patches.length >= R.slots;
-    // (the plain hint steps aside on a phone; the full-slots and take-off lines stay)
-    const msg = el('div', this.dropFor || full ? 'cz-msg' : 'cz-msg sl-hint', this.dropFor ? t('casino.slot.dropPick', { name: patchName(this.dropFor) }) : full ? t('casino.slot.shopFull') : t('casino.slot.shop'));
+    const msg = el('div', full ? 'cz-msg' : 'cz-msg sl-hint', full ? t('casino.slot.shopFull') : t('casino.slot.shop'));
     shop.appendChild(msg);
     const offers = el('div', 'sl-offers');
     for (const o of S.offers || []) {
       const held = !!o.lv;
       const poor = S.tickets + (full && !held ? R.tickets.drop : 0) < o.price;
       const card = this.offerCard(o, {
-        label: `${o.price} TICKET`,
-        disabled: poor || !!this.dropFor,
+        label: poor ? t('casino.slot.short', { n: o.price, gap: o.price - S.tickets - (full && !held ? R.tickets.drop : 0) }) : `${o.price} TICKET`,
+        disabled: poor,
         onClick: () => {
           if (full && !held) {
             this.dropFor = o.id;
@@ -842,31 +983,54 @@ export class SlotTable {
     shop.appendChild(offers);
     H.body.appendChild(shop);
     const acts = el('div', 'cz-acts');
-    if (this.dropFor) {
-      acts.appendChild(
-        H.button('CANCEL', () => {
-          this.dropFor = null;
-          this.render(true);
-        }, 'dim'),
-      );
-    } else {
-      const reroll = H.button(`REROLL · ${R.tickets.reroll} TICKET`, () => H.send('slot', 'reroll'));
-      reroll.disabled = S.tickets < R.tickets.reroll;
-      acts.append(reroll, H.button(nextSprint ? 'NEXT SPRINT' : 'NEXT ROUND', () => H.send('slot', 'next'), 'main'), this.leaveButton(S));
-    }
+    const reroll = H.button(`REROLL · ${R.tickets.reroll} TICKET`, () => H.send('slot', 'reroll'));
+    reroll.disabled = S.tickets < R.tickets.reroll;
+    acts.append(reroll, H.button(nextSprint ? 'NEXT SPRINT' : 'NEXT ROUND', () => H.send('slot', 'next'), 'main'), this.leaveButton(S));
     H.body.appendChild(acts);
-    const pick = this.dropFor
-      ? (drop) => {
-          const id = this.dropFor;
-          this.dropFor = null;
-          H.send('slot', 'buy', { id, drop });
-        }
-      : null;
-    // the patches held: on a phone only while one is picked to be taken off (TICKET and the count say the rest)
-    const row = this.patchRow(S, pick);
+    const row = this.patchRow(S);
     row.classList.add('sl-inshop');
-    if (pick) row.classList.add('picking');
     H.body.appendChild(row);
+    this.done();
+  }
+
+  // Review all held effects even when the shop is too small for a row of patches. No move is sent.
+  drawInventory(S) {
+    const H = this.host;
+    this.start().textContent = `TICKET ${fmt(S.tickets)}`;
+    const heading = el('div', 'cz-msg', `${t('casino.slot.inventory')} · ${S.patches.length}/${this.R.slots}`);
+    if (S.ciBonus) heading.append(' · ', t('casino.slot.growth', { n: mul(S.ciBonus) }));
+    const list = el('ul', 'sl-owned');
+    for (const p of S.patches) {
+      const item = el('li', `r-${p.rarity}`);
+      item.append(patchIcon(p.id), el('b', '', patchName(p.id)), el('span', 'sl-lv', `Lv${p.lv}`), el('span', 'sl-fx', this.patchFx(p.id, p.lv)));
+      list.appendChild(item);
+    }
+    const acts = el('div', 'cz-acts');
+    acts.appendChild(H.button(t('casino.slot.back'), () => {
+      this.render(true);
+      H.body.querySelector('.sl-inspect')?.focus({ preventScroll: true });
+    }, 'main sl-back'));
+    H.body.append(heading, list, acts);
+    if (list.scrollHeight > list.clientHeight) list.tabIndex = 0;
+    this.done();
+  }
+
+  // Compare what comes in with all five effects that could be removed. The server applies the refund.
+  drawSwap(S, chosen) {
+    const H = this.host;
+    const shop = el('div', 'sl-shop sl-swap');
+    const preview = el('div', 'sl-info sl-shopinfo');
+    const left = S.tickets + this.R.tickets.drop - chosen.price;
+    preview.append(patchIcon(chosen.id), el('b', '', patchName(chosen.id)), el('span', '', `TICKET ${S.tickets} → ${left}`));
+    const incoming = el('div', 'sl-incoming', this.offerEffect(chosen));
+    const msg = el('div', 'cz-msg', t('casino.slot.dropPick', { n: this.R.tickets.drop, price: chosen.price }));
+    shop.append(preview, incoming, msg, this.patchRow(S, (drop) => H.send('slot', 'buy', { id: chosen.id, drop })));
+    const acts = el('div', 'cz-acts');
+    acts.appendChild(H.button('CANCEL', () => {
+      this.dropFor = null;
+      this.render(true);
+    }, 'dim'));
+    H.body.append(shop, acts);
     this.done();
   }
 
@@ -893,8 +1057,8 @@ export class SlotTable {
     if (S.why === 'shipped') msg.appendChild(el('div', '', t('casino.slot.shippedLine')));
     msg.appendChild(this.resultLine(S));
     msg.appendChild(el('div', 'sl-best', `BEST SPIN ${fmtBig(S.best)} PT`));
-    over.appendChild(msg);
-    H.body.appendChild(over);
+    over.append(H.dealerTag(), msg);
+    H.body.append(this.track(S), over);
     const acts = el('div', 'cz-acts');
     acts.appendChild(
       H.button('NEW RUN', () => {
@@ -913,7 +1077,7 @@ export class SlotTable {
       H.say(t('casino.slot.say.missed'));
       H.later(0.1, () => H.cutin('oops', 'DEADLINE MISSED'));
       over.classList.add('missed');
-      if (!calm()) {
+      if (!H.calm) {
         H.body.classList.remove('cz-bust');
         void H.body.offsetWidth;
         H.body.classList.add('cz-bust');
@@ -923,7 +1087,7 @@ export class SlotTable {
       this.snd.release();
       H.react('down');
       H.say(t('casino.slot.say.shipped'));
-      H.celebrate(5, 'v1.0 SHIPPED', { kind: 'money', rainbow: true, sub: `+${fmtBig(S.paid)} Cr` });
+      H.celebrate(5, 'v1.0 SHIPPED', { kind: 'money', rainbow: true, sub: t('casino.slot.paid', { v: S.shipped, x: mul(S.returnNow), n: fmtBig(S.paid) }) });
       H.later(0.3, () => H.cutin('win', 'v1.0 SHIPPED'));
       H.scene({ heat: 6 });
       this.launch();
@@ -933,10 +1097,11 @@ export class SlotTable {
 
   // a rocket lifts off from the bottom of the panel (a release; CALM: none)
   launch() {
-    if (calm()) return;
+    if (this.host.calm) return;
     const r = el('span', 'sl-launch');
     r.appendChild(icEl('rocket'));
     this.host.body.appendChild(r);
     r.addEventListener('animationend', () => r.remove());
+    r.addEventListener('animationcancel', () => r.remove());
   }
 }

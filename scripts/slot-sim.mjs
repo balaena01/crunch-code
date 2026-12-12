@@ -12,6 +12,7 @@
 // greedy (tries each patch it can pay for on the same 40 spins and buys the one that adds the most PT per TICKET;
 // rerolls once when nothing helps). No bot takes a patch off to make room.
 import { newRun, move, buildOf, spin, seeded, priceOf, PATCH, SLOTS, SPRINTS, RETURNS, TICKETS, VERSIONS, SYMBOLS, FAVORITES } from '../server/slot.js';
+import { TIMING, reachOf, spinSeconds } from '../web/js/slot-timing.js';
 
 const argv = process.argv.slice(2);
 const CHECK = argv.includes('--check');
@@ -29,17 +30,10 @@ if (FAV && !SYMBOLS.some((s) => s.id === FAV)) {
   process.exit(2);
 }
 
-// seconds a player takes (docs/internal/slot.md "2."). A spin's show has the numbers of web/js/slot.js TIMING (keep
-// them the same): the reels turn 0.9 s, the five columns stop 0.12 s apart (+0.15 s), a quarter second for each cell
-// luck moves and each BUG DEBUGGER fixes, 0.35 s for each pattern shown (2.4 s at most), 0.2 s at the end. render: what
-// the page took on top of that in a test server (measured 2026-12-06: about 0.05–0.12 s a spin). press: the player's
-// own gap before the next press. The last spin of a round shows the shop 0.6 s after its show (roundEnd)
-const T = { bet: 4, kickoff: 5, press: 0.6, reels: 0.9 + 4 * 0.12 + 0.15, reach: 0.5, render: 0.1, luck: 0.25, fix: 0.25, payEach: 0.35, payMax: 2.4, tail: 0.2, roundEnd: 0.6, shop: 6, buy: 2, reroll: 2, release: 2.5, settle: 4 };
-// a reach (web/js/slot.js reachOf): a pattern that pays and runs from the other columns into the last one makes the
-// last column turn T.reach longer
-const reachOf = (r) => r.pays.some((p) => p.pt > 0 && p.cells.some((i) => i % 5 === 4) && p.cells.some((i) => i % 5 < 4));
+// The show uses the same times as the page. Add the estimated time to render and to choose the next action.
+const T = { bet: 4, kickoff: 5, press: 0.6, render: 0.1, roundEnd: TIMING.roundEnd, shop: 6, buy: 2, reroll: 2, release: 2.5, settle: 4 };
 let reaches = 0;
-const spinTime = (r) => T.press + T.reels + T.render + (reachOf(r) ? T.reach : 0) + r.luck.length * T.luck + r.fixed.length * T.fix + Math.min(T.payMax, r.pays.length * T.payEach) + T.tail;
+const spinTime = (r) => T.press + T.render + spinSeconds(r);
 const spinSecs = []; // every spin's show (without the press), all bots
 
 // the PT a build makes over a round, on the same spins for every build (so two builds compare fairly)

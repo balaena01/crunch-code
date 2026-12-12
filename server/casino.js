@@ -24,7 +24,7 @@
 //              the bet comes back × 0.5 / 1 / 2 / 4 for the releases made. RECORDS: slotBest (most releases in a
 //              run), slotShips (runs that reached v1.0), slotSpin (most PT in one spin).
 import crypto from 'node:crypto';
-import { newRun as newSlotRun, move as moveSlot, viewRun as viewSlot, RULES as SLOT_RULES, SlotError } from './slot.js';
+import { newRun as newSlotRun, move as moveSlot, viewRun as viewSlot, rulesFor as slotRulesFor, SlotError } from './slot.js';
 
 export const DOUBLE_BET = 1000; // the amount a new game starts with when the page names none (DOUBLE UP's bet, HOLD'EM's BUY-IN)
 export const SLOT_NOTES = 10; // SHIP IT's release notes kept in RECORDS (the newest)
@@ -228,20 +228,58 @@ function move(H, p, act) {
   H.events.push({ who: p, act: H.stacks[p] === 0 ? 'allin' : H.bets[o] > 0 ? 'raise' : 'bet', to: H.bets[p] });
 }
 
-// the CPU: how likely its cards win against one unknown hand, the price of a call, and a little chance
+// A four-flush or a straight with two open ends. A draw on the board alone is not a reason to bet.
+function hasDraw(hole, board) {
+  if (board.length !== 3 && board.length !== 4) return false;
+  const cards = hole.concat(board);
+  if (hole.some((c) => cards.filter((x) => suitOf(x) === suitOf(c)).length === 4)) return true;
+  const ranks = new Set(cards.map(rankOf));
+  const shared = new Set(board.map(rankOf));
+  for (let low = 2; low <= 10; low++) {
+    const run = [low, low + 1, low + 2, low + 3];
+    if (run.every((r) => ranks.has(r)) && run.some((r) => !shared.has(r)) && !ranks.has(low + 4) && !ranks.has(low === 2 ? 14 : low - 1)) return true;
+  }
+  return false;
+}
+
+// The dealer sees its own two cards and public information only. Equity is against a random hand.
+// Allow for a stronger range after a raise, especially when the call would commit most of the stack.
+function strategy({ equity: e, odds, facing, opening, inPosition, draw, canRaise, committed }, r) {
+  if (opening) {
+    // First to act from the small blind. Mix in raises instead of almost always completing.
+    const raise = e >= 0.58 ? 0.78 : e >= 0.5 ? 0.52 : e >= 0.43 ? 0.26 : 0.08;
+    return canRaise && r < raise ? 'raise' : 'call';
+  }
+  if (!facing) {
+    // After a check, take more opportunities to bet. Draws can improve on the next street.
+    const bluff = committed ? 0 : draw ? 0.38 : inPosition ? 0.12 : 0.05;
+    const raise = e >= 0.73 ? 0.82 : e >= 0.58 ? (inPosition ? 0.55 : 0.39) : bluff;
+    return canRaise && r < raise ? 'raise' : 'call';
+  }
+  const margin = committed ? 0.09 : inPosition ? 0.045 : 0.075;
+  const edge = e - odds - margin;
+  if (canRaise && (e >= 0.78 || (!committed && e >= 0.58)) && r < (e >= 0.78 ? 0.59 : 0.27)) return 'raise';
+  if (canRaise && !committed && draw && edge > -0.08 && r < 0.15) return 'raise';
+  // Mix close calls over a narrow band, without bluffing into an all-in.
+  return r < 0.5 + edge / 0.15 ? 'call' : 'fold';
+}
+
 function cpuMove(H, rand) {
   const toCall = H.bets.you - H.bets.cpu;
   const e = equity(H.holes.cpu, H.board, rand);
-  const odds = toCall > 0 ? toCall / (H.put.you + H.put.cpu + toCall) : 0;
+  // Unmatched chips go back at the end of the street. They cannot improve the price of a call.
+  const price = Math.min(Math.max(0, toCall), H.stacks.cpu);
+  const odds = price ? price / (2 * (H.put.cpu + price)) : 0;
   const r = rand(1000) / 1000;
   const canRaise = H.stacks.cpu > toCall && H.stacks.you > 0;
-  let act;
-  if (toCall <= 0) act = canRaise && ((e > 0.72 && r < 0.8) || (e > 0.55 && r < 0.4) || r < 0.07) ? 'raise' : 'call';
-  else if (e > 0.8) act = canRaise && r < 0.5 ? 'raise' : 'call';
-  else if (e > odds + 0.08) act = canRaise && e > 0.62 && r < 0.25 ? 'raise' : 'call';
-  else if (e > odds - 0.03 && r < 0.4) act = 'call';
-  else if (canRaise && r > 0.96) act = 'raise';
-  else act = 'fold';
+  let act = strategy({
+    equity: e, odds, canRaise,
+    facing: toCall > 0,
+    opening: H.street === 'preflop' && H.button === 'cpu' && !H.acted.you && H.bets.you === H.blinds[1],
+    inPosition: H.button === 'cpu',
+    draw: hasDraw(H.holes.cpu, H.board),
+    committed: !canRaise || Math.min(H.stacks.cpu - price, H.stacks.you) <= H.put.cpu + price,
+  }, r);
   if (act === 'raise' && (raiseTo(H, 'cpu') - H.bets.cpu >= H.stacks.cpu * 0.6 || (e > 0.85 && r < 0.15))) act = 'allin';
   move(H, 'cpu', act);
 }
@@ -359,7 +397,7 @@ export class Casino {
 
   view() {
     const T = this.tables;
-    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), slot: viewSlot(T.slot), slotRules: SLOT_RULES, bet: DOUBLE_BET, shares: STAKE_SHARES, maxStakeMult: MAX_STAKE_MULT, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
+    return { double: viewDouble(T.double), holdem: viewHoldem(T.holdem), slot: viewSlot(T.slot), slotRules: slotRulesFor(T.slot), bet: DOUBLE_BET, shares: STAKE_SHARES, maxStakeMult: MAX_STAKE_MULT, minBuyIn: MIN_BUY_IN, maxBuyIn: MAX_BUY_IN, maxRounds: MAX_ROUNDS };
   }
 
   // a move: { game: 'double' | 'holdem' | 'slot', action, step, buyIn, bet, id, drop }. → the tables as they are now.
@@ -546,6 +584,20 @@ function viewDouble(D) {
   };
 }
 
+// Mark one best five only after a showdown. Prefer shared cards when two selections tie.
+function winningCards(H) {
+  if (!H.result?.showdown || H.result.winner === 'split') return [];
+  const cards = H.holes[H.result.winner].concat(H.board);
+  const best = score(cards);
+  for (let i = 0; i < cards.length - 1; i++) {
+    for (let j = i + 1; j < cards.length; j++) {
+      const five = cards.filter((_, k) => i !== k && j !== k);
+      if (score(five) === best) return five.map(cardName);
+    }
+  }
+  return [];
+}
+
 function viewHoldem(H) {
   if (!H) return null;
   const mine = H.phase === 'act' && H.toAct === 'you';
@@ -571,6 +623,8 @@ function viewHoldem(H) {
     pot: cr(H.put.you + H.put.cpu),
     board: H.board.map(cardName),
     you: H.holes.you.map(cardName),
+    yourHand: mine && H.board.length >= 3 ? handName(score(H.holes.you.concat(H.board))) : null,
+    winningCards: winningCards(H),
     cpu: shown ? H.holes.cpu.map(cardName) : null,
     toCall: cr(Math.min(toCall, H.stacks.you)),
     // RAISE: the bet it makes; 0 when only ALL IN is left (the raise would take every chip) or no raise is possible
