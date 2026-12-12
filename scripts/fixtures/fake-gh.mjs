@@ -8,7 +8,7 @@
 //     "loggedOut": false, "missing": false }
 //   appear: the lists before its runs show up (0: at once); polls: the lists a run is in progress before it completes
 //   (null: it never completes). Each run list of a commit is counted in FAKE_GH_DIR/count-<sha>; every call is written
-//   to FAKE_GH_DIR/calls.log (one line: its arguments).
+//   to FAKE_GH_DIR/calls.log (the repository owner is omitted).
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -27,7 +27,8 @@ try {
 }
 if (dir) {
   try {
-    fs.appendFileSync(path.join(dir, 'calls.log'), `${args.join(' ')}\n`);
+    const safe = args.map((arg, i) => args[i - 1] === '-R' ? arg.split('/').pop() : arg);
+    fs.appendFileSync(path.join(dir, 'calls.log'), `${safe.join(' ')}\n`);
   } catch {
     /* no log */
   }
@@ -67,9 +68,10 @@ if (args[0] === 'run' && args[1] === 'list') {
     /* not counted */
   }
   const seen = n - (p.appear || 0);
-  const runs = seen <= 0 ? [] : (p.runs || []).map((r) => {
+  const branch = opt('--branch');
+  const runs = seen <= 0 ? [] : (p.runs || []).filter((r) => !branch || !r.branch || r.branch === branch).map((r) => {
     const done = r.polls != null && seen > r.polls;
-    return { databaseId: r.id, name: r.name, workflowName: r.name, status: done ? 'completed' : 'in_progress', conclusion: done ? r.conclusion : '' };
+    return { databaseId: r.id, name: r.name, workflowName: r.name, headBranch: r.branch || branch, headSha: r.sha || sha, status: done ? 'completed' : 'in_progress', conclusion: done ? r.conclusion : '' };
   });
   out(`${JSON.stringify(runs)}\n`);
   process.exit(0);

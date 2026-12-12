@@ -537,8 +537,8 @@ export async function gmUnitChecks({ check }) {
         };
 
         // Fire both paths concurrently (crunch-sh direct callback + harness tool.call/tool.result)
-        GmHost.prototype.seePush.call(dedupHost, dedupSess, dedupRun, { type: 'tool.call', id: 'dup1', name: 'crunch-sh/run', args: J({ cmd: 'git push origin main' }) });
-        GmHost.prototype.seeShPush.call(dedupHost, 's9', { cwd: tmpRepo, dir: null });
+        GmHost.prototype.seePush.call(dedupHost, dedupSess, dedupRun, { type: 'tool.call', id: 'dup1', name: 'crunch-sh/run', args: J({ cmd: 'git push origin HEAD' }) });
+        GmHost.prototype.seeShPush.call(dedupHost, 's9', CI.matchPush('git push origin HEAD', tmpRepo));
         GmHost.prototype.seePush.call(dedupHost, dedupSess, dedupRun, { type: 'tool.result', id: 'dup1', ok: true });
         const results = await Promise.all(pendingStarts);
         const watchCount = watcher.watches.size;
@@ -3526,7 +3526,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const out = {};
       for (const t of (await record(gmId)).turns.slice(n)) {
         const told = (t.events || []).filter((e) => e.type === 'steer' && Array.isArray(e.notices)).flatMap((e) => e.notices);
-        for (const x of [...((t.display && t.display.notices) || []), ...told]) if (x.k === 'ci') out[x.sha] = x;
+        for (const x of [...((t.display && t.display.notices) || []), ...told]) if (x.k === 'ci' && !['ok', 'failed'].includes(x.sub)) out[x.sha] = x;
       }
       return out;
     };
@@ -3568,7 +3568,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       // the TODO's "running" line: the slow one runs (its run in progress), the repository's name only (read at once: it
       // stops at its time limit, a few seconds in the tests)
       const slow = await until(async () => ((await gmv()).ci.watches || []).find((w) => w.sha === sha.slow.slice(0, 7) && w.state === 'running') || null, 5000);
-      c(slow && slow.repo === 'demo' && slow.branch === 'main' && J(slow.runs.map((r) => [r.name, r.status])) === J([['test', 'in_progress']]) && !J(slow).includes('example'), `its TODO line: the commit, its run in progress, the repository's name and never its owner (${J(slow)})`);
+      c(slow && slow.repo === 'demo' && slow.branch === '' && J(slow.runs.map((r) => [r.name, r.status])) === J([['test', 'in_progress']]) && !J(slow).includes('example'), `its TODO line: the requested SHA without an assumed branch, its run in progress and the repository name without its owner (${J(slow)})`);
       // 4. each ends with a notice: success, failure (the failed job, the end of its log cleaned), cancelled, none, and the
       //    slow one stops at its time limit (timeout)
       const all = await until(async () => {

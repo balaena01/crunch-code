@@ -38,9 +38,67 @@ import { GmDeferred, DEFERRED_MAX, DEFERRED_MS } from './deferred.js';
 import { noticeClass, inQuiet, cleanQuiet, quietAnswer, GmOutbox, LEVELS, DIGEST_MAX, LATE_PUSH_MS } from './notify.js';
 import { groupOf, reviewRows, weekSummary, proposal, cleanDigest, claimsOf, checkClaims, commitKnown, testsOf, REVIEW_EVERY, REVIEW_DAYS, REVIEW_MIN_WOKE, REVIEW_MAX_SHARE, REVIEW_NOISY, RATES, REACT_MS } from './review.js';
 import { msg } from '../i18n.js';
-import { CiWatcher, pushOf } from './ci.js';
+import { CI_ERRORS, CiWatcher, pushOf, pushTargets } from './ci.js';
 
 export const SERVER = 'crunch';
+
+function watchesPush(host, id) {
+  const gm = host.session;
+  return !!(host.data.ci?.on && host.data.shown !== false && gm && id && (id === gm.id || host.watching(id)));
+}
+
+// A gate callback precedes the matching MCP result. Consume it once, including no-op pushes.
+// Only hashes live here, scoped to the running turn. Another push can legitimately be "already watching".
+function gateSaw(run, key, record) {
+  if (!run || !key) return false;
+  const pending = (run.ciFromGate ||= []);
+  if (record) {
+    pending.push(key);
+    if (pending.length > 64) pending.shift();
+    return false;
+  }
+  const at = pending.indexOf(key);
+  if (at < 0) return false;
+  pending.splice(at, 1);
+  return true;
+}
+
+async function registerPush(host, session, hit, targets) {
+  const own = session.id === host.session?.id;
+  const sessionId = own ? null : session.id;
+  const seq = own ? null : session.seq;
+  const allowed = () => watchesPush(host, session.id);
+  const known = session.workspace || path.isAbsolute(hit.cwd || '') || path.isAbsolute(hit.dir || '');
+  const folder = known ? path.resolve(session.workspace || '.', hit.cwd || '.', hit.dir || '.') : null;
+  const seen = new Set();
+  for (const ref of targets) {
+    if (!allowed()) break;
+    const key = JSON.stringify([ref.branch || ref.source, ref.sha, ref.error]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    let r;
+    try {
+      const push = { remote: hit.remote, repo: hit.repo, ...ref };
+      r = await host.ci.start({ folder, sessionId, seq, title: own ? '' : session.title, push, branch: ref.branch, sha: ref.sha, allowed });
+    } catch {
+      r = { error: 'unexpected' };
+    }
+    if (!allowed() || r.error === 'off') break;
+    // A batch can contain many jobs after the limit is reached. One pending notice is enough.
+    if (r.error === 'tooMany' && host.queue?.some((x) => x.kind === 'ci' && x.detail === 'tooMany' && x.id === session.id)) break;
+    const target = r.watch || r.target || {};
+    const error = Object.hasOwn(CI_ERRORS, r.error) ? r.error : 'unexpected';
+    const detail = r.watch ? (r.again ? 'existing' : 'started') : error;
+    const registration = r.watch ? (r.again ? 'already watching' : 'watch started') : `watch not started. ${CI_ERRORS[detail]}`;
+    host.addNotice?.({
+      key: `ci:registration:${target.id || crypto.randomUUID()}:${session.id}:${detail}`,
+      kind: 'ci', id: session.id, seq: seq || 0, result: r.watch ? 'ok' : 'failed', detail, registration,
+      repo: target.repo || '', branch: target.branch || '', sha: target.sha || '',
+    });
+    if (['tooMany', 'notFolder', 'notGit', 'unknownRemote', 'notGithub', 'unexpected'].includes(detail)) break;
+  }
+}
+
 const FILE = () => path.join(DATA_DIR, 'gm.json');
 // wake.overUsage: wake it even while its model is near its plan's limit (the other holds stay)
 // ci.on: watch GitHub Actions after a push (server/gm/ci.js); off at first
@@ -1694,46 +1752,44 @@ export class GmHost {
     return this.view();
   }
 
-  // a session's command that pushes with git (sessions.js onEvent): the call is kept; when its result is ok, the
-  // pushed commit (the folder's HEAD) is watched. Only GameMaster's own pushes and those of the sessions it made or
-  // watches, and only while CI watching is on
+  // Only the matched call's result can register a watch. Keep each batch job separate.
   seePush(s, run, ev) {
-    if (!this.data.ci || !this.data.ci.on) return;
     if (ev.type === 'tool.call') {
-      const p = pushOf(ev);
-      if (p) (run.ciPush ||= new Map()).set(ev.id, p);
+      if (!watchesPush(this, s.id)) return;
+      const hit = pushOf(ev, s.workspace);
+      if (hit) (run.ciPush ||= new Map()).set(ev.id, { hit, generation: this.ci.generation });
       return;
     }
-    if (ev.type !== 'tool.result' || !run.ciPush || !run.ciPush.has(ev.id)) return;
-    const p = run.ciPush.get(ev.id);
+    if (ev.type !== 'tool.result') return;
+    const pending = run.ciPush?.get(ev.id);
+    if (!pending) return;
     run.ciPush.delete(ev.id);
-    const gm = this.session;
-    if (!ev.ok || !gm || this.data.shown === false || (s.id !== gm.id && !this.watching(s.id))) return;
-    const base = p.cwd ? path.resolve(s.workspace || '.', p.cwd) : s.workspace;
-    const own = s.id === gm.id;
-    this.ci.start({ folder: p.dir ? path.resolve(base, p.dir) : base, sessionId: own ? null : s.id, seq: own ? null : s.seq, title: own ? '' : s.title }).catch(() => {});
+    if (!watchesPush(this, s.id) || pending.generation !== this.ci.generation) return;
+    const { hit } = pending;
+    const tasks = [];
+    for (const p of [hit, ...(hit.more || [])]) {
+      if (gateSaw(run, p.key, false) || (!ev.ok && p.job == null)) continue;
+      tasks.push(registerPush(this, s, p, pushTargets(p, ev)));
+    }
+    return Promise.all(tasks);
   }
 
-  // Direct push notification from crunch-sh (server/sh/gate.js) on exit 0 so MCP harnesses
-  // with varying tool.call shapes never miss CI auto-watching.
-  seeShPush(sessionId, { cwd = null, dir = null } = {}) {
-    if (!this.data.ci || !this.data.ci.on) return;
-    const gm = this.session;
-    if (!gm || this.data.shown === false || !sessionId) return;
-    const own = sessionId === gm.id;
-    if (!own && !this.watching(sessionId)) return;
-    const s = own ? gm : this.store && this.store.sessions ? this.store.sessions.get(sessionId) : null;
-    const ws = (s && s.workspace) || '.';
-    const base = cwd ? path.resolve(ws, cwd) : ws;
-    const folder = dir ? path.resolve(base, dir) : base;
-    this.ci.start({ folder, sessionId: own ? null : sessionId, seq: own ? null : (s && s.seq) || null, title: own ? '' : (s && s.title) || '' }).catch(() => {});
+  // The gate sees per-job output even if a harness omits the call or clips its result.
+  seeShPush(sessionId, info = {}) {
+    if (!watchesPush(this, sessionId)) return;
+    const session = this.store?.sessions?.get(sessionId) || (sessionId === this.session.id ? this.session : null);
+    if (!session) return;
+    gateSaw(this.store?.runs?.get(sessionId), info.key, true);
+    return registerPush(this, session, info, info.targets || pushTargets(info, info));
   }
 
-  // its tool ci_watch: one commit of a folder (sha: HEAD when not given). → ci.start's answer; { error: 'off' } while
-  // CI watching is off
-  async ciWatch({ folder, sha = null } = {}) {
-    if (!this.data.ci || !this.data.ci.on) return { error: 'off' };
-    return this.ci.start({ folder, sha });
+  async ciWatch({ folder, sha = null, branch = null } = {}) {
+    if (!this.data.ci?.on) return { error: 'off' };
+    try {
+      return await this.ci.start({ folder, sha, branch });
+    } catch {
+      return { error: 'unexpected' };
+    }
   }
 
   // a watch ended: a notice (its runs, and for a failure the failed jobs and the end of their log, as data; its key:
