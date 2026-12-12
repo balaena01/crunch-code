@@ -5,6 +5,12 @@
     "items": [
       {
         "type": "start",
+        "release": "v0.5.0",
+        "ja": "Crunch Code v0.5.0 を公開した",
+        "en": "Crunch Code v0.5.0 is out"
+      },
+      {
+        "type": "start",
         "release": "v0.4.3",
         "ja": "Crunch Code v0.4.3 を公開した",
         "en": "Crunch Code v0.4.3 is out"
