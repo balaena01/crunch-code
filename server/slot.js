@@ -75,9 +75,9 @@ export const SPINS = 5; // spins in a round (OVERTIME adds)
 export const ROUNDS = 3; // rounds in a sprint
 export const SPRINTS = 4; // sprints in a run (the 4th release is v1.0)
 export const SLOTS = 5; // patches held at once (a patch held again goes up a level instead)
-// PT a sprint must reach (scripts/slot-sim.mjs checks the balance). Raised from [200, 700, 2200, 5000] with the dealer's
-// favourite symbol (2026-12-06): with くじら's COFFEE the bots come out where they were without one
-export const QUOTAS = [200, 760, 2450, 5600];
+// Keep the original targets and patch effects for runs already in progress.
+const FIRST_QUOTAS = [200, 760, 2450, 5600];
+export const QUOTAS = [210, 860, 2300, 5600];
 export const VERSIONS = ['v0.1', 'v0.2', 'v0.3', 'v1.0'];
 export const BUG_RATES = [0.02, 0.04, 0.06, 0.08]; // the chance of a BUG on each cell, by sprint
 export const RETURNS = [0, 0.5, 1, 2, 4]; // the bet comes back × this, by the number of releases
@@ -98,12 +98,12 @@ export const OFFERS = 3; // patches the shop (and the kickoff) shows
 export const PATCHES = [
   { id: 'linter', rarity: 'common', fx: { symAdd: { semi: 1, brace: 1 } } },
   { id: 'espresso', rarity: 'common', fx: { symMul: { coffee: 2 } } },
-  { id: 'stargazer', rarity: 'common', fx: { symMul: { star: 1 } } },
+  { id: 'stargazer', rarity: 'common', fx: { symMul: { star: 3 } } },
   { id: 'tallMonitor', rarity: 'common', fx: { patMul: { column: 2 } } },
   { id: 'italics', rarity: 'common', fx: { patMul: { diag: 2 } } },
   { id: 'rubberDuck', rarity: 'common', fx: { luck: 30 } },
-  { id: 'debugger', rarity: 'common', fx: { debug: 1 } },
-  { id: 'testSuite', rarity: 'common', fx: { bugCut: 0.75 } },
+  { id: 'debugger', rarity: 'common', fx: { debug: 1, symAdd: { brace: 1 } } },
+  { id: 'testSuite', rarity: 'common', fx: { bugCut: 0.75, symAdd: { semi: 1 } } },
   { id: 'ultrawide', rarity: 'rare', fx: { patMul: { line3: 1, line4: 2, line5: 2 } } },
   { id: 'pixelArt', rarity: 'rare', fx: { patMul: { block: 3, v: 3, lambda: 3, zigzag: 3 } } },
   { id: 'pairProgramming', rarity: 'rare', fx: { luck: 60 } },
@@ -113,6 +113,8 @@ export const PATCHES = [
   { id: 'greenBuild', rarity: 'epic', fx: { allMul: 1 } },
 ];
 export const PATCH = Object.fromEntries(PATCHES.map((p) => [p.id, p]));
+const FIRST_FX = { stargazer: { symMul: { star: 1 } }, debugger: { debug: 1 }, testSuite: { bugCut: 0.75 } };
+const RULES_VERSION = 2;
 export const priceOf = (id) => PRICES[PATCH[id].rarity];
 
 // ── a seeded rand for tests and the estimate (mulberry32) ───────────────
@@ -150,7 +152,7 @@ export function favoriteOf(mascot) {
 // ── what the patches add up to ───────────────────────────────────────────
 // patches: [{ id, lv }]. ci: the quarter steps CI PIPELINE has added so far (run.ci). fav: the dealer's favourite
 // symbol (its value + FAVORITE_BONUS), or none
-export function buildOf(patches = [], ci = 0, fav = null) {
+export function buildOf(patches = [], ci = 0, fav = null, rulesVersion = RULES_VERSION) {
   const B = {
     symAdd: SYMBOLS.map(() => 0),
     symMul: SYMBOLS.map(() => 1),
@@ -167,7 +169,7 @@ export function buildOf(patches = [], ci = 0, fav = null) {
     const P = PATCH[p && p.id];
     if (!P) continue;
     const lv = P.unique ? 1 : Math.max(1, Math.floor(Number(p.lv) || 1));
-    const f = P.fx;
+    const f = (rulesVersion === 1 && FIRST_FX[P.id]) || P.fx;
     for (let k = 0; k < lv; k++) {
       for (const [s, n] of Object.entries(f.symAdd || {})) B.symAdd[SYM[s]] += n;
       for (const [s, n] of Object.entries(f.symMul || {})) B.symMul[SYM[s]] += n;
@@ -185,6 +187,8 @@ export function buildOf(patches = [], ci = 0, fav = null) {
   if (fav && SYM[fav] !== undefined) B.symAdd[SYM[fav]] += FAVORITE_BONUS;
   return B;
 }
+
+const buildFor = (S) => buildOf(S.patches, S.ci, S.fav, S.rulesVersion || 1);
 
 export const bugRateOf = (sprint, B) => BUG_RATES[Math.min(BUG_RATES.length, Math.max(1, sprint)) - 1] * B.bugMul;
 
@@ -337,6 +341,7 @@ export class SlotError extends Error {
 export function newRun({ id, bet, rand, now = 0, mascot = null }) {
   return {
     id,
+    rulesVersion: RULES_VERSION,
     step: 1,
     bet,
     mascot: typeof mascot === 'string' && CHARACTER_ID.test(mascot) ? mascot : null,
@@ -371,7 +376,7 @@ function finish(S, why) {
 
 // the last spin of a round: TICKET, CI PIPELINE, and the shop — or, after the third round, the deadline
 function endRound(S, rand) {
-  const B = buildOf(S.patches, S.ci, S.fav);
+  const B = buildFor(S);
   S.tickets += TICKETS.round;
   S.ci += B.ciStep;
   if (S.round < ROUNDS) {
@@ -379,7 +384,7 @@ function endRound(S, rand) {
     S.offers = offersOf(rand, S.patches);
     return;
   }
-  const quota = QUOTAS[S.sprint - 1];
+  const quota = rulesFor(S).quotas[S.sprint - 1];
   const version = VERSIONS[S.sprint - 1];
   if (S.pt < quota) {
     S.release = { version, pt: S.pt, quota, missed: true };
@@ -417,12 +422,12 @@ export function move(S, action, body = {}, rand) {
     S.patches.push({ id, lv: 1 });
     S.offers = null;
     S.phase = 'spin';
-    S.spins = buildOf(S.patches, S.ci, S.fav).spins;
+    S.spins = buildFor(S).spins;
     return null;
   }
   if (action === 'spin') {
     if (phase !== 'spin' || S.spin >= S.spins) throw new SlotError(409, 'changed');
-    const r = spin(buildOf(S.patches, S.ci, S.fav), S.sprint, rand);
+    const r = spin(buildFor(S), S.sprint, rand);
     S.last = r;
     S.pt += r.total;
     S.spin++;
@@ -468,7 +473,7 @@ export function move(S, action, body = {}, rand) {
       S.pt = 0;
     } else S.round++;
     S.spin = 0;
-    S.spins = buildOf(S.patches, S.ci, S.fav).spins;
+    S.spins = buildFor(S).spins;
     S.offers = null;
     S.release = null;
     S.phase = 'spin';
@@ -480,6 +485,7 @@ export function move(S, action, body = {}, rand) {
 // ── what a page sees ─────────────────────────────────────────────────────
 // the rules the page needs to draw and explain (symbols, pattern values, patches, the run's numbers)
 export const RULES = {
+  rulesVersion: RULES_VERSION,
   rows: ROWS,
   cols: COLS,
   symbols: SYMBOLS.map((s) => ({ id: s.id, value: s.value })),
@@ -498,11 +504,19 @@ export const RULES = {
   favoriteBonus: FAVORITE_BONUS,
 };
 
+const FIRST_RULES = {
+  ...RULES,
+  rulesVersion: 1,
+  quotas: FIRST_QUOTAS,
+  patches: RULES.patches.map((p) => ({ ...p, fx: FIRST_FX[p.id] || p.fx })),
+};
+export const rulesFor = (S) => S && (S.rulesVersion || 1) === 1 ? FIRST_RULES : RULES;
+
 // a run as the page gets it: the run itself (nothing in it is secret: no draw is made before its press) and what
 // follows from it (the quota, luck, the BUG chance, what LEAVE would bring back)
 export function viewRun(S) {
   if (!S || typeof S !== 'object') return null;
-  const B = buildOf(S.patches, S.ci, S.fav);
+  const B = buildFor(S);
   const sprint = Math.min(SPRINTS, S.sprint);
   return {
     id: S.id,
@@ -515,7 +529,7 @@ export function viewRun(S) {
     spin: S.spin,
     spins: S.spins,
     pt: S.pt,
-    quota: QUOTAS[sprint - 1],
+    quota: rulesFor(S).quotas[sprint - 1],
     version: VERSIONS[sprint - 1],
     tickets: S.tickets,
     released: S.released,

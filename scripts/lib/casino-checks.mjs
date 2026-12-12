@@ -78,7 +78,8 @@ export async function casinoServerChecks({ check, request, progressNow }) {
 
 export async function casinoUnitChecks({ check }) {
   // the poker hands, and many random tables: the chips always add up, every table ends, the Cr move by bets and payouts
-  const { score, handName, cardOf, Casino: CasinoT } = await import('../../server/casino.js');
+  const { score, handName, cardOf, Casino: CasinoT, raiseTo, blindsOf, MAX_BUY_IN, CHIPS_MAX } = await import('../../server/casino.js');
+  const { seeded } = await import('../../server/slot.js');
   const hand = (s) => handName(score(s.split(' ').map(cardOf)));
   const names = [['AS KS QS JS TS 2D 3C', 'ROYAL FLUSH'], ['AS 2S 3S 4S 5S 9D 9C', 'STRAIGHT FLUSH'], ['9S 9H 9D 9C 2S 3D 4C', 'FOUR OF A KIND'], ['9S 9H 9D 2C 2S 2D 4C', 'FULL HOUSE'], ['AS 9S 7S 4S 2S 3D 4C', 'FLUSH'], ['AS 2D 3C 4H 5S 9D KC', 'STRAIGHT'], ['9S 9H 9D 2C 5S 3D KC', 'THREE OF A KIND'], ['9S 9H 2D 2C 5S 5D KC', 'TWO PAIR'], ['9S 9H 2D 3C 5S 7D KC', 'ONE PAIR'], ['9S JH 2D 3C 5S 7D KC', 'HIGH CARD']];
   const wrong = names.filter(([s, want]) => hand(s) !== want);
@@ -94,6 +95,58 @@ export async function casinoUnitChecks({ check }) {
   };
   const P = { R: { dopa: 1e9 }, stake(a) { this.R.dopa -= a; return true; }, payout(a) { this.R.dopa += a; return a; }, casinoRecord() { return []; }, write() {}, publish() {} };
   const cz = new CasinoT(P, { rand });
+  const rules = cz.view();
+  const blinds = { blinds: blindsOf(1000), bets: { you: 10, cpu: 20 }, put: { you: 10, cpu: 20 }, lastRaise: 20, stacks: { you: 990, cpu: 980 } };
+  check(rules.bet === 1000 && rules.minBuyIn === 100 && rules.maxBuyIn === Number.MAX_VALUE / 2 ** 41 &&
+    MAX_BUY_IN === rules.maxBuyIn && CHIPS_MAX === 2 ** 40 && rules.maxRounds === 40 &&
+    rules.shares.join() === '0.25,0.5,1,2' && rules.maxStakeMult === 2 && blinds.blinds.join() === '10,20' &&
+    raiseTo(blinds, 'you') === 60 && raiseTo({ ...blinds, stacks: { you: 990, cpu: 25 } }, 'you') === 45,
+    'Cr games: default, limits, shares, blinds and pot-sized raise including a short stack');
+  let openings = 0;
+  let raises = 0;
+  for (let seed = 100; seed < 260; seed++) {
+    const table = new CasinoT(P, { rand: seeded(seed) }).startHoldem(1000);
+    if (table.button !== 'cpu') continue;
+    openings++;
+    if (table.events.some((e) => e.who === 'cpu' && e.act === 'raise')) raises++;
+  }
+  check(raises > openings * 0.2 && raises < openings * 0.65,
+    `HOLD'EM: the dealer mixes raises and calls from the small blind (${raises} raises in ${openings} openings, seeds 100–259)`);
+  const cards = (s) => s.split(' ').map(cardOf);
+  const publicHand = {
+    ...blinds, buyIn: 1000, hand: 2, step: 1, phase: 'act', street: 'flop', button: 'cpu', toAct: 'you',
+    board: cards('6H 9H 3D'), bets: { you: 0, cpu: 0 }, put: { you: 60, cpu: 60 },
+    stacks: { you: 940, cpu: 940 }, acted: { you: false, cpu: false }, events: [], won: 0,
+  };
+  const reply = (hole, hidden, deck, seed) => {
+    const h = JSON.parse(JSON.stringify(publicHand));
+    h.holes = { cpu: cards(hole), you: cards(hidden) };
+    h.deck = cards(deck);
+    new CasinoT(P, { rand: seeded(seed) }).moveHoldem(h, 'call');
+    return h.events.find((e) => e.who === 'cpu').act;
+  };
+  let bets = 0, air = 0, different = 0;
+  for (let i = 0; i < 32; i++) {
+    const a = reply('8H 7H', '4D 5D', '4H 6C', i);
+    if (a !== reply('8H 7H', 'AS AD', 'KS QC', i)) different++;
+    if (a === 'bet') bets++;
+    if (reply('7C 2H', '4D 5D', '4H 6C', i) === 'bet') air++;
+  }
+  check(!different && bets > air, `HOLD'EM: changing hidden cards changes no decision. Bets with a draw ${bets}/32, with 7-2 offsuit ${air}/32`);
+  const test = new CasinoT({ R: { casino: { holdem: { ...publicHand, holes: { cpu: cards('8H 7H'), you: cards('AS AD') } } } } });
+  const openHand = test.view().holdem;
+  const tHand = test.tables.holdem;
+  Object.assign(tHand, { phase: 'between', result: { winner: 'you', showdown: false, folded: 'cpu' } });
+  const mucked = test.view().holdem;
+  Object.assign(tHand, { board: cards('6H 9H 3D TH KS'), result: { winner: 'cpu', showdown: true } });
+  const show = test.view().holdem;
+  check(!openHand.cpu && openHand.yourHand === 'ONE PAIR' && !openHand.winningCards.length && !mucked.cpu && !mucked.winningCards.length &&
+    show.cpu.join() === '8H,7H' && show.winningCards.sort().join() === '6H,7H,8H,9H,TH',
+    'HOLD\'EM: show the current hand from public cards and your pair, never reveal a fold, mark only the winning five at showdown');
+  Object.assign(tHand, { board: cards('TS JS QS KS AS'), holes: { cpu: cards('3D 3H'), you: cards('2S 2H') }, result: { winner: 'split', showdown: true } });
+  const split = test.view().holdem;
+  check(split.cpu.join() === '3D,3H' && !split.winningCards.length && !split.yourHand,
+    "HOLD'EM: a split reveals the hands at showdown without marking a winner");
   const acts = ['fold', 'call', 'call', 'raise', 'allin'];
   let bad = 0;
   for (let tbl = 0; tbl < 25; tbl++) {
