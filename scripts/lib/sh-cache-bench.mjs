@@ -1,8 +1,11 @@
 // One fresh Sh process per pair. Only Sh's caches are cold, the OS file cache is shared.
 const median = (samples) => [...samples].sort((a, b) => a - b)[Math.floor(samples.length / 2)];
 
-export async function measureShCache({ createClient, cmd, cwd, treeOnly = false, now = () => performance.now() }) {
-  const payload = { cmd, cwd, policy: { workspace: cwd } };
+export async function measureShCache({ createClient, cmd, cwd, policy, treeOnly = false, now = () => performance.now() }) {
+  if (!policy?.off_limits?.length || !policy.off_limits_except?.length || !policy.key_files?.length || policy.allow_keys) {
+    throw new Error('Sh cache timings require the normal protected search policy');
+  }
+  const payload = { cmd, cwd, policy };
   const pairs = [];
   let reference;
   let equal = true;
@@ -39,6 +42,8 @@ export async function measureShCache({ createClient, cmd, cwd, treeOnly = false,
   const report = `medians: startup=${middle('startup').toFixed(1)}ms cold=${middle('cold').toFixed(1)}ms warm=${middle('warm').toFixed(1)}ms`
     + ` speedup=${speedup.toFixed(3)}x pairs=[${ratios}]`
     + ` hits(files/trees)=${pairs.map(({ stats }) => stats.file_hits + '/' + stats.tree_hits).join(',')}`
+    + (treeOnly ? '' : ` parent_reuses=[${pairs.map(({ stats }) => stats.parent_reuses ?? 0).join(', ')}]`)
     + ` invalidations=[${pairs.map(({ stats }) => stats.invalidations).join(', ')}]`;
-  return { equal, hit, speedup, report };
+  const reused = pairs.every(({ stats }) => stats.parent_reuses > 0);
+  return { equal, hit, reused, speedup, report };
 }

@@ -48,8 +48,7 @@ fn default_key_files() -> Vec<String> {
 /// Strips Windows `\\?\` / `\\?\UNC\` extended-length prefixes (case-insensitive, `/` or `\`).
 #[cfg(any(windows, test))]
 pub fn strip_verbatim_prefix_str(s: &str) -> String {
-    if s.len() >= 8 {
-        let head = &s[..8];
+    if let Some(head) = s.get(..8) {
         if head.eq_ignore_ascii_case(r"\\?\UNC\") || head.eq_ignore_ascii_case("//?/UNC/") {
             let rest = s[8..].trim_start_matches(['\\', '/']);
             return format!(r"\\{rest}");
@@ -252,6 +251,46 @@ fn is_within(dir: &Path, candidate: &Path) -> bool {
 }
 
 impl AccessPolicy {
+    // The caller verifies an ordinary path with no reparses. Check the full
+    // child against both spellings of every root, even a single-file root.
+    // All matches (including exceptions) go through check_for_cache instead.
+    #[cfg(windows)]
+    pub(crate) fn outside_data_roots(&self, path: &Path) -> bool {
+        self.off_limits.iter().all(|root| {
+            if !root.is_absolute() || root.to_str().is_none() || is_within(root, path) {
+                return false;
+            }
+            // Refresh aliases on every hit. Unlike canonicalize_best_effort,
+            // never infer that an inaccessible or dangling root is unrelated.
+            let clean = lexical_clean(root);
+            let real = match fs::canonicalize(&clean) {
+                Ok(real) => real,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    // A separate data directory can leave the default home
+                    // folder uncreated. Require a proven parent and no link.
+                    let Some((parent, name)) = clean.parent().zip(clean.file_name()) else {
+                        return false;
+                    };
+                    let Ok(real) = fs::canonicalize(parent) else {
+                        return false;
+                    };
+                    if !fs::symlink_metadata(&clean)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        return false;
+                    }
+                    real.join(name)
+                }
+                Err(_) => return false,
+            };
+            if real.to_str().is_none() {
+                return false;
+            }
+            let real = strip_verbatim_prefix(&real);
+            real == clean || !is_within(&real, path)
+        })
+    }
+
     // Compute key protection and cache exclusion together. Resolve every configured
     // root afresh for each lookup, including when it is a symlink or junction.
     fn data_match(&self, abs: &Path) -> (Option<String>, bool) {
@@ -539,6 +578,7 @@ mod tests {
 
     #[test]
     fn windows_unc_and_wsl_path_normalization_preserves_prefix() {
+        assert_eq!(strip_verbatim_prefix_str(r"\\?\C:\日本語"), r"C:\日本語");
         // Cross-platform unit tests for Windows UNC / WSL normalization helpers.
         assert_eq!(
             normalize_windows_path_str(r"\\wsl.localhost\Ubuntu\home\user"),

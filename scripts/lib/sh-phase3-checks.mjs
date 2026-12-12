@@ -592,10 +592,14 @@ export async function shPhase3Checks({ check }) {
 
     // ── 3. Warm vs Cold 64 MB RAM cache benchmark on repo's server/ + web/ ──
     const createClient = () => new CrunchShClient();
-    const rg = await measureShCache({ createClient, cmd: 'rg requestApproval server web', cwd: ROOT });
-    const fd = await measureShCache({ createClient, cmd: 'fd "\\.js$" server web', cwd: ROOT, treeOnly: true });
+    const policy = buildPolicy({ workspace: ROOT, scratch: scratchDir, roots: [scratchDir] });
+    const rg = await measureShCache({ createClient, cmd: 'rg requestApproval server web', cwd: ROOT, policy });
+    const fd = await measureShCache({ createClient, cmd: 'fd "\\.js$" server web', cwd: ROOT, policy, treeOnly: true });
     check(rg.equal && fd.equal && rg.hit && fd.hit,
       'rg and fd return identical results on cold and warm reads with cache hits');
+    if (process.platform === 'win32') {
+      check(rg.reused, 'rg reuses resolved parents with the normal protected search policy');
+    }
     check(rg.speedup >= 2.0, `warm cache speedup >= 2x (rg ${rg.report}, fd ${fd.report})`);
   } finally {
     lease.revoke();
