@@ -29,5 +29,12 @@
       "SHIP IT: added near-win reach effects and adjusted patches"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.5.0"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.5.0",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.5.0/CrunchCode_0.5.0_x64-setup.exe",
+      "sha256": "3e8327d6cfc5c7796455d7e13a7e47c0ddc3884a66cb31de28727b849de01751",
+      "size": 36202634
+    }
+  }
 }
