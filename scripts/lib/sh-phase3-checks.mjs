@@ -26,6 +26,7 @@ import { ExtensionsManager } from '../../server/extensions.js';
 import { requestApproval, answerApproval, setWorkspaceOf, forgetScope } from '../../server/approvals.js';
 import { crunchShRules } from '../../server/prompt.js';
 import { releaseFetchChecks } from './release-fetch-checks.mjs';
+import { measureShCache } from './sh-cache-bench.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -590,37 +591,12 @@ export async function shPhase3Checks({ check }) {
     }
 
     // ── 3. Warm vs Cold 64 MB RAM cache benchmark on repo's server/ + web/ ──
-    // Isolate startup and each command's tree cache. The OS file cache is shared.
-    const measure = async (cmd) => {
-      const client = new CrunchShClient();
-      try {
-        const payload = { cmd, cwd: ROOT, policy: { workspace: ROOT } };
-        const start = performance.now();
-        await client.ensureReady();
-        const coldStart = performance.now();
-        const cold = await client.run(payload);
-        const coldMs = performance.now() - coldStart;
-        const samples = [];
-        let equal = cold.exit_code === 0;
-        for (let i = 0; i < 5; i++) {
-          const t = performance.now();
-          const warm = await client.run(payload);
-          samples.push(performance.now() - t);
-          equal &&= warm.exit_code === cold.exit_code && warm.stdout === cold.stdout && warm.stderr === cold.stderr;
-        }
-        const medianMs = samples.sort((a, b) => a - b)[2];
-        const stats = await client.cacheStats();
-        const report = `startup=${(coldStart - start).toFixed(1)}ms cold=${coldMs.toFixed(1)}ms warm median=${medianMs.toFixed(1)}ms`;
-        return { equal, stats, report, speedup: coldMs / Math.max(0.05, medianMs) };
-      } finally {
-        client.close();
-      }
-    };
-    const rg = await measure('rg requestApproval server web');
-    const fd = await measure('fd "\\.js$" server web');
-    check(rg.equal && fd.equal && rg.stats.file_hits > 0 && rg.stats.tree_hits > 0 && fd.stats.tree_hits > 0,
+    const createClient = () => new CrunchShClient();
+    const rg = await measureShCache({ createClient, cmd: 'rg requestApproval server web', cwd: ROOT });
+    const fd = await measureShCache({ createClient, cmd: 'fd "\\.js$" server web', cwd: ROOT, treeOnly: true });
+    check(rg.equal && fd.equal && rg.hit && fd.hit,
       'rg and fd return identical results on cold and warm reads with cache hits');
-    check(rg.speedup >= 2.0, `warm cache speedup >= 2x (rg ${rg.report} [${rg.speedup.toFixed(1)}x], fd ${fd.report})`);
+    check(rg.speedup >= 2.0, `warm cache speedup >= 2x (rg ${rg.report}, fd ${fd.report})`);
   } finally {
     lease.revoke();
     forgetScope(scope);

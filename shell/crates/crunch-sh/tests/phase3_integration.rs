@@ -72,7 +72,7 @@ impl Drop for ServeClient {
 fn cache_warm_hits_auto_invalidation_and_key_file_exclusion() {
     let dir = scratch_dir("cache");
     let ws = dir.join("ws");
-    let data = dir.join(".crunch-code");
+    let data = dir.join("synthetic-data");
     fs::create_dir_all(&ws).unwrap();
     fs::create_dir_all(&data).unwrap();
 
@@ -83,8 +83,8 @@ fn cache_warm_hits_auto_invalidation_and_key_file_exclusion() {
         )
         .unwrap();
     }
-    let key_file = data.join("config.json");
-    fs::write(&key_file, "{\"apiKey\":\"top-secret\"}\n").unwrap();
+    fs::write(data.join("config.json"), "synthetic fixture\n").unwrap();
+    fs::write(data.join("ordinary.txt"), "ordinary fixture\n").unwrap();
 
     let mut srv = ServeClient::spawn();
     let policy = json!({
@@ -130,7 +130,7 @@ fn cache_warm_hits_auto_invalidation_and_key_file_exclusion() {
     );
     assert!(r_cat["result"]["stdout"].as_str().unwrap().contains("updated_15"));
 
-    // External modification invalidates cache via OS watcher
+    // A fresh metadata check can see this edit before the watcher delivers its event.
     let target = ws.join("mod_01.rs");
     fs::write(&target, "pub fn func_1() -> usize { 999 }\n// external_edit_marker\n").unwrap();
     let mut saw_external = false;
@@ -150,30 +150,49 @@ fn cache_warm_hits_auto_invalidation_and_key_file_exclusion() {
         }
         thread::sleep(Duration::from_millis(40));
     }
-    assert!(saw_external, "OS watcher must invalidate cached file on external edit");
+    assert!(saw_external, "external edit must be visible");
+    drop(srv);
 
-    // Key file read with allow_keys=true must NEVER enter the cache
-    let before_files = srv.call("cache_stats", json!({}))["result"]["file_count"]
-        .as_u64()
-        .unwrap();
-    let policy_allow = json!({
-        "workspace": ws,
+    // Pending events for either edited module can evict unrelated entries. Use a
+    // fresh process with no other cache traffic and no writes during these reads.
+    let mut isolated = ServeClient::spawn();
+    let mut fixture_policy = json!({
+        "workspace": dir,
         "off_limits": [data],
-        "allow_keys": true
+        "off_limits_except": [data],
+        "allow_keys": false
     });
-    let rk = srv.call(
+    let denied = isolated.call(
         "run",
-        json!({
-            "cmd": format!("cat \"{}\"", key_file.display().to_string().replace('\\', "/")),
-            "cwd": ws,
-            "policy": policy_allow
-        }),
+        json!({"cmd":"cat synthetic-data/config.json", "cwd":dir, "policy":fixture_policy}),
     );
-    assert_eq!(rk["result"]["exit_code"], 0);
-    let after_files = srv.call("cache_stats", json!({}))["result"]["file_count"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(before_files, after_files, "key file must never be cached");
+    assert_ne!(denied["result"]["exit_code"], 0);
+    assert_eq!(denied["result"]["stdout"], "");
+    fixture_policy["allow_keys"] = json!(true);
+    for _ in 0..2 {
+        let read = isolated.call(
+            "run",
+            json!({"cmd":"cat synthetic-data/config.json", "cwd":dir, "policy":fixture_policy}),
+        );
+        assert_eq!(read["result"]["exit_code"], 0);
+        assert_eq!(read["result"]["stdout"], "synthetic fixture\n");
+        let stats = isolated.call("cache_stats", json!({}))["result"].clone();
+        for field in ["file_count", "file_bytes", "file_hits", "file_misses"] {
+            assert_eq!(stats[field], 0, "protected read touched {field}: {stats}");
+        }
+    }
+    // The exception permits caching ordinary siblings, so blanket exclusion cannot pass.
+    let ordinary = isolated.call(
+        "run",
+        json!({"cmd":"cat synthetic-data/ordinary.txt", "cwd":dir, "policy":fixture_policy}),
+    );
+    assert_eq!(ordinary["result"]["stdout"], "ordinary fixture\n");
+    let stats = isolated.call("cache_stats", json!({}))["result"].clone();
+    assert_eq!(
+        stats["file_misses"], 1,
+        "ordinary read skipped cache: {stats}"
+    );
+    drop(isolated);
 
     let _ = fs::remove_dir_all(&dir);
 }

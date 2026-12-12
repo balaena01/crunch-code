@@ -1014,6 +1014,8 @@ impl ShellCommand for RgCommand {
                 }
                 // A sorted single-root walk feeds the matcher directly. Multiple roots
                 // still require a global sort to keep the existing ordering.
+                let literal = opts.literal_index.then(|| opts.patterns[0].as_str());
+                let mut open_input = ctx.cache.search_files(&ctx.policy, literal);
                 let mut process = |file: &Path| {
                     if ctx.abort.is_aborted() || remaining == 0 {
                         return false;
@@ -1025,8 +1027,7 @@ impl ShellCommand for RgCommand {
                         any_match = true;
                         remaining -= 1;
                     } else {
-                        let literal = opts.literal_index.then(|| opts.patterns[0].as_str());
-                        match ctx.cache.search_input(file, &ctx.policy, literal) {
+                        match open_input(file) {
                             Ok(source) => match search(
                                 source,
                                 Some(&name),

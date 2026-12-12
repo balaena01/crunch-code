@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { checkDataDir, testPath } from './lib/test-paths.mjs';
+import { measureShCache } from './lib/sh-cache-bench.mjs';
 import {
   checkShAssets, checkShPlatform, fetchedPath, LOCAL_BIN, PLATFORM, sha256, SH_TARGETS, verifyFetched,
 } from '../server/sh/release.js';
@@ -170,6 +171,44 @@ async function checkMcp() {
   console.log('Synthetic MCP text bytes (standard, compact)', normal, compact);
 }
 
+async function checkCacheTimings() {
+  // Script the clock so scheduling jitter is never needed to test the CI decision.
+  async function measure(cold, faulty = false) {
+    let time = 0;
+    let opened = 0;
+    let closed = 0;
+    const result = await measureShCache({
+      cmd: 'rg fixture .', cwd: work, now: () => time,
+      createClient() {
+        const pair = opened++;
+        const times = [cold[pair], 5, 50, 50, 50, 500];
+        return {
+          async ensureReady() { time += 200; },
+          async run() {
+            time += times.shift();
+            const changed = faulty && pair === 1 && times.length === 0;
+            return { exit_code: 0, stdout: changed ? 'changed' : 'same', stderr: '' };
+          },
+          async cacheStats() {
+            return { tree_hits: 5, file_hits: faulty && pair === 3 ? 0 : 5, invalidations: 0 };
+          },
+          close() { assert.equal(times.length, 0); closed++; },
+        };
+      },
+    });
+    assert.equal(opened, 5);
+    assert.equal(closed, opened);
+    return result;
+  }
+  const jitter = await measure([60, 110, 110, 110, 110]);
+  assert(jitter.equal && jitter.hit);
+  assert.equal(jitter.speedup, 2.2);
+  const regression = await measure([600, 95, 95, 95, 95]);
+  assert.equal(regression.speedup, 1.9);
+  const faulty = await measure([110, 110, 110, 110, 110], true);
+  assert(!faulty.equal && !faulty.hit);
+}
+
 async function checkDeadline() {
   const mock = new CrunchShClient();
   mock.ensureReady = async () => {};
@@ -190,6 +229,7 @@ try {
   checkShPlatform(hello, process.argv[2] || PLATFORM);
   await checkGate();
   await checkMcp();
+  await checkCacheTimings();
   await checkDeadline();
   await checkSearch();
   const res = await client.run({ cmd: 'echo "日本語"', cwd: work });
