@@ -138,7 +138,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // git archive <rev> server web scripts package.json | tar -x, without a shell (tar gets no path: GNU tar from Git
 // Bash reads "C:\..." as a remote host, so it runs inside the folder)
-async function makeCopy(root, rev, dest) {
+export async function makeCopy(root, rev, dest) {
   const git = spawn('git', ['-C', root, 'archive', '--format=tar', rev, ...PARTS], { stdio: ['ignore', 'pipe', 'inherit'] });
   const tar = spawn('tar', ['-x', '-f', '-'], { cwd: dest, stdio: ['pipe', 'inherit', 'inherit'] });
   tar.stdin.on('error', () => {});
@@ -176,7 +176,7 @@ const request = async (port, method, p, body) => {
 };
 
 // one side, one size: a fresh server and browser, the scenario, then the frames on time
-async function shootOne({ o, side, size, root, port, scenario, lib, times, dir }) {
+export async function shootOne({ o, side, size, root, port, scenario, lib, times, dir }) {
   const { keep, startServer, launchBrowser } = lib;
   const world = fs.mkdtempSync(path.join(os.tmpdir(), `crunch-tl-${side}-`));
   keep.dirs.add(world);
@@ -328,7 +328,7 @@ export function diffPng(fa, fb) {
   return { pct: (changed / (a.w * a.h)) * 100, box: changed ? `x=${x0} y=${y0} w=${x1 - x0 + 1} h=${y1 - y0 + 1}` : '' };
 }
 
-function ffmpeg(o, args) {
+export function ffmpeg(o, args) {
   const r = spawnSync(o.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { encoding: 'utf8', windowsHide: true });
   if (r.error) throw new Error(`ffmpeg did not start (${r.error.code || r.error.message}): give --ffmpeg <bin> or FFMPEG`);
   if (r.status !== 0) throw new Error(`ffmpeg failed: ${(r.stderr || '').trim().split('\n').slice(-2).join(' ')}`);
@@ -375,6 +375,14 @@ function sheetAndDiff(o, size, times, sides) {
   return { diff, ok: true };
 }
 
+export async function captureTools(root) {
+  const load = (name) => import(pathToFileURL(path.join(root, 'scripts', 'lib', name + '.mjs')).href);
+  const lib = await load('testserver');
+  const { launchBrowser } = await load('cdp');
+  pagePass = await load('page-pass').catch(() => null);
+  return { ...lib, keep: lib.keeper({ log: console.error }), launchBrowser };
+}
+
 async function main() {
   let o;
   try {
@@ -403,10 +411,8 @@ async function main() {
   const record = { rev: o.before ? null : o.rev, lang: o.lang, times, sizes: {} };
   let failed = false;
   if (!o.sheetOnly) {
-    const lib = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'testserver.mjs')).href);
-    const { launchBrowser } = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'cdp.mjs')).href);
-    pagePass = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'page-pass.mjs')).href).catch(() => null);
-    const keep = lib.keeper({ log: console.error });
+    const lib = await captureTools(o.root);
+    const { keep } = lib;
     let scenario = null;
     if (o.scenario) {
       scenario = (await import(pathToFileURL(o.scenario).href)).default;
@@ -434,7 +440,7 @@ async function main() {
           fs.mkdirSync(dir, { recursive: true });
           for (const f of fs.readdirSync(dir)) if (f.startsWith(`${side}-`)) fs.rmSync(path.join(dir, f));
           try {
-            const r = await shootOne({ o, side, size, root, port: side === 'before' ? o.port : o.port + 1, scenario, lib: { ...lib, keep, launchBrowser }, times, dir });
+            const r = await shootOne({ o, side, size, root, port: side === 'before' ? o.port : o.port + 1, scenario, lib, times, dir });
             (record.sizes[size.label] ||= {})[side] = r;
             const late = r.taken.map((t, k) => t - times[k]).filter((d) => d > o.step / 2).length;
             if (late) console.log(`${side} ${size.label}: ${late} frame(s) taken more than ${o.step / 2}s late (a slow screenshot): use a larger --step`);
