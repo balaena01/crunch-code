@@ -28,7 +28,7 @@ import { ArenaPartyWaves } from './arena-party-waves.js';
 // the constants and small drawing helpers live in arena-common.js (Issue #8); the names other files import from
 // arena.js (scripts/simulate.js) are exported from here as before
 import {
-  SCENES, TAU, pick, clamp, ease, stepColor, back,
+  SCENES, TAU, pick, clamp, ease, stepColor, glint,
   RUSH_WINDOW, rushStage, RUSH, CALM_STEP, CLEAR_INTRO,
 } from './arena-common.js';
 export { skillRarity, SCENES, WAIT_AFTER, RUSH, rushStage, CAST_STEP, CAST_GRAZE, CAST_STAGE, castSteps, castMult, castStage, fmtMult, THINK_SPIN, grandAt, grandStage, grandBonus, fmtSecs } from './arena-common.js';
@@ -80,7 +80,7 @@ export class Arena {
     this.flashAll = 0;
     this.hold = null;
     this.pc = { n: 0, lastAt: -9, total: 0, fired: {}, pop: 0, ever: 0 };
-    this.idle = { power: 0, mult: 1, combo: 0, kick: 0, scroll: 0, spin: 0 };
+    this.idle = { power: 0, mult: 1, combo: 0, kick: 0, spin: 0 };
     // TAP RUSH (tapStrike): the taps in a row, the impacts drawn on top, the screen knocked back from the finger
     this.rush = { n: 0, at: -9, stage: 0, best: 0, lastShape: -1, lastVoice: -1 };
     this.impacts = [];
@@ -88,8 +88,13 @@ export class Arena {
     // waiting: seconds since the AI's last event while a turn runs and nothing waits on you (main.js: waiting())
     this.quiet = 0;
     this.wt = { n: 0, beatAt: -9 };
-    // the comfort setting: the motion added for waits and long tools stops (the numbers and sounds stay)
-    this.reduceMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Keep numbers and sounds when the operating system requests less motion.
+    const motion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    this.reduceMotion = !!motion?.matches;
+    motion?.addEventListener?.('change', ({ matches }) => {
+      this.reduceMotion = this.sea.reduce = matches;
+      this.drawNow = true;
+    });
     // the line under the arena that says what a tap (click) does in this scene (syncTapHint)
     const tapPanel = typeof canvas.closest === 'function' ? canvas.closest('.arena-panel') : null;
     this.tapEl = tapPanel ? tapPanel.querySelector('.arena-tap') : null;
@@ -97,6 +102,9 @@ export class Arena {
     this.tapT = 0;
     // drawing: the seconds since the last drawn frame, and a request to draw on the next one (a tap, a resize)
     this.sinceDraw = 0;
+    this.partsDt = 0;
+    this.calmSince = 0;
+    this.quickUntil = 0;
     this.drawNow = true;
     this.resetTurn();
     this.resize();
@@ -118,9 +126,8 @@ export class Arena {
     this.swarmBgAcc = 0; // accumulated dt while Swarm runs off-screen (throttled ~250ms)
     this.pmBgAcc = 0; // accumulated dt while party RAID runs off-screen (throttled ~250ms)
     this.wfBgAcc = 0; // accumulated dt while solo RAID runs off-screen (throttled ~250ms)
-    this.partsBgAcc = 0; // accumulated dt for off-screen particle decay
     this.scrollBusyUntil = 0; // performance.now() timestamp while LOG is touched/scrolling
-    this.lastTapAt = -9; // arena.t of the most recent tap/click (keeps touch RAID/Swarm at 60fps right after a tap)
+    this.lastTapAt = -9; // Last input time, used to pace passive combat on touch screens.
     if (typeof document !== 'undefined') {
       this._onVis = () => {
         this.hidden = !!document.hidden;
@@ -199,7 +206,8 @@ export class Arena {
     const rawDpr = window.devicePixelRatio || 1;
     this.w = Math.max(10, r.width);
     this.h = Math.max(10, r.height);
-    let dpr = this.touch || finger ? 1 : Math.min(this.maxDpr || 1.5, rawDpr);
+    this.touchDraw = this.touch || finger;
+    let dpr = this.touchDraw ? 1 : Math.min(this.maxDpr || 1.5, rawDpr);
     if (dpr > 1 && this.w * this.h * dpr * dpr > 520000) dpr = 1;
     this.dpr = dpr;
     const cw = Math.round(this.w * this.dpr);
@@ -244,7 +252,6 @@ export class Arena {
       this.swarmBgAcc = 0;
       this.pmBgAcc = 0;
       this.wfBgAcc = 0;
-      this.partsBgAcc = 0;
       if (this.wf) this.wf.routeX = null; // the RAID's route marker starts where it is now, instead of gliding there
     }
     this.seen = on;
@@ -339,14 +346,25 @@ export class Arena {
     if (this.pm && this.pm.done && scene !== 'party') this.pm = null;
     this.scene = scene;
     this.wipe = 1;
+    this.tapT = 0;
     this.drawNow = true;
     if (this.onScene) this.onScene(scene, scene === 'party' && this.pm ? this.pmInfo() : SCENES[scene]);
   }
 
   // ── particles & pops ────────────────────────────────────────────────
+  // Visual effects share a budget. Leave the newest strike legible even during a long rush.
+  get partLimit() {
+    if (this.reduceMotion || this.density < 0.3) return 24;
+    if (this.density < 1) return 56;
+    return this.touchDraw ? 144 : 640;
+  }
+
   spawn(x, y, n, { colors = [C.pink, C.lemon], speed = 180, life = 0.7, size = 2.5, g = 400, kind = 'spark', angle = -Math.PI / 2, spread = TAU, w = 0, h = 0 } = {}) {
-    if (!this.isDrawing()) return;
-    n = Math.round(n * this.density);
+    if (!this.isDrawing() || this.reduceMotion) return;
+    const limit = this.partLimit;
+    n = Math.min(limit, Math.round(n * this.density * (this.touchDraw ? 0.6 : 1)));
+    if (!n) return;
+    if (this.parts.length + n > limit) this.parts.splice(0, this.parts.length + n - limit);
     for (let i = 0; i < n; i++) {
       const a = angle + (Math.random() - 0.5) * spread;
       const s = speed * (0.25 + Math.random() * 0.9);
@@ -365,18 +383,31 @@ export class Arena {
         vr: (Math.random() - 0.5) * 12,
       });
     }
-    if (this.parts.length > 1100) this.parts.splice(0, this.parts.length - 1100);
   }
 
-  pop(x, y, str, color = C.ink, size = 18, rot = 0) {
+  pop(x, y, str, color = C.ink, size = 18, rot = 0, tap = false) {
     if (!this.isDrawing()) return;
-    this.pops.push({ x, y, str, color, size, rot, born: this.t, life: 1 });
+    // Replace overlapping tap numbers at the same spot. Payouts are independent of these labels.
+    if (tap) {
+      for (let i = this.pops.length - 1; i >= 0; i--) {
+        const p = this.pops[i];
+        if (p.tap && Math.abs(p.x - x) < size * 1.4 && Math.abs(p.y - y) < size) this.pops.splice(i, 1);
+      }
+    }
+    // Reserve the header for small release bonuses. Rising from the stage floor covers the result stamp.
+    const castNote = this.scene === 'tool' && !tap && size <= 12 && y > this.h * 0.7;
+    this.pops.push({ x, y, str, color, size, rot, tap, castNote, born: this.t, life: tap ? 0.68 : 1 });
     if (this.pops.length > 60) this.pops.shift();
   }
 
   updateParts(dt) {
     const floor = this.h - 18;
     const parts = this.parts;
+    // The caster can also add a spark directly. Keep the cap when quality changes mid-burst.
+    const limit = this.partLimit;
+    if (parts.length > limit) parts.splice(0, parts.length - limit);
+    if (dt <= 0) return;
+    const drag = Math.pow(0.985, dt * 60);
     for (let i = parts.length - 1; i >= 0; i--) {
       const p = parts[i];
       p.life -= dt;
@@ -386,7 +417,7 @@ export class Arena {
         continue;
       }
       p.vy += p.g * dt;
-      p.vx *= 0.985;
+      p.vx *= drag;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.rot += p.vr * dt;
@@ -400,7 +431,7 @@ export class Arena {
   }
 
   drawParts(g) {
-    if (this.parts.length) {
+    if (this.parts.length && !this.reduceMotion) {
       g.save();
       let hasSparks = false;
       // Pass 1: opaque particles (debris & coins) in source-over without toggling composite modes per particle
@@ -410,6 +441,7 @@ export class Arena {
           hasSparks = true;
           continue;
         }
+        if (p.x < -12 || p.x > this.w + 12 || p.y < -12 || p.y > this.h + 12) continue;
         g.globalAlpha = clamp(p.life / (p.max * 0.5), 0, 1);
         if (p.kind === 'debris') {
           // Direct 4-corner rotated quad avoids save/translate/rotate/restore per debris particle
@@ -451,6 +483,7 @@ export class Arena {
         for (let i = 0; i < this.parts.length; i++) {
           const p = this.parts[i];
           if (p.kind === 'debris' || p.kind === 'coin') continue;
+          if (p.x < -24 || p.x > this.w + 24 || p.y < -24 || p.y > this.h + 24) continue;
           g.globalAlpha = clamp(p.life / (p.max * 0.5), 0, 1);
           g.strokeStyle = p.color;
           g.lineWidth = p.size;
@@ -471,7 +504,8 @@ export class Arena {
         this.rings.splice(i, 1);
         continue;
       }
-      g.globalAlpha = (1 - k) * 0.9;
+      if (this.reduceMotion || this.density < 0.3) continue;
+      g.globalAlpha = (1 - k) * (this.lowFlash ? 0.36 : 0.78);
       g.strokeStyle = r.color;
       g.lineWidth = r.width * (1 - k) + 0.5;
       g.beginPath();
@@ -479,6 +513,7 @@ export class Arena {
       g.stroke();
     }
     g.restore();
+    this.drawImpacts(g);
     if (this.pops.length) {
       g.save();
       const canSprite = typeof document !== 'undefined';
@@ -490,8 +525,21 @@ export class Arena {
           continue;
         }
         // pop in big, settle, drift up
-        const s = age < 0.08 ? 0.4 + age * 13 : 1.45 - Math.min(0.45, (age - 0.08) * 3);
+        const s = this.reduceMotion ? 1 : age < 0.08 ? 0.4 + age * 13 : 1.45 - Math.min(0.45, (age - 0.08) * 3);
         g.globalAlpha = clamp((p.life - age) / 0.35, 0, 1);
+        if (p.castNote) {
+          const cx = (this.w + 78) / 2;
+          g.font = `${p.size}px ${FONT_DISPLAY}`;
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          p.width ??= Math.ceil(g.measureText(p.str).width);
+          const width = Math.min(p.width, Math.max(1, this.w - 104));
+          g.fillStyle = '#030b1b';
+          g.fillRect(cx - width / 2 - 6, 10, width + 12, 20);
+          g.fillStyle = p.color;
+          g.fillText(p.str, cx, 20, width);
+          continue;
+        }
         if (canSprite) {
           // Bake strokeText + fillText once per pop at constant p.size so animated pops blit via drawImage
           let sp = p._sp;
@@ -519,7 +567,7 @@ export class Arena {
             sp = p._sp = { c, w: lw, h: lh };
           }
           g.save();
-          g.translate(p.x, p.y - age * 34);
+          g.translate(p.x, p.y - (this.reduceMotion ? 0 : age * 34));
           if (p.rot) g.rotate(p.rot);
           g.scale(s, s);
           g.drawImage(sp.c, -sp.w / 2, -sp.h / 2, sp.w, sp.h);
@@ -528,7 +576,7 @@ export class Arena {
           g.textAlign = 'center';
           g.textBaseline = 'middle';
           g.save();
-          g.translate(p.x, p.y - age * 34);
+          g.translate(p.x, p.y - (this.reduceMotion ? 0 : age * 34));
           if (p.rot) g.rotate(p.rot);
           g.scale(s, s);
           g.font = `${p.size}px ${FONT_DISPLAY}`;
@@ -547,10 +595,14 @@ export class Arena {
 
   // ── idle: charge ────────────────────────────────────────────────────
   setDraft({ power, mult, combo }) {
-    Object.assign(this.idle, { power, mult, combo });
+    const I = this.idle;
+    // The multiplier drains every frame. Only an increase needs to bypass the idle cap.
+    if (this.scene === 'idle' && (power > I.power || mult > I.mult || combo > I.combo)) this.drawNow = true;
+    Object.assign(I, { power, mult, combo });
   }
 
   kick(intensity, crit, key) {
+    this.drawNow = true;
     // during a raid every keystroke is thrown at the boss (in party mode: at a working lane's monster)
     if (this.raidAlive()) this.typeAttack(key, crit);
     else if (this.pmFighting()) this.pmType(key, crit);
@@ -646,6 +698,7 @@ export class Arena {
   click(e, repeat = false) {
     this.sfx.init();
     this.drawNow = true; // the tap shows on the next frame, even on a calm screen
+    if (this.t - this.lastTapAt > 0.35) this.quickUntil = this.t + 0.15;
     this.lastTapAt = this.t;
     const r = this.c.getBoundingClientRect();
     const x = e.clientX - r.left;
@@ -747,17 +800,16 @@ export class Arena {
       let shape = Math.floor(Math.random() * 3);
       if (shape === R.lastShape) shape = (shape + 1) % 3;
       R.lastShape = shape;
-      this.impacts.push({ x, y, born: this.t, s, crit, shape, color: col });
-      if (this.impacts.length > 24) this.impacts.shift();
-      this.ring(x, y, crit ? 110 : 30 + s * 16, col, 0.32, 3 + s);
-      if (s >= 3 || crit) this.ring(x, y, crit ? 170 : 60 + s * 18, '#fff', 0.45, 2);
-      this.spawn(x, y, crit ? 34 : 8 + s * 6, { colors: [col, '#fff', C.lemon], speed: 240 + s * 50 + (crit ? 200 : 0), g: 300, life: 0.45 });
-      this.spawn(x, y, crit ? 12 : 2 + s * 2, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 320 + s * 30, g: 900, life: 1.1, angle: -Math.PI / 2, spread: 1.6 });
+      this.impact(x, y, s, crit, shape, s || crit ? col : C.cyan);
+      if (up || crit || !this.saveFrames) this.ring(x, y, crit ? 96 : 28 + s * 12, col, 0.28, 2 + s);
+      this.spawn(x, y, crit ? 24 : 6 + s * 4, { colors: [col, '#fff', C.lemon], speed: 240 + s * 50 + (crit ? 200 : 0), g: 300, life: 0.38 });
+      this.spawn(x, y, crit ? 9 : 2 + s, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 320 + s * 30, g: 900, life: 0.9, angle: -Math.PI / 2, spread: 1.6 });
     }
     // the number grows with the rush (and a crit): a long rush reads as a big one
     const p = at || { x, y };
-    const size = Math.round((17 + s * 5 + Math.min(8, R.n * 0.12)) * (crit ? 1.45 : 1));
-    this.pop(p.x, p.y - 14, `+${fmt(amount)}${crit ? ' CRIT!' : ''}`, col, size, (Math.random() - 0.5) * 0.25);
+    const size = Math.round((17 + s * 3 + Math.min(5, R.n * 0.12)) * (crit ? 1.3 : 1));
+    const pad = Math.min(this.w / 2, size * (crit ? 3 : 1.4));
+    this.pop(clamp(p.x, pad, this.w - pad), Math.max(size, p.y - 22), `+${fmt(amount)}${crit ? ' CRIT!' : ''}`, col, size, this.reduceMotion ? 0 : (Math.random() - 0.5) * 0.2, true);
     if (up) {
       // a new step: the slot machine's bigger win, at its level (the kinds alternate, so it is not the same twice)
       this.celebrate(s, `${st.name}!`, { sub: `×${st.mult} Cr · ${t('arena.rush.hits', { n: R.n })}`, color: stepColor(s, this.t), rainbow: s >= 5, x, y, kind: s % 2 ? 'special' : 'money' });
@@ -776,75 +828,79 @@ export class Arena {
     const left = 1 - (this.t - R.at) / RUSH_WINDOW;
     const col = stepColor(s, this.t);
     const cx = this.w / 2;
-    const y = Math.min(78, this.h * 0.3);
+    const y = this.idleTop ? this.idleTop + 30 : Math.min(58, this.h * 0.24);
     const beat = this.reduceMotion ? 0 : Math.max(0, 1 - (this.t - R.at) / 0.15);
+    const bw = Math.min(this.w - 50, 148 + s * 14);
+    const next = RUSH[s + 1];
     g.save();
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
-    g.font = `${Math.round(22 + s * 4 + beat * 6)}px ${FONT_DISPLAY}`;
-    g.lineWidth = 5;
-    g.lineJoin = 'round';
-    g.strokeStyle = '#0b0717';
+    g.fillStyle = 'rgba(4,9,21,0.9)';
+    g.fillRect(cx - bw / 2 - 4, y - 25, bw + 8, next ? 51 : 37);
+    // A new pair of fins lights up at each multiplier. The thin bar is the remaining rush time.
+    g.fillStyle = col;
+    for (let i = 0; i <= s; i++) {
+      const dx = bw / 2 + 6 + i * 5;
+      const len = 19 - i * 3 + 5 * beat;
+      g.fillRect(cx - dx - 3, y - 10 - len / 2, 3, len);
+      g.fillRect(cx + dx, y - 10 - len / 2, 3, len);
+    }
+    g.font = `${Math.round(18 + s * 1.5 + beat * 3)}px ${FONT_DISPLAY}`;
     const label = `${t('arena.rush.hits', { n: R.n })}${RUSH[s].mult > 1 ? `  ×${RUSH[s].mult}` : ''}`;
-    g.strokeText(label, cx, y);
+    g.fillText(label, cx, y, bw);
+    g.fillStyle = '#343457';
+    g.fillRect(cx - bw / 2, y + 5, bw, 4);
     g.fillStyle = col;
-    g.fillText(label, cx, y);
-    const bw = 120 + s * 14;
-    g.fillStyle = 'rgba(255,255,255,0.15)';
-    g.fillRect(cx - bw / 2, y + 6, bw, 4);
-    g.fillStyle = col;
-    g.fillRect(cx - bw / 2, y + 6, bw * left, 4);
-    // the next step: how many taps to go
-    const next = RUSH[s + 1];
+    g.fillRect(cx - bw / 2, y + 5, bw * left, 4);
+    g.fillStyle = C.ink;
     if (next) {
-      g.font = `10px ${FONT_DISPLAY}`;
-      g.fillStyle = C.dim;
-      g.fillText(`NEXT ${next.name} ×${next.mult} · ${next.at - R.n}`, cx, y + 22);
+      g.font = `11px ${FONT_DISPLAY}`;
+      g.fillText(`NEXT ${next.name} ×${next.mult} · ${next.at - R.n}`, cx, y + 22, bw);
     }
     g.restore();
   }
 
-  // the impact flashes of the taps: a starburst, an X or a diamond, white-hot for a tenth of a second
+  impact(x, y, s, crit, shape, color) {
+    if (!this.isDrawing() || this.reduceMotion || this.density < 0.3) return;
+    this.impacts.push({ x, y, born: this.t, s, crit, shape, color });
+    if (this.impacts.length > (this.saveFrames ? 3 : 8)) this.impacts.shift();
+  }
+
+  // A cut opens across the contact point, then two arcs peel away. A heavy hit crosses the first cut.
   drawImpacts(g) {
-    if (!this.impacts.length) return;
-    g.save();
-    g.globalCompositeOperation = 'lighter';
     for (let i = this.impacts.length - 1; i >= 0; i--) {
       const it = this.impacts[i];
-      const k = (this.t - it.born) / (it.crit ? 0.22 : 0.14);
-      if (k >= 1) {
+      const k = (this.t - it.born) / (it.crit ? 0.28 : 0.2);
+      if (k >= 1 || this.reduceMotion) {
         this.impacts.splice(i, 1);
         continue;
       }
-      const R = (it.crit ? 46 : 18 + it.s * 6) * (0.6 + 0.6 * ease(k));
-      g.globalAlpha = 1 - k;
-      g.fillStyle = '#fff';
-      g.beginPath();
-      g.arc(it.x, it.y, R * 0.35 * (1 - k), 0, TAU);
-      g.fill();
-      g.strokeStyle = it.color;
-      g.lineWidth = 2 + it.s * 0.6 + (it.crit ? 2 : 0);
-      g.beginPath();
-      const rays = it.shape === 0 ? 10 + it.s * 2 : it.shape === 1 ? 4 : 8;
-      for (let r = 0; r < rays; r++) {
-        const a = (r / rays) * TAU + (it.shape === 1 ? Math.PI / 4 : 0);
-        const r0 = it.shape === 2 ? R * 0.55 : R * 0.3;
-        const r1 = it.shape === 2 ? R * 0.8 : R * (r % 2 ? 0.8 : 1.15);
-        g.moveTo(it.x + Math.cos(a) * r0, it.y + Math.sin(a) * r0);
-        g.lineTo(it.x + Math.cos(a) * r1, it.y + Math.sin(a) * r1);
+      const reach = (it.crit ? 74 : 38 + it.s * 7) * (0.45 + 0.65 * ease(k));
+      const fade = 1 - k;
+      g.save();
+      g.translate(it.x, it.y);
+      g.rotate(it.shape === 0 ? -0.56 : it.shape === 1 ? 0.62 : -0.14);
+      g.globalAlpha = fade * (this.lowFlash ? 0.55 : 1);
+      glint(g, 0, 0, reach, reach * 0.58 * fade, it.color);
+      glint(g, 0, 0, reach * 0.85, reach * 0.28 * fade, C.ink);
+      if (it.crit || it.s >= 3) {
+        g.rotate(1.1);
+        glint(g, 0, 0, reach * 0.68, reach * 0.2 * fade, it.color);
       }
-      g.stroke();
-      if (it.shape === 2) {
+      if (this.density >= 1) {
+        const r = reach * (0.27 + k * 0.45);
+        g.strokeStyle = it.color;
+        g.lineWidth = (3 + it.s) * fade;
         g.beginPath();
-        g.moveTo(it.x, it.y - R);
-        g.lineTo(it.x + R * 0.6, it.y);
-        g.lineTo(it.x, it.y + R);
-        g.lineTo(it.x - R * 0.6, it.y);
-        g.closePath();
+        for (let j = 0; j < 2; j++) {
+          const a = k * 2 + j * Math.PI;
+          g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          g.arc(0, 0, r, a, a + 1.9 * fade);
+        }
         g.stroke();
       }
+      g.restore();
     }
-    g.restore();
   }
 
   // ── frame ───────────────────────────────────────────────────────────
@@ -877,10 +933,9 @@ export class Arena {
 
     const visible = this.isDrawing();
     const I = this.idle;
-    I.kick *= Math.pow(0.08, dt);
-    I.scroll += dt * (0.25 + I.kick * 2.5 + I.combo * 0.01);
-    I.spin += dt * (0.6 + I.kick * 4);
-    if (this.pf) this.updatePrefill(dt);
+    if (I.kick) I.kick = I.kick < 0.001 ? 0 : I.kick * Math.pow(0.08, dt);
+    if (visible && this.scene === 'idle' && !this.cz && !this.reduceMotion) I.spin += dt * (0.6 + I.kick * 4);
+    if (this.pf && (!this.pf.done || !this.pf.allBroken || this.pf.drillX <= this.w + 200)) this.updatePrefill(dt);
     if (this.th) this.updateThink(dt);
     if (this.wr) this.updateWrite(dt);
     if (this.wf) {
@@ -934,56 +989,51 @@ export class Arena {
     if (this.spells.length) this.updateSpells(simDt);
     this.updateWait();
     this.updateClear();
-    if (visible) {
-      this.partsBgAcc = 0;
-      this.updateParts(simDt);
-    } else if (this.parts.length) {
-      this.partsBgAcc += simDt;
-      if (this.partsBgAcc >= 0.25) {
-        const stepDt = this.partsBgAcc;
-        this.partsBgAcc = 0;
-        this.updateParts(stepDt);
-      }
-    } else {
-      this.partsBgAcc = 0;
-    }
 
-    // not on screen (covered by the DIFF panel, tab hidden, or externally paused): nothing is drawn or sent to the GPU
+    // Discard only cosmetic effects. Spells, hits, payouts and audio above still run on the simulation clock.
     if (!visible) {
+      if (this.parts.length || this.pops.length || this.rings.length || this.impacts.length) {
+        this.parts.length = this.pops.length = this.rings.length = this.impacts.length = 0;
+      }
       this.fadeUnseen(dt);
-      this.sinceDraw = 0;
-      this.syncTapHint(dt);
+      this.partsDt = this.sinceDraw = this.tapT = 0;
       return;
     }
-    // calm screens draw at CALM_FPS, slow waiting animations (blind thinking, waiting boss) draw at 30 fps,
-    // and active gameplay / taps / effects draw on every frame; on skipped frames the 2D canvas keeps its picture
-    // and the screen pass only draws again if its own look changed (the colour stage)
+    if (this.parts.length) this.partsDt += simDt;
     this.sinceDraw += dt;
     const tier = typeof document !== 'undefined' ? Number(document.documentElement.dataset.tier || 0) : 0;
     const screenT = this.t * (this.lowFlash ? 0.25 : 1);
     const step = this.targetStep();
     if (!this.drawNow && step > 0 && this.sinceDraw < step) {
-      if (this.screen.ok) this.screen.render(tier, screenT, { dpr: this.dpr, fresh: false });
-      this.syncTapHint(dt);
+      // Keep a palette change immediate. On a phone the moving rainbow can reuse the canvas cadence too.
+      if (this.screen.ok && (tier !== this.screen.stage || (tier >= 5 && !this.saveFrames))) {
+        this.screen.render(tier, screenT, { dpr: this.dpr, fresh: false });
+      }
       return;
     }
-    // the time since the last drawn frame: what the drawing below moves by (dt when every frame is drawn)
-    const ddt = this.sinceDraw;
+    this.syncTapHint(this.sinceDraw);
+    // A tap on a quiet scene starts its recoil on this frame.
+    const ddt = this.drawNow ? dt : this.sinceDraw;
     this.sinceDraw = 0;
     this.drawNow = false;
+    if (this.parts.length) this.updateParts(this.partsDt);
+    this.partsDt = 0;
 
     const g = this.g;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.sea.backdrop(g, this.w, this.h, this.t, { intensity: this.scene === 'idle' && !this.cz ? 1 : 0.55, dt: ddt }); // a Cr game's table: a calmer sea
+    this.sea.backdrop(g, this.w, this.h, this.t, {
+      intensity: this.scene === 'idle' && !this.cz ? 1 : 0.55, lite: this.saveFrames,
+    });
 
     g.save();
+    const steady = this.reduceMotion || this.lowFlash || this.density < 0.3;
     if (this.shake > 0.3) {
-      g.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
+      if (!steady) g.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
       this.shake *= Math.pow(0.002, ddt);
     }
     // a tap knocks the screen back from the finger; it springs back in about a tenth of a second
     if (Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2) {
-      g.translate(this.recoil.x, this.recoil.y);
+      if (!steady) g.translate(this.recoil.x, this.recoil.y);
       const k = Math.pow(0.0005, ddt);
       this.recoil.x *= k;
       this.recoil.y *= k;
@@ -1027,26 +1077,26 @@ export class Arena {
     if (this.waitShown()) this.drawWait(g);
     if (this.spells.length) this.drawSpells(g);
     this.drawParts(g);
-    this.drawImpacts(g);
     this.drawRush(g);
     if (this.scene === 'party') this.drawPartyTop(g);
     if (this.scene === 'swarm' && this.swarmBoard) this.swarmBoard.drawTop(g);
     this.drawShield(g); // over every scene: a kernel refusal can come at any time
     g.restore();
 
-    if (this.flashAll > 0) {
-      g.fillStyle = `rgba(255,255,255,${this.flashAll})`;
+    if (this.flashAll > 0 && !this.reduceMotion && this.density >= 0.3) {
+      g.fillStyle = `rgba(255,255,255,${this.lowFlash ? Math.min(0.045, this.flashAll) : this.flashAll})`;
       g.fillRect(0, 0, this.w, this.h);
     }
 
+    if (this.reduceMotion || this.density < 0.3) this.wipe = 0;
     if (this.wipe > 0) {
       const info = this.scene === 'party' && this.pm ? this.pmInfo() : SCENES[this.scene];
       const k = 1 - this.wipe;
       g.save();
-      g.globalAlpha = this.wipe * 0.22;
+      g.globalAlpha = this.wipe * (this.lowFlash ? 0.04 : 0.22);
       g.fillStyle = info.color;
       g.fillRect(0, 0, this.w, this.h);
-      g.globalAlpha = this.wipe * 0.55;
+      g.globalAlpha = this.wipe * (this.lowFlash ? 0.1 : 0.55);
       const x = k * (this.w + 160) - 80;
       g.beginPath();
       g.moveTo(x - 40, 0);
@@ -1059,12 +1109,10 @@ export class Arena {
       this.wipe = Math.max(0, this.wipe - ddt * 3.5);
     }
     if (this.screen.ok) this.screen.render(tier, screenT, { dpr: this.dpr, fresh: true });
-    this.syncTapHint(dt);
   }
 
   // while the arena is not drawn, what the drawing runs down still runs down by the time (the scene wipe, the
-  // shake, the recoil), so coming back shows the present instead of replaying them. The rings, floating numbers
-  // and tap flashes are dropped by their age when they are drawn next.
+  // shake, the recoil), so coming back shows the present instead of replaying them.
   fadeUnseen(dt) {
     this.wipe = Math.max(0, this.wipe - dt * 3.5);
     if (this.shake > 0.3) this.shake *= Math.pow(0.002, dt);
@@ -1075,60 +1123,44 @@ export class Arena {
     }
   }
 
-  // minimum seconds between 2D canvas draws + WebGL uploads:
-  //   0         → every frame (60 fps): taps, typing, particles, SKILL CAST, RAID, Swarm, streaming write/think
-  //   ~1/30 s   → 30 fps: slow ambient waiting scenes (hidden thinking without spin, waiting BOSS between heartbeats)
-  //   CALM_STEP → 10 fps: calm IDLE, settled RESULT, WAITING box
+  get saveFrames() {
+    return this.touchDraw || this.density < 1 || this.reduceMotion;
+  }
+
+  // Rates only affect painting and uploads. In particular the needle, waits and hit-stop still tick every frame.
   targetStep() {
-    const cap = this.fpsCap > 0 ? 1 / this.fpsCap - 0.004 : 0;
-    if (!this.everyFrame()) return Math.max(CALM_STEP, cap);
-    const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-    const scrollBusy = this.scrollBusyUntil > now;
-    const finger = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-    const touchDev = this.touch || finger;
-    // while LOG is actively being touched/scrolled on a touch/Duo device, yield ARENA frames (~10 fps)
-    if (scrollBusy && touchDev && !this.hold) {
-      return Math.max(1 / 10 - 0.004, cap);
+    const cap = this.fpsCap > 0 ? Math.max(0, 1 / this.fpsCap - 0.004) : 0;
+    const save = this.saveFrames;
+    if (!this.everyFrame()) {
+      const settled = this.t - this.calmSince >= 6 || this.quiet >= 10;
+      // Hold the picture longer after the entrance. Keep the clock and the waiting indicator alive.
+      if (save && settled) return Math.max(1 / (this.reduceMotion ? 2 : 5) - 0.004, cap);
+      return Math.max(CALM_STEP, cap);
     }
-    // visible Swarm / RAID on touch devices: cap passive rendering (~24 fps) so canvas + WebGL uploads don't starve
-    // touch scrolling; direct taps/holds and heavy impact FX return to 60 fps immediately
-    if (
-      (this.scene === 'swarm' || this.scene === 'party' || this.scene === 'workflow') &&
-      touchDev &&
-      !this.hold &&
-      this.t - this.lastTapAt > 0.45 &&
-      !this.shieldFx &&
-      this.wipe <= 0 &&
-      this.flashAll <= 0 &&
-      this.hitstop <= 0 &&
-      Math.abs(this.recoil.x) + Math.abs(this.recoil.y) <= 0.2 &&
-      !this.impacts.length
-    ) {
+    this.calmSince = this.t;
+    if (this.touchDraw && !this.hold && this.scrollBusyUntil > performance.now()) return Math.max(CALM_STEP, cap);
+    if (this.cz && this.scene === 'idle') return cap;
+
+    // A first strike gets a short full-speed response. Further taps always force their own next frame.
+    const active = save ? Math.max(1 / 30 - 0.004, cap) : cap;
+    if (this.t < this.quickUntil && !this.reduceMotion && this.density >= 1) return cap;
+    if (this.wipe > 0 || this.flashAll > 0 || this.hitstop > 0 || this.hold || this.shieldFx ||
+        Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2 || this.impacts.length) return active;
+    if (this.touchDraw && this.t - this.lastTapAt > 0.45 && (this.scene === 'swarm' || this.scene === 'party' || this.scene === 'workflow')) {
       return Math.max(1 / 24 - 0.004, cap);
     }
-    const interactive =
-      this.wipe > 0 ||
-      this.flashAll > 0 ||
-      this.hitstop > 0 ||
-      this.shake > 0.3 ||
-      this.hold ||
-      this.shieldFx ||
-      Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2 ||
-      this.pops.length > 0 ||
-      this.impacts.length > 0 ||
-      this.spells.length > 0 ||
-      this.idle.kick > 0.02 ||
-      (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW);
-    if (interactive) return cap;
-    // hidden thinking (no streamed nodes/words, no tap spin): breathing core + slow sweep + gentle 2.5s pulse ring is smooth at 30 fps
-    if (this.scene === 'think' && this.thinkBlind && !this.parts.length && (!this.th || (this.th.spin < 0.05 && !this.th.nodes.length && !this.th.words.length && this.th.coreHit <= 0.01))) {
-      return Math.max(1 / 30 - 0.004, cap);
+    if (this.shake > 0.3 || this.pops.length || this.spells.length || this.idle.kick > 0.02 ||
+        (this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW)) return active;
+
+    if (this.scene === 'think' && this.thinkBlind && !this.parts.length && this.th.spin < 0.05 &&
+        !this.th.nodes.length && !this.th.words.length && this.th.coreHit <= 0.01) {
+      return Math.max(save && this.t - this.th.startedAt >= 10 ? CALM_STEP : 1 / 30 - 0.004, cap);
     }
-    // waiting BOSS encounter ("no time limit"): gentle breathe + ambient embers are smooth at 30 fps, jumping to 60 fps on tap/parry/dodge
-    if (this.scene === 'boss' && this.enc && this.enc.state === 'wait' && (!this.enc.beatAt || this.t - this.enc.beatAt > 0.36)) {
-      return Math.max(1 / 30 - 0.004, cap);
+    if (this.scene === 'boss' && this.enc?.state === 'wait') {
+      if (save && this.t - this.enc.born >= 10) return Math.max(1 / 15 - 0.004, cap);
+      if (!this.enc.beatAt || this.t - this.enc.beatAt > 0.36) return Math.max(1 / 30 - 0.004, cap);
     }
-    return cap;
+    return active;
   }
 
   hasActiveFx() {
@@ -1140,10 +1172,7 @@ export class Arena {
     return false;
   }
 
-  // true while something on the arena moves fast: then it is drawn on every animation frame. Calm (false):
-  // IDLE, RESULT after its entrance, and any scene while it shows the WAITING box, with no effect running.
-  // The rainbow colour stages alone do not make every frame drawn: the monitor pass (screen.js) turns their colours on
-  // every frame by itself, without the 2D canvas being drawn or copied again
+  // IDLE, settled RESULT and the WAITING box use calm pacing when no effect is running.
   everyFrame() {
     if (this.hasActiveFx()) return true;
     if (this.scene === 'idle') return !!this.cz; // a Cr game's table: its bulbs and beams move all the time

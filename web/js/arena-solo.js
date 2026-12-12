@@ -345,18 +345,22 @@ export class ArenaSolo {
       if (weight !== 'light' && b.scars.length < 24) b.scars.push({ dx: (x - bp.x - b.kx) / bp.R, dy: (y - bp.y) / bp.R, rot: Math.random() * TAU, len: 0.1 + Math.random() * 0.14 });
       this.hitstopReq(W8.stop);
       this.shake = Math.max(this.shake, W8.shake);
-      if (W8.flashAll) this.flashAll = Math.max(this.flashAll, W8.flashAll);
+      if (W8.flashAll) this.flashAll = Math.max(this.flashAll, Math.min(0.18, W8.flashAll));
       this.spawn(x, y, W8.sparks, { colors: [color, '#fff', C.lemon], speed: 200 + W8.shake * 30, g: 250, life: 0.45 });
       if (weight === 'heavy' || weight === 'ultra') {
+        this.impact(x, y, 3, weight === 'ultra', this.pc.n % 2, color);
         this.spawn(x, y, weight === 'ultra' ? 30 : 14, { kind: 'debris', colors: [b.color, '#2a1a4d'], speed: 320, g: 900, life: 1.2, size: 3 });
         this.ring(x, y, weight === 'ultra' ? 170 : 85, color, 0.4, weight === 'ultra' ? 7 : 5);
       } else if (weight === 'medium') {
         this.ring(x, y, 42, color, 0.25, 3);
       }
     }
-    const size = { light: 12, medium: 15, heavy: 21, ultra: 30 }[weight] + (crit ? 6 : 0);
+    // Read player and party damage on opposite sides of the impact. Keep the face and HP bar clear.
+    const size = Math.min(this.w * 0.075, { light: 12, medium: 15, heavy: 21, ultra: 30 }[weight] + (crit ? 6 : 0));
     const col = shielded ? C.cyan : crit ? C.lemon : weight === 'ultra' ? C.orange : weight === 'heavy' ? C.lemon : by === 'player' ? C.pink : C.ink;
-    this.pop(x + (Math.random() - 0.5) * 28, y - 12 - Math.random() * 12, `${fmtBig(shown)}${crit ? '!' : ''}`, col, size, crit ? -0.22 : (Math.random() - 0.5) * 0.3);
+    const player = by === 'player';
+    const px = player ? bp.x - bp.R - Math.min(48, this.w * 0.14) : Math.min(this.w - size * 2, bp.x + bp.R + 28);
+    this.pop(px, bp.y + 12 + Math.random() * 10, `${fmtBig(shown)}${crit ? '!' : ''}`, col, size, crit ? -0.16 : 0, player);
     if (this.scene === 'workflow') this.sfx.weapon(kind, weight, by === 'player' ? this.pc.n : 0);
     if (by === 'player') this.playerHit(shown, x, y, weight, crit);
   }
@@ -403,7 +407,8 @@ export class ArenaSolo {
     this.spawn(bp.x, bp.y, 34, { colors: ['#ffd23f', '#fff3a8'], speed: 320, g: 650, life: 1.6, kind: 'coin' });
     this.ring(bp.x, bp.y, 220, b.color, 0.6, 8);
     this.hitstopReq(0.12);
-    this.flashAll = Math.max(this.flashAll, 0.5);
+    this.impact(bp.x, bp.y, 5, true, 2, b.color);
+    this.flashAll = Math.max(this.flashAll, 0.2);
     this.sfx.bossDown();
     this.shake = Math.max(this.shake, 14);
     this.pop(bp.x, bp.y, 'DEFEATED!', C.lemon, 26);
@@ -646,7 +651,7 @@ export class ArenaSolo {
     g.stroke();
     // white impact flash
     if (b.flash > 0) {
-      g.fillStyle = `rgba(255,255,255,${b.flash * 0.85})`;
+      g.fillStyle = `rgba(255,255,255,${b.flash * (this.lowFlash || this.reduceMotion ? 0.12 : 0.58)})`;
       g.fill(body);
     }
     g.restore();
@@ -674,7 +679,7 @@ export class ArenaSolo {
 
     // HP bar with a lagging "ghost" chunk
     const frac = this.bossFrac(ph);
-    const bw = Math.min(this.w * 0.42, R * 2.8);
+    const bw = Math.min(this.w * 0.42, Math.max(120, R * 2.8));
     const bx = bp.x - bw / 2;
     const by = bp.y - R - 20;
     g.fillStyle = 'rgba(255,255,255,0.1)';
@@ -683,15 +688,17 @@ export class ArenaSolo {
     g.fillRect(bx, by, bw * b.shown, 7);
     g.fillStyle = enr > 0.5 ? C.red : b.color;
     g.fillRect(bx, by, bw * frac, 7);
+    const hp = `HP ${fmtBig(frac * b.maxHp * DISPLAY)}`;
+    g.font = `9px ${FONT_MONO}`;
+    const nameWidth = Math.max(12, bw - g.measureText(hp).width - 6);
     g.textAlign = 'left';
     g.font = `10px ${FONT_DISPLAY}`;
     g.fillStyle = b.color;
-    // a sponsor's boss: "name · BOSS", cut to leave room for the HP on the right
-    g.fillText(b.sponsor ? fitText(g, `${b.sponsor} · ${b.name}`, Math.max(40, bw * 0.62)) : b.name, bx, by - 5);
+    g.fillText(fitText(g, b.sponsor ? `${b.sponsor} · ${b.name}` : b.name, nameWidth), bx, by - 5);
     g.textAlign = 'right';
     g.font = `9px ${FONT_MONO}`;
     g.fillStyle = C.ink;
-    g.fillText(`HP ${fmtBig(frac * b.maxHp * DISPLAY)}`, bx + bw, by - 5);
+    g.fillText(hp, bx + bw, by - 5);
   }
 
   drawWorkflow(g) {
@@ -888,18 +895,21 @@ export class ArenaSolo {
       }
     }
 
-    // player hit streak (top right)
+    // Keep the streak clear of the boss HP bar on a narrow field.
     const P = this.pc;
     if (P.n > 1 && this.t - P.lastAt < 1.6) {
       const a = clamp((1.6 - (this.t - P.lastAt)) / 0.4, 0, 1);
+      const compact = W < 500;
+      const x = compact ? W * 0.34 : W - 14;
+      const align = compact ? 'center' : 'right';
       g.save();
       g.globalAlpha = a;
-      g.translate(W - 14, 102);
+      g.translate(x, 102);
       g.rotate(-0.05);
-      const s = 1 + P.pop * 0.35;
+      const s = this.reduceMotion ? 1 : 1 + P.pop * (compact ? 0.14 : 0.35);
       g.scale(s, s);
-      g.textAlign = 'right';
-      g.font = `24px ${FONT_DISPLAY}`;
+      g.textAlign = align;
+      g.font = `${compact ? 17 : 24}px ${FONT_DISPLAY}`;
       g.lineWidth = 5;
       g.lineJoin = 'round';
       g.strokeStyle = '#0b0717';
@@ -908,14 +918,14 @@ export class ArenaSolo {
       g.fillText(`${P.n} HITS`, 0, 0);
       g.restore();
       g.globalAlpha = a;
-      g.textAlign = 'right';
+      g.textAlign = align;
       g.font = `10px ${FONT_MONO}`;
       g.fillStyle = C.ink;
-      g.fillText(`TOTAL ${fmtBig(P.total)}`, W - 14, 118);
+      g.fillText(`TOTAL ${fmtBig(P.total)}`, x, 116, W * 0.32);
       const nx = SPECIALS.find((sp) => sp.at > P.n);
       if (nx) {
         g.fillStyle = C.dim;
-        g.fillText(`${nx.at - P.n} → ${SPECIAL_INFO[nx.name].label.replace(/!+$/, '')}`, W - 14, 130);
+        g.fillText(`${nx.at - P.n} → ${SPECIAL_INFO[nx.name].label.replace(/!+$/, '')}`, x, 128, W * 0.32);
       }
       g.globalAlpha = 1;
     }
