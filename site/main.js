@@ -115,15 +115,7 @@
     'phone.zoom': "拡大",
     'hero.review': "レビューもマージの承認も、ひとつの画面で。",
     'demo': "デモ · AI への送信なし",
-    'raid.choose': "依頼の例",
-    'raid.q0': "ログイン修正",
-    'raid.q1': "ダークモード",
-    'raid.q2': "検索",
-    'raid.run': "レイド開始",
-    'raid.skip': "まとめない",
-    'raid.options': "アプリで担当を決めるには？",
-    'raid.link': "PARTY の使い方 ↗",
-    'raid.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/party.md",
+    'kernel.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/party.md",
     'tv.h': "打つほど、COMBO。",
     'tv.p': "打つほど COMBO がたまる。バトルは全部のセッションでひとつ。AI が何をしているかで、ARENA の演出が変わる。",
     'tv.link': "上の ARENA で遊ぶ ↑",
@@ -209,7 +201,6 @@
     'agents.all': "ほかの AI も見る",
     skip: '本文へ',
     'nav.boss': 'ボス戦',
-    'nav.raid': "レイド体験",
     'nav.kernel': 'カーネル',
     'nav.faq': 'FAQ',
     'nav.get': "始める",
@@ -246,12 +237,6 @@
     'boss.allow': "今回だけ許可",
     'boss.always': '常に許可',
     'boss.deny': "拒否",
-    'raid.h': "3つの AI でレイドを試そう。",
-    'raid.p1': "実装とテストを同時に進める。レビューの後、マージするか決めよう。",
-    'raid.p2': "入力欄の下で PARTY をオンにする。AI がこれまでの会話をもとに計画を書く。どこまで任せるかは自分で選べる。担当ごとに作業フォルダ（Git worktree）が分かれ、レイド中も「聞く」で進み具合を確認できる。",
-    'raid.m1': "計画も割り当ても自動で、すぐ始まる。",
-    'raid.m2': "計画は自動。担当は自分で選ぶ。",
-    'raid.m3': "タスクも担当も自分で選ぶ。",
     'gm.h': "ひとつのチャットで、セッションを管理。",
     'gm.p1': "GameMaster がセッションを作り、指示を送り、報告を読む。承認を求められたら、GameMaster のチャットで答えられる。",
     'gm.you': 'ログインのバグを直して、テストも足して。セッションは2つで',
@@ -968,104 +953,6 @@
     addEventListener('scroll', progress, { passive: true });
     addEventListener('resize', progress);
     progress();
-  }
-
-  // Local demonstration. The two workers share a start, review waits for both, and only the visitor can merge.
-  const raid = $('.raid-board');
-  if (raid) {
-    const quests = {
-      en: [
-        ['Fix login and test the empty password case.', 'Reject blank passwords', 'Test empty input', 'Check login changes'],
-        ['Add dark mode and remember my choice.', 'Add a theme switch', 'Test saved preferences', 'Check contrast'],
-        ['Show matching files as I type.', 'Filter file names', 'Test an empty search', 'Review search results'],
-      ],
-      ja: [
-        ['ログインのバグを直して、パスワードが空のときのテストも足して。', '空のパスワードを拒否', '空欄のテストを追加', 'ログインの変更を確認'],
-        ['ダークモードを追加して、設定を覚えておいて。', 'テーマの切り替えを追加', '設定の保存をテスト', '文字の見やすさを確認'],
-        ['入力するたびに、一致するファイルを見せて。', 'ファイル名を絞り込み', '空欄での検索をテスト', '検索結果を確認'],
-      ],
-    };
-    const labels = {
-      en: {
-        ready: 'Pick a task to begin.',
-        work: 'Two agents are working in separate folders.',
-        review: 'Both tasks passed. Checking the changes together…',
-        gate: 'Review passed. Merge both changes?',
-        merged: 'Both changes merged. Raid clear!',
-        kept: 'No merge. Both branches kept.',
-        start: 'Start raid', merge: 'Merge changes', again: 'Try again', running: 'In progress',
-        statuses: ['Ready', 'Working', 'Waiting', 'Done'],
-      },
-      ja: {
-        ready: '依頼を選んで開始。',
-        work: '2つの AI が別々のフォルダで作業中。',
-        review: '2件とも完了。変更をまとめてレビュー中…',
-        gate: 'レビュー合格。2件の変更をマージしますか？',
-        merged: '2件ともマージ済み。レイドクリア！',
-        kept: 'マージせず、両方のブランチを残しました。',
-        start: 'レイド開始', merge: 'マージする', again: 'もう一度', running: '進行中',
-        statuses: ['準備完了', '作業中', '待機中', '完了'],
-      },
-    };
-    const run = $('#run');
-    const skip = $('#skip-merge');
-    const choices = $$('[data-quest]');
-    const workers = $$('.worker', raid);
-    let pick = 0;
-    let phase = 'ready';
-    const busy = () => phase === 'work' || phase === 'review';
-    const draw = () => {
-      const words = labels[lang];
-      const task = quests[lang][pick];
-      const states = { ready: [0, 0, 2], work: [1, 1, 2], review: [3, 3, 1] }[phase] || [3, 3, 3];
-      raid.dataset.phase = phase;
-      put($('#objective'), task[0]);
-      put($('#report'), words[phase]);
-      choices.forEach((button, i) => {
-        button.setAttribute('aria-pressed', String(i === pick));
-        button.disabled = busy() || phase === 'gate';
-      });
-      workers.forEach((worker, i) => {
-        worker.dataset.status = states[i];
-        put($('.state', worker), words.statuses[states[i]]);
-        put($('.job b', worker), task[i + 1]);
-      });
-      skip.hidden = phase !== 'gate';
-      run.setAttribute('aria-disabled', String(busy()));
-      put($('span', run), busy() ? words.running : phase === 'gate' ? words.merge : phase === 'ready' ? words.start : words.again);
-    };
-    const setPhase = (next) => {
-      phase = next;
-      draw();
-    };
-    choices.forEach((button, i) => button.addEventListener('click', () => {
-      pick = i;
-      setPhase('ready');
-      sfx.key(1);
-    }));
-    skip.addEventListener('click', () => {
-      setPhase('kept');
-      run.focus({ preventScroll: true });
-      sfx.dodge();
-    });
-    run.addEventListener('click', () => {
-      if (busy()) return;
-      if (phase === 'gate') {
-        setPhase('merged');
-        sfx.parry();
-        const r = run.getBoundingClientRect();
-        spawn(r.left + r.width / 2, r.top, 52, { colors: [css('--sea'), css('--gold'), css('--pink')], speed: 275 });
-        addCombo(12);
-        raise(Math.max(2, tierOf(combo)));
-        return;
-      }
-      if (phase !== 'ready') return setPhase('ready');
-      setPhase('work');
-      sfx.chime();
-      setTimeout(() => setPhase('review'), 1450);
-      setTimeout(() => setPhase('gate'), 2700);
-    });
-    onLang.push(draw);
   }
 
   // ── the boss fight ────────────────────────────────────────────────────

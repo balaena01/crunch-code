@@ -67,7 +67,7 @@
       target.hash = aliases.get(id);
       target.searchParams.set('compare', id);
     } else {
-      target.hash = legacy && aliases.get(from) === id ? from : id;
+      target.hash = legacy && aliases.get(from) === id ? from : id === 'raid' ? 'workflows' : id;
     }
     link.href = target.href;
   }

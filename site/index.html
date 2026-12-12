@@ -41,7 +41,6 @@
         <span class="brand-text"><b>CRUNCH</b> CODE<small>code · combo · crunch</small></span>
       </a>
       <nav class="nav" id="nav" aria-label="Main" data-i18n-attr="aria-label:nav.main">
-        <a href="#raid" data-i18n="nav.raid">Try a raid</a>
         <a href="#features" data-i18n="nav.features">Features</a>
         <a href="/changelog" data-i18n="nav.log">Changelog</a>
         <a href="#faq" data-i18n="nav.faq">FAQ</a>
@@ -132,65 +131,6 @@
         <a href="#models"><span data-i18n="agents.all">More agents</span> ↘</a>
       </div>
     </section>
-
-    <section class="wrap chapter raid" id="raid">
-      <div class="intro">
-        <p class="eyebrow"><i class="px" data-icon="sword"></i>PARTY / RAID</p>
-        <h2 data-i18n="raid.h">Try a three-agent raid.</h2>
-        <p data-i18n="raid.p1">Two agents code and test in parallel. A third reviews. You decide whether to merge.</p>
-      </div>
-      <div class="console raid-board" data-floor="1">
-        <div class="cap"><span><i class="px" data-icon="flow"></i> PARTY SELECT</span><span class="demo" data-i18n="demo">Demo · No AI calls</span></div>
-        <div class="raid-inner">
-          <div class="quest">
-            <div class="prompt-line"><span class="you">YOU</span><p id="objective"></p></div>
-            <div class="choices" role="group" aria-label="Sample instructions" data-i18n-attr="aria-label:raid.choose">
-              <button type="button" data-quest="0" aria-pressed="true" data-i18n="raid.q0">Login fix</button>
-              <button type="button" data-quest="1" aria-pressed="false" data-i18n="raid.q1">Dark mode</button>
-              <button type="button" data-quest="2" aria-pressed="false" data-i18n="raid.q2">Search</button>
-            </div>
-          </div>
-          <ol class="tasks">
-            <li class="worker implement">
-              <div class="worker-name"><span>01 / IMPLEMENT</span><span class="state"></span></div>
-              <div class="bot"><img width="80" height="80" src="/assets/img/implement.svg" alt=""></div>
-              <div class="job"><b></b><span>Crunch Agent · 01</span></div>
-              <div class="track"><i></i></div>
-            </li>
-            <li class="worker test">
-              <div class="worker-name"><span>02 / TEST</span><span class="state"></span></div>
-              <div class="bot"><img width="80" height="80" src="/assets/img/test.svg" alt=""></div>
-              <div class="job"><b></b><span>Crunch Agent · 02</span></div>
-              <div class="track"><i></i></div>
-            </li>
-            <li class="worker review">
-              <div class="worker-name"><span>03 / REVIEW</span><span class="state"></span></div>
-              <div class="bot"><img width="80" height="80" src="/assets/img/review.svg" alt=""></div>
-              <div class="job"><b></b><span>Crunch Agent · 03</span></div>
-              <div class="track"><i></i></div>
-            </li>
-          </ol>
-          <div class="raid-controls">
-            <p id="report" role="status" aria-atomic="true"></p>
-            <div>
-              <button class="btn" type="button" id="skip-merge" data-i18n="raid.skip" hidden>Keep separate</button>
-              <button class="btn primary" type="button" id="run"><i class="px" data-icon="play"></i><span data-i18n="raid.run">Start raid</span></button>
-            </div>
-          </div>
-        </div>
-      </div>
-      <details class="more-info">
-        <summary data-i18n="raid.options">How do I choose the team in Crunch Code?</summary>
-        <p data-i18n="raid.p2">Turn on PARTY under the input. The planning AI uses the conversation so far. Choose how much to delegate. Each worker gets its own Git worktree. Ask about progress while the agents keep working.</p>
-        <ul class="modes">
-          <li><b>Ⅰ AUTO</b><span data-i18n="raid.m1">The AI plans, assigns and starts.</span></li>
-          <li><b>Ⅱ DRAFT</b><span data-i18n="raid.m2">The AI plans. You assign the agents.</span></li>
-          <li><b>Ⅲ MANUAL</b><span data-i18n="raid.m3">You choose the tasks and agents.</span></li>
-        </ul>
-        <a class="inline" data-i18n="raid.link" data-i18n-attr="href:raid.url" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/party.md" target="_blank" rel="noopener">Read the PARTY guide ↗</a>
-      </details>
-    </section>
-
 
     <section class="screens" id="phone">
       <div class="wrap">
@@ -385,7 +325,7 @@
         <h2 data-i18n="kernel.h">Verified kernel</h2>
         <p data-i18n="kernel.p1">A small kernel with rules proved in Lean 4 checks task dependencies and conflicting file access. RAID records its decisions by default. You can turn enforcement on.</p>
         <p data-i18n="kernel.p2">In Swarm, agents post and take tasks on a shared board. The kernel must approve each operation.</p>
-        <a class="inline" data-i18n="kernel.link" data-i18n-attr="href:raid.url" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/party.md" target="_blank" rel="noopener">How Swarm works ↗</a>
+        <a class="inline" data-i18n="kernel.link" data-i18n-attr="href:kernel.url" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/party.md" target="_blank" rel="noopener">How Swarm works ↗</a>
       </article>
       <details id="term" class="more-info proof">
         <summary data-i18n="kernel.details">Which rules does the kernel check?</summary>
