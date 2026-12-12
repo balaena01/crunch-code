@@ -59,6 +59,24 @@ export function skillRarity(sk) {
 export const TAU = Math.PI * 2;
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const ease = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+
+// Four narrow points. Stretch the horizontal pair for a slash or keep them short for a glint.
+export function glint(g, x, y, rx, ry, color) {
+  const d = Math.min(rx, ry) * 0.24;
+  g.fillStyle = color;
+  g.beginPath();
+  g.moveTo(x - rx, y);
+  g.lineTo(x - d, y - d);
+  g.lineTo(x, y - ry);
+  g.lineTo(x + d, y - d);
+  g.lineTo(x + rx, y);
+  g.lineTo(x + d, y + d);
+  g.lineTo(x, y + ry);
+  g.lineTo(x - d, y + d);
+  g.closePath();
+  g.fill();
+}
+
 // a lightning path from (x0, y0) to (x1, y1): n segments, each point pushed sideways by up to amp px
 export const jagged = (x0, y0, x1, y1, n, amp) => {
   const L = Math.hypot(x1 - x0, y1 - y0) || 1;
@@ -330,10 +348,8 @@ export const numId = (id) => Number(String(id).replace(/\D+/g, '')) || 0;
 export const WAIT_AFTER = 3;
 export const WAIT_BEAT = 2;
 export const LONG_PULSE = 2.5;
-// IDLE, RESULT (after its entrance) and the WAITING box move slowly: there the arena is drawn, and sent to the
-// screen pass, CALM_FPS times a second (each drawn frame is copied whole to the GPU: fewer of them, less battery).
-// Every other scene, and any effect, tap or keystroke, is drawn on every animation frame (everyFrame). The updates
-// (timers, sounds, scene changes) run on every frame either way.
+// Base rate for IDLE, settled RESULT and WAITING. Arena.targetStep lowers it further for long waits
+// on a phone or at reduced detail. Timers, sounds and scene changes keep their own update cadence.
 export const CALM_FPS = 10;
 export const CALM_STEP = 1 / CALM_FPS - 0.004; // a little under, so 6 frames at 60 Hz count even with timer jitter
 export const CLEAR_INTRO = 3.6; // seconds: the RESULT rows slide in, SCORE and Cr count up, the coin sounds play

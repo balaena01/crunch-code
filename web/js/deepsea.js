@@ -23,6 +23,106 @@ const LAYER_STEP = 2;
 const SNOW_ALPHA = [0.3, 0.5, 0.7, 0.85];
 const SNOW_CSS = SNOW_ALPHA.map((a) => `rgba(225, 238, 255, ${a})`);
 
+// A drowned breakwater. The pier, beacon and reef sit on different depth planes.
+// Draw in whole pixels on the cached water layer, leaving the middle clear for the crystal.
+function harbor(g, W, H, cam) {
+  const u = Math.max(1, Math.min(W / 170, H / 135, 4));
+  const pier = '#040c1c', trim = '#33768b', rim = '#62bec4', lamp = '#ffca68';
+  for (const side of [1, -1]) {
+    g.save();
+    g.translate(side > 0 ? 0 : W, Math.round(H * 0.59 + cam[1] * H / 6));
+    g.scale(side * u, u);
+    g.translate(-Math.round(side * cam[0] * 18), 0);
+    const box = (col, x, y, w, h) => {
+      g.fillStyle = col;
+      g.fillRect(x, y, w, h);
+    };
+    // The piles show through the broken deck. A cable sags between the posts.
+    const edge = side > 0 ? 42 : 32;
+    for (let x = 2; x < edge; x += 11) {
+      const h = 9 + (x % 7);
+      box(pier, x, -4, 4, h + 4);
+      box(trim, x, -4, 4, 1);
+      box('#154054', x + 3, 3, 1, h - 5);
+      for (let j = 0; j < 5; j++) box(pier, x - j, 2 + j, 2, 2);
+    }
+    box(pier, -8, 0, edge + 8, 3);
+    box(trim, -8, -1, edge + 8, 1);
+    for (let i = 0; i < 5; i++) box(rim, i * 8 - 2, -1, 3, 1);
+    if (side > 0) {
+      // A dock crane with a stepped jib, pulley and empty hook.
+      box(pier, 8, -18, 8, 18);
+      box(trim, 14, -18, 2, 16);
+      box(pier, 4, -24, 16, 7);
+      box(trim, 4, -24, 16, 1);
+      box(rim, 13, -22, 5, 2);
+      box(lamp, 14, -22, 2, 2);
+      box('#ba7654', 6, -21, 4, 2);
+      box(pier, 10, -34, 2, 11);
+      for (let i = 0; i < 13; i++) {
+        box(pier, 15 + i * 2, -22 - i, 3, 3);
+        box(trim, 15 + i * 2, -22 - i, 2, 1);
+      }
+      box(pier, 11, -34, 29, 1);
+      box(trim, 11, -34, 12, 1);
+      box(pier, 37, -33, 1, 16);
+      box(rim, 36, -18, 3, 1);
+      box(pier, 37, -17, 2, 3);
+      box(pier, 35, -15, 3, 2);
+      box(lamp, 10, -36, 2, 2);
+      box(pier, 23, -7, 1, 6);
+      box(pier, 36, -9, 1, 8);
+      for (let j = 0; j < 13; j++) box(trim, 23 + j, -8 + Math.round(Math.sin(j * 0.24) * 3), 1, 1);
+    } else {
+      // Narrow lantern room above a banded lighthouse.
+      box(pier, 7, -10, 16, 10);
+      box(pier, 9, -29, 12, 20);
+      box(trim, 18, -28, 3, 26);
+      for (const y of [-25, -14]) {
+        box('#813f53', 9, y, 12, 4);
+        box('#be675b', 18, y, 3, 4);
+      }
+      box(lamp, 14, -19, 2, 3);
+      box(pier, 6, -31, 18, 3);
+      box(rim, 6, -31, 18, 1);
+      box(pier, 10, -40, 10, 9);
+      box('#ee8045', 11, -38, 8, 6);
+      box('#fff4ac', 14, -38, 4, 6);
+      box(pier, 8, -40, 14, 2);
+      box(trim, 10, -42, 10, 2);
+      box(rim, 12, -44, 6, 2);
+      box(pier, 14, -49, 2, 5);
+      const glow = g.createRadialGradient(16, -35, 1, 16, -35, 14);
+      glow.addColorStop(0, '#ffb63c80');
+      glow.addColorStop(1, '#ffb63c00');
+      box(glow, 2, -49, 28, 28);
+    }
+    g.restore();
+
+    // Near rocks and two branching corals, cropped at the corners on narrow screens.
+    g.save();
+    g.translate(side > 0 ? 0 : W, H);
+    g.scale(side * u, u);
+    g.translate(-Math.round(side * cam[0] * 38), 0);
+    for (let i = 0; i < 8; i++) {
+      const y = -17 + i * 2 + (i * 3 % 5);
+      box('#050c1b', i * 9 - 10, y, 14, 18);
+      box('#16384e', i * 9 - 10, y, 10, 1);
+    }
+    for (const [x, y, color] of [[14, -14, side > 0 ? '#41dedc' : '#ff7596'], [33, -7, '#438ab4']]) {
+      box('#16536c', x, y - 12, 2, 14);
+      for (const dir of [-1, 1]) {
+        const by = y - (dir === side ? 8 : 4);
+        box('#227187', x + (dir < 0 ? -4 : 0), by, 6, 2);
+        box('#227187', x + dir * 4, by - 4, 2, 5);
+        box(color, x + dir * 4, by - 5, 2, 2);
+      }
+      box(color, x, y - 14, 2, 3);
+    }
+    g.restore();
+  }
+}
+
 export class DeepSea {
   constructor() {
     let seed = 11;
@@ -84,18 +184,13 @@ export class DeepSea {
     this._seaTris = seaTris;
 
     // Bucket marine snow into 4 fixed alpha levels so drawing uses 4 fillStyle changes instead of 80 per frame
-    this.snow = [];
     this._snowBuckets = SNOW_ALPHA.map(() => []);
     for (let i = 0; i < 80; i++) {
-      const a = 0.25 + Math.random() * 0.6;
+      const a = 0.25 + rnd() * 0.6;
       const b = Math.min(SNOW_ALPHA.length - 1, Math.floor(((a - 0.25) / 0.6) * SNOW_ALPHA.length));
-      const s = { x: Math.random(), y: Math.random(), v: 0.01 + Math.random() * 0.025, a, b };
-      this.snow.push(s);
-      this._snowBuckets[b].push(s);
+      this._snowBuckets[b].push({ x: rnd(), y: rnd(), v: 0.01 + rnd() * 0.025 });
     }
     this.reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    this._waterGradH = 0;
-    this._waterGrad = null;
     this._paintBuf = [];
   }
 
@@ -109,11 +204,10 @@ export class DeepSea {
     return { f, cam, proj, W, H };
   }
 
-  whale(t, out) {
-    t += 30; // already in view when the arena opens
+  whale(g, view, t, wx) {
+    const out = [];
     const L = 4.4;
-    const wx = 8 - ((t * (this.reduce ? 0.15 : 0.32)) % 16);
-    const wy = 0.95 + Math.sin(t * 0.4) * 0.15;
+    const wy = 1.08 + Math.sin(t * 0.4) * 0.15;
     const wz = 6.6 + Math.sin(t * 0.13) * 0.6;
     const yaw = 0.34 + Math.sin(t * 0.2) * 0.08;
     const cy = Math.cos(yaw), sy = Math.sin(yaw);
@@ -126,33 +220,39 @@ export class DeepSea {
         const a = (k / SIDES) * Math.PI * 2 + Math.PI / SIDES;
         pts.push([lx, ly + Math.cos(a) * r * 0.95, Math.sin(a) * r]);
       }
-      return { c: [lx, ly, 0], pts };
+      return { c: [lx, ly, 0], pts: pts.map(xf) };
     });
     const center = xf([0, 0, 0]);
-    const back = [110, 150, 210];
+    const back = [94, 155, 208];
     const belly = [214, 226, 240];
     for (let i = 0; i < rings.length - 1; i++) {
       for (let k = 0; k < SIDES; k++) {
         const a = rings[i].pts[k], b = rings[i].pts[(k + 1) % SIDES], c = rings[i + 1].pts[(k + 1) % SIDES], d = rings[i + 1].pts[k];
         const mid = ((k + 0.5) / SIDES) * Math.PI * 2 + Math.PI / SIDES;
         const col = Math.cos(mid) < -0.6 ? belly : back;
-        out.push({ p: [xf(a), xf(b), xf(c)], col, center }, { p: [xf(a), xf(c), xf(d)], col, center });
+        out.push({ p: [a, b, c], col, center }, { p: [a, c, d], col, center });
       }
     }
     const head = xf([-L / 2 - 0.12, rings[0].c[1], 0]);
-    for (let k = 0; k < SIDES; k++) out.push({ p: [head, xf(rings[0].pts[k]), xf(rings[0].pts[(k + 1) % SIDES])], col: back, center });
+    for (let k = 0; k < SIDES; k++) out.push({ p: [head, rings[0].pts[k], rings[0].pts[(k + 1) % SIDES]], col: back, center });
     const last = rings[rings.length - 1];
     const tail = xf(last.c);
-    for (let k = 0; k < SIDES; k++) out.push({ p: [tail, xf(last.pts[k]), xf(last.pts[(k + 1) % SIDES])], col: back, center });
+    for (let k = 0; k < SIDES; k++) out.push({ p: [tail, last.pts[k], last.pts[(k + 1) % SIDES]], col: back, center });
     const root = rings[7].c;
     const ye = last.c[1];
     const lift = Math.sin(t * 1.6 - 3.2) * 0.12;
-    for (const s of [1, -1]) out.push({ p: [xf(root), xf([L / 2 + 0.44, ye + lift, 0.62 * s]), xf([L / 2 + 0.2, ye, 0])], col: back, two: true });
+    for (const s of [1, -1]) out.push({ p: [xf(root), xf([L / 2 + 0.44, ye + lift + 0.23 * s, 0.82 * s]), xf([L / 2 + 0.2, ye, 0])], col: back, two: true });
     for (const k of [2, 3]) {
       const p = rings[3].pts[k];
       const s = k === 2 ? 1 : -1;
-      out.push({ p: [xf(p), xf([p[0] + 0.32, p[1], p[2]]), xf([p[0] + 0.18, p[1] - 0.34, p[2] + 0.42 * s])], col: belly, two: true });
+      out.push({ p: [p, [p[0] + 0.32 * cy, p[1], p[2] + 0.32 * sy], [p[0] + 0.38, p[1] - 0.34, p[2] + 0.42 * s]], col: belly, two: true });
     }
+    this.paint(g, out, view);
+    const [ex, ey] = view.proj(xf([-1.52, -0.08, -0.54]));
+    g.fillStyle = '#030d21';
+    g.fillRect(Math.round(ex) - 3, Math.round(ey) - 2, 7, 5);
+    g.fillStyle = '#82e9ff';
+    g.fillRect(Math.round(ex) - 2, Math.round(ey) - 1, 3, 2);
   }
 
   // flat-shade and paint a list of triangles, far to near (scalar math avoids per-triangle array allocations)
@@ -239,6 +339,7 @@ export class DeepSea {
     g.lineWidth = 0.8;
     for (let i = 0; i < tris.length; i++) {
       const tr = tris[i];
+      if (Math.max(px[tr.i0], px[tr.i1], px[tr.i2]) < -1 || Math.min(px[tr.i0], px[tr.i1], px[tr.i2]) > W + 1) continue;
       g.fillStyle = tr.css;
       g.strokeStyle = tr.css;
       g.beginPath();
@@ -259,8 +360,9 @@ export class DeepSea {
     g.fillRect(0, 0, W, H);
     g.globalAlpha = intensity;
     const grd = g.createLinearGradient(0, 0, 0, H);
-    grd.addColorStop(0, '#0d2a48');
-    grd.addColorStop(0.22, '#040c16');
+    grd.addColorStop(0, '#103757');
+    grd.addColorStop(0.26, '#06152a');
+    grd.addColorStop(0.5, '#0e4356');
     grd.addColorStop(1, '#010203');
     g.fillStyle = grd;
     g.fillRect(0, 0, W, H);
@@ -279,6 +381,7 @@ export class DeepSea {
     g.fill();
     g.globalCompositeOperation = 'source-over';
     this.paintSea(g, W, H, view);
+    if (intensity === 1) harbor(g, W, H, view.cam);
     g.restore();
   }
 
@@ -321,7 +424,35 @@ export class DeepSea {
     return true;
   }
 
-  backdrop(g, W, H, t, { intensity = 1, dt = 1 / 60 } = {}) {
+  // At swimming speed the whale moves about two pixels per pose on a phone. Only the upper half
+  // of the screen is needed. Do not build a mesh at all while it is beyond the left or right edge.
+  drawWhale(g, view, t, lite) {
+    const { W, H, f, cam } = view;
+    t += 26; // already in view when the arena opens, even on a phone
+    const x = 8 - ((t * 0.32) % 16);
+    if (Math.abs(x - cam[0]) > 2.8 + W * 8.5 / (2 * f)) return;
+    const w = Math.ceil(W), h = Math.ceil(H / 2);
+    let layer = this.whaleLayer;
+    if (!layer && typeof document !== 'undefined' && g.canvas) {
+      const c = document.createElement('canvas');
+      layer = this.whaleLayer = { c, g: c.getContext('2d'), at: -1 };
+    }
+    if (!layer?.g) return this.whale(g, view, t, x);
+    if (layer.c.width !== w || layer.c.height !== h) {
+      layer.c.width = w;
+      layer.c.height = h;
+      layer.at = -1;
+    }
+    if (t < layer.at || t - layer.at >= (lite ? 1 / 10 : 1 / 20) - 0.004) {
+      layer.g.clearRect(0, 0, w, h);
+      this.whale(layer.g, view, t, x);
+      layer.at = t;
+    }
+    g.drawImage(layer.c, 0, 0);
+  }
+
+  backdrop(g, W, H, t, { intensity = 1, lite = false } = {}) {
+    if (this.reduce) t = 0;
     const view = this.view(W, H, t);
     const shafts = [
       W * 0.18 + Math.sin(t * 0.3) * W * 0.04,
@@ -331,30 +462,23 @@ export class DeepSea {
     if (!this.layerFor(g, W, H, view, shafts, intensity)) this.water(g, W, H, view, shafts, intensity);
     g.save();
     g.globalAlpha = intensity;
-    const tris = [];
-    this.whale(t, tris);
-    this.paint(g, tris, view);
-    // marine snow: advance all particles, then paint in 4 alpha buckets (4 fillStyle switches instead of 80)
-    const driftScale = 0.0004 * dt * 60;
-    const stepY = dt * 2;
+    this.drawWhale(g, view, t, lite);
+    // Absolute time keeps marine snow in place across skipped frames without any simulation updates.
     for (let b = 0; b < this._snowBuckets.length; b++) {
       const list = this._snowBuckets[b];
       g.fillStyle = SNOW_CSS[b];
-      for (let i = 0; i < list.length; i++) {
+      for (let i = 0; i < list.length; i += lite ? 2 : 1) {
         const s = list[i];
-        s.y += s.v * stepY;
-        s.x += Math.sin(t * 0.7 + s.y * 9) * driftScale;
-        if (s.y > 1) {
-          s.y = 0;
-          s.x = Math.random();
-        }
-        g.fillRect(Math.round(s.x * W), Math.round(s.y * H), 2, 2);
+        const y = (s.y + t * s.v * 2) % 1;
+        const x = s.x + Math.sin(t * 0.7 + y * 9) * 0.025;
+        g.fillRect(Math.round(x * W), Math.round(y * H), 2, 2);
       }
     }
     g.restore();
   }
 
   crystal(g, W, H, t, { power = 0, kick = 0, spin = t } = {}) {
+    if (this.reduce) t = spin = kick = 0;
     const view = this.view(W, H, t);
     const { f, cam, proj } = view;
     const p = Math.min(1, Math.log10(1 + power) / 4);
@@ -383,6 +507,28 @@ export class DeepSea {
     g.ellipse(sp[0], sp[1], W * 0.06 * (0.7 + p * 0.6), H * 0.018, 0, 0, Math.PI * 2);
     g.fill();
     const cp = proj(c);
+    const radius = f * h / c[2];
+    // The back of the orbit passes behind the gem, the front in front of it.
+    const orbit = (front) => {
+      const spread = radius * (1.22 + kick * 0.35);
+      const a = front ? 0 : Math.PI;
+      g.strokeStyle = front ? '#60e4f3' : '#217999';
+      g.lineWidth = front ? 2 : 1;
+      g.beginPath();
+      g.ellipse(cp[0], cp[1] + radius * 0.3, spread, spread * 0.23, -0.13, a + 0.12, a + Math.PI - 0.12);
+      g.stroke();
+      const count = 4 + Math.round(8 * p);
+      for (let i = 0; i < count; i++) {
+        const angle = spin + i * 2 * Math.PI / count;
+        const depth = Math.sin(angle);
+        if ((depth >= 0) !== front) continue;
+        const x = Math.cos(angle) * spread;
+        const y = radius * 0.3 + depth * spread * 0.23 - x * 0.13;
+        const d = front ? 5 : 3;
+        g.fillStyle = front ? '#ffefad' : '#72daff';
+        g.fillRect(Math.round(cp[0] + x) - 2, Math.round(cp[1] + y) - 2, d, d);
+      }
+    };
     const gr = (f * (0.55 + p * 0.9 + kick * 0.3)) / (c[2] - cam[2]);
     const glow = g.createRadialGradient(cp[0], cp[1], 0, cp[0], cp[1], gr);
     glow.addColorStop(0, `rgba(0, 229, 255, ${0.22 + p * 0.3 + kick * 0.2})`);
@@ -391,8 +537,10 @@ export class DeepSea {
     g.fillStyle = glow;
     g.fillRect(cp[0] - gr, cp[1] - gr, gr * 2, gr * 2);
     g.globalCompositeOperation = 'source-over';
+    orbit(false);
     this.paint(g, tris, view);
+    orbit(true);
     g.restore();
-    return { x: cp[0], y: cp[1], r: (f * h) / (c[2] - cam[2]) };
+    return { x: cp[0], y: cp[1], r: radius };
   }
 }

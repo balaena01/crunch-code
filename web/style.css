@@ -947,6 +947,13 @@ html:is(.is-mobile, .is-duo) :is(.arena-screen, #arena) { image-rendering: pixel
 @keyframes arena-tap-in { from { opacity: 0.25; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .arena-tap.changed { animation: none; } }
 html:is(.is-mobile, .is-duo) .arena-tap { font-size: 12.5px; height: 44px; }
+/* Keep both TAP and HOLD visible on small phones without changing the height of the play area. */
+@media (max-width: 379px) {
+  html.is-mobile .arena-tap { text-wrap: balance; }
+  html.is-mobile .arena-tap:has(.at-item + .at-item) { font-size: 11px; line-height: 1.15; gap: 1px 8px; }
+  html.is-mobile .arena-tap .at-item { gap: 4px; }
+  html.is-mobile .arena-tap b { padding: 0 3px; line-height: 1.25; }
+}
 /* the new-session text: the keys on a computer, only what is done by tapping on a phone / duo (main.js readyHtml) */
 html:is(.is-mobile, .is-duo) .kb-only { display: none; }
 html:not(.is-mobile):not(.is-duo) .touch-only { display: none; }

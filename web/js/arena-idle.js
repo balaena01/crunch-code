@@ -3,7 +3,7 @@
 // `this` is the Arena.
 import { C, FONT_DISPLAY, fmt, FONT_MONO } from './theme.js';
 import { t } from './i18n.js';
-import { TAU, ease, casinoColor, scoreParts, factorsShown, CASINO_POSE, back, WAIT_AFTER, WAIT_BEAT, FONT_BODY, fitText, drawGlow } from './arena-common.js';
+import { TAU, ease, casinoColor, scoreParts, factorsShown, CASINO_POSE, back, WAIT_AFTER, WAIT_BEAT, RUSH_WINDOW, FONT_BODY, fitText, drawGlow, glint } from './arena-common.js';
 
 export class ArenaIdle {
   drawIdle(g) {
@@ -14,20 +14,36 @@ export class ArenaIdle {
     const cy = cr.y;
     const s = cr.r;
 
+    g.save();
     g.textAlign = 'center';
+    const powerY = cy + s + Math.min(34, H * 0.12);
+    const statsY = cy + s + Math.min(54, H * 0.19);
+    g.strokeStyle = '#040b19';
+    g.lineWidth = 4;
+    g.lineJoin = 'round';
     g.fillStyle = C.ink;
     g.font = `${Math.round(Math.min(30, H * 0.1))}px ${FONT_DISPLAY}`;
-    g.fillText(fmt(I.power), cx, cy + s + Math.min(34, H * 0.12));
-    g.font = `10px ${FONT_MONO}`;
-    g.fillStyle = C.dim;
-    g.fillText(`POWER · x${I.mult.toFixed(2)} · COMBO ${I.combo}`, cx, cy + s + Math.min(52, H * 0.19));
-    if (I.power === 0 && I.combo === 0) {
-      g.globalAlpha = Math.sin(this.t * 3) > -0.4 ? 1 : 0;
+    g.strokeText(fmt(I.power), cx, powerY);
+    g.fillText(fmt(I.power), cx, powerY);
+    g.font = `12px ${FONT_MONO}`;
+    const stats = `POWER · x${I.mult.toFixed(2)} · COMBO ${I.combo}`;
+    const width = Math.min(W - 28, Math.ceil(g.measureText(stats).width) + 18);
+    g.fillStyle = '#050f21';
+    g.fillRect(cx - width / 2, statsY - 14, width, 19);
+    g.fillStyle = C.cyan;
+    g.fillRect(cx - width / 2, statsY - 10, 2, 11);
+    g.fillRect(cx + width / 2 - 2, statsY - 10, 2, 11);
+    g.fillStyle = '#c3ecff';
+    g.fillText(stats, cx, statsY, Math.max(1, width - 10));
+    if (I.power === 0 && I.combo === 0 && !(this.rush.n >= 3 && this.t - this.rush.at <= RUSH_WINDOW)) {
+      const y = 30 + (this.idleTop || 0);
       g.font = `16px ${FONT_DISPLAY}`;
+      g.strokeText('TYPE TO CHARGE', cx, y);
+      if (!this.reduceMotion && !this.lowFlash) g.globalAlpha = 0.84 + 0.16 * Math.sin(this.t * 3);
       g.fillStyle = C.lemon;
-      g.fillText('TYPE TO CHARGE', cx, 30 + (this.idleTop || 0)); // idleTop: below the mode buttons (casino.js)
-      g.globalAlpha = 1;
+      g.fillText('TYPE TO CHARGE', cx, y);
     }
+    g.restore();
   }
 
   // ── idle: the Cr games (casino.js) ──────────────────────────────────
@@ -242,6 +258,60 @@ export class ArenaIdle {
     if (shown >= n) R.factorsDone = true;
   }
 
+  // A rank stamp. The rim locks into place on the rank beat, then the glint runs up the edge.
+  drawRank(g, rank, age, r) {
+    const x = this.w * 0.84, y = this.h * 0.42;
+    const color = { S: C.lemon, A: C.pink, B: C.cyan, C: C.mint }[rank] || C.ink;
+    const still = this.reduceMotion || this.density < 0.3;
+    const k = still ? 1 : back((age - 0.45) / 0.4);
+    g.save();
+    g.translate(x, y);
+    g.scale(k, k);
+    if (!still && this.density >= 1 && age < 1.2) {
+      const f = ease((age - 0.45) / 0.75);
+      g.save();
+      g.globalAlpha = (1 - f) * 0.85;
+      g.fillStyle = color;
+      for (let i = 0; i < 12; i++) {
+        g.rotate(TAU / 12);
+        g.fillRect(r * (1 + f * 0.1), -2, r * f * (i % 2 ? 0.5 : 0.8), 4);
+      }
+      g.restore();
+    }
+    g.fillStyle = '#07122a';
+    g.strokeStyle = color;
+    g.lineWidth = 3;
+    g.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i + 0.5) * TAU / 8;
+      g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    g.closePath();
+    g.fill();
+    g.stroke();
+    drawGlow(g, 0, 0, r, color, 0.23);
+    g.lineWidth = 1;
+    g.beginPath();
+    g.arc(0, 0, r * 0.81, 0, TAU);
+    g.stroke();
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = color;
+    g.font = `${Math.round(r * 1.42)}px ${FONT_DISPLAY}`;
+    g.save();
+    g.rotate(-0.14);
+    g.fillText(rank, 0, -r * 0.06);
+    g.restore();
+    g.fillStyle = '#070c1c';
+    g.fillRect(-r * 0.57, r * 0.84 - 8, r * 1.14, 16);
+    g.font = `11px ${FONT_MONO}`;
+    g.fillStyle = C.ink;
+    g.fillText('RANK', 0, r * 0.84);
+    const shine = still || this.lowFlash ? 0 : Math.max(0, 1 - Math.abs(age - 0.95) * 4);
+    glint(g, r * 0.68, -r * 0.64, 6 + shine * 9, 8 + shine * 14, C.ink);
+    g.restore();
+  }
+
   drawClear(g) {
     const R = this.res;
     if (!R) return;
@@ -249,9 +319,14 @@ export class ArenaIdle {
     const age = this.t - R.born;
     const title = R.aborted ? 'ABORTED' : R.failed ? 'TURN FAILED' : 'TURN CLEAR!';
     const color = R.aborted || R.failed ? C.red : C.lemon;
-    const slam = 1 + (1 - ease(age / 0.3)) * 1.6;
+    const slam = this.reduceMotion ? 1 : 1 + (1 - ease(age / 0.3)) * 0.6;
+    const y0 = Math.min(90, Math.max(84, H * 0.37));
+    const rankR = Math.min(51, W * 0.126, H * 0.17);
+    const ranked = !R.aborted && !R.failed;
+    g.fillStyle = 'rgba(3, 8, 22, 0.52)';
+    g.fillRect(0, 0, W, H);
     g.save();
-    g.translate(W * 0.4, 46 + (this.idleTop ? 10 : 0)); // idleTop: the mode buttons are over the top left (casino.js)
+    g.translate(W * 0.4, y0 - (this.idleTop ? 34 : 44));
     g.scale(slam, slam);
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -264,26 +339,7 @@ export class ArenaIdle {
     g.fillText(title, 0, 0);
     g.restore();
 
-    if (!R.aborted && !R.failed && age > 0.45) {
-      const k = back((age - 0.45) / 0.4);
-      g.save();
-      g.translate(W * 0.84, H * 0.42);
-      g.rotate(-0.18);
-      g.scale(k, k);
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      const rc = { S: C.lemon, A: C.pink, B: C.cyan, C: C.mint }[R.rank] || C.ink;
-      const rpx = Math.round(Math.min(90, H * 0.36));
-      drawGlow(g, 0, 0, rpx * 0.7, rc, 0.32);
-      g.font = `${rpx}px ${FONT_DISPLAY}`;
-      g.fillStyle = rc;
-      g.fillText(R.rank, 0, 0);
-      g.restore();
-      g.textAlign = 'center';
-      g.font = `9px ${FONT_MONO}`;
-      g.fillStyle = C.dim;
-      g.fillText('RANK', W * 0.84, H * 0.42 + Math.min(52, H * 0.2));
-    }
+    if (ranked && age > 0.45) this.drawRank(g, R.rank, age, rankR);
 
     // SCORE = POWER × MULT × BATTLE × RANK × STREAK (heat.js): one factor every 0.3s, then the total counts up
     // (the coin for each factor is in updateClear)
@@ -305,8 +361,11 @@ export class ArenaIdle {
       ['Cr', `+${fmt(R.dopa * ease((age - 0.6) / 1.0))}${R.scoreBonus ? ` +${fmt(R.scoreBonus * ease((age - 2.4) / 0.6))}` : ''}`],
     ];
     g.textBaseline = 'alphabetic';
-    const y0 = 88;
-    const lh = Math.min(22, (H - y0 - 24) / rows.length);
+    const lh = Math.min(23, (H - y0 - 24) / rows.length);
+    const valueX = Math.min(118, W * 0.29);
+    const rule = (ranked ? W * 0.84 - rankR - 32 : W - 36) * (this.reduceMotion ? 1 : ease(age / 0.45));
+    g.fillStyle = color;
+    g.fillRect(18, y0 - 17, rule, 2);
     rows.forEach(([k, v], i) => {
       const a = ease((age - 0.25 - i * 0.1) / 0.25);
       if (a <= 0) return;
@@ -314,14 +373,13 @@ export class ArenaIdle {
       const y = y0 + i * lh;
       g.textAlign = 'left';
       g.font = `10px ${FONT_MONO}`;
-      g.fillStyle = C.dim;
-      g.fillText(k, 18 - (1 - a) * 20, y);
+      g.fillStyle = '#b6bed8';
+      const dx = this.reduceMotion ? 0 : (1 - a) * 16;
+      g.fillText(k, 18 - dx, y);
       // a long value (the SCORE sum on a phone) shrinks to fit before the RANK letter / the edge
       let size = k === 'Cr' ? 15 : k === 'SCORE' ? 11 : 12;
-      // the RANK letter (Math.min(90, H * 0.36) px, centred at W * 0.84, H * 0.42) is in the way of the rows beside it
-      const rankPx = Math.min(90, H * 0.36);
-      const besideRank = !R.aborted && !R.failed && Math.abs(y - 4 - H * 0.42) < rankPx * 0.6 + 8;
-      const room = (besideRank ? W * 0.84 - rankPx * 0.45 - 8 : W - 12) - 118;
+      const besideRank = ranked && Math.abs(y - 4 - H * 0.42) < rankR + 8;
+      const room = (besideRank ? W * 0.84 - rankR - 8 : W - 12) - valueX;
       g.font = `${size}px ${FONT_DISPLAY}`;
       const wide = g.measureText(v).width;
       if (wide > room && room > 0) {
@@ -329,13 +387,13 @@ export class ArenaIdle {
         g.font = `${size}px ${FONT_DISPLAY}`;
       }
       g.fillStyle = k === 'Cr' || k === 'SCORE' ? C.lemon : C.ink;
-      g.fillText(v, 118 - (1 - a) * 20, y);
+      g.fillText(v, valueX - dx, y, Math.max(1, room));
     });
     g.globalAlpha = 1;
     if (age > 2) {
       g.textAlign = 'center';
-      g.globalAlpha = 0.4 + 0.4 * Math.sin(this.t * 3);
-      g.font = `10px ${FONT_DISPLAY}`;
+      if (!this.reduceMotion && !this.lowFlash) g.globalAlpha = 0.8 + 0.2 * Math.sin(this.t * 3);
+      g.font = `12px ${FONT_DISPLAY}`;
       g.fillStyle = C.ink;
       g.fillText('TYPE TO CONTINUE', W * 0.4, H - 12);
       g.globalAlpha = 1;
@@ -383,7 +441,7 @@ export class ArenaIdle {
     }
   }
 
-  // a box low in the arena: a spinner, WAITING, and how long nothing has come from the AI
+  // The sonar pings on the existing wait tick. Elapsed seconds are independent of the sweep.
   drawWait(g) {
     const { w: W, h: H } = this;
     const bw = Math.min(W - 24, 320);
@@ -391,31 +449,38 @@ export class ArenaIdle {
     const x = Math.round(W / 2 - bw / 2);
     const y = Math.round(Math.max(30, H - bh - 38));
     g.save();
-    g.fillStyle = 'rgba(0,0,0,0.75)';
+    g.fillStyle = 'rgba(3,12,27,0.94)';
     g.fillRect(x, y, bw, bh);
-    g.strokeStyle = 'rgba(255,255,255,0.4)';
+    g.strokeStyle = '#285977';
     g.lineWidth = 1;
     g.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
     const sx = x + 21;
     const sy = y + bh / 2;
-    g.strokeStyle = C.ink;
-    g.lineWidth = 2;
-    const a0 = this.reduceMotion ? -Math.PI / 2 : this.t * 4;
+    g.fillStyle = C.cyan;
+    g.fillRect(x, y + 5, 2, bh - 10);
+    const a0 = this.reduceMotion ? -Math.PI / 2 : this.t * 2;
     g.beginPath();
-    g.arc(sx, sy, 8, a0, a0 + Math.PI * 1.3);
+    g.arc(sx, sy, 12, 0, TAU);
     g.stroke();
+    g.strokeStyle = C.cyan;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(sx, sy);
+    g.arc(sx, sy, 11, a0, a0 + 0.8);
+    g.stroke();
+    g.fillRect(sx - 2, sy - 2, 4, 4);
     const beat = this.reduceMotion ? 0 : Math.max(0, 1 - (this.t - this.wt.beatAt) / 0.6);
     if (beat > 0) {
       g.globalAlpha = beat;
       g.beginPath();
-      g.arc(sx, sy, 8 + (1 - beat) * 11, 0, TAU);
+      g.arc(sx, sy, 4 + (1 - beat) * 12, 0, TAU);
       g.stroke();
       g.globalAlpha = 1;
     }
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
     g.font = `12px ${FONT_DISPLAY}`;
-    g.fillStyle = C.ink;
+    g.fillStyle = C.cyan;
     g.fillText(`WAITING${this.reduceMotion ? '…' : '.'.repeat(1 + (Math.floor(this.t * 2) % 3))}`, x + 38, y + 17);
     g.font = `12px ${FONT_BODY}`;
     g.fillStyle = 'rgba(246,239,255,0.85)';

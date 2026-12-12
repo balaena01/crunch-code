@@ -89,9 +89,12 @@ export class ArenaBoss {
         this.sfx.encounterBeat(E.risk);
         E.beatAt = this.t;
       }
-      if (!E.party && Math.random() < (E.risk === 'high' ? 0.6 : 0.3)) {
-        const { x, y, R } = this.encounterPos();
-        this.spawn(x + (Math.random() - 0.5) * R * 1.6, y + R * 0.5, 1, { colors: [E.color, C.orange], speed: 40, g: -120, life: 0.8, size: 2 });
+      if (!E.party && this.isDrawing() && !this.reduceMotion && this.density >= 1 && this.t >= (E.emberAt || 0)) {
+        E.emberAt = this.t + (this.touchDraw ? 0.06 : 1 / 60);
+        if (Math.random() < (E.risk === 'high' ? 0.6 : 0.3)) {
+          const { x, y, R } = this.encounterPos();
+          this.spawn(x + (Math.random() - 0.5) * R * 1.6, y + R * 0.5, 1, { colors: [E.color, C.orange], speed: 40, g: -120, life: 0.8, size: 2 });
+        }
       }
     }
     if (E.state !== 'wait' && this.t - E.resolvedAt > 1.2 && (E.party || this.scene !== 'boss')) this.enc = null;
@@ -102,7 +105,7 @@ export class ArenaBoss {
     if (!E) return;
     const { w: W, h: H } = this;
     const { x, y, R } = this.encounterPos();
-    const beat = E.beatAt ? Math.max(0, 1 - (this.t - E.beatAt) / 0.35) : 0;
+    const beat = E.beatAt && !this.reduceMotion && !this.lowFlash ? Math.max(0, 1 - (this.t - E.beatAt) / 0.35) : 0;
     // red vignette pulsing with the heartbeat
     const vg = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.2, W / 2, H / 2, Math.max(W, H) * 0.75);
     vg.addColorStop(0, 'rgba(0,0,0,0)');

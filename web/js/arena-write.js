@@ -12,7 +12,7 @@ export class ArenaWrite {
   // it CASHES OUT into the Cr counter.
   ensureWrite() {
     if (!this.wr) {
-      this.wr = { falling: [], coins: [], cols: new Float32Array(48), tokens: 0, hist: [], loot: 0, lootShown: 0, nextJackpot: 90, lastJackpot: 0, jackpots: 0, cashouts: 0, glow: 0 };
+      this.wr = { falling: [], coins: [], cols: new Float32Array(48), peak: 0, tokens: 0, hist: [], loot: 0, lootShown: 0, nextJackpot: 90, lastJackpot: 0, jackpots: 0, cashouts: 0, glow: 0 };
     }
     return this.wr;
   }
@@ -71,6 +71,7 @@ export class ArenaWrite {
     Wr._hoardBaked = 0;
     if (Wr._hoard) Wr._hoard.g.clearRect(0, 0, Wr._hoard.c.width, Wr._hoard.c.height);
     Wr.cols.fill(0);
+    Wr.peak = 0;
     Wr.glow = 1;
     this.pop(this.w / 2, this.h * 0.45, `CASH OUT! +${fmt(bonus)}`, C.lemon, 24);
     this.celebrate(3, 'CASH OUT!', { sub: `+${fmt(bonus)} ◆`, color: '#ffd23f', x: this.w / 2, y: this.h * 0.6, kind: 'money' });
@@ -84,6 +85,9 @@ export class ArenaWrite {
     const floorY = this.h - 18;
     Wr.glow = Math.max(0, Wr.glow - dt * 1.4);
     Wr.lootShown += (Wr.loot - Wr.lootShown) * Math.min(1, dt * 6);
+    // The pile only changes when a coin lands. A resize can still lower the cash-out line.
+    if (Wr.hist.length && this.t - Wr.hist[0][0] >= 1.2) Wr.hist = Wr.hist.filter(([t]) => this.t - t < 1.2);
+    if (!Wr.falling.length && Wr.peak <= this.cashLine()) return;
     for (let i = Wr.falling.length - 1; i >= 0; i--) {
       const f = Wr.falling[i];
       f.vy += 900 * dt;
@@ -106,7 +110,6 @@ export class ArenaWrite {
         if (Math.random() < 0.3) this.spawn(cx * this.w, topY, 2, { colors: [C.lemon, '#fff'], speed: 120, g: 400, life: 0.35, size: 1.4 });
       }
     }
-    Wr.hist = Wr.hist.filter(([t]) => this.t - t < 1.2);
     let peak = 0;
     for (let i = 0; i < COLS; i++) peak = Math.max(peak, Wr.cols[i]);
     Wr.peak = peak;

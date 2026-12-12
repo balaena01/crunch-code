@@ -2,7 +2,7 @@
 // and the spell a finished card fires. arena.js adds these methods to Arena with mixin(Arena, ArenaSpells): `this` is
 // the Arena.
 import { C, FONT_DISPLAY, fmt, rarityColor } from './theme.js';
-import { TAU, RUNE_GLYPHS, stepColor, clamp, grandAt, LONG_PULSE, grandStage, grandName, fmtSecs, jagged, ease } from './arena-common.js';
+import { TAU, RUNE_GLYPHS, stepColor, clamp, grandAt, LONG_PULSE, grandStage, grandName, fmtSecs, jagged, ease, glint } from './arena-common.js';
 
 export class ArenaSpells {
   // a tool that keeps running (a long Bash) grows a GRAND CAST: a clock tick every 2.5 s that the card breathes
@@ -29,12 +29,12 @@ export class ArenaSpells {
     this.sfx.grandStage(s);
     this.celebrate(lv, `${grandName(s)}!`, { sub: `GRAND CAST LV ${s} · ${fmtSecs(el)}`, color: col, rainbow: s >= 7, x: c.px, y: c.py, kind: s % 2 ? 'special' : 'raid' });
     const R = this.castRing();
-    this.pop(c.px, Math.max(30, c.py - R - 34), `LV ${s}`, col, 18 + Math.min(5, s) * 3);
+    this.pop(this.w * 0.56, 42, `LV ${s}`, col, Math.min(21, 15 + s));
     if (!this.reduceMotion) {
       this.ring(c.px, c.py, R * 1.8 + s * 26, col, 0.7, 3 + Math.min(6, s));
       if (s >= 4) this.ring(this.w / 2, this.h / 2, Math.max(this.w, this.h) * 0.75, col, 0.9, 5);
       this.spawn(c.px, c.py, 20 + Math.min(6, s) * 10, { colors: [col, '#fff', C.lemon], speed: 220 + s * 40, g: 0, life: 0.8 });
-      this.shake = Math.max(this.shake, 3 + Math.min(6, s) * 2);
+      this.shake = Math.max(this.shake, 3 + Math.min(6, s));
       this.flashAll = Math.max(this.flashAll, 0.06 + Math.min(6, s) * 0.03);
     }
   }
@@ -77,7 +77,7 @@ export class ArenaSpells {
     this.loot(o.amount, x, y, Math.min(12, 3 + Math.round(Math.log2(1 + o.amount))));
     if (!this.reduceMotion) {
       const q = Math.min(6, p);
-      this.spawn(x, y, 40 + q * 10, { colors: [o.color, '#fff', C.lemon], speed: 340 + q * 40, g: 0, life: 0.6 + q * 0.05 });
+      this.spawn(x, y, 22 + q * 6, { colors: [o.color, '#fff', C.lemon], speed: 340 + q * 40, g: 0, life: 0.6 + q * 0.05 });
       this.ring(x, y, Math.min(b.w, b.h) * 0.6, o.color, 0.45, 6);
       this.shake = Math.max(this.shake, 4 + q * 1.5);
       this.spells.push({ type: 'circle', born: this.t, dur: 0.9 + Math.min(8, p) * 0.22, x, y, r: Math.min(b.w, b.h) * (0.3 + q * 0.06), col });
@@ -107,11 +107,12 @@ export class ArenaSpells {
     this.celebrate(Math.min(5, 1 + Math.ceil(s / 2)), 'SPELL RELEASE!', { sub: `GRAND CAST LV ${s} · +${fmt(bonus)} ◆`, color: col, rainbow: s >= 6, x, y, kind: 'money' });
     this.pop(x, y - 20, `+${fmt(bonus)}`, C.lemon, 26 + Math.min(6, s) * 4);
     if (!this.reduceMotion) {
-      this.flashAll = Math.max(this.flashAll, 0.25 + Math.min(6, s) * 0.05);
+      this.flashAll = Math.max(this.flashAll, 0.14 + Math.min(6, s) * 0.02);
       this.shake = Math.max(this.shake, 8 + Math.min(6, s) * 2);
       this.hitstopReq(0.08 + Math.min(6, s) * 0.015);
-      for (let i = 0; i < Math.min(4, 1 + Math.floor(s / 2)); i++) this.ring(x, y, Math.max(this.w, this.h) * (0.4 + i * 0.25), i % 2 ? '#fff' : col, 0.6 + i * 0.15, 6 - i);
-      this.spawn(x, y, 30 + Math.min(6, s) * 12, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 420 + s * 30, g: 700, life: 1.6 });
+      const waves = this.saveFrames ? 1 : Math.min(3, 1 + Math.floor(s / 2));
+      for (let i = 0; i < waves; i++) this.ring(x, y, Math.max(this.w, this.h) * (0.4 + i * 0.25), i % 2 ? '#fff' : col, 0.6 + i * 0.15, 4 - i);
+      this.spawn(x, y, 16 + Math.min(6, s) * 6, { colors: ['#ffd23f', '#fff3a8', '#e09f1c'], kind: 'coin', speed: 420 + s * 30, g: 700, life: 1.6 });
     }
     this.loot(bonus, x, y, Math.min(20, 6 + s * 2), C.lemon);
   }
@@ -124,6 +125,7 @@ export class ArenaSpells {
       if (k < 0) continue;
       if (s.type === 'orb') {
         if (k < 1) {
+          if (!this.isDrawing() || this.density < 1 || this.reduceMotion) continue;
           const e = k * k;
           const u = 1 - e;
           const px = u * u * s.x0 + 2 * u * e * s.cx + e * e * s.x1;
@@ -149,7 +151,7 @@ export class ArenaSpells {
         this.flashAll = Math.max(this.flashAll, 0.12);
         continue;
       }
-      if (s.type === 'rain' && k < 1) {
+      if (s.type === 'rain' && k < 1 && this.isDrawing() && this.density >= 1) {
         s.acc += dt * 45;
         while (s.acc >= 1) {
           s.acc -= 1;
@@ -161,6 +163,7 @@ export class ArenaSpells {
   }
 
   drawSpells(g) {
+    if (this.reduceMotion) return;
     const t = this.t;
     g.save();
     g.globalCompositeOperation = 'lighter';
@@ -169,25 +172,25 @@ export class ArenaSpells {
       const k = (t - s.born) / s.dur;
       if (k < 0 || k > 1) continue;
       if (s.type === 'orb') {
-        // the orb and its trail along the curve (it speeds up as it goes)
-        for (let j = 5; j >= 0; j--) {
-          const e = Math.max(0, k - j * 0.035) ** 2;
-          const u = 1 - e;
-          const px = u * u * s.x0 + 2 * u * e * s.cx + e * e * s.x1;
-          const py = u * u * s.y0 + 2 * u * e * s.cy + e * e * s.y1;
-          g.globalAlpha = j ? 0.45 * (1 - j / 6) : 1;
-          g.fillStyle = j ? s.col : '#fff';
-          g.beginPath();
-          g.arc(px, py, s.size * (j ? 1 - j * 0.12 : 0.75), 0, TAU);
-          g.fill();
-          if (!j) {
-            g.globalAlpha = 0.35;
-            g.fillStyle = s.col;
-            g.beginPath();
-            g.arc(px, py, s.size * 2.4, 0, TAU);
-            g.fill();
-          }
-        }
+        // A tapered wake follows the actual quadratic path, from an earlier point to the orb.
+        const e = k * k, u = 1 - e;
+        const tail = Math.max(0, k - 0.4) ** 2, v = 1 - tail;
+        const px = u * u * s.x0 + 2 * u * e * s.cx + e * e * s.x1;
+        const py = u * u * s.y0 + 2 * u * e * s.cy + e * e * s.y1;
+        const tx = v * v * s.x0 + 2 * v * tail * s.cx + tail * tail * s.x1;
+        const ty = v * v * s.y0 + 2 * v * tail * s.cy + tail * tail * s.y1;
+        const cx = u * v * s.x0 + (u * tail + v * e) * s.cx + e * tail * s.x1;
+        const cy = u * v * s.y0 + (u * tail + v * e) * s.cy + e * tail * s.y1;
+        const r = s.size * (s.o ? 1 : 0.68);
+        g.globalAlpha = s.o ? 0.82 : 0.46;
+        g.fillStyle = s.col;
+        g.beginPath();
+        g.moveTo(tx, ty);
+        g.quadraticCurveTo(cx, cy - r, px, py);
+        g.quadraticCurveTo(cx, cy + r, tx, ty);
+        g.fill();
+        glint(g, px, py, r * 2.6, r * 2.1, s.col);
+        glint(g, px, py, r, r * 1.5, '#fff');
       } else if (s.type === 'circle' || s.type === 'sigil') {
         // a rune circle on the spot it hit (sigil: the size of the arena, slower and fainter)
         const big = s.type === 'sigil';
@@ -219,12 +222,25 @@ export class ArenaSpells {
         g.font = `${Math.round(clamp(r * 0.12, 9, 22))}px ${FONT_DISPLAY}`;
         g.textAlign = 'center';
         g.textBaseline = 'middle';
-        const n = big ? 24 : 12;
+        const n = this.saveFrames ? 6 : big ? 24 : 12;
         for (let i = 0; i < n; i++) {
           const a = (i / n) * TAU;
           g.fillText(RUNE_GLYPHS[i % RUNE_GLYPHS.length], Math.cos(a) * r * 0.9, Math.sin(a) * r * 0.9);
         }
         g.restore();
+        if (!big && this.density >= 0.3) {
+          // Six crystal points rise out of the seal and separate as it dissolves.
+          const h = r * (0.16 + 0.24 * Math.sin(Math.PI * k));
+          const orbit = r * (1.08 + k * 0.2);
+          g.save();
+          g.translate(s.x, s.y);
+          g.rotate(k * 0.6);
+          for (let i = 0; i < 6; i++) {
+            glint(g, 0, -orbit, h * 0.42, h, s.col);
+            g.rotate(TAU / 6);
+          }
+          g.restore();
+        }
       } else if (s.type === 'pillar') {
         // a pillar of light from the top of the arena down onto the spot
         const a = Math.sin(Math.PI * k);
@@ -235,7 +251,7 @@ export class ArenaSpells {
         gr.addColorStop(0.5, '#ffffff');
         gr.addColorStop(0.7, s.col);
         gr.addColorStop(1, 'rgba(255,255,255,0)');
-        g.globalAlpha = 0.75 * a;
+        g.globalAlpha = (this.lowFlash ? 0.2 : 0.55) * a;
         g.fillStyle = gr;
         g.fillRect(s.x - w / 2, 0, w, s.y + 12);
         g.globalAlpha = 0.6 * a;
@@ -274,6 +290,7 @@ export class ArenaSpells {
         g.arc(px, py, s.size * 2, 0, TAU);
         g.fill();
       } else if (s.type === 'bolt') {
+        if (this.lowFlash || this.density < 1) continue;
         // lightning from the spot to the edge of the arena, flickering
         g.globalAlpha = (1 - k) * (0.55 + 0.45 * Math.random());
         for (const [lw, c] of [[5, s.col], [1.6, '#fff']]) {
@@ -298,7 +315,8 @@ export class ArenaSpells {
     if (!s || this.reduceMotion || c.phase !== 'work') return;
     const el = this.t - c.workStart;
     const a0 = grandAt(s - 1);
-    const k = s + clamp((el - a0) / (grandAt(s) - a0), 0, 1);
+    // The bonus keeps growing, but a long tool should not add runes or enlarge the geometry forever.
+    const k = Math.min(8, s + clamp((el - a0) / (grandAt(s) - a0), 0, 1));
     const t = this.t;
     const col = stepColor(Math.min(5, Math.ceil(s * 0.66)), t);
     const R = this.castRing();
@@ -328,7 +346,7 @@ export class ArenaSpells {
       g.fillStyle = col;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      const runes = 10 + Math.round(k * 2);
+      const runes = this.saveFrames ? 8 : 10 + Math.round(k * 2);
       for (let i = 0; i < runes; i++) {
         const a = (i / runes) * TAU + t * 0.7;
         g.fillText(RUNE_GLYPHS[i % RUNE_GLYPHS.length], cx + Math.cos(a) * rx * 0.9, fy + Math.sin(a) * rx * 0.27);
@@ -357,7 +375,7 @@ export class ArenaSpells {
       }
       // 3: pillars of light rising from the floor circle
       if (s >= 3) {
-        const n = 3 + Math.min(5, s - 2);
+        const n = this.saveFrames ? 3 : 3 + Math.min(5, s - 2);
         for (let i = 0; i < n; i++) {
           const a = (i / n) * TAU + t * 0.5;
           const px = cx + Math.cos(a) * rx * 0.85;
@@ -371,11 +389,17 @@ export class ArenaSpells {
           g.fillRect(px - 3 - k * 0.4, py - hgt, 6 + k * 0.8, hgt);
         }
       }
+      // Dim the arcs behind the elapsed time and level, just outside the needle ring.
+      const baseline = Math.min(H - 34, cy + R + this.needleWidth(R) + 30);
+      g.globalCompositeOperation = 'source-over';
+      g.globalAlpha = 0.86;
+      g.fillStyle = '#030b1b';
+      g.fillRect(cx - R, baseline - 16, 2 * R, 20);
     } else {
       // 4: one circle the size of the arena, centred on it, slow (in front: the stage's terminal is opaque)
-      if (s >= 4) {
+      if (s >= 4 && this.density >= 1) {
         const RR = Math.min(W, H) * (0.42 + 0.02 * k);
-        g.globalAlpha = 0.5 + 0.15 * Math.sin(t * 2);
+        g.globalAlpha = this.saveFrames || this.lowFlash ? 0.22 : 0.35 + 0.1 * Math.sin(t * 2);
         g.lineWidth = 4;
         g.save();
         g.translate(W / 2, H / 2);
@@ -386,7 +410,7 @@ export class ArenaSpells {
         g.beginPath();
         g.arc(0, 0, RR * 0.82, 0, TAU);
         g.stroke();
-        const n = 16;
+        const n = this.saveFrames ? 8 : 16;
         g.font = `${Math.round(12 + k)}px ${FONT_DISPLAY}`;
         g.fillStyle = col;
         g.textAlign = 'center';
@@ -398,9 +422,9 @@ export class ArenaSpells {
         g.restore();
       }
       // motes rising around the caster (from stage 1), more with each stage
-      if (Math.random() < 0.25 + 0.1 * Math.min(6, s)) this.spawn(cx + (Math.random() - 0.5) * R * 2.4, Math.min(H - 20, cy + R), 1, { colors: [col, '#fff'], speed: 60 + s * 12, g: -60 - s * 10, life: 1.2, angle: -Math.PI / 2, spread: 0.4, size: 2 });
+      if (this.density >= 1 && Math.random() < 0.25 + 0.1 * Math.min(6, s)) this.spawn(cx + (Math.random() - 0.5) * R * 2.4, Math.min(H - 20, cy + R), 1, { colors: [col, '#fff'], speed: 60 + s * 12, g: -60 - s * 10, life: 1.2, angle: -Math.PI / 2, spread: 0.4, size: 2 });
       // 5: lightning from the caster to the stage, a new bolt now and then
-      if (s >= 5) {
+      if (s >= 5 && !this.lowFlash && this.density >= 1) {
         const box = this.stageBox();
         if (!c.bolt || t - c.bolt.at > 0.18) c.bolt = { at: t, tx: box.x + Math.random() * box.w, ty: box.y + Math.random() * box.h, seed: Math.random() };
         const bk = 1 - (t - c.bolt.at) / 0.18;
@@ -416,12 +440,12 @@ export class ArenaSpells {
         g.stroke();
       }
       // 6+: runes falling over the whole arena
-      if (s >= 6) {
+      if (s >= 6 && this.density >= 1) {
         g.font = `14px ${FONT_DISPLAY}`;
         g.fillStyle = col;
         g.textAlign = 'center';
         g.textBaseline = 'middle';
-        const n = 14 + (s - 6) * 4;
+        const n = this.saveFrames ? 8 : Math.min(24, 14 + (s - 6) * 4);
         for (let i = 0; i < n; i++) {
           const x = ((i * 97.3) % 1) * W + ((i * 53) % W);
           const y = ((t * (40 + (i % 5) * 12) + i * 61) % (H + 40)) - 20;
