@@ -1505,7 +1505,7 @@ export class SessionStore {
     const emit = (ev) => {
       if (this.runs.get(s.id) === run) this.onEvent(s, run, { t: Date.now(), ...ev });
     };
-    return askUser({ scope: s.id, id: String(q.id || `ask-${Date.now().toString(36)}`), source: q.source || 'agent', model: q.model || (run.model ? run.model.label : null), title: q.title || '', questions: q.questions, emit, signal });
+    return askUser({ scope: s.id, id: String(q.id || `ask-${Date.now().toString(36)}`), source: q.source || 'agent', model: q.model || (run.model ? run.model.label : null), title: q.title || '', questions: q.questions, isBlocking: q.isBlocking, emit, signal });
   }
 
   // GameMaster's notices told to its running turn (server/gm/host.js deliver): a LOG line (a steer marked as a notice)

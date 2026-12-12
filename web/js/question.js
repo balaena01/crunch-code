@@ -1,6 +1,6 @@
 // The choice card: an AI asks the user with choices (server/questions.js; docs/internal/manager-v1.md section Q).
 //   questionCard(ev, { onSend })   the card for question.request; onSend(body) → Promise (POST …/question)
-//   questionDone(card, ev)         question.resolved: the card becomes one line per question ("question → answer")
+//   questionDone(card, ev)         question.resolved: show the answers or keep the unanswered choices read-only
 // Everything the AI wrote (questions, options, previews) goes in as text, never as HTML.
 // One question with one pick: tapping an option sends at once. Otherwise SEND sends what is picked and written
 // (questions left empty go back empty). "Close without answering" is the skip.
@@ -28,7 +28,7 @@ export function askerOf(ev) {
 function head(ev) {
   const h = el('div', 'ask-head');
   h.innerHTML = ic('question', 'ask-ic');
-  h.append(el('b', 'ask-who', t('ask.card.from', { who: askerOf(ev) })), el('span', 'ask-state', t('ask.card.wait')));
+  h.append(el('b', 'ask-who', t('ask.card.from', { who: askerOf(ev) })), el('span', 'ask-state', t(ev.isBlocking === false ? 'ask.card.async' : 'ask.card.wait')));
   return h;
 }
 
@@ -38,8 +38,16 @@ export function questionCard(ev, { onSend } = {}) {
   card.dataset.id = ev.id;
   card.dataset.state = 'wait';
   card.append(head(ev));
-  if (ev.title) card.append(el('div', 'ask-title', ev.title));
+  if (ev.title) card.append(el('div', 'ask-title ask-text', ev.title));
+  if (ev.type === 'question.display') {
+    card.dataset.state = 'display';
+    card.querySelector('.ask-state').textContent = t('ask.card.readOnly');
+    showQuestions(card, qs);
+    card.append(el('div', 'ask-note', t('ask.card.replyInChat')));
+    return card;
+  }
   const quick = qs.length === 1 && qs[0].kind === 'choice' && !qs[0].multi;
+  if (quick) card.append(el('div', 'ask-note', t('ask.card.quick')));
   const fields = new Map(); // question id → { picked: Set, text: () => string }
   let busy = false;
   const err = el('span', 'ask-err');
@@ -52,8 +60,9 @@ export function questionCard(ev, { onSend } = {}) {
     try {
       await onSend({ id: ev.id, ...body });
     } catch (e) {
+      if (card.dataset.state !== 'sending') return; // The stream may have closed the card first.
       card.dataset.state = 'wait';
-      card.querySelector('.ask-state').textContent = t('ask.card.wait');
+      card.querySelector('.ask-state').textContent = t(ev.isBlocking === false ? 'ask.card.async' : 'ask.card.wait');
       err.textContent = t('ask.card.error', { msg: String((e && e.message) || e).slice(0, 200) });
     } finally {
       busy = false;
@@ -173,17 +182,35 @@ export function questionCard(ev, { onSend } = {}) {
   return card;
 }
 
-// question.resolved: one line per question, the card no longer takes input
+// Use only the public questions, never form values (they may contain unsent or secret text).
+function showQuestions(card, qs) {
+  for (const q of qs) {
+    const box = el('div', 'ask-q');
+    box.append(el('div', 'ask-text', q.question));
+    if (q.note) box.append(el('div', 'ask-note', q.note));
+    if (!q.secret) {
+      for (const o of q.options || []) box.append(el('div', 'ask-note', o.description ? `• ${o.label} — ${o.description}` : `• ${o.label}`));
+    }
+    card.append(box);
+  }
+}
+
 export function questionDone(card, ev) {
   if (!card) return;
   const qs = card._questions || [];
-  card.dataset.state = ev.how || 'answered';
+  const answered = ev.how === 'answered' && qs.some((q) => {
+    const a = ev.answers && ev.answers[q.id];
+    return a && (a.text || a.picked?.length);
+  });
+  const how = answered ? 'answered' : ev.how === 'chat' && ev.text ? 'chat' : ev.how === 'skipped' ? 'skipped' : 'aborted';
+  card.dataset.state = how;
   const state = card.querySelector('.ask-state');
-  if (state) state.textContent = t(`ask.done.${['answered', 'chat', 'skipped', 'aborted'].includes(ev.how) ? ev.how : 'answered'}`);
-  for (const n of [...card.children]) if (!n.classList.contains('ask-head')) n.remove();
+  if (state) state.textContent = t(`ask.done.${how}`);
+  for (const n of [...card.children]) if (!n.classList.contains('ask-head') && !n.classList.contains('ask-title')) n.remove();
+  if (how === 'aborted' || how === 'skipped') return showQuestions(card, qs);
   const list = el('div', 'ask-sum');
-  if (ev.how === 'chat') list.append(el('div', 'ask-line', ev.text || ''));
-  else if (ev.how === 'answered') {
+  if (how === 'chat') list.append(el('div', 'ask-line', ev.text));
+  else {
     for (const q of qs) {
       const a = ev.answers && ev.answers[q.id];
       const line = el('div', 'ask-line');

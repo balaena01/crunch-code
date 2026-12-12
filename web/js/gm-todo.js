@@ -169,7 +169,7 @@ export class GmTodo {
       const target = p.targetLong || p.target || '';
       const start = /session_send$/.test(p.call || p.tool || '') ? (/· SWARM/.test(target) ? 'swarm' : /· PARTY AUTO/.test(target) ? 'auto' : '') : '';
       const what = q ? t('gmaster.todo.w.ownAsk') : start ? t(`gmaster.todo.w.${start}`) : `${this.bossOf({ tool: p.call || p.tool }).name} · ${this.toolShown(p.call || p.tool)}`;
-      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: p.deferred ? t('gmaster.todo.w.deferred') : 'GameMaster', text: target, go: () => (p.deferred ? this.goCard('item', p.id, g.id) : this.goOwn(q)) });
+      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: p.deferred ? t('gmaster.todo.w.deferred') : 'GameMaster', text: target, go: () => (p.deferred ? this.goCard('item', p.id, g.id) : this.goOwn(p)) });
     }
     return out;
   }
@@ -563,12 +563,11 @@ export class GmTodo {
 
   // its own BOSS shows on its own screen (a phone: the STATUS page, where this list is); its own choice card is in
   // its LOG
-  goOwn(question) {
-    if (!question) return;
-    const card = document.querySelector('#transcript .ask-card:not([data-state="answered"])');
-    if (!card) return;
+  goOwn(p) {
+    if (p.kind !== 'question') return;
     if (this.toLog) this.toLog();
-    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    const card = [...document.querySelectorAll('#transcript .ask-card[data-state="wait"]')].find((el) => el.dataset.id === p.id);
+    if (card) card.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
   // the running items' clocks, once a second while the TODO shows

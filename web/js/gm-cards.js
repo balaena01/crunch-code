@@ -933,13 +933,11 @@ export class GmCards {
       // the same card as in its own LOG; the answer goes to that session
       const card = questionCard(ev, {
         onSend: async (body) => {
-          c.sentHere = body && body.skip ? 'skipped' : 'answered';
-          try {
-            // (from: 'gm' — answered here: GameMaster's review counts it, server/gm/host.js userActed)
-            await api('POST', `/api/sessions/${s.id}/question`, { ...body, from: 'gm' });
-          } catch (err) {
-            c.sentHere = null;
-            throw err;
+          // The pending item can disappear before the POST returns, including on expiry.
+          const result = await api('POST', `/api/sessions/${s.id}/question`, { ...body, from: 'gm' });
+          if (result?.ok && (result.how === 'answered' || result.how === 'skipped')) {
+            c.sentHere = result.how;
+            this.settle(c, result.how);
           }
         },
       });
@@ -1358,16 +1356,16 @@ export class GmCards {
     }
     c.state = shown;
     c.root.dataset.state = QUIET.has(shown) ? 'gone' : 'done';
-    c.stateEl.textContent = t(`gmaster.card.done.${shown}`);
+    c.stateEl.textContent = c.kind === 'ask' && shown === 'gone' ? t('ask.done.closed') : t(`gmaster.card.done.${shown}`);
     c.acts.textContent = '';
-    for (const n of c.root.querySelectorAll('.gmc-hint, .gmc-loading, .ask-acts')) n.remove();
+    for (const n of c.root.querySelectorAll('.gmc-hint, .gmc-loading, .ask-acts, .ask-card > .ask-note, .ask-other')) n.remove();
     // a choice card keeps its questions to read, but takes no more answers (nor an "install it?" card's place and words)
     for (const n of c.root.querySelectorAll('.ask-card button, .ask-card input, .ask-card textarea, .gmc-place input, .gmc-ask-text')) n.disabled = true;
     const ask = c.root.querySelector('.ask-card');
     if (ask) {
-      ask.dataset.state = 'answered';
+      ask.dataset.state = shown;
       const st = ask.querySelector('.ask-state');
-      if (st) st.textContent = t(`gmaster.card.done.${shown}`);
+      if (st) st.textContent = c.stateEl.textContent;
     }
     this.fold(c);
   }

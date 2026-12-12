@@ -231,6 +231,7 @@ async function registryUnit(c) {
   c(J(Q.pendingQuestions('sess1').map((x) => x.id)) === J(['sess1:item9']) && Q.pendingQuestions('other').length === 0, 'pendingQuestions: the session\'s waiting card, and none for another session');
   c(Q.answerQuestion('other', 'sess1:item9', { skip: true }).status === 404 && Q.answerQuestion('sess1', 'sess1:nope', { skip: true }).status === 404, 'answerQuestion: another session, or an unknown id → 404');
   c(Q.answerQuestion('sess1', 'sess1:item9', { answers: { way: { picked: ['C'] } } }).status === 400 && Q.pendingQuestions('sess1').length === 1, 'answerQuestion: a wrong answer → 400, and the card still waits');
+  c(Q.answerQuestion('sess1', req.id, { answers: { way: { picked: [], text: ' ' } } }).status === 400 && evs.length === 1 && Q.pendingQuestions('sess1').length === 1, 'Codex: empty input keeps the card open');
   const r = Q.answerQuestion('sess1', 'sess1:item9', { answers: { way: { picked: ['A'] }, tok: { text: 'TOP-SECRET-123' } } });
   const answer = await p;
   const res = evs.find((e) => e.type === 'question.resolved');
@@ -332,6 +333,29 @@ async function codexUnit(c, tmp) {
     c(/flag=false \| experimental=false \| request_user_input is unavailable/.test(none.text), `Codex: without ask() (a RAID worker), neither: the tool is not offered (${none.text.slice(0, 200)})`);
     const planner = await turn('[ask-user]', got.ask, { jsonSchema: { type: 'object', properties: {} } });
     c(!/flag=true/.test(planner.text), 'Codex: a turn with an output schema (the planner) does not get the flag either');
+    const Q = await import('../../server/questions.js');
+    const { SessionStore, leanEvents } = await import('../../server/sessions.js');
+    const { compactEvents } = await import('../../server/session-files.js');
+    for (const streamed of [false, true]) {
+      const message = await turn(streamed ? '[ask-message] [with-delta]' : '[ask-message]', got.ask);
+      const cards = leanEvents(compactEvents(message.evs)).filter((e) => e.type === 'question.display');
+      const card = cards[0];
+      c(cards.length === 1 && card.questions[0].question === 'Which plan?' && card.questions[0].options.map((o) => o.label).join() === 'One,Two' && card.questions[1].question === 'Any notes?' && !card.questions[1].options.length, 'Codex: async questions and options survive LOG replay once');
+      c(got.asked.length === 1 && message.text + (card?.title || '') === 'Proposed groups' && !message.evs.some((e) => e.type === 'question.request' || e.type === 'question.resolved'), 'Codex: message context appears once, with no pending request or implied answer');
+    }
+    const gm = { id: 'fakegm', kind: 'gm' };
+    const run = { ac: new AbortController(), events: [] };
+    const store = { runs: new Map([[gm.id, run]]), onEvent: (_, r, e) => r.events.push(e) };
+    try {
+      const early = await turn('[ask-user] [ask-end]', (q) => SessionStore.prototype.ask.call(store, gm, run, q), { signal: run.ac.signal });
+      c(early.evs.some((e) => e.type === 'turn.end') && run.events[0]?.isBlocking === false, 'Codex: a non-blocking question reaches the GM even when the turn ends without a reply');
+      c(run.events[1]?.how === 'aborted' && !Q.pendingQuestions(gm.id).length, 'Codex: turn/completed closes the question before session cleanup');
+    } finally {
+      Q.forgetQuestions(gm.id);
+    }
+    const [req, closed] = leanEvents(compactEvents(run.events));
+    c(req?.type === 'question.request' && req.questions[0].options.length === 2 && closed?.type === 'question.resolved' && closed.how === 'aborted' && !closed.answers, 'GM replay keeps choices and records no answer on expiry');
+    c(!Q.pendingQuestions(gm.id).length && Q.answerQuestion(gm.id, req?.id, { answers: { way: { picked: ['B'] } } }).status === 404, 'Codex: a choice after expiry is refused');
   } finally {
     if (prev === undefined) delete process.env.CRUNCH_CODEX_BIN;
     else process.env.CRUNCH_CODEX_BIN = prev;

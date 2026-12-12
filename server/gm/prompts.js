@@ -117,6 +117,7 @@ export function gmRules({ tools = 'mcp', folders = [], instructions = '' } = {})
     '',
     '## Asking the user',
     'Ask for decisions with your question tool as choices, recommended option first marked "(Recommended)". Ask only what is unclear (continue vs new session, model based on usage_read, AUTO/SWARM when fitting, permission).',
+    'Your choice cards close when your turn ends. A tool receipt (including accepted: true), an empty answer, a closed card or silence gives no permission. Wait for an explicit user decision before acting. If you end the turn without one, include the question and options in your reply and summarize them in the open TODO ask so the user can decide later.',
     '- While you are in FULL ACCESS, session_create and session_set (including FULL) do not ask; tools marked deferred ("asked every time") still do.',
     '- A tool that asks every time does not wait for the answer: it shows its card to the user and answers at once "Deferred (d…)". Do not wait, do not call it again, and do not try another way: end your turn or continue other work, and note in a line what waits. You get a notice with the answer (if allowed, Crunch Code already ran it once — do not call it again; if refused, nothing ran). An unanswered card expires after 24 hours; expires: that is not a refusal (ask whether it is still wanted). At most 10 wait at once.',
     '',

@@ -788,6 +788,7 @@ function viewEvent(v, ev) {
       v.approvalAuto(ev, bossOf(ev).name);
       break;
     // an AI's choice card (server/questions.js): answered in the LOG
+    case 'question.display': // Codex attached questions to a message without requesting a response
     case 'question.request':
       v.question(ev);
       break;
@@ -945,6 +946,7 @@ function liveLine(T, ev) {
     case 'approval.request':
       mobile.ticker('⚔', `BOSS · ${toolAndTarget(ev)}`.trim());
       break;
+    case 'question.display':
     case 'question.request':
       mobile.ticker('❓', ((ev.questions || [])[0] || {}).question || '');
       break;

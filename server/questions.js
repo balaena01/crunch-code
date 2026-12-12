@@ -350,7 +350,7 @@ function publicAnswers(questions, answer) {
 }
 
 // → the answer (never rejects). emit: the turn's events; signal: the turn's (an abort answers 'aborted')
-export function askUser({ scope, id, source, model = null, title = '', questions, emit, signal = null }) {
+export function askUser({ scope, id, source, model = null, title = '', questions, isBlocking, emit, signal = null }) {
   let key = `${scope}:${id}`;
   while (pending.has(key)) key = `${key}_`;
   return new Promise((resolve) => {
@@ -365,8 +365,8 @@ export function askUser({ scope, id, source, model = null, title = '', questions
       resolve(answer);
     };
     const onAbort = () => finish({ how: 'aborted' });
-    pending.set(key, { scope, id: key, questions, finish, at: Date.now(), first: questions[0].question });
-    emit({ type: 'question.request', id: key, source, ...(model ? { model } : {}), ...(title ? { title } : {}), questions: publicQuestions(questions) });
+    pending.set(key, { scope, id: key, source, questions, finish, at: Date.now(), first: questions[0].question });
+    emit({ type: 'question.request', id: key, source, ...(isBlocking === false ? { isBlocking: false } : {}), ...(model ? { model } : {}), ...(title ? { title } : {}), questions: publicQuestions(questions) });
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
@@ -380,6 +380,7 @@ export function answerQuestion(scope, key, body) {
   if (!p || p.scope !== scope) return { status: 404, error: 'err.question.gone' };
   const r = checkAnswer(p.questions, body);
   if (r.error) return { status: 400, error: r.error, vars: r.vars || {} };
+  if (p.source === 'codex' && r.answer.how === 'answered' && !Object.keys(r.answer.answers).length) return { status: 400, error: 'err.question.empty' };
   p.finish(r.answer);
   return { ok: true, how: r.answer.how };
 }
