@@ -635,36 +635,47 @@ fn sh_plus_literal_index_checks_candidates_and_invalidates_with_contents() {
     let path = ws.join("file");
     fs::write(&path, "abc\n".repeat(4096)).unwrap();
     let mut srv = ServeClient::spawn();
-    let search = |cmd: &str| json!({"cmd":cmd, "cwd":ws});
+    let mut check = |cmd: &str, exit: i32, stdout: &str, skip: bool, index_bytes: u64| {
+        let mut before = srv.call("cache_stats", json!({}))["result"].clone();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            // Even the first search after a write must see the new contents.
+            let r = srv.call("run", json!({"cmd":cmd, "cwd":ws}));
+            assert_eq!(r["result"]["exit_code"], exit, "{r}");
+            assert_eq!(r["result"]["stdout"], stdout, "{r}");
+            let after = srv.call("cache_stats", json!({}))["result"].clone();
+            let delta = |key: &str| after[key].as_u64().unwrap() - before[key].as_u64().unwrap();
+            let hits = delta("file_hits");
+            assert_eq!(hits + delta("file_misses"), 1, "{after}");
+            let expected_skips = if skip { hits } else { 0 };
+            assert_eq!(delta("literal_skips"), expected_skips, "{after}");
+
+            // A notification can evict the file before lookup or even between a hit
+            // and cache_stats. Check the index size on a hit that is still resident.
+            if hits == 1 && after["file_count"] == 1 {
+                assert_eq!(after["watched_roots"], 1, "{after}");
+                assert_eq!(after["literal_index_bytes"], index_bytes, "{after}");
+                break;
+            }
+            assert_eq!(after["literal_index_bytes"], 0, "{after}");
+            assert!(Instant::now() < deadline, "no warm hit for {cmd}: {after}");
+            before = after;
+        }
+    };
     let cmd = "rg --literal-index -F 日本 file";
-    for _ in 0..2 {
-        let r = srv.call("run", search(cmd));
-        assert_eq!(r["result"]["exit_code"], 1, "{r}");
-    }
-    let stats = srv.call("cache_stats", json!({}));
-    assert_eq!(stats["result"]["literal_skips"], 1, "{stats}");
-    assert_eq!(stats["result"]["literal_index_bytes"], 512);
+    check(cmd, 1, "", true, 512);
     fs::write(&path, format!("{}日本語\n", "abc\n".repeat(4096))).unwrap();
-    for _ in 0..2 {
-        let r = srv.call("run", search(cmd));
-        assert_eq!(r["result"]["stdout"], "file:4097:日本語\n", "{r}");
-    }
+    check(cmd, 0, "file:4097:日本語\n", false, 512);
     // All trigrams are present but the two words do not occur consecutively.
     fs::write(&path, "abcd bcde cdef\n".repeat(1024)).unwrap();
-    for _ in 0..2 {
-        let r = srv.call("run", search("rg --literal-index -F abcdef file"));
-        assert_eq!(r["result"]["exit_code"], 1, "{r}");
-    }
+    check("rg --literal-index -F abcdef file", 1, "", false, 512);
     let utf16 = std::iter::once(0xfeffu16)
         .chain("abc\n".repeat(2000).encode_utf16())
         .chain("日本\n".encode_utf16())
         .flat_map(u16::to_le_bytes)
         .collect::<Vec<_>>();
     fs::write(&path, utf16).unwrap();
-    for _ in 0..2 {
-        let r = srv.call("run", search(cmd));
-        assert_eq!(r["result"]["stdout"], "file:2001:日本\n", "{r}");
-    }
+    check(cmd, 0, "file:2001:日本\n", false, 0);
     let _ = fs::remove_dir_all(ws);
 }
 
