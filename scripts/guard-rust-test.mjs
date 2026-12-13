@@ -29,7 +29,7 @@ function check(cond, msg) {
 
 // Create isolated temporary world BEFORE importing any server/* modules so DATA_DIR,
 // SKILLS_DIR, LINKS_ROOT, and OFF_LIMITS all point at this test world.
-const base = fs.realpathSync(fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH || os.tmpdir(), 'crunch-guard-parity-')));
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH || os.tmpdir(), 'crunch-guard-parity-')));
 const dataDir = path.join(base, '.crunch-code');
 const repoDir = path.join(base, 'repo');
 const tempDir = path.join(base, 'temp');
@@ -429,8 +429,18 @@ try {
 
   // The command suite sets its own home before importing the server modules.
   // A separate process keeps both sets of module-level paths isolated.
+  let childScratch = tempDir;
+  if (process.platform === 'win32') {
+    // Exercise the Windows runner's short TEMP spelling even under a long
+    // parent path. Use a junction on volumes with 8.3 creation disabled.
+    const profile = path.join(tempDir, 'runneradmin');
+    fs.mkdirSync(profile);
+    childScratch = path.join(tempDir, 'RUNNER~1');
+    if (!fs.existsSync(childScratch)) fs.symlinkSync(profile, childScratch, 'junction');
+    if (fs.realpathSync.native(childScratch) !== profile) throw new Error('unexpected synthetic TEMP alias');
+  }
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'guard-command-test.mjs'), '--rust', client.binaryPath()], {
-    env: { ...process.env, CRUNCH_SCRATCH: tempDir }, stdio: 'inherit', windowsHide: true,
+    env: { ...process.env, CRUNCH_SCRATCH: childScratch }, stdio: 'inherit', windowsHide: true,
   });
 
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed.`);

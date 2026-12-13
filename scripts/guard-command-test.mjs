@@ -9,7 +9,9 @@ const previousCwd = process.cwd();
 const rustArg = process.argv.indexOf('--rust');
 if (rustArg !== -1) assert.ok(process.argv[rustArg + 1], 'expected --rust <crunch-sh>');
 const binary = rustArg === -1 ? null : path.resolve(process.argv[rustArg + 1]);
-const base = fs.realpathSync(fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH || os.tmpdir(), 'guard-command-')));
+// Windows TEMP can contain an 8.3 name (RUNNER~1). Use the same long
+// spelling as the guards before building any command or link target.
+const base = fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH || os.tmpdir(), 'guard-command-')));
 // The skill/script suffix is ASCII, but the user's home may be Unicode.
 const home = path.join(base, 'home-試験');
 const data = path.join(home, '.crunch-code');
