@@ -1098,7 +1098,7 @@ body.calm .diff-panel { transform: none; opacity: 1; transition: none; }
 .diff-lines .file { color: var(--lemon); font-weight: 700; padding-top: 6px; }
 .diff-lines .hunk, .diff-lines .gap { color: var(--dim); }
 .diff-more { margin: 8px 12px 0; }
-/* the FILE view (diffview.js showFile): COPY and, for Markdown, PREVIEW / RAW under the head; the lines with their
+/* the FILE view (diffview.js showFile): COPY and, for Markdown and HTML, PREVIEW / RAW under the head; the lines with their
    numbers in a gutter as wide as the longest one (--gw; the numbers are not copied with a selection), the lines a link
    points at marked. Its pages are laid out (no content-visibility), so a line far down is scrolled to exactly */
 .diff-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 12px 6px; }
@@ -1107,13 +1107,20 @@ body.calm .diff-panel { transform: none; opacity: 1; transition: none; }
 .tv-mode[aria-pressed="true"] { color: var(--on); background: var(--ink); border-color: var(--ink); }
 .tv-copy.ok { color: var(--mint); border-color: var(--mint); }
 .tv-copy.fail { color: var(--red); border-color: var(--red); }
-html:is(.is-mobile, .is-duo) .diff-tools .chip.mini { padding: 7px 12px; font-size: 12px; }
+html:is(.is-mobile, .is-duo) .diff-tools .chip.mini { padding: 7px 12px; min-height: 36px; font-size: 12px; }
 .diff-page.tv-page { content-visibility: visible; contain-intrinsic-size: none; }
 .diff-lines .tl { position: relative; min-height: 1.5em; padding-left: calc(var(--gw, 3ch) + 22px); }
 .diff-lines .tl::before { content: attr(data-n); position: absolute; left: 8px; width: var(--gw, 3ch); text-align: right; color: var(--dim); opacity: 0.7; }
 .diff-lines .tl.hl { background: color-mix(in srgb, var(--lemon) 14%, transparent); border-left-color: var(--lemon); color: var(--ink); }
-.tv-md { padding: 0 14px 0 12px; }
+/* FILE shares its vertical scroller with the raw source. Wrap prose here, and keep wide content
+   inside its own horizontal scroller, including an unbreakable inline formula. */
+.tv-md { min-width: 0; max-width: 100%; padding: 0 14px 0 12px; overflow-wrap: anywhere; }
 .tv-md > :first-child { margin-top: 0; }
+.tv-md :is(.md-file, .md-imgref) { max-width: 100%; }
+.tv-md .md-math:not(.display) { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; }
+.tv-md :is(pre, .md-table, .md-math, .md-flow-graph) { overscroll-behavior-x: contain; }
+html:is(.is-mobile, .is-duo) #app .tv-md :is(.md-math, .md-math *) { touch-action: manipulation; }
+.tv-html { display: block; width: 100%; height: 100%; border: 0; background: white; color-scheme: light; }
 .tool summary > .topen { margin-left: 2px; }
 /* the button on a tool row that changed a file (transcript.js diffButton) */
 .tool summary > .tdiff { flex: none; font: 700 11px/1 var(--body); color: var(--ink); background: var(--bg2); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; cursor: pointer; }
@@ -2038,6 +2045,7 @@ html.is-mobile .ci-text { font-size: 32px; }
    pictures and buttons); the viewer's pinch and drag use pointer events, which a long press does not disturb */
 .lb-save { position: absolute; top: max(12px, env(safe-area-inset-top)); right: calc(max(12px, env(safe-area-inset-right)) + 52px); z-index: 1; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 12px; font-size: 13px; white-space: nowrap; }
 .lb-save .ic { width: 14px; height: 14px; }
+.lb-save[hidden] { display: none; }
 .lightbox .lb-stage img { -webkit-touch-callout: default; }
 /* a video in the viewer (media.js videoBox): the browser's own controls; no zoom of ours, so a phone's touches go to
    the controls (the rule for touch screens below stops them for the picture's pinch and drag) */

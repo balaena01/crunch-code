@@ -321,6 +321,36 @@ export function fileText({ sources = [], items = [], declined = [] }) {
 }
 
 // ── reading ─────────────────────────────────────────────────────────────
+// A LOG read must not migrate legacy rules, follow a linked rules file or reuse an old approval.
+function rulesForRead(root) {
+  const failed = { items: [], error: 'unreadable rules' };
+  for (const dir of [DIR, LEGACY_DIR]) {
+    const folder = path.join(root, dir);
+    const file = path.join(folder, FILE);
+    let entry;
+    try {
+      if (!fs.lstatSync(folder).isDirectory()) return failed;
+      entry = fs.lstatSync(file, { bigint: true });
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      return failed;
+    }
+    if (!entry.isFile() || entry.nlink > 1n || entry.size > LIMITS.file) return failed;
+    let fd;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (st.dev !== entry.dev || st.ino !== entry.ino || st.nlink !== entry.nlink || st.size !== entry.size) return failed;
+      return cleanFile(JSON.parse(fs.readFileSync(fd, 'utf8')));
+    } catch {
+      return failed;
+    } finally {
+      if (fd != null) fs.closeSync(fd);
+    }
+  }
+  return { items: [], error: null };
+}
+
 // a file that can't be read keeps the last version that could (error says why); none at all: no items
 const cache = new Map(); // root → { stamp, view, good }
 export function loadProhibitions(root) {
@@ -493,10 +523,10 @@ export function proposeChange(root, change) {
 // runs in (a RAID worker's worktree), the list comes from the session's work folder. gm: the operation is
 // GameMaster's (only the built-in items and the items marked stopGameMaster stop it). A built-in item the user
 // turned off in this repository is left out (for GameMaster also one freed from "stop GameMaster too")
-export function checkOperation(workspace, op, { gm = false } = {}) {
+export function checkOperation(workspace, op, { gm = false, readOnly = false } = {}) {
   if (!op || !workspace) return null;
   const root = rootOf(workspace);
-  const view = loadProhibitions(root);
+  const view = readOnly ? rulesForRead(root) : loadProhibitions(root);
   const items = [...builtinsOf(root).filter((b) => b.enabled && (!gm || b.stopGameMaster)), ...view.items.filter((i) => i.enabled && (!gm || i.stopGameMaster))];
   // each hit of one of the file's items carries the whole item (the warning edits it in place)
   // (home: the list's folder, for the git shapes: GameMaster commits in it from its own folder with git -C)

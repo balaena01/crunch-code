@@ -16,7 +16,7 @@ export const VIDEO_PATH = /\.(mp4|webm|mov)$/i;
 const MEDIA_PATH = /\.(png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov)$/i;
 const DATA_URL = /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,[a-z0-9+/=\s]+$/i;
 
-const looksLikeMedia = (s) => typeof s === 'string' && s.length < 1024 && !/[\n\r\0]/.test(s) && MEDIA_PATH.test(s.trim()) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(s.trim());
+const looksLikeMedia = (s) => typeof s === 'string' && s.length <= 2048 && !/[\n\r\0]/.test(s) && MEDIA_PATH.test(s.trim()) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(s.trim());
 
 export const isExternal = (s) => /^(https?:)?\/\//i.test(String(s).trim());
 // a path (or a URL whose path= or own path is one) of a video
@@ -40,7 +40,8 @@ export function imagesInArgs(args) {
     try {
       obj = JSON.parse(args);
     } catch {
-      return looksLikeMedia(args) ? [args.trim()] : [];
+      const p = fileUrlPath(args) || (looksLikeMedia(args) && args.trim());
+      return p ? [p] : [];
     }
   }
   const out = [];
@@ -48,7 +49,8 @@ export function imagesInArgs(args) {
   const walk = (v, depth) => {
     if (depth > 3 || out.length >= 8) return;
     if (typeof v === 'string') {
-      if (looksLikeMedia(v)) out.push(v.trim());
+      const p = fileUrlPath(v) || (looksLikeMedia(v) && v.trim());
+      if (p) out.push(p);
     } else if (Array.isArray(v)) v.forEach((x) => walk(x, depth + 1));
     else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (!SKIP.has(k)) walk(x, depth + 1);
   };
@@ -69,16 +71,7 @@ const BARE_IMAGE = /(?:^|[\s(（「『"'：:=])((?:[A-Za-z]:[\\/]|\\\\)?[^\s"'`<
 // (file://host/…), a broken %-code, or a file that is neither (by its extension) → null. The server still hands out
 // only pictures and videos in the session's own folders (server/media.js)
 export function fileUrlPath(url) {
-  const m = /^file:\/\/(?:localhost)?(\/[^?#]*)(?:[?#].*)?$/i.exec(String(url).trim());
-  if (!m) return null;
-  let p;
-  try {
-    p = decodeURIComponent(m[1]);
-  } catch {
-    return null;
-  }
-  if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1); // Windows: /C:/… → C:/…
-  return looksLikeMedia(p) ? p : null;
+  return /^\s*file:/i.test(url) ? mediaLinkOf(url)?.path || null : null;
 }
 // ── links to text files (the LOG's file view: diffview.js showFile; server/media.js resolveText) ──
 // The extensions the server reads as text (server/media.js TEXT_EXTS, TEXT_NAMES): Markdown, plain text, data files,
@@ -94,15 +87,15 @@ export function linesOf(hash) {
   if (!a || !b) return null;
   return { from: Math.min(a, b), to: Math.max(a, b) };
 }
-// a link's target, when it is a text file on this computer → { path, from, to } (from/to: the lines it points at, or
+// A local text or media link → { path, from, to } (from/to: the lines it points at, or
 // 0), else null:
 //   file:///C:/x/notes.md#L10-L20 → C:/x/notes.md (decoded; file://localhost/ the same; another computer: null)
 //   C:\x\a.js, /home/me/a.py, src/a.js#L5, ./README.md: a path without a scheme
 // A web URL (http:, https:) or any other scheme (javascript:, data:, mailto:) is never one. The server still shows only
 // text files in the session's own folders, and never a key file or a file that may hold a secret
-export function textLinkOf(target) {
+function localLink(target, pattern) {
   const raw = String(target || '').trim();
-  if (!raw || raw.length > 2048 || /[\n\r\0<>"]/.test(raw)) return null;
+  if (!raw || raw.length > 2048 || /[\n\r\0<>"\ue000\ue001]/.test(raw)) return null;
   const hashAt = raw.indexOf('#');
   const hash = hashAt >= 0 ? raw.slice(hashAt) : '';
   let p;
@@ -129,14 +122,19 @@ export function textLinkOf(target) {
       }
     }
   }
-  if (!p || /[\n\r\0]/.test(p) || !TEXT_PATH.test(p)) return null;
+  if (!p || /[\n\r\0\ue000\ue001]/.test(p) || /^[\\/]{2}/.test(p) || !pattern.test(p)) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(p) && !/^[A-Za-z]:[\\/]/.test(p)) return null;
   const lines = linesOf(hash);
   return { path: p, from: lines ? lines.from : 0, to: lines ? lines.to : 0 };
 }
+export const textLinkOf = (target) => localLink(target, TEXT_PATH);
+export const mediaLinkOf = (target) => localLink(target, MEDIA_PATH);
 
 // a file:// URL written in the text: it ends right after the picture's or video's extension (before a bracket, a
 // sentence's punctuation or Japanese written right after it)
 const FILE_URL = /file:\/\/[^\s<>"'`]*?\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|webm|mov)(?=$|[^\w%/.\-])/gi;
+// A pair of parentheses can be part of the filename, for example "photo(2).png".
+export const MARKDOWN_IMAGE = /!\[([^\]\n]*)\]\(\s*<?((?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+"[^"\n]*")?\s*\)/g;
 // a link to a picture or a video on this computer: [name](file:///…) (not ![…](…), read above it)
 const FILE_LINK = /(?:^|[^!])\[([^\]\n]*)\]\(\s*<?(file:\/\/[^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/gi;
 
@@ -147,8 +145,8 @@ const FILE_LINK = /(?:^|[^!])\[([^\]\n]*)\]\(\s*<?(file:\/\/[^)\s>]+)>?(?:\s+"[^
 export function imagesInMarkdown(src) {
   const text = String(src);
   const out = [];
-  const asPath = (s) => (/^file:/i.test(s) ? fileUrlPath(s) : s);
-  for (const m of text.matchAll(/!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+  const asPath = (s) => isExternal(s) || DATA_URL.test(s) ? s : mediaLinkOf(s)?.path;
+  for (const m of text.matchAll(MARKDOWN_IMAGE)) {
     const p = asPath(m[2]);
     if (p) out.push({ src: p, alt: m[1] });
   }
@@ -180,6 +178,13 @@ export function imagesInMarkdown(src) {
 
 const fileUrl = (sid, p, v) => `/api/sessions/${encodeURIComponent(sid)}/file?path=${encodeURIComponent(p)}${v ? `&v=${v}` : ''}`;
 
+// Explicit links use the same session endpoint as thumbnails, including links in a Markdown file.
+export function openLocalMedia(sid, path) {
+  if (!sid || !looksLikeMedia(path) || isExternal(path)) return false;
+  lightbox(fileUrl(sid, path), path.split(/[\\/]/).pop());
+  return true;
+}
+
 // a video's length as the player shows it: 0:07, 12:34, 1:02:03 ('' when the player does not know it)
 export function clockOf(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '';
@@ -194,13 +199,23 @@ async function probe(url) {
   try {
     const r = await fetch(url, { headers: { Range: 'bytes=0-0' } });
     const total = /\/(\d+)\s*$/.exec(r.headers.get('content-range') || '');
-    let maxBytes = 0;
-    if (r.status === 413) maxBytes = Number(((await r.json().catch(() => null)) || {}).maxBytes) || 0;
-    else r.body?.cancel?.().catch(() => {});
-    return { ok: r.ok, status: r.status, size: total ? Number(total[1]) : Number(r.headers.get('content-length')) || 0, maxBytes };
+    const error = r.ok ? null : await r.json().catch(() => null);
+    if (r.ok) r.body?.cancel?.().catch(() => {});
+    return { ok: r.ok, status: r.status, size: total ? Number(total[1]) : Number(r.headers.get('content-length')) || 0, maxBytes: Number(error?.maxBytes) || 0, code: error?.code };
   } catch {
     return { ok: false, status: 0, size: 0, maxBytes: 0 };
   }
+}
+
+async function mediaError(url, cap, save) {
+  save.hidden = true;
+  cap.textContent = t('tr.view.mediaFailed');
+  if (!url.startsWith('/api/sessions/')) return;
+  const r = await probe(url);
+  if (r.code === 'scratchMissing') cap.textContent = t('tr.view.scratchMissing');
+  else if (r.status === 404) cap.textContent = t('tr.view.notFound');
+  else if (r.status === 403) cap.textContent = t('tr.view.refused');
+  else if (r.status === 413) cap.textContent = t('tr.view.tooLarge', { mb: Math.round(r.maxBytes / 1024 / 1024) });
 }
 
 // a video's thumbnail: its first frame (preload="metadata": the player reads only the start of the file; "#t=0.1"
@@ -427,8 +442,10 @@ function videoBox(url, name) {
   cap.textContent = `${name} · ${hint}`;
   v.onloadedmetadata = () => (cap.textContent = [name, v.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : '', clockOf(v.duration), hint].filter(Boolean).join(' · '));
   const save = saveButton(url, name, touch, true);
+  v.onerror = () => mediaError(url, cap, save);
   box.append(stage, save, shut, cap);
   const close = () => {
+    v.onerror = null;
     v.pause();
     v.removeAttribute('src');
     v.load(); // (stops the download too)
@@ -481,6 +498,7 @@ export function lightbox(url, name) {
   cap.textContent = `${name} · ${hint}`;
   img.onload = () => (cap.textContent = `${name} · ${img.naturalWidth}×${img.naturalHeight} · ${hint}`);
   const save = saveButton(url, name, touch);
+  img.onerror = () => mediaError(url, cap, save);
   box.append(stage, save, shut, cap);
 
   // the view: scale k around the picture's centre, then moved by (x, y)
