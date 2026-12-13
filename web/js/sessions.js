@@ -1056,11 +1056,12 @@ export class Switcher {
   constructor(el, { hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft = () => false, onGm = () => {} }) {
     Object.assign(this, { el, hub, focused, onSelect, onRename, onArchive, onDelete, onNew, hasDraft, onGm });
     el.innerHTML = `
-      <div class="sw-card" role="dialog" aria-label="SESSION SELECT">
+      <div class="sw-card" role="dialog" aria-label="SESSION SELECT" tabindex="-1">
         <div class="sw-head"><b>SESSION SELECT</b><input class="sw-q" placeholder="${t('ses.sw.search')}" spellcheck="false"><button class="chip sw-new">＋ NEW</button><button class="chip icon sw-close" type="button" title="${t('ses.sw.close')} (Esc)" aria-label="${t('ses.sw.close')}">✕</button></div>
         <div class="sw-list"></div>
         <div class="sw-foot"><span><kbd>↑</kbd><kbd>↓</kbd> ${t('ses.sw.select')}</span><span><kbd>Enter</kbd> ${t('ses.sw.open')}</span><span><kbd>F2</kbd> ${t('ses.sw.rename')}</span><span><kbd>Esc</kbd> ${t('ses.sw.close')}</span></div>
       </div>`;
+    this.card = el.querySelector('.sw-card');
     this.q = el.querySelector('.sw-q');
     this.listEl = el.querySelector('.sw-list');
     this.sel = 0;
@@ -1074,7 +1075,9 @@ export class Switcher {
       this.render();
       this.listEl.scrollTop = 0;
     });
-    this.q.addEventListener('keydown', (e) => this.key(e));
+    this.card.addEventListener('keydown', (e) => {
+      if (e.target === this.card || e.target === this.q) this.key(e);
+    });
     el.querySelector('.sw-new').addEventListener('click', () => {
       this.close();
       this.onNew();
@@ -1090,7 +1093,7 @@ export class Switcher {
     return !this.el.hidden;
   }
 
-  open() {
+  open({ focusSearch = true } = {}) {
     this.el.hidden = false;
     this.q.value = '';
     const att = this.hub.attention()[0];
@@ -1101,7 +1104,9 @@ export class Switcher {
     const target = att ? att.id : this.focused();
     this.sel = Math.max(0, this.rows.findIndex((r) => r.id === target));
     this.highlight(true);
-    this.q.focus();
+    // Opening from GameMaster's status bar should dismiss the composer keyboard, even while typing.
+    if (focusSearch) this.q.focus();
+    else this.card.focus({ preventScroll: true });
   }
 
   close() {

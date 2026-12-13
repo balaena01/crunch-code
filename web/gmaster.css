@@ -340,7 +340,7 @@ html:is(.is-mobile, .is-duo) .gmc-week-row input { width: 20px; height: 20px; }
 /* a line just made a full card: it takes no press for 0.8 s */
 .gmc.waking :is(.gmc-body, .gmc-acts) { pointer-events: none; }
 html:is(.is-mobile, .is-duo) .gmc-fold { min-height: 36px; }
-/* ── its TODO (web/js/gm-todo.js): on its page the QUEST LOG's title becomes the tabs TODO | LOG ── */
+/* ── Shared TODO and LOG tabs (web/js/gm-todo.js) ── */
 #quest-title[hidden], .qtabs[hidden] { display: none; }
 .qtabs { display: inline-flex; gap: 2px; padding: 0 4px !important; pointer-events: auto; }
 .qtab { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; background: none; border: 0; border-bottom: 2px solid transparent; font: 16px/1.1 var(--display); letter-spacing: 0.1em; color: var(--dim); cursor: pointer; }
@@ -384,8 +384,8 @@ html:is(.is-mobile, .is-duo) .gmc-fold { min-height: 36px; }
 .todo-memo.ask { border-left-color: var(--lemon); }
 .todo-tick { flex: none; width: 15px; height: 15px; margin: 2px 0 0; accent-color: var(--lemon); cursor: pointer; }
 .todo-text { flex: 1; min-width: 0; padding: 0; background: none; border: 0; color: var(--ink); font: inherit; text-align: left; overflow-wrap: anywhere; }
-button.todo-text { cursor: pointer; }
-button.todo-text:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+button.todo-text:enabled { cursor: pointer; }
+button.todo-text:enabled:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
 .todo-q { margin-right: 5px; color: var(--lemon); }
 .todo-ses { color: var(--dim); font: 11px var(--mono); }
 .todo-del { flex: none; width: 22px; height: 20px; padding: 0; background: none; border: 1px solid transparent; color: var(--dim); font: 14px/1 var(--mono); cursor: pointer; }
@@ -429,11 +429,16 @@ html:is(.is-mobile, .is-duo) .todo-at-pick .chip, html:is(.is-mobile, .is-duo) .
 /* one of its timers in "Scheduled": not a link (× takes it off) */
 .todo-row.todo-timer { align-items: center; cursor: default; }
 .todo-row.todo-timer:hover { border-color: transparent; border-left-color: var(--line); background: none; }
-/* its TODO items as tags: on its input, beside the attached files (composer-extras.js attachments onChange), and on the user's row
+/* Shared TODO tags: beside the attached files (composer-extras.js attachments onChange), and on the user's row
    of its LOG (transcript.js addUser) */
 .chip-att.chip-todo { border-color: color-mix(in srgb, var(--lemon) 60%, var(--line)); }
 .chip-todo .ic { flex: none; width: 14px; height: 14px; color: var(--lemon); }
 .chip-todo small { color: var(--lemon); }
+/* On desktop the tool buttons can squeeze the tags down to a few letters. Give them their own row. */
+html:not(.is-mobile, .is-duo) .input-tools:has(.chip-todo:not(.chip-reply)) { flex-wrap: wrap; }
+html:not(.is-mobile, .is-duo) .chips:has(.chip-todo:not(.chip-reply)) { order: -1; flex-basis: 100%; }
+html:is(.is-mobile, .is-duo) button.todo-text { min-height: 32px; }
+html:is(.is-mobile, .is-duo) .chip-todo:not(.chip-reply) button { min-width: 24px; min-height: 24px; }
 .msg-attach .todo-tag { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0; box-sizing: border-box; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--lemon) 60%, var(--line)); border-left-width: 3px; border-radius: 6px; font: 11px/1.45 var(--mono); color: var(--ink); }
 .todo-tag .ic { flex: none; width: 14px; height: 14px; align-self: center; color: var(--lemon); }
 .todo-tag b { flex: none; color: var(--lemon); }

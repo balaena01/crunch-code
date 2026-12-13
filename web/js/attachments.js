@@ -1,8 +1,7 @@
 // Composer attachments: text files are inlined as <attachment> blocks, images become
 // OpenAI-style image_url parts (downscaled client-side). `_name` rides along for display and
 // for the server's text fallback; the server strips it before calling the model.
-// GameMaster's TODO items (kind 'todo', web/js/gm-todo.js) are tags of the same row: they add nothing to the
-// content; their ids go with the prompt (todoTags → display.todos) and the server puts their words in front of it.
+// TODO tags become plain text in ordinary sessions. Only GameMaster receives display.todos and looks up the ids.
 
 import { t } from './i18n.js';
 
@@ -69,13 +68,17 @@ export class Attachments {
     this.onChange(this.items);
   }
 
-  promptWithReplies(text) {
-    const lines = this.items.filter((it) => it.kind === 'reply')
-      .map((it) => t('ask.card.replyText', { question: it.question, answer: it.name }));
-    return {
-      text: [...lines, text].filter(Boolean).join('\n'),
-      sent: this.items.filter((it) => it.kind !== 'reply'),
-    };
+  promptWithReplies(text, { gm = false } = {}) {
+    const lines = [];
+    const sent = [];
+    for (const it of this.items) {
+      if (it.kind === 'reply') lines.push(t('ask.card.replyText', { question: it.question, answer: it.name }));
+      else if (it.kind === 'todo' && !gm) {
+        const label = t(it.todoKind === 'ask' ? 'gmaster.todo.tag.ask' : 'gmaster.todo.tag.later');
+        lines.push(`[${label}] ${it.name}`);
+      } else sent.push(it);
+    }
+    return { text: [...lines, text].filter(Boolean).join('\n'), sent };
   }
 
   // a TODO item of GameMaster's ({ id, kind, text }) as a tag. → 'added', 'there' (already on), or 'full'
