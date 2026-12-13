@@ -857,10 +857,22 @@ fn session_list_and_read_filters_work_safely() {
     let ws = dir.join("ws");
     fs::create_dir_all(&ws).unwrap();
 
-    let script = ws.join("emit.js");
+    let script = ws.join("emit.mjs");
     fs::write(
         &script,
-        "console.log('READY');\nprocess.stdin.setEncoding('utf8');\nprocess.stdin.on('data', (d) => {\n  const lines = d.trim().split(/\\r?\\n/);\n  for (const l of lines) if (l) console.log(l);\n});\n",
+        r#"import { existsSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const lines = createInterface({ input: process.stdin });
+console.log('READY');
+for await (const line of lines) {
+  console.log(line);
+  if (line === 'DONE') {
+    while (!existsSync('release-batch')) await delay(10, undefined, { ref: false });
+  }
+}
+"#,
     )
     .unwrap();
     let cmd = format!("node \"{}\"", script.display().to_string().replace('\\', "/"));
@@ -868,16 +880,18 @@ fn session_list_and_read_filters_work_safely() {
     let mut srv = ServeClient::spawn();
     let s1 = srv.call(
         "session",
-        json!({ "action": "start", "cmd": cmd, "cwd": ws, "wait_for": "READY", "timeout_ms": 8000 }),
+        json!({ "action": "start", "cmd": cmd, "cwd": ws, "wait_for": r"READY\n", "timeout_ms": 8000 }),
     );
     assert_eq!(s1["ok"], true, "start s1: {s1}");
+    assert_eq!(s1["result"]["matched"], true, "start s1: {s1}");
     let id1 = s1["result"]["id"].as_str().unwrap().to_string();
 
     let s2 = srv.call(
         "session",
-        json!({ "action": "start", "cmd": cmd, "cwd": ws, "wait_for": "READY", "timeout_ms": 8000 }),
+        json!({ "action": "start", "cmd": cmd, "cwd": ws, "wait_for": r"READY\n", "timeout_ms": 8000 }),
     );
     assert_eq!(s2["ok"], true, "start s2: {s2}");
+    assert_eq!(s2["result"]["matched"], true, "start s2: {s2}");
     let id2 = s2["result"]["id"].as_str().unwrap().to_string();
 
     // list all vs filtered by ids
@@ -893,32 +907,40 @@ fn session_list_and_read_filters_work_safely() {
     assert_eq!(arr_one.len(), 1);
     assert_eq!(arr_one[0]["id"], id1);
 
-    // write multiple lines, verify invalid grep does NOT consume buffer, then filter with grep + tail_lines
+    // A write drains any output already received. Hold the second echo until it returns.
+    let first = "INFO one\nWARN two\nERR first\nERR second\nERR third\nDONE\n";
     let w = srv.call(
         "session",
         json!({
             "action": "write",
             "id": id1,
-            "input": "INFO one\nWARN two\nERR first\nERR second\nERR third\nDONE\n",
-            "wait_for": "DONE",
+            "input": first,
+            "wait_for": r"DONE\n",
             "timeout_ms": 5000
         }),
     );
     assert_eq!(w["ok"], true, "write: {w}");
+    assert_eq!(w["result"]["matched"], true, "first echo: {w}");
+    assert_eq!(w["result"]["text"], first);
 
-    // Emit another batch so it stays buffered for read tests
+    let batch = "INFO a\nERR e1\nERR e2\nERR e3\nEND_MARK\n";
     let w2 = srv.call(
         "session",
-        json!({
-            "action": "write",
-            "id": id1,
-            "input": "INFO a\nERR e1\nERR e2\nERR e3\nEND_MARK\n",
-        }),
+        json!({ "action": "write", "id": id1, "input": batch }),
     );
+    fs::write(ws.join("release-batch"), b"").unwrap();
     assert_eq!(w2["ok"], true, "write2: {w2}");
+    assert_eq!(w2["result"]["text"], "", "premature echo: {w2}");
 
-    // Wait briefly by reading? No, send an invalid grep first while waiting or after short sleep
-    thread::sleep(Duration::from_millis(120));
+    // Confirm the entire batch is buffered before testing that a bad grep leaves it intact.
+    let buffered = srv.call(
+        "session",
+        json!({ "action": "read", "id": id1, "peek": true, "wait_for": r"END_MARK\n", "timeout_ms": 5000 }),
+    );
+    assert_eq!(buffered["ok"], true, "peek: {buffered}");
+    assert_eq!(buffered["result"]["matched"], true, "peek: {buffered}");
+    assert_eq!(buffered["result"]["text"], batch);
+
     let bad_grep = srv.call(
         "session",
         json!({ "action": "read", "id": id1, "grep": "[invalid(" }),
@@ -932,6 +954,8 @@ fn session_list_and_read_filters_work_safely() {
         json!({ "action": "read", "id": id1, "wait_for": "END_MARK", "timeout_ms": 5000, "grep": "^ERR ", "tail_lines": 2 }),
     );
     assert_eq!(filtered["ok"], true, "filtered read: {filtered}");
+    assert_eq!(filtered["result"]["matched"], true, "{filtered}");
+    assert_eq!(filtered["result"]["read_bytes"], batch.len());
     assert_eq!(filtered["result"]["text"].as_str().unwrap(), "ERR e2\nERR e3\n");
 
     let _ = srv.call("session", json!({ "action": "kill", "id": id1 }));
