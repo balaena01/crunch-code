@@ -96,7 +96,7 @@ export function initComposerExtras(deps) {
         chip.appendChild(x);
         box.appendChild(chip);
       });
-      gmTodo.sync(); // (the TODO marks the items on the input)
+      gmTodo.sync({ draftChanged: true }); // Update selected rows together with their attachment chips.
       deps.syncReplies?.(items);
       // a phone's composer: a file wakes it; the last one taken off lets it rest (after the tap: composerRest)
       if (items.length) setTimeout(() => wakeComposer(), 0);
@@ -273,13 +273,31 @@ function keepDrafts() {
 }
 // the box as it is now becomes session id's draft (an empty box: no draft)
 export function stashDraft(id) {
+  saveDraft(id, $('input').value, attachments.items);
+}
+function saveDraft(id, text, items) {
   if (!id) return;
   const had = drafts.has(id);
-  const text = $('input').value;
   drafts.delete(id); // a changed draft moves to the newest place
-  if (text.trim() || attachments.count) drafts.set(id, { text, items: attachments.items.slice() });
+  if (text.trim() || items.length) drafts.set(id, { text, items: items.slice() });
   keepDrafts();
   if (had !== drafts.has(id)) bar.render(); // the pencil on the session's tab comes or goes
+}
+// A queue or steer response can arrive after a switch or another edit. Draft copies keep the same item objects.
+export function finishBusyDraft(id, submitted, failedText = null) {
+  const here = id === focusId;
+  const draft = here ? { text: $('input').value, items: attachments.items } : drafts.get(id) || { text: '', items: [] };
+  if (failedText !== null) {
+    draft.text = [failedText, draft.text].filter(Boolean).join('\n');
+    if (here) $('input').value = draft.text;
+  } else {
+    draft.items = draft.items.filter((item) => !submitted.includes(item));
+    if (here) {
+      attachments.items = draft.items;
+      attachments.onChange(draft.items);
+    }
+  }
+  saveDraft(id, draft.text, draft.items);
 }
 // session id's draft goes into the box (no draft: the box empties)
 export function restoreDraft(id) {

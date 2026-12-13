@@ -1,5 +1,5 @@
-// GameMaster's TODO (docs/guide/gamemaster.md "TODO"): on its page the right column's QUEST LOG gets two tabs, TODO and
-// LOG (TODO first); every other session keeps the QUEST LOG alone. The TODO has four groups:
+// GameMaster's shared TODO (docs/guide/gamemaster.md "TODO"). The right column opens on TODO for GameMaster
+// and LOG for other sessions. The TODO has four groups:
 //   waiting for you  read from the sessions (the same source as its tool boss_list): what the sessions it made or
 //                    watches wait for (a BOSS, a prohibition's warning, a choice card, PARTY SELECT, "install?"), their
 //                    LOOT, its skill candidates, its own BOSS or choice card; the questions it wrote down (ask); and,
@@ -9,7 +9,7 @@
 //   later            what it wrote down for later (server/gm/todo.js); the user ticks or removes them, or puts a time
 //                    on one (the timer button: a timer that wakes GameMaster then about that item)
 // Pressing an item of the first two groups goes to its card in the chat (made full or opened) or to its session. Pressing
-// the words of an item GameMaster wrote (later, ask) puts it on its input as a tag, as an attached file is (main.js
+// the words of an item GameMaster wrote (later, ask) puts it on the current input as a tag (main.js
 // pickTodo); its session opens with the ↗ beside it. The TODO tab's count is what waits for the user. The items
 // GameMaster writes come with its session (meta.gm.todo).
 import { api } from './api.js';
@@ -76,7 +76,7 @@ export class GmTodo {
   // hub: SessionHub; focused(): the session on screen; open(id): go to that session; cards: GmCards (its chat's cards:
   // reveal, the candidates); bossOf / toolShown: main.js; toLog(): a phone goes to its LOG page; toast(text);
   // pickTodo({ id, kind, text }): put an item on the input as a tag, or take it off when it is on; picked(): the ids of
-  // the items on it now
+  // the items on it now; canPick(): the focused session accepts input
   constructor(deps) {
     Object.assign(this, deps);
     this.panel = document.querySelector('.quest-panel');
@@ -85,7 +85,7 @@ export class GmTodo {
     this.tabsEl = document.getElementById('qtabs');
     this.todoEl = document.getElementById('todo');
     this.onGm = false;
-    this.tab = 'todo';
+    this.tab = 'log';
     this.timer = 0;
     this.queued = 0;
     for (const b of this.tabsEl.querySelectorAll('.qtab')) b.addEventListener('click', () => this.pick(b.dataset.tab));
@@ -97,16 +97,18 @@ export class GmTodo {
   }
 
   // the sessions changed, or another session is on screen
-  sync() {
-    const g = this.hub.get(this.focused());
-    const gm = !!g && g.kind === 'gm';
-    // (GameMaster's page opens on TODO)
-    if (gm && !this.onGm) this.tab = 'todo';
+  sync({ draftChanged = false } = {}) {
+    const current = this.hub.get(this.focused());
+    const gm = current?.kind === 'gm';
+    // Keep the selected tab across ordinary sessions and live session updates.
+    if (gm !== this.onGm) this.tab = gm ? 'todo' : 'log';
     this.onGm = gm;
-    this.titleEl.hidden = gm;
-    this.tabsEl.hidden = !gm;
-    this.panel.classList.toggle('with-todo', gm);
-    const todo = gm && this.tab === 'todo';
+    this.titleEl.hidden = !!current;
+    this.tabsEl.hidden = !current;
+    const todo = !!current && this.tab === 'todo';
+    const refreshNow = todo && (draftChanged || this.todoEl.hidden || current.id !== this.sessionId);
+    this.sessionId = current?.id;
+    this.panel.classList.toggle('with-todo', gm || todo);
     this.questEl.hidden = todo;
     this.todoEl.hidden = !todo;
     for (const b of this.tabsEl.querySelectorAll('.qtab')) {
@@ -114,17 +116,29 @@ export class GmTodo {
       b.classList.toggle('on', on);
       b.setAttribute('aria-selected', String(on));
     }
-    if (!gm) {
+    if (!current) {
       this.stopClock();
+      return;
+    }
+    // A switch or another tap can happen before the next frame. Keep selection in sync with the input.
+    if (refreshNow) {
+      if (this.queued) cancelAnimationFrame(this.queued);
+      this.queued = 0;
+      this.render(this.hub.gm());
       return;
     }
     // (once a frame: the sessions change many times a second while turns stream)
     if (this.queued) return;
-    this.queued = requestAnimationFrame(() => {
+    const draw = () => {
+      // A live update between press and release would replace the button and lose the click.
+      if (!this.todoEl.hidden && this.todoEl.matches(':active')) {
+        this.queued = requestAnimationFrame(draw);
+        return;
+      }
       this.queued = 0;
-      const now = this.hub.get(this.focused());
-      if (now && now.kind === 'gm') this.render(now);
-    });
+      this.render(this.hub.gm());
+    };
+    this.queued = requestAnimationFrame(draw);
   }
 
   kids() {
@@ -132,14 +146,14 @@ export class GmTodo {
   }
 
   // ── what waits for the user ──
-  waits(g) {
+  waits(g, kids) {
     const out = [];
     const ses = (s) => `#${s.seq} ${s.title}`;
     // waking it is held while notices wait: the same line as above its input, with "Read now" (first: the others
     // are read once it is awake)
     const held = heldLine(g);
     if (held) out.push({ key: 'held', held });
-    for (const s of this.kids()) {
+    for (const s of kids) {
       for (const p of pendingsOf(s)) {
         if (!p || !p.id) continue;
         let what;
@@ -169,33 +183,34 @@ export class GmTodo {
       const target = p.targetLong || p.target || '';
       const start = /session_send$/.test(p.call || p.tool || '') ? (/· SWARM/.test(target) ? 'swarm' : /· PARTY AUTO/.test(target) ? 'auto' : '') : '';
       const what = q ? t('gmaster.todo.w.ownAsk') : start ? t(`gmaster.todo.w.${start}`) : `${this.bossOf({ tool: p.call || p.tool }).name} · ${this.toolShown(p.call || p.tool)}`;
-      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: p.deferred ? t('gmaster.todo.w.deferred') : 'GameMaster', text: target, go: () => (p.deferred ? this.goCard('item', p.id, g.id) : this.goOwn(p)) });
+      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: p.deferred ? t('gmaster.todo.w.deferred') : 'GameMaster', text: target, go: () => (p.deferred ? this.goCard('item', p.id, g.id) : this.goOwn(p, g.id)) });
     }
     return out;
   }
 
   // (a turn that waits for the user is under "waiting for you" only)
-  running() {
-    return this.kids()
+  running(kids) {
+    return kids
       .filter((s) => s.running && s.state !== 'blocked')
       .sort((a, b) => (a.running.startedAt || 0) - (b.running.startedAt || 0))
       .map((s) => ({ key: `r:${s.id}`, s, start: s.running.startedAt || s.startedAt || Date.now() }));
   }
 
   render(g) {
+    const badge = this.tabsEl.querySelector('.qtab-n');
+    if (!g) {
+      this.stopClock();
+      badge.hidden = true;
+      if (!this.todoEl.hidden) this.todoEl.replaceChildren(el('p', 'todo-none', t('gmaster.todo.noGm')));
+      return;
+    }
     const todo = Array.isArray(g.gm && g.gm.todo) ? g.gm.todo : [];
     const asks = todo.filter((x) => x.kind === 'ask' && !x.done);
     const later = todo.filter((x) => x.kind === 'later');
-    const waits = this.waits(g);
-    const run = this.running();
-    // the commits whose CI it watches after a push (server/gm/ci.js): "CI: test 実行中 · #3"
-    const ci = g.gm && g.gm.ci && Array.isArray(g.gm.ci.watches) ? g.gm.ci.watches : [];
-    // its timers (server/gm/timers.js), for "Scheduled" and each item's time
-    const timers = g.gm && Array.isArray(g.gm.timers) ? g.gm.timers : [];
-    this.timersNow = timers;
+    const kids = this.kids();
+    const waits = this.waits(g, kids);
     // the tab's count: what waits for the user (the auto ones and its questions); else how many are put off
     const n = waits.length + asks.length;
-    const badge = this.tabsEl.querySelector('.qtab-n');
     const openLater = later.filter((x) => !x.done).length;
     badge.hidden = !n && !openLater;
     badge.textContent = String(n || openLater);
@@ -205,6 +220,11 @@ export class GmTodo {
       this.stopClock();
       return;
     }
+    const run = this.running(kids);
+    const ci = g.gm && g.gm.ci && Array.isArray(g.gm.ci.watches) ? g.gm.ci.watches : [];
+    // Scheduled timers and the time shown beside each TODO item.
+    const timers = g.gm && Array.isArray(g.gm.timers) ? g.gm.timers : [];
+    this.timersNow = timers;
     const root = this.todoEl;
     // the list is made again on every change: the item at the top of the view (each child has a key) stays where it
     // was, even when a row above it changed height or came or went. At the top of the list nothing is held (what comes
@@ -217,14 +237,18 @@ export class GmTodo {
       p.dataset.key = key;
       return p;
     };
+    const canPick = this.canPick();
+    const picked = this.picked();
+    const memo = (x) => this.memo(x, picked.has(x.id), canPick);
+    if (!this.onGm) root.appendChild(none('hint', t(canPick ? 'gmaster.todo.shared' : 'gmaster.todo.locked')));
     // 1. waiting for you
     root.appendChild(this.head(t('gmaster.todo.waits'), n, n > 0, 'h:waits'));
     if (!n) root.appendChild(none('n:waits', t('gmaster.todo.none.waits')));
     for (const w of waits) root.appendChild(w.held ? this.heldRow(w.held) : this.row(w));
-    for (const x of asks) root.appendChild(this.memo(x, true));
+    for (const x of asks) root.appendChild(memo(x));
     // 2. running
-    root.appendChild(this.head(t('gmaster.todo.running'), run.length + ci.length, false, 'h:running'));
-    if (!run.length && !ci.length) root.appendChild(none('n:running', t('gmaster.todo.none.running')));
+    if (this.onGm || run.length || ci.length) root.appendChild(this.head(t('gmaster.todo.running'), run.length + ci.length, false, 'h:running'));
+    if (this.onGm && !run.length && !ci.length) root.appendChild(none('n:running', t('gmaster.todo.none.running')));
     for (const w of ci) {
       const s = w.sessionId ? this.hub.get(w.sessionId) : null;
       const who = w.seq ? `#${w.seq}` : w.sha;
@@ -253,15 +277,15 @@ export class GmTodo {
     }
     // 3. scheduled: its timers, the soonest first (server/gm/timers.js): its own, the times you put on items, the morning
     // summary; × takes one off
-    root.appendChild(this.head(t('gmaster.todo.timers'), timers.length, false, 'h:timers'));
-    if (!timers.length) root.appendChild(none('n:timers', t('gmaster.todo.none.timers')));
+    if (this.onGm || timers.length) root.appendChild(this.head(t('gmaster.todo.timers'), timers.length, false, 'h:timers'));
+    if (this.onGm && !timers.length) root.appendChild(none('n:timers', t('gmaster.todo.none.timers')));
     for (const tm of timers) root.appendChild(this.timerRow(tm));
     // 4. later (the open ones, then the ticked ones)
     root.appendChild(this.head(t('gmaster.todo.later'), openLater, false, 'h:later'));
     if (!later.length) root.appendChild(none('n:later', t('gmaster.todo.none.later')));
-    for (const x of later) root.appendChild(this.memo(x, false));
+    for (const x of later) root.appendChild(memo(x));
     // the ticked asks, dim, at the end
-    for (const x of todo.filter((y) => y.kind === 'ask' && y.done)) root.appendChild(this.memo(x, true));
+    for (const x of todo.filter((y) => y.kind === 'ask' && y.done)) root.appendChild(memo(x));
     root.scrollTop = keepTop;
     const same = anchor && [...root.children].find((c) => c.dataset.key === anchor.key);
     if (same) root.scrollTop += same.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.at;
@@ -328,11 +352,9 @@ export class GmTodo {
     return row;
   }
 
-  // an item GameMaster wrote (later, ask): tick it, remove it. Pressing its words puts it on GameMaster's input as a
-  // tag (main.js pickTodo: the prompt then tells GameMaster which item; an item already on it is marked "添付中");
-  // pressing them again takes the tag off the input. Its session, if any, opens with the ↗ beside it
-  memo(x, isAsk) {
-    const on = this.picked ? this.picked().has(x.id) : false;
+  // The words toggle a tag on the current draft. Only the arrow or working badge opens the linked session.
+  memo(x, on, canPick) {
+    const isAsk = x.kind === 'ask';
     const working = !!x.working && !x.done;
     const row = el('div', `todo-memo${x.done ? ' done' : ''}${isAsk ? ' ask' : ''}${on ? ' picked' : ''}${working ? ' working' : ''}`);
     row.dataset.key = `m:${x.id}`;
@@ -345,7 +367,8 @@ export class GmTodo {
     const s = x.sessionId ? this.hub.get(x.sessionId) : null;
     const words = el('button', 'todo-text');
     words.type = 'button';
-    words.title = t(on ? 'gmaster.todo.tag.on' : 'gmaster.todo.tag.add');
+    words.disabled = !canPick;
+    words.title = t(words.disabled ? 'gmaster.todo.locked' : on ? 'gmaster.todo.tag.on' : 'gmaster.todo.tag.add');
     words.setAttribute('aria-pressed', String(on));
     words.addEventListener('click', () => this.pickTodo && this.pickTodo({ id: x.id, kind: x.kind, text: x.text }));
     words.append(isAsk ? el('b', 'todo-q', '?') : '', x.text);
@@ -563,7 +586,8 @@ export class GmTodo {
 
   // its own BOSS shows on its own screen (a phone: the STATUS page, where this list is); its own choice card is in
   // its LOG
-  goOwn(p) {
+  goOwn(p, id) {
+    if (!this.onGm) return this.goSession(id);
     if (p.kind !== 'question') return;
     if (this.toLog) this.toLog();
     const card = [...document.querySelectorAll('#transcript .ask-card[data-state="wait"]')].find((el) => el.dataset.id === p.id);

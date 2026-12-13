@@ -68,7 +68,7 @@ import { toast } from './toast.js';
 import { initQuestLog, questToBottom, quest } from './quest-log.js';
 import { initShopPanel, renderShop, refreshShopBadge, openShop } from './shop-panel.js';
 import { initRecordsPanel, onGoal, goalsAway, goalNudge, renderRecords, openRecords } from './records-panel.js';
-import { initComposerExtras, attachments, voice, studioLocked, stashDraft, restoreDraft, dropDraft, composerRest } from './composer-extras.js';
+import { initComposerExtras, attachments, voice, studioLocked, stashDraft, restoreDraft, dropDraft, finishBusyDraft, composerRest } from './composer-extras.js';
 import { initBossUi, encExplain, encMore, encounter, bossOf, toolShown, toolAndTarget, openEncounter, nativeModalOpen, closeEncounter, hazard, onExplain, hideEncounter } from './boss-ui.js';
 import { initPartyUi, loadOrchConfig, updateOrchChip, pickOrch, toggleOrchMenu, openPartyGate, fetchPartyGate, openRulesReview, fetchRulesGate, tapPlanner, orchEvent, openWorkerFromMember, paintCrewSoon, openCrewMember } from './party-ui.js';
 import { initKnobs, pickPermission, paintKnob, turnKnob, turnLever, dial } from './knobs.js';
@@ -1331,7 +1331,7 @@ async function runTurn(text, info) {
   const ir = $('input').getBoundingClientRect();
   fx.burst(ir.left + ir.width / 2, ir.top, { count: 70, colors: [C.pink, C.lemon, C.cyan], speed: 600, life: 0.9, angle: -Math.PI / 2, spread: 1.4, size: 3 });
   fx.ring(ir.left + ir.width / 2, ir.top + ir.height / 2, { color: C.pink, radius: 300, width: 8, life: 0.6 });
-  const { sent, text: prompt } = attachments.promptWithReplies(text);
+  const { sent, text: prompt } = attachments.promptWithReplies(text, { gm: hub.get(focusId)?.kind === 'gm' });
   text = prompt;
   const files = sent.filter((a) => a.kind !== 'todo').length; // (GameMaster's TODO tags give no ITEM BONUS)
   if (files) {
@@ -1343,7 +1343,8 @@ async function runTurn(text, info) {
   const id = focusId || (await ensureSession());
   if (!id) return;
   const content = attachments.buildContent(text);
-  const display = { text, info, attachments: await displayAttachments(sent), ...todoTagsOf(sent) };
+  // Clear the submitted draft before thumbnail generation can yield to a session switch.
+  const display = { text, info, ...todoTagsOf(sent) };
   transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
   transcript.addUser(userText(text, sent), info, sent, { at: Date.now() });
   attachments.clear();
@@ -1354,11 +1355,14 @@ async function runTurn(text, info) {
   let r;
   sendingTo = id; // its "working" update may come before the answer: this page attaches its own turn below
   try {
+    display.attachments = await displayAttachments(sent);
     r = await api('POST', `/api/sessions/${id}/turn`, { content, display });
   } catch (err) {
     sendingTo = null;
-    if (focusId === id) setBusy(false);
-    transcript.addSystem(t('main.sys.sendFailed', { error: escHtml(err.message) }));
+    if (focusId === id) {
+      setBusy(false);
+      transcript.addSystem(t('main.sys.sendFailed', { error: escHtml(err.message) }));
+    } else toast(err.message, C.red);
     sfx.deny();
     return;
   }
@@ -1410,7 +1414,8 @@ const questionWaiting = (s) => !!s && s.state === 'blocked' && Array.isArray(s.p
 async function sendWhileBusy(text, { steer = false } = {}) {
   const id = focusId;
   if (!id || REPLAY) return;
-  const { sent, text: prompt } = attachments.promptWithReplies(text);
+  const submitted = attachments.items.slice();
+  const { sent, text: prompt } = attachments.promptWithReplies(text, { gm: hub.get(id)?.kind === 'gm' });
   const content = attachments.buildContent(prompt);
   const display = { text: prompt, info: { power: 0, mult: 1, lines: 0 }, attachments: await displayAttachments(sent), ...todoTagsOf(sent) };
   let r;
@@ -1418,15 +1423,13 @@ async function sendWhileBusy(text, { steer = false } = {}) {
     // (the server's steer answers a waiting card with these words; the queue would only keep them for later)
     r = await api('POST', `/api/sessions/${id}/${steer || questionWaiting(hub.get(id)) ? 'steer' : 'queue'}`, { content, display });
   } catch (err) {
-    // nothing is lost: the draft goes back into the box
-    const el = $('input');
-    el.value = el.value.trim() ? `${text}\n${el.value}` : text;
+    finishBusyDraft(id, submitted, text);
     sfx.deny();
-    queueNote(err.message);
+    if (focusId === id) queueNote(err.message);
     toast(err.message, C.red);
     return;
   }
-  attachments.clear();
+  finishBusyDraft(id, submitted);
   sfx.scroll('equip');
   if (id === focusId) tavern?.play('ticket');
   // the list above the input, the LOG and the QUEST LOG say what happened; a toast only when it is not what the
@@ -2663,7 +2666,7 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   refreshCtxChip(id);
   bar.render();
   xboss.sync({ quiet: !prevId || silent }); // this session's items leave the cards; the one you left joins them
-  gmTodo.sync(); // the right column: GameMaster's TODO | LOG tabs, or the QUEST LOG alone
+  gmTodo.sync(); // mark the items on this session's draft
   if (!keepView) {
     setLogPage(null);
     if (moreObserver) moreObserver.disconnect();
@@ -2722,7 +2725,7 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   focusLoading = null;
   restoreWorkflowRuns(id, my);
   gmCards.sync({ quiet: true }); // GameMaster's chat: the cards of what its sessions wait for, under its LOG
-  gmTodo.sync(); // its page: the TODO | LOG tabs; another session's: the QUEST LOG alone
+  gmTodo.sync();
   if (d.run) attachRun(id, d.run);
   // a turn that began while this page was loading the session: its update came before the history (joined now)
   else if (isRunning(hub.get(id))) joinElsewhere(id);
@@ -3435,7 +3438,7 @@ function paintGmKids() {
     el.type = 'button';
     el.id = 'gmaster-kids';
     el.className = 'gmaster-kids';
-    el.addEventListener('click', () => switcher.open());
+    el.addEventListener('click', () => switcher.open({ focusSearch: false }));
     const q = $('queue-list');
     if (q && q.parentNode) q.parentNode.insertBefore(el, q);
     else return;
@@ -3769,7 +3772,8 @@ const gmCards = new GmCards({
   // its skill candidates read again: the TODO lists them
   onCands: () => gmTodo.sync(),
 });
-// GameMaster's TODO: the right column's TODO | LOG tabs on its page (gm-todo.js)
+// GameMaster's shared TODO in the right column (gm-todo.js)
+const canPickTodo = () => !!focusId && !studioLocked() && !composer.locked();
 const gmTodo = new GmTodo({
   hub,
   focused: () => focusId,
@@ -3784,12 +3788,19 @@ const gmTodo = new GmTodo({
   toLog: () => root.hasAttribute('data-tavern-status') ? tavern?.open(false) : mobile.on && mobile.go(1, false),
   toast: (text) => toast(text, C.red),
   wakeNow: () => gmUi.wakeNow(),
-  // an item's words pressed: it goes on GameMaster's input as a tag (attachments.js toggleTodo); pressed again, the tag
-  // comes off the input. On a phone, stay on the TODO list so several items can be picked in a row
+  canPick: canPickTodo,
   pickTodo: (x) => {
+    if (!canPickTodo()) return;
     const r = attachments.toggleTodo(x);
     if (r === 'removed') toast(t('gmaster.todo.tag.removed'), C.cyan);
     else if (r === 'full') toast(t('gmaster.todo.tag.full'), C.red);
+    else if (r === 'added') {
+      // Stay in the current session. Focus during the tap so mobile keyboards can open.
+      gmTodo.toLog();
+      backToInput();
+      const chips = $('chips');
+      chips.scrollLeft = chips.scrollWidth;
+    }
   },
   picked: () => new Set(attachments.todoTags().map((x) => x.id)),
 });
