@@ -391,7 +391,7 @@ function toPrompt(content, { images }) {
 //        prompt before at once and reads the new words before its next model call; see `steering` below),
 //        compact: true when the agent runs its own /compact command from a prompt (Antigravity 1.5.23) }
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, equipKit })
-// notice: words before the prompt (sessions.js harnessNotice: actions a prohibition stopped last turn)
+// notice: a pending reminder (sessions.js harnessNotice) or plain text for a direct caller
 // env: variables for the agent's process (a Swarm agent's ports and name)
 // inbox: the instructions sent while the turn runs (sessions.js run.inbox; only when CAPS.steer), or null
 // noTools: a backstage call (server/backstage.js): no skills in the words (its tools are refused when they ask)
@@ -418,6 +418,13 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   let needStep = false;
   let sessionId = null;
   let loading = false;
+  // session/prompt only returns at the end. Output or a tool request also proves the agent took
+  // the prompt, even if the turn later fails. Loading a session and usage updates do not.
+  let confirmNotice;
+  const promptAccepted = () => {
+    confirmNotice?.();
+    confirmNotice = null;
+  };
   let finalText = '';
   let thoughts = '';
   let cancelled = false;
@@ -571,6 +578,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       if (Number.isFinite(Number(u.size))) ctxSize = Number(u.size);
     }
     if (msg.method !== 'session/update' || loading) return; // a loaded session replays its history first
+    if (confirmNotice && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'].includes(u.sessionUpdate)) promptAccepted();
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': {
         const text = blockText(u.content);
@@ -642,6 +650,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   };
 
   peer.onRequest = async (msg) => {
+    if (msg.method === 'elicitation/create' || msg.method === 'session/request_permission') promptAccepted();
     if (msg.method === 'elicitation/create') return answerElicitation(msg);
     if (msg.method !== 'session/request_permission') return peer.respondError(msg.id, -32601, `method not supported: ${msg.method}`);
     const p = msg.params || {};
@@ -786,7 +795,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const skillWords = skills !== false && !noTools && !compacting ? skillsText(workspace, { usesOf: (k) => usage.usesOf(k) }) : '';
     const appended = compacting ? '' : [appendSystemPrompt, skillWords].filter(Boolean).join('\n\n');
     if (appended) before.push({ type: 'text', text: `<system-reminder>\n${appended}\n</system-reminder>` });
-    if (notice && !compacting) before.push({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
+    const reminder = notice?.text ?? notice;
+    if (reminder && !compacting) before.push({ type: 'text', text: `<system-reminder>\n${reminder}\n</system-reminder>` });
     // READ: what it may do (only reading inside its folders), so a refused write is no surprise (readModeWords)
     if (permission === 'read' && !compacting) before.push({ type: 'text', text: `<system-reminder>\n${readModeWords({ workspace, scratch, crunchSh: !!(ax && ax.ids.includes('crunch-sh')) })}\n</system-reminder>` });
     if (!compacting) {
@@ -831,8 +841,9 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     }
     let res;
     try {
+      if (!compacting) confirmNotice = notice?.sent;
       newest = peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0);
-      newest.catch(() => {});
+      newest.then(promptAccepted, () => {});
       if (steerInbox) {
         offPush = steerInbox.onPush(writeSteer);
         writeSteer(); // what came while the session opened

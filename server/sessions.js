@@ -786,27 +786,32 @@ export class SessionStore {
     return { ...base, harness: { id: model.harness, label: model.providerLabel, session: (s.harnessSessions || {})[model.harness] || null }, system: { text: appended, tokens: estimateTokens(appended) } };
   }
 
-  // the words a harness hears before the prompt: the actions a prohibition stopped last turn (for a harness whose
-  // answers carry no words: Codex, the ACP CLIs), and, for a harness that reads its instructions only when its
-  // conversation starts (Codex), the rules and prohibitions when they changed since
+  // Prepare the reminder without consuming it. Only the harness knows whether it sent a regular prompt:
+  // even a typed /compact can become a regular prompt when GameMaster puts reports before it.
   harnessNotice(s, model, caps) {
+    const { raidNote, blockedNotes } = s;
     const parts = [];
-    // the last RAID's result: the harness's own conversation never saw it (orchestrator Raid.leaveNote); heard once
-    if (s.raidNote && s.raidNote.text) {
-      parts.push(s.raidNote.text);
-      s.raidNote = null;
+    if (raidNote?.text) parts.push(raidNote.text);
+    if (Array.isArray(blockedNotes) && blockedNotes.length) {
+      parts.push(['Last turn, Crunch Code stopped these actions because they match prohibitions:', ...blockedNotes.map((r) => `- ${r}`)].join('\n'));
     }
-    if (Array.isArray(s.blockedNotes) && s.blockedNotes.length) {
-      parts.push(['Last turn, Crunch Code stopped these actions because they match prohibitions:', ...s.blockedNotes.map((r) => `- ${r}`)].join('\n'));
-      s.blockedNotes = [];
-    }
-    if (caps && caps.instructionsEachTurn === false) {
-      const pm = promptMaterial(s.workspace);
-      const keys = s.harnessRules || {};
-      if ((s.harnessSessions || {})[model.harness] && keys[model.harness] !== pm.key) parts.push(prohibitionRules(pm).join('\n'));
-      s.harnessRules = { ...keys, [model.harness]: pm.key };
-    }
-    return parts.join('\n\n');
+    // Codex refreshes developer instructions on compaction. A regular resume needs a reminder of changed rules.
+    const pm = caps?.instructionsEachTurn === false ? promptMaterial(s.workspace) : null;
+    if (!pm && !parts.length) return '';
+    if (pm && s.harnessSessions?.[model.harness] && s.harnessRules?.[model.harness] !== pm.key) parts.push(prohibitionRules(pm).join('\n'));
+    const rulesApplied = () => {
+      if (pm) s.harnessRules = { ...s.harnessRules, [model.harness]: pm.key };
+    };
+    return {
+      text: parts.join('\n\n'),
+      rulesApplied,
+      sent() {
+        // Leave anything that arrived while the harness was starting for the next prompt.
+        if (raidNote?.text && s.raidNote === raidNote) s.raidNote = null;
+        if (blockedNotes?.length && s.blockedNotes === blockedNotes) s.blockedNotes = [];
+        rulesApplied();
+      },
+    };
   }
 
   // workspace / model default to the last ones used (picking a model makes it the default)
@@ -1324,8 +1329,6 @@ export class SessionStore {
     approve.mode = () => turnPerm();
     const caps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     run.reasonsLater = !!(caps && !caps.reasons);
-    // (a RAID's own agent hears the last RAID's result in its plan instead: Raid.takeNote)
-    const notice = model.provider === 'harness' && !orchestrate && !swarmTurn ? this.harnessNotice(s, model, caps) : '';
     (async () => {
       // a harness keeps its own conversation; we keep its id per harness to resume it next turn
       const pendingRw = model.provider === 'harness' && s.rewindPending && s.rewindPending[model.harness] ? s.rewindPending[model.harness] : null;
@@ -1429,6 +1432,7 @@ export class SessionStore {
           const noPlan = s.kind === 'review';
           if (noPlan) approve.noPlan = true;
           try {
+            const notice = model.provider === 'harness' ? this.harnessNotice(s, model, caps) : '';
             await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: turnPerm(), equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(noPlan ? { noPlan: true } : {}), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
           } finally {
             if (outcome) await outcome.end({ signal: run.ac.signal }).catch(() => {});
@@ -2325,8 +2329,12 @@ export class SessionStore {
       this.onEvent(s, run, { t: Date.now(), type: 'queue.held', error: s.queueHold.error, n: s.queue.length });
       this.childNote(s, 'held', { error: s.queueHold.error });
     }
-    // a harness whose answers carried no words hears next turn which actions a prohibition stopped
-    if (run.reasonsLater && Array.isArray(run.blocked) && run.blocked.length) s.blockedNotes = run.blocked.slice(-5);
+    // A compact or a rejected prompt can leave earlier notices pending. Keep the latest five
+    // distinct lines, counting a repeated block at its latest turn (run.blocked is already unique).
+    if (run.reasonsLater && Array.isArray(run.blocked) && run.blocked.length) {
+      const pending = Array.isArray(s.blockedNotes) ? s.blockedNotes : [];
+      s.blockedNotes = [...pending.filter((line) => !run.blocked.includes(line)), ...run.blocked].slice(-5);
+    }
     if (run.newMessages && !aborted) s.messages.push(...run.newMessages);
     else s.messages.length = Math.min(s.messages.length, run.mark); // never committed: drop the prompt and its reminders
     const endedAt = Date.now();

@@ -319,7 +319,7 @@ const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
 
 // what Codex can do for the prohibitions (server/prohibitions.js): it asks only for what leaves its read-only
 // sandbox (no hook for reads), a decline carries no words, and resuming with updated developerInstructions
-// does not change the current history until compaction (sessions.js sends changes before the prompt: notice).
+// does not change the current history until compaction (sessions.js sends changed prohibitions in a notice).
 // For the backstage model (server/backstage.js): answers in a JSON schema (outputSchema), tools off (NO_TOOLS).
 // Skills (server/skills/): it reads .agents/skills itself and takes a folder of links to the others with
 // skills/extraRoots/set ('roots')
@@ -401,7 +401,7 @@ export function sandboxWords(platform = process.platform) {
 // runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt,
 //           resume, onSession, jsonSchema }) — resolves when the turn is over
 // scratch: the session's scratch folder (named in appendSystemPrompt; its paths count as inside)
-// notice: words before the prompt (sessions.js harnessNotice), as a <system-reminder>
+// notice: a pending reminder (sessions.js harnessNotice) or plain text for a direct caller
 // inbox: the instructions sent while the turn runs (sessions.js), or null: each goes to the running turn with
 // turn/steer (see CAPS); one Codex refuses goes back to the inbox with the rest (sessions.js makes them the next turn)
 // env: variables added to the app-server's environment (a Swarm agent's ports and name; Codex's
@@ -893,6 +893,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         emit(crunchEvent({ id: crunchItem ? `cx-${crunchItem}` : `cx-fail-${Date.now().toString(36)}`, phase: 'failed', by: 'Codex', trigger: 'manual', reason: failed || 'Codex compact failed' }));
         emit({ type: 'error', message: failed || 'Codex compact failed' });
       } else {
+        // Compaction rebuilt the developer instructions, but there was no turn/start for the one-time notices.
+        notice?.rulesApplied?.();
         if (!compactDone) emit(crunchEvent({ id: crunchItem ? `cx-${crunchItem}` : `cx-m-${Date.now().toString(36)}`, phase: 'done', by: 'Codex', trigger: 'manual', before: ctxUsed, limit: ctxWindow }));
         emit({ type: 'turn.end', messages: [] });
       }
@@ -913,7 +915,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       if (skillCall && skillCall.name && skillCall.path) input.unshift({ type: 'skill', name: String(skillCall.name), path: String(skillCall.path) });
       const earlier = carryHistory?.(resumed);
       if (earlier) input.unshift({ type: 'text', text: earlier });
-      if (notice) input.unshift({ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` });
+      const reminder = notice?.text ?? notice;
+      if (reminder) input.unshift({ type: 'text', text: `<system-reminder>\n${reminder}\n</system-reminder>` });
       const started = await s.request('turn/start', {
         threadId,
         input,
@@ -923,6 +926,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         ...(effort && effort !== 'off' ? { effort } : {}),
         ...(jsonSchema ? { outputSchema: jsonSchema } : {}),
       });
+      // Once the prompt was accepted, a later error in the answer must not resend the reminder.
+      notice?.sent?.();
       turnId = started.turn && started.turn.id;
       reportCheckpoint();
       writeSteer(); // instructions that came before the turn had its id

@@ -187,7 +187,7 @@ An older version of Crunch Code could lose instructions when Codex compacted a c
 
 To restore the instructions now, compact only the affected conversation. Compaction counts toward your model's usage limit. Save any important details first because the summary may leave them out.
 
-If Codex needs to know about an action blocked by a prohibition or the result of the last RAID, ask about it in a regular turn first. Sending `/compact` first can clear a one-time notice before Codex sees it.
+Notices about the last RAID's result or actions blocked by prohibitions stay pending during manual compaction. Crunch Code sends them once on the next regular turn.
 
 1. Check that the server is running the fixed version. If you only updated the code, wait for the [server restart](start.md#restarting-the-server-options--data) to finish. Select Codex in the same conversation.
 2. In GameMaster, if **Read now** appears above the input box, press it and wait for that turn to finish. Remove any TODO tags from the input box. If a report or a tag adds text before the command, Codex treats it as a regular prompt.
