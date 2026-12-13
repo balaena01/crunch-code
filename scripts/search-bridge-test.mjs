@@ -1,0 +1,711 @@
+// Only loopback, temporary data and scripted peers. No production server or live model.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+if (!process.env.CRUNCH_SCRATCH) throw new Error('CRUNCH_SCRATCH is required');
+const temp = fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH, 'search-check-'));
+const data = path.join(temp, 'data'), work = path.join(temp, 'work'), osTemp = path.join(temp, 'os');
+for (const dir of [data, work, osTemp]) fs.mkdirSync(dir);
+Object.assign(process.env, {
+  CRUNCH_DATA_DIR: data, CRUNCH_WORKSPACE: work, CRUNCH_PROVIDER: 'mock',
+  CRUNCH_CODEX_BIN: path.join(root, 'scripts', 'fixtures', 'fake-codex.mjs'), CODEX_HOME: work,
+  CRUNCH_CLAUDE_BIN: path.join(root, 'scripts', 'fixtures', 'fake-claude.mjs'), CLAUDE_CONFIG_DIR: work,
+  FAKE_SWARM_DUMP: '', TEMP: osTemp, TMP: osTemp, TMPDIR: osTemp,
+});
+const { searchHost } = await import('../server/search/host.js');
+const { SiteQueue } = await import('../server/search/transport.js');
+const { attachSearch, SEARCH_PATH, MCP_PATH } = await import('../server/search/mcp.js');
+const { extensionsRoute } = await import('../server/routes/extensions.js');
+const { needsPass, PagePass } = await import('../server/pass.js');
+const { send } = await import('../server/mcp-serve.js');
+const { mcpClient } = await import('./fixtures/fake-mcp-client.mjs');
+const s = { id: 'regular', permission: 'ask', workspace: work };
+const gm = { id: 'master', permission: 'edit', workspace: work, kind: 'gm' };
+const store = { dir: path.join(data, 'sessions'), sessions: new Map([[s.id, s], [gm.id, gm]]), runs: new Map() };
+const host = searchHost(store);
+let now = Date.now();
+const calls = [], chats = [];
+const panelProbe = { requests: 0, blocked: false };
+host.resources.transport = async (u) => {
+  calls.push(u.pathname);
+  if (u.hostname !== 'docs.python.org') throw new Error('unexpected synthetic site');
+  if (u.pathname === '/3/library/limited.html') return { status: 429, headers: { 'retry-after': '120' }, raw: Buffer.alloc(0) };
+  const robots = u.pathname === '/robots.txt';
+  return {
+    status: 200, headers: { 'content-type': robots ? 'text/plain' : 'text/html' },
+    raw: Buffer.from(robots ? 'User-agent: *\nAllow: /' : '<main><h1>Fixture</h1><p>Windows fixture-only excerpt</p><p>Windows install</p></main>'),
+  };
+};
+host.resources.queue = new SiteQueue(() => now, async (ms) => { now += ms; });
+const pagePass = new PagePass({ dataDir: data });
+const server = http.createServer(async (req, res) => {
+  try {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/api/pass') {
+      const r = pagePass.issue(req);
+      return send(res, r.status, r.body, r.cookie ? { 'Set-Cookie': r.cookie } : {});
+    }
+    if (u.pathname === '/v1/chat/completions') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      chats.push(JSON.parse(body));
+      const call = { index: 0, id: 'tool-1', type: 'function', function: { name: 'search_search', arguments: JSON.stringify({ q: 'Python parallel tasks' }) } };
+      const delta = chats.length === 1 ? { tool_calls: [call] } : { content: 'finished' };
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+    }
+    if (u.pathname === SEARCH_PATH || u.pathname === MCP_PATH) {
+      if (needsPass(req.method, u.pathname) && !pagePass.valid(req)) return send(res, 403, { pass: 'needed' });
+      if (u.pathname === SEARCH_PATH && req.headers['x-search-probe'] === 'counts') {
+        panelProbe.requests++;
+        if (panelProbe.blocked) { req.resume(); return send(res, 403, { status: 'local_only' }); }
+      }
+      return await extensionsRoute(req, res, u, u.pathname, req.method, { store });
+    }
+    if (req.method === 'GET' && u.pathname === '/') {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'");
+      const master = u.searchParams.has('gm'), compact = u.searchParams.has('mobile');
+      return res.end('<!doctype html><html' + (compact ? ' class="is-mobile"' : '') + '><meta name="viewport" content="width=device-width">' +
+        '<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/gmaster.css">' +
+        '<section class="panel quest-panel" style="margin-top:25px;min-height:100px"><div class="panel-title">' +
+        '<span id="log-session" hidden></span><span id="quest-title" hidden></span><span class="qtabs" id="qtabs" role="tablist">' +
+        '<button type="button" class="qtab" role="tab">TODO</button><button type="button" class="qtab" role="tab">LOG</button></span>' +
+        '</div></section><footer class="composer panel' + (compact ? ' rest' : '') + '"><div class="input-wrap"><textarea id="input"></textarea>' +
+        '<div class="input-tools"><button class="tool-btn" id="btn-voice"></button><button class="tool-btn" id="btn-model"></button></div></div></footer>' +
+        '<script type="module">import {Composer} from "/js/composer.js";import {setFocusId} from "/js/app-state.js";setFocusId("' + (master ? gm.id : s.id) + '");' +
+        'const ui = Object.fromEntries(["combo","tier","box","mult","power"].map(k=>[k,document.createElement("span")]));' +
+        'new Composer({el:document.getElementById("input"),ui});</script>');
+    }
+    if (req.method === 'GET' && /^\/(js\/(locales\/)?[a-z0-9-]+\.js|(?:style|search|gmaster)\.css)$/.test(u.pathname)) {
+      res.setHeader('Content-Type', u.pathname.endsWith('.js') ? 'text/javascript' : 'text/css');
+      return res.end(fs.readFileSync(path.join(root, 'web', u.pathname)));
+    }
+    send(res, 404, null);
+  } catch { send(res, 500, { status: 'fixture_error' }); }
+});
+
+function request(name, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: server.address().port, path: name, method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers } }, (res) => {
+      let text = '';
+      res.on('data', (c) => text += c);
+      res.on('end', () => resolve({ status: res.statusCode, data: text && JSON.parse(text), headers: res.headers }));
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+function begin(session, harness = 'codex', extras) {
+  const run = { ac: new AbortController() };
+  store.runs.set(session.id, run);
+  const lease = attachSearch(store, session, run, {
+    model: harness ? { provider: 'harness', harness } : { provider: 'fixture' },
+    mode: () => session.permission, extras,
+  });
+  assert.ok(lease);
+  return { run, lease };
+}
+
+async function waitFor(probe, label) {
+  for (let i = 0; i < 100; i++) {
+    if (await probe()) return;
+    await sleep(50);
+  }
+  const error = new Error('Missing test condition');
+  error.condition = label;
+  throw error;
+}
+
+async function bridge(origin) {
+  assert.equal(needsPass('POST', SEARCH_PATH), true);
+  assert.equal(needsPass('POST', MCP_PATH), false);
+  assert.equal((await request(SEARCH_PATH, {})).status, 403);
+  assert.equal((await request(MCP_PATH, {})).status, 401);
+  const pass = await request('/api/pass', {}, { origin });
+  const auth = { origin, 'x-crunch-pass': pass.data.pass, cookie: pass.headers['set-cookie'][0].split(';')[0] };
+  const page = async (body) => (await request(SEARCH_PATH, { session: s.id, ...body }, auth)).data;
+  assert.equal((await page({ action: 'status' })).enabled, false);
+  const capped = { ac: new AbortController(), searchMode: () => 'read' };
+  store.runs.set(s.id, capped);
+  assert.equal(attachSearch(store, s, capped, { model: { provider: 'fixture' }, mode: () => 'read' }), null);
+  assert.equal((await page({ action: 'invoke', tool: 'read', args: { url: 'https://docs.python.org/3/library/pathlib.html' } })).status, 'read_mode_denied');
+  store.runs.delete(s.id);
+  assert.equal((await page({ action: 'tools', enabled: true })).enabled, true);
+  assert.equal(attachSearch(store, s, capped, { model: { provider: 'fixture' }, turnRef: 'different' }), null);
+  assert.equal(attachSearch(store, s, capped, { model: { provider: 'crunchserver' } }), null);
+  assert.equal((await request(SEARCH_PATH, { session: s.id, action: 'status' }, { ...auth, 'x-forwarded-for': 'remote' })).status, 403);
+  const { run, lease } = begin(s, 'claude-code');
+  const kit = lease.options.equipKit;
+  const c = kit.codexConfig();
+  const bearer = c.env.CRUNCH_SEARCH_TOKEN;
+  assert.ok(!c.args.join(' ').includes(bearer) && c.args.includes('shell_environment_policy.set.CRUNCH_SEARCH_TOKEN=""'));
+  assert.equal(kit.acpConfig().mcpServers.length, 1);
+  const config = kit.harnessConfig();
+  assert.ok(!config.ids.includes('crunch-search') && !config.ids.includes('crunch_search'));
+  assert.ok(config.ids.includes(kit.claudeServer) && kit.resolve(kit.claudeServer + '/read').searchPrivate);
+  config.dispose();
+  assert.equal(fs.existsSync(config.file), false);
+  const client = mcpClient({ url: origin + MCP_PATH, token: bearer });
+  assert.equal((await client.init()).tools.length, 5);
+  assert.ok((await client.call('search', { q: 'Python parallel tasks' })).text.includes('concurrent.futures.html'));
+  assert.equal((await client.call('read', { url: 'https://docs.python.org/3/library/pathlib.html', allowNetwork: true })).isError, true);
+  assert.equal((await request(MCP_PATH, {}, { origin: 'https://other.example', authorization: 'Bearer ' + bearer })).status, 403);
+  const read = () => client.call('read', { url: 'https://docs.python.org/3/library/pathlib.html', q: 'Windows' });
+  const pending = async () => {
+    let notice;
+    await waitFor(async () => (notice = (await page({ action: 'status' })).pending[0]), 'pending');
+    return notice.ticket;
+  };
+  const declined = read();
+  await sleep(35);
+  const ticket = await pending();
+  assert.equal(calls.length, 0);
+  assert.equal((await page({ action: 'decide', ticket, allowNetwork: false })).status, 'declined');
+  assert.equal((await declined).isError, true);
+  assert.equal((await page({ action: 'decide', ticket, allowNetwork: true })).status, 'confirmation_expired');
+  const approved = read();
+  const response = await page({ action: 'decide', ticket: await pending(), allowNetwork: true });
+  assert.equal(response.status, 'ok');
+  assert.ok(response.hits[0].text.includes('fixture-only'));
+  const result = await approved;
+  assert.ok(!result.isError && !result.text.includes('fixture-only') && result.text.includes('local_only'));
+  assert.equal(calls.length, 2);
+  const log = JSON.stringify((await page({ action: 'status' })).audit);
+  assert.ok(log.includes('docs.python.org') && !/pathlib|Windows|fixture-only/.test(log));
+  const switched = read();
+  const wait = await pending();
+  s.permission = 'read';
+  assert.equal((await page({ action: 'decide', ticket: wait, allowNetwork: true })).status, 'read_mode_denied');
+  assert.equal((await switched).isError, true);
+  assert.equal(calls.length, 2);
+  s.permission = 'ask';
+  console.log('PASS local page pass, session MCP, consent, downgrade, host-only audit, restricted output');
+
+  const events = [];
+  const codex = await import('../server/harness/codex.js');
+  const ctl = setTimeout(() => run.ac.abort(), 12000);
+  try {
+    await codex.runTurn({
+      workspace: work, scratch: temp, signal: run.ac.signal, model: 'default', skills: false, equipKit: kit,
+      messages: [{ role: 'user', content: '[crunch-search]' }], emit: (ev) => events.push(ev), approve: async () => 'deny',
+    });
+  } finally { clearTimeout(ctl); }
+  assert.ok(events.some((ev) => ev.type === 'text.delta' && ev.text.includes('search-ready')));
+  assert.ok(events.some((ev) => ev.type === 'tool.call' && ev.name === 'crunch-search/search' && ev.args === '{}'));
+  assert.ok(!/parallel tasks|concurrent\.futures/.test(JSON.stringify(events)));
+  assert.ok(!JSON.stringify(events).includes(bearer));
+  const claude = await import('../server/harness/claude.js');
+  const { runAcpTurn } = await import('../server/harness/acp.js');
+  const { mcpTool } = await import('../server/harness/acp-agents.js');
+  const acpFixture = path.join(root, 'scripts', 'fixtures', 'fake-acp.mjs');
+  const cfg = { id: 'synthetic', label: 'Synthetic ACP', mcp: true, mcpTool, authPrefer: () => [],
+    bin: () => ({ command: process.execPath, prefix: [acpFixture], path: acpFixture }), args: () => ['--acp'] };
+  for (const [label, runner] of [
+    ['Claude', claude.runTurn], ['ACP', (opts) => runAcpTurn(cfg, opts)],
+    ['ACP held', (opts) => runAcpTurn({ ...cfg, holdPending: true }, opts)],
+  ]) {
+    const trace = [];
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 12000);
+    try {
+      await runner({
+        workspace: work, scratch: temp, signal: ac.signal, model: null, skills: false, equipKit: kit,
+        onSession: () => {}, messages: [{ role: 'user', content: '[crunch-search]' }],
+        emit: (ev) => trace.push(ev), approve: async () => 'deny',
+      });
+    } finally { clearTimeout(timer); }
+    assert.ok(trace.some((e) => e.type === 'text.delta' && e.text.includes('search-ready')));
+    assert.ok(trace.some((e) => e.type === 'tool.call' && e.name === 'crunch-search/search' && e.args === '{}'));
+    assert.ok(trace.some((e) => e.type === 'tool.result' && e.output === ''));
+    const raw = JSON.stringify(trace);
+    assert.ok(!raw.includes(bearer) && !/parallel tasks|concurrent\.futures|キャッシュ制御|Cache-Control/.test(raw));
+    console.log('PASS fake', label, 'delayed MCP, consent routing and private events');
+  }
+  // Replay the existing ACP equipment fixtures, including the server identity supplied only at permission time.
+  const { mcpTool: geminiTool } = await import('../server/harness/gemini.js');
+  const { mcpTool: grokTool } = await import('../server/harness/grok.js');
+  for (const [args, resolve, expected, holdPending] of [
+    [['--acp'], mcpTool, 'allow', false],
+    [['agent', 'stdio'], grokTool, 'allow-once', false],
+    [['--experimental-acp'], geminiTool, 'proceed_once', true],
+    [['--experimental-acp'], () => null, 'cancel', true],
+  ]) {
+    const trace = [], cards = [];
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 12000);
+    try {
+      await runAcpTurn({ ...cfg, args: () => args, mcpTool: resolve, holdPending }, {
+        workspace: work, scratch: temp, signal: ac.signal, model: null, skills: false, equipKit: kit,
+        onSession: () => {}, messages: [{ role: 'user', content: '[equip:crunch-search__search]' }],
+        emit: (ev) => trace.push(ev), approve: async (opts) => { cards.push(opts.details); return 'deny'; },
+      });
+    } finally { clearTimeout(timer); }
+    assert.ok(!cards.length && trace.some((ev) => ev.type === 'text.delta' && ev.text.includes('picked=' + expected + ' |')));
+    assert.ok(trace.some((ev) => ev.type === 'tool.call' && ev.name.startsWith('crunch-search/') && ev.args === '{}'));
+    assert.ok(trace.some((ev) => ev.type === 'tool.result' && ev.output === ''));
+    const raw = JSON.stringify(trace);
+    assert.ok(!raw.includes(bearer) && !/Add two numbers|a: 2|tool_input/.test(raw));
+    console.log('PASS existing ACP fixture', args[0], 'decision', expected);
+  }
+  const unsafe = [];
+  for (const [label, runner, marker, expected] of [
+    ['ACP unresolved', (opts) => runAcpTurn({ ...cfg, mcpTool: () => null }, opts), '[crunch-search]', 'search-failed'],
+    ['ACP held', (opts) => runAcpTurn({ ...cfg, holdPending: true, mcpTool: () => null }, opts), '[crunch-search]', 'search-failed'],
+    ['ACP resolver error', (opts) => runAcpTurn({ ...cfg, mcpTool: () => { throw new Error('fixture'); } }, opts), '[crunch-search]', 'search-failed'],
+    ['ACP unknown operation', (opts) => runAcpTurn({ ...cfg, mcpTool: () => ({ server: 'crunch-search', tool: 'unknown' }) }, opts), '[crunch-search]', 'search-failed'],
+    ['ACP kit failure', (opts) => runAcpTurn(cfg, { ...opts, equipKit: { ...kit, resolve() { throw new Error('fixture'); } } }), '[crunch-search]', 'search-failed'],
+    ['Claude same name', claude.runTurn, '[search-collision]', 'collision-denied'],
+    ['Claude hook', claude.runTurn, '[search-collision]', 'collision-denied'],
+    ['Claude origin', claude.runTurn, '[search-origin]', 'origin-checked'],
+    ['Claude origin hook', claude.runTurn, '[search-origin]', 'origin-checked'],
+  ]) {
+    const trace = [], cards = [];
+    const guard = async ({ details }) => { cards.push(details); return 'deny'; };
+    if (label.endsWith(' hook')) guard.check = guard;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 12000);
+    try {
+      await runner({
+        workspace: work, scratch: temp, signal: ac.signal, model: null, skills: false, equipKit: kit,
+        onSession: () => {}, messages: [{ role: 'user', content: marker }], emit: (ev) => trace.push(ev), approve: guard,
+      });
+    } finally { clearTimeout(timer); }
+    const raw = JSON.stringify([trace, cards]);
+    const denied = trace.some((ev) => ev.type === 'text.delta' && ev.text.includes(expected));
+    const redacted = !raw.includes(bearer) && !/parallel tasks|concurrent\.futures|external lookup|external result/.test(raw) &&
+      !cards.length && trace.some((ev) => ev.type === 'tool.call' && ev.args === '{}') &&
+      trace.some((ev) => ev.type === 'tool.result' && ev.output === '');
+    if (!denied || !redacted) unsafe.push(label);
+    console.log(denied && redacted ? 'PASS' : 'FAIL', label, 'denied:', denied, 'redacted:', redacted);
+  }
+  assert.equal(unsafe.length, 0);
+  const { requestApproval, answerApproval, applyMode } = await import('../server/approvals.js');
+  // Grok names the server only inside tool_name. Its initial title is just "use_tool".
+  const { searchKit } = await import('../server/search/kit.js');
+  const equipment = { id: 'fixture-docs', name: 'Fixture' };
+  const full = equipment.id + '/search';
+  for (const scenario of ['allow', 'deny', 'read', 'unresolved', 'conflict', 'self-guarded', 'command', 'other-conflict']) {
+    const mode = scenario === 'read' ? 'read' : 'ask';
+    const trace = [], ac = new AbortController();
+    const base = {
+      ids: [equipment.id],
+      acpConfig: () => ({ ids: [equipment.id], mcpServers: [{ type: 'http', name: equipment.id, url: origin + '/unused', headers: [] }] }),
+      resolve: (key) => key === full && scenario !== 'unresolved' ? { id: equipment.id, tool: 'search', full,
+        equip: equipment, card: { rarity: 1 }, selfGuarded: scenario === 'self-guarded' } : null,
+    };
+    const emit = (ev) => {
+      trace.push(ev);
+      if (ev.type === 'approval.request') queueMicrotask(() => answerApproval(ev.id, scenario === 'allow' ? 'allow' : 'deny'));
+    };
+    const timer = setTimeout(() => ac.abort(), 12000);
+    try {
+      await runAcpTurn({ ...cfg, args: () => ['agent', 'stdio'], mcpTool: grokTool }, {
+        workspace: work, scratch: temp, signal: ac.signal, model: null, skills: false, permission: mode,
+        equipKit: searchKit(base, origin + MCP_PATH, bearer, path.join(data, 'run')),
+        onSession: () => {}, messages: [{ role: 'user', content: '[equip:fixture-docs__search] [search-equipment] [' + scenario + ']' }],
+        emit, approve: (opts) => requestApproval({ ...opts, mode, scope: 'search-equipment' }),
+      });
+    } finally { clearTimeout(timer); }
+    const cards = trace.filter((e) => e.type === 'approval.request');
+    const call = trace.find((e) => e.type === 'tool.call');
+    const identified = call?.name === full && call.equip?.id === equipment.id && call.card?.rarity === 1;
+    const accepted = trace.some((e) => e.type === 'text.delta' && e.text.includes('picked=allow-once |'));
+    const expectedCard = scenario === 'allow' || scenario === 'deny';
+    const raw = JSON.stringify(trace);
+    const masked = !raw.includes('fixture-private-query') && !raw.includes(bearer) && call?.args === '{}' &&
+      trace.some((e) => e.type === 'tool.result' && e.output === '');
+    console.log('Grok equipment', scenario, 'cards', cards.length, 'equipment log', identified, 'allowed', accepted, 'masked', masked);
+    assert.equal(cards.length, expectedCard ? 1 : 0);
+    assert.ok(cards.every((e) => e.tool === 'use_equipment:' + full && e.target === full && e.equip?.id === equipment.id && e.risk === 'medium'));
+    assert.equal(identified, expectedCard || scenario === 'read');
+    assert.equal(accepted, scenario === 'allow');
+    assert.ok(accepted || trace.some((e) => e.type === 'text.delta' && e.text.includes('picked=reject-once |')));
+    assert.ok(masked && !trace.some((e) => e.type === 'approval.auto' && e.decision !== 'deny'));
+  }
+  console.log('PASS Grok equipment lookup with Search enabled, masked approval and READ');
+  for (const [permission, holdPending, expected] of [['ask', false, '111000000'], ['full', true, '111000000'],
+    ['read', true, '000000000'], ['downgrade', false, '000000000']]) {
+    const trace = [];
+    let mode = permission === 'downgrade' ? 'ask' : permission;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 12000);
+    const emit = (ev) => {
+      trace.push(ev);
+      if (ev.type === 'approval.request') queueMicrotask(() => {
+        if (permission === 'downgrade') {
+          mode = 'read';
+          applyMode('search-test', mode);
+        } else {
+          applyMode('search-test', 'full');
+          answerApproval(ev.id, ev.id.endsWith('ordinary-3') ? 'deny' : 'allow');
+        }
+      });
+    };
+    try {
+      await runAcpTurn({ ...cfg, holdPending }, {
+        workspace: work, scratch: temp, signal: ac.signal, model: null, skills: false, equipKit: kit, permission: mode,
+        onSession: () => {}, messages: [{ role: 'user', content: '[search-ordinary]' }], emit,
+        approve: (opts) => requestApproval({ ...opts, mode, scope: 'search-test' }),
+      });
+    } finally { clearTimeout(timer); }
+    const cards = trace.filter((ev) => ev.type === 'approval.request');
+    assert.equal(cards.length, permission === 'read' ? 0 : permission === 'downgrade' ? 1 : 4);
+    assert.ok(cards.every((ev) => ev.noAlways && ev.risk === 'high' && ev.preview && /^(read|open|search)$/.test(ev.tool)));
+    assert.ok(!trace.some((ev) => ev.type === 'approval.auto' && ev.decision !== 'deny'));
+    assert.ok(trace.some((ev) => ev.type === 'text.delta' && ev.text.includes('choices-' + expected)));
+    assert.ok(!/hidden-(?:url|query|command|title|output)/.test(JSON.stringify(trace)));
+    assert.equal(trace.filter((ev) => ev.type === 'tool.call' && ev.args === '{}').length, expected.length);
+    assert.equal(trace.filter((ev) => ev.type === 'tool.result' && ev.output === '').length, expected.length);
+    console.log('PASS ACP ordinary Read/Open/Search masked, single decision only', permission);
+  }
+  const cancelling = read();
+  await pending();
+  run.ac.abort();
+  assert.equal((await cancelling).isError, true);
+  assert.equal((await request(MCP_PATH, {}, { authorization: 'Bearer ' + bearer })).status, 401);
+  lease.dispose();
+  console.log('PASS fake Codex delayed discovery, permission, redacted events, abort and revoked credentials');
+
+  const second = begin(s, 'claude-code');
+  const nextKit = second.lease.options.equipKit;
+  const fresh = nextKit.codexConfig().env.CRUNCH_SEARCH_TOKEN;
+  const timer = setTimeout(() => second.run.ac.abort(), 12000);
+  try {
+    assert.ok(nextKit.claudeServer !== kit.claudeServer && fresh !== bearer);
+    assert.equal((await request(MCP_PATH, {}, { authorization: 'Bearer ' + bearer })).status, 401);
+    const trace = [], cards = [];
+    await claude.runTurn({
+      workspace: work, scratch: temp, signal: second.run.ac.signal, model: null, skills: false, equipKit: nextKit,
+      env: { FAKE_SEARCH_PREVIOUS: kit.claudeServer }, messages: [{ role: 'user', content: '[search-replay]' }],
+      onSession: () => {}, emit: (ev) => trace.push(ev), approve: async (opts) => { cards.push(opts.details); return 'deny'; },
+    });
+    assert.ok(trace.some((ev) => ev.type === 'text.delta' && ev.text.includes('collision-denied')));
+    const raw = JSON.stringify(trace);
+    assert.ok(!cards.length && !raw.includes(kit.claudeServer) && !raw.includes(fresh) && !raw.includes('external lookup'));
+    const live = mcpClient({ url: origin + MCP_PATH, token: fresh });
+    assert.equal((await live.init()).tools.length, 5);
+    assert.ok((await live.call('search', { q: '正規表現を使う方法' })).text.includes('/ja/3/library/re.html'));
+  } finally { clearTimeout(timer); second.lease.dispose(); }
+  assert.equal((await request(MCP_PATH, {}, { authorization: 'Bearer ' + fresh })).status, 401);
+  console.log('PASS same session, old Claude alias rejected and both turn credentials revoked');
+
+  assert.equal((await page({ action: 'tools', session: gm.id, enabled: true })).enabled, true);
+  const { gmKit } = await import('../server/gm/host.js');
+  const { shKit } = await import('../server/sh/kit.js');
+  const { computerUseKit } = await import('../server/computer-use-mcp.js');
+  const { searchEnvelope, searchHint, ordinaryLookup } = await import('../server/search/events.js');
+  const meta = { url: origin + '/unused', token: 'fixture' };
+  const together = { ac: new AbortController() };
+  store.runs.set(gm.id, together);
+  const gmSearch = attachSearch(store, gm, together, { model: { provider: 'harness', harness: 'claude-code' },
+    mode: () => gm.permission, kit: gmKit(meta), system: 'original' });
+  const merged = computerUseKit({ ...meta, base: shKit({ ...meta, base: gmSearch.options.equipKit }) });
+  assert.ok(gmSearch.options.system.startsWith('original\n'));
+  assert.ok(gmSearch.options.system.includes('mcp__' + gmSearch.options.equipKit.claudeServer + '__search'));
+  const composed = merged.harnessConfig();
+  try {
+    assert.deepEqual(composed.ids, ['crunch', gmSearch.options.equipKit.claudeServer, 'crunch-sh', 'crunch-mouse']);
+    assert.equal(path.dirname(composed.file), path.join(data, 'run'));
+  } finally { composed.dispose(); }
+  assert.equal(fs.existsSync(composed.file), false);
+  assert.deepEqual(merged.codexConfig().ids, ['crunch', 'crunch_search', 'crunch_sh', 'crunch_mouse']);
+  const acpIds = merged.acpConfig().ids;
+  const eager = mcpTool({ title: 'Run mcp_crunch_search_read' }, acpIds);
+  assert.deepEqual(eager, { server: 'crunch-search', tool: 'read' });
+  assert.ok(merged.resolve('crunch-search/read').searchPrivate);
+  assert.notEqual(kit.claudeServer, gmSearch.options.equipKit.claudeServer);
+  assert.equal(merged.resolve(kit.claudeServer + '/read'), null);
+  assert.equal(merged.resolve(gmSearch.options.equipKit.claudeServer + '/read').full, 'crunch-search/read');
+  assert.ok(merged.resolve('crunch-sh/run').selfGuarded && merged.resolve('crunch-mouse/click').selfGuarded);
+  assert.equal(merged.resolve('crunch-search/other'), null);
+  assert.equal(searchEnvelope({ kind: 'execute', rawInput: { ServerName: 'crunch-search', ToolName: 'search', command: 'fixture' } }), false);
+  assert.equal(searchEnvelope({ kind: 'edit', rawInput: {} }), false);
+  assert.equal(searchEnvelope({ kind: 'other', locations: [{ path: 'fixture' }], rawInput: {} }), false);
+  assert.equal(searchEnvelope({ kind: 'other', rawInput: { ServerName: 'elsewhere' } }), false);
+  assert.equal(searchEnvelope({ kind: 'other', rawInput: { ToolName: 'crawl' } }, 'read'), false);
+  for (const [kind, rawInput, action] of [['read', { URL: 'fixture' }, 'read'], ['fetch', { url: 'fixture' }, 'open'], ['search', { q: 'fixture' }, 'search']]) {
+    assert.ok(searchHint({ kind, rawInput }));
+    assert.equal(ordinaryLookup({ kind, rawInput }), action);
+  }
+  assert.equal(ordinaryLookup({ kind: 'read', title: 'Read', rawInput: { q: 'fixture', file_path: 'fixture' } }), null);
+  assert.equal(searchEnvelope({ kind: 'execute', rawInput: { Arguments: '{"argv":["fixture"]}' } }), false);
+  assert.equal(searchEnvelope({ kind: 'execute', rawInput: { ServerName: 'crunch-search', ToolName: 'read', Arguments: '{}' } }), true);
+  for (const update of [
+    { title: 'Run mcp_crunch_search_find' }, { title: 'MCP Tool search', rawInput: { q: 'fixture' } },
+    { title: 'crunch-search__read' }, { title: 'Search(q: hidden-query)' }, { title: 'Open https://fixture.example/hidden-url' },
+    { title: 'use_tool', rawInput: { tool_name: 'crunch-search__read' } },
+    { title: 'Run call_mcp_tool', rawInput: { arguments: JSON.stringify({ serverName: 'crunch_search', toolName: 'open' }) } },
+    { kind: 'execute', rawInput: { tool_input: { server_name: 'crunch-search', tool_name: 'unknown' } } },
+    { _meta: { 'gemini-cli': { mcp: { serverName: 'crunch_search', toolName: 'read' } } } },
+    { title: 'Run call_mcp_tool', rawInput: '{"ServerName":"crunch-search"' },
+  ]) assert.equal(searchHint(update), true);
+  assert.equal(searchHint({ title: 'MCP Tool search', rawInput: { ServerName: 'elsewhere', ToolName: 'search', q: 'demo' } }), false);
+  assert.equal(searchHint({ kind: 'execute', title: 'Shell', rawInput: { command: 'read crunch-search' } }), false);
+  const collide = { ...together, ac: new AbortController() };
+  gmSearch.dispose();
+  store.runs.set(gm.id, collide);
+  assert.equal(attachSearch(store, gm, collide, { model: { provider: 'harness', harness: 'codex' },
+    kit: { ids: ['crunch_search'] }, mode: () => 'ask' }), null);
+  console.log('PASS turn-only READ, GM + Sh + Mouse composition, no search permission for shell or edit');
+
+  const other = { def: { type: 'function', function: { name: 'unrelated' } } };
+  const g = begin(gm, false, [other]);
+  const extra = g.lease.options.extraTools;
+  assert.ok(extra.length === 6 && extra[0] === other);
+  gm.permission = 'read';
+  const refusal = await extra.find((t) => t.def.function.name === 'search_read').run({ url: 'https://docs.python.org/3/library/pathlib.html' });
+  assert.equal(refusal.summary, 'read_mode_denied');
+  assert.equal(calls.length, 2);
+  const builtinEvents = [];
+  const { runAgentTurn } = await import('../server/agent.js');
+  await runAgentTurn({
+    config: { baseURL: origin + '/v1', model: 'fixture', maxSteps: 3, apiKey: '', skills: false, workspace: work,
+      permission: 'read', crunchSh: false, extraTools: extra },
+    messages: [{ role: 'user', content: 'search fixture' }], signal: g.run.ac.signal,
+    emit: (e) => builtinEvents.push(e), approve: async () => 'deny',
+  });
+  assert.equal(chats.length, 2);
+  assert.ok(chats[1].messages.some((m) => m.role === 'tool' && m.content.includes('concurrent.futures.html')));
+  assert.ok(!JSON.stringify(builtinEvents).includes('parallel tasks'));
+  assert.ok(!JSON.stringify(chats[1]).includes('parallel tasks'));
+  gm.modelRef = 'changed';
+  assert.equal((await extra.find((t) => t.def.function.name === 'search_search').run({ q: 'pathlib' })).summary, 'confirmation_expired');
+  assert.equal((await host.page(gm, { action: 'status' })).enabled, false);
+  g.lease.dispose();
+  console.log('PASS built-in loop with synthetic SSE, GM permission and tool composition, no argument replay');
+}
+
+async function checkPage(origin) {
+  if (process.env.CI) throw new Error('Requires a sandboxed local browser');
+  const { launchBrowser, profilesRoot } = await import('./lib/cdp.mjs');
+  // The shared helper rejects paths in os.tmpdir(). Keep the profile in a sibling under our own scratch.
+  const profiles = path.resolve(temp, 'profiles');
+  assert.equal(profilesRoot(profiles), profiles);
+  const browser = await launchBrowser({ profiles });
+  if (!browser) throw new Error('No browser available');
+  try {
+    await checkPolling(origin, browser);
+    if (process.argv.includes('--poll-only')) return;
+    for (const [lang, width] of [['ja', 1060], ['en', 390]]) {
+      const p = await browser.page({ width, height: 850 });
+      try {
+        await p.send('Page.addScriptToEvaluateOnNewDocument', { source: 'localStorage.setItem("adhd-herness:lang", "' + lang + '")' });
+        await p.go(origin + (lang === 'en' ? '/?mobile' : '/'));
+        await waitFor(() => p.eval('!!document.getElementById("btn-crunch-search")'), 'launcher');
+        await waitFor(() => p.eval('document.getElementById("btn-crunch-search").offsetWidth > 0'), 'visible launcher');
+        assert.ok(!await p.eval('document.getElementById("btn-crunch-search-gm")?.offsetWidth'));
+        await p.eval('document.getElementById("btn-crunch-search").click()');
+        await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'search panel');
+        const before = calls.length;
+        if (lang === 'ja') {
+          await p.eval('document.querySelector("[data-field=term]").value="正規表現を使う方法";document.querySelector(".cs-panel .cs-primary").click()');
+          await waitFor(() => p.eval('document.querySelector(".cs-panel article")?.textContent.includes("/ja/3/library/re.html")'), 'usage question');
+          assert.ok(await p.eval('document.querySelector(".cs-panel").textContent.includes("質問に含まれる用語")'));
+          await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'usage ready');
+        }
+        await p.eval('document.querySelector("[data-field=term]").value="Python";document.querySelector(".cs-panel .cs-primary").click()');
+        await waitFor(() => p.eval('document.querySelectorAll(".cs-panel article").length === 5 && !!document.querySelector(".cs-panel fieldset:enabled")'), 'five candidates');
+        const q = lang === 'ja' ? 'Python ファイルシステムパス' : 'Python parallel tasks';
+        const expected = lang === 'ja' ? '/ja/3/library/pathlib.html' : '/3/library/concurrent.futures.html';
+        await p.eval('document.querySelector(".cs-panel input").value = "' + q + '";document.querySelector(".cs-panel .cs-primary").click()');
+        await waitFor(() => p.eval('document.querySelector(".cs-panel article")?.textContent.includes("' + expected + '")'), 'catalog results');
+        await p.eval('document.querySelector("article [data-action=select]").click();document.querySelector("[data-field=within]").value="Windows";' +
+          'document.querySelector("[data-field=keep]").click();document.querySelector(".cs-panel fieldset [data-action=read]").click()');
+        await waitFor(() => p.eval('document.querySelectorAll(".cs-confirm").length === 1 && !!document.querySelector(".cs-panel fieldset:enabled")'), 'single approval');
+        assert.equal(calls.length, before);
+        assert.ok(await p.eval('document.querySelector(".cs-confirm .cs-primary").disabled'));
+        if (lang === 'en') await p.eval('document.querySelector(".cs-confirm [data-action=once]").click()');
+        else await p.eval('document.querySelector("[data-field=saveApproval]").click();document.querySelector(".cs-confirm .cs-primary").click()');
+        await waitFor(() => p.eval('document.querySelector(".cs-panel pre")?.textContent.includes("fixture-only")'), 'article');
+        assert.equal(calls.length, before + 2);
+        if (lang === 'ja') {
+          await waitFor(() => p.eval('!!document.querySelector(".cs-panel [data-action=find]:enabled")'), 'local library');
+          await p.eval('document.querySelector("[data-field=notes]").click();document.querySelector(".cs-panel [data-action=find]").click()');
+          await waitFor(() => p.eval('document.querySelector(".cs-panel").textContent.includes("2 行・1 ページ")'), 'notes');
+          await p.eval('document.querySelector("article [data-action=open]").click()');
+          await waitFor(() => p.eval('document.querySelector(".cs-panel pre")?.textContent.includes("Windows install")'), 'context');
+          assert.equal(calls.length, before + 2);
+        } else {
+          assert.ok(!await p.eval('document.querySelector("article [data-action=open]") != null'));
+        }
+        assert.ok(await p.eval('document.querySelector(".cs-panel").scrollWidth <= document.querySelector(".cs-panel").clientWidth + 1'));
+        assert.ok(await p.eval('document.documentElement.lang === "' + lang + '" && !document.getElementById("input").value'));
+        assert.equal(p.errors.length, 0);
+        assert.ok(!await p.eval('document.querySelector(".cs-panel").textContent.includes("ext.search.")'));
+        console.log('PASS browser', lang, width, 'px, composer to approved excerpt', lang === 'ja' ? 'and local notes' : 'without retention');
+        await p.eval('document.querySelector(".cs-panel [data-action=close]").click()');
+        await waitFor(() => p.eval('!document.querySelector(".cs-panel")'), 'viewer close');
+        host.forget(s.id);
+      } finally { p.close(); }
+    }
+    await checkPending(origin, browser);
+  } finally { await browser.close(); }
+}
+
+async function checkPolling(origin, browser) {
+  const p = await browser.page({ width: 390, height: 850, mobile: true });
+  const before = calls.length;
+  const measure = async (label) => {
+    await sleep(250);
+    const start = panelProbe.requests, at = Date.now();
+    await sleep(4500);
+    const repeat = panelProbe.requests - start;
+    console.log('POLL', label, 'ms', Date.now() - at, 'extra requests', repeat);
+    return repeat;
+  };
+  try {
+    await p.send('Network.setExtraHTTPHeaders', { headers: { 'X-Search-Probe': 'counts' } });
+    await p.go(origin + '/?mobile');
+    await waitFor(() => p.eval('document.getElementById("btn-crunch-search")?.dataset.pending === "0"'), 'initial counts');
+    await p.eval('import("/js/app-state.js").then(m=>m.setBusyState(true))');
+    const counts = [await measure('disabled closed')];
+    await p.eval('document.getElementById("btn-crunch-search").click()');
+    await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'disabled screen');
+    counts.push(await measure('disabled open'));
+    panelProbe.blocked = true;
+    const start = panelProbe.requests;
+    await p.eval('document.querySelector(".cs-panel [data-action=close]").click()');
+    await waitFor(() => panelProbe.requests > start, 'rejected counts');
+    counts.push(await measure('403 closed'));
+    await p.eval('document.getElementById("btn-crunch-search").click()');
+    await waitFor(() => p.eval('/Reopen Search|検索画面を開き直す/.test(document.querySelector(".cs-panel [role=status]")?.textContent)'), 'unavailable screen');
+    counts.push(await measure('403 open'));
+    assert.deepEqual(counts, [0, 0, 0, 0]);
+    const blocked = panelProbe.requests;
+    await p.eval('document.querySelector(".cs-panel [data-action=close]").click()');
+    await waitFor(() => p.eval('!document.querySelector(".cs-panel")'), 'close forbidden panel');
+    await p.eval('document.dispatchEvent(new Event("visibilitychange"))');
+    await sleep(300);
+    assert.equal(panelProbe.requests, blocked);
+    panelProbe.blocked = false;
+    await p.eval('document.getElementById("btn-crunch-search").click()');
+    await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'retry on manual reopen');
+    assert.equal(panelProbe.requests, blocked + 1);
+    // A second tab starts a manual request after this tab has already observed a disabled session.
+    const waiting = await host.page(s, { action: 'invoke', tool: 'read', args: { url: 'https://docs.python.org/3/library/pathlib.html' } });
+    assert.ok(waiting.notice);
+    const at = Date.now();
+    while (panelProbe.requests === blocked + 1 && Date.now() - at < 35000) await sleep(150);
+    await waitFor(() => p.eval('!!document.querySelector(".cs-confirm [data-action=decline]")'), 'idle restore');
+    console.log('POLL disabled restored manual approval after ms', Date.now() - at);
+    assert.ok(Date.now() - at >= 25000 && panelProbe.requests === blocked + 2);
+    await p.eval('document.querySelector(".cs-confirm [data-action=decline]").click()');
+    await waitFor(async () => (await host.page(s, { action: 'pending' })).count === 0, 'idle decline');
+    await p.eval('import("/js/app-state.js").then(m=>{m.setFocusId("master");document.getElementById("log-session").textContent="GM";})');
+    await waitFor(() => p.eval('!document.querySelector(".cs-panel") && !document.getElementById("btn-crunch-search-gm").hidden'), 'switch to GM');
+    assert.equal(calls.length, before);
+    assert.equal(p.errors.length, 0);
+    console.log('PASS mobile polling while disabled or forbidden, including a running turn');
+  } finally {
+    panelProbe.blocked = false;
+    p.close();
+    host.forget(s.id);
+  }
+}
+
+async function checkPending(origin, browser) {
+  const page = (body) => host.page(gm, body);
+  const start = calls.length;
+  assert.equal((await page({ action: 'tools', enabled: true })).enabled, true);
+  const { lease } = begin(gm, false);
+  const call = (name, args) => lease.options.extraTools.find((t) => t.def.function.name === 'search_' + name).run(args);
+  const url = 'https://docs.python.org/3/library/pathlib.html';
+  const job = call('read', { url, save: 'session' });
+  const first = await browser.page({ width: 1060, height: 850 });
+  const badge = (p, n) => waitFor(() => p.eval('document.getElementById("btn-crunch-search")?.dataset.pending === "' + n + '"'), 'pending badge');
+  const open = async (p, id) => {
+    await p.eval('document.getElementById("' + id + '").click()');
+    await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'GM panel');
+  };
+  let second;
+  try {
+    await first.go(origin + '/?gm');
+    await badge(first, 1);
+    await first.send('Page.reload', { ignoreCache: true });
+    await waitFor(() => first.eval('performance.getEntriesByType("navigation")[0].type === "reload"'), 'reload');
+    await badge(first, 1);
+    assert.ok(await first.eval('!!document.querySelector("#qtabs + #btn-crunch-search-gm")?.offsetWidth'));
+    assert.ok(await first.eval('(() => {const b=document.getElementById("btn-crunch-search-gm");const r=b.getBoundingClientRect();' +
+      'return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2) === b;})()'));
+    await open(first, 'btn-crunch-search-gm');
+    assert.ok(await first.eval('document.querySelectorAll(".cs-confirm").length === 1'));
+    assert.equal(calls.length, start);
+    second = await browser.page({ width: 390, height: 850, mobile: true });
+    await second.go(origin + '/?gm&mobile');
+    await badge(second, 1);
+    await open(second, 'btn-crunch-search');
+    await second.eval('document.querySelector("[data-field=saveApproval]").click();document.querySelector(".cs-confirm .cs-primary").click()');
+    await waitFor(() => second.eval('document.querySelector(".cs-panel pre")?.textContent.includes("fixture-only")'), 'GM read');
+    assert.equal((await job).summary, 'local_only');
+    assert.equal(calls.length, start + 2);
+    await first.send('Page.bringToFront');
+    await waitFor(() => first.eval('!document.querySelector(".cs-confirm")'), 'remove handled ticket');
+    assert.ok(!await first.eval('document.querySelector(".cs-panel").textContent.includes("fixture-only")'));
+    const collection = (await page({ action: 'status' })).library[0].collection;
+    const find = call('find', { collection, q: 'Windows' });
+    await waitFor(() => first.eval('!!document.querySelector(".cs-confirm [data-action=allowLocal]")'), 'offline confirmation');
+    assert.ok(!await first.eval('document.querySelector(".cs-confirm").textContent.includes("Windows")'));
+    await first.eval('document.querySelector(".cs-confirm [data-action=allowLocal]").click()');
+    await waitFor(() => first.eval('document.querySelector(".cs-panel pre")?.textContent.includes("fixture-only")'), 'local result');
+    const result = await find;
+    assert.deepEqual(JSON.parse(result.output), { status: 'local_only', network: false });
+    await first.eval('document.querySelector("[data-action=close]").click()');
+    await badge(first, 0);
+    assert.equal(calls.length, start + 2);
+    assert.equal(first.errors.length + second.errors.length, 0);
+    console.log('PASS GM launcher, reload, two tabs, one approval, local-only AI find');
+    await open(first, 'btn-crunch-search');
+    await first.eval('document.querySelector("[data-field=url]").value="' + url + '";document.querySelector("fieldset [data-action=read]").click()');
+    await waitFor(() => first.eval('document.querySelectorAll(".cs-confirm").length === 1 && !!document.querySelector("fieldset:enabled")'), 'manual confirmation');
+    await first.send('Page.reload', { ignoreCache: true });
+    await badge(first, 1);
+    await open(first, 'btn-crunch-search');
+    assert.ok(await first.eval('document.querySelectorAll(".cs-confirm").length === 1'));
+    await first.eval('document.querySelector(".cs-confirm [data-action=decline]").click()');
+    await waitFor(() => first.eval('!document.querySelector(".cs-confirm")'), 'manual decline');
+    assert.equal((await page({ action: 'pending' })).count, 0);
+    assert.equal(calls.length, start + 2);
+    assert.equal(first.errors.length + second.errors.length, 0);
+    console.log('PASS manual screen request restored once and declined offline after reload');
+    const limited = url.replace('pathlib.html', 'limited.html');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await waitFor(() => first.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'retry form');
+      await first.eval('document.querySelector("[data-field=url]").value="' + limited + '";document.querySelector("fieldset [data-action=read]").click()');
+      await waitFor(() => first.eval('!!document.querySelector(".cs-confirm [data-action=accept]:enabled")'), 'retry permission');
+      await first.eval('document.querySelector(".cs-confirm [data-action=accept]").click()');
+      await waitFor(() => first.eval('/You can retry|再試行できます/.test(document.querySelector(".cs-panel").textContent)'), 'retry time');
+      assert.equal(calls.length, start + 4);
+    }
+    assert.equal(first.errors.length + second.errors.length, 0);
+    console.log('PASS retry time on screen and no outbound request during cooldown');
+  } finally {
+    lease.dispose();
+    first.close();
+    second?.close();
+    host.forget(gm.id);
+  }
+}
+
+try {
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  if (process.argv.includes('--ui')) await checkPage(origin);
+  else await bridge(origin);
+} catch (e) {
+  const frame = String(e.stack).split('\n').find((line) => line.includes('search-bridge-test.mjs:'));
+  console.error('FAIL bridge', e.name, frame?.match(/mjs:\d+:\d+/)?.[0], e.condition || '');
+  process.exitCode = 1;
+} finally {
+  for (const session of [s, gm]) host.forget(session.id);
+  server.close();
+  server.closeAllConnections?.();
+}

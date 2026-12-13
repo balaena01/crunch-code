@@ -1,5 +1,6 @@
 import { C, TIERS, tierIndex, multTierIndex, fmt } from './theme.js';
 import { t } from './i18n.js';
+import { mountSearch } from './search.js';
 
 // the colour stage each heat tier unlocks (style.css :root[data-tier]); named in the tier-up banner
 const STAGE_TAG = ['', '4 COLOR', '16 COLOR', '256 COLOR', 'FULL COLOR', 'RAINBOW', 'RAINBOW MAX'];
@@ -73,6 +74,7 @@ export class Composer {
 
     el.addEventListener('keydown', (e) => this.onKeyDown(e));
     el.addEventListener('paste', (e) => this.onPaste(e));
+    mountSearch(el);
     this.render();
   }
 

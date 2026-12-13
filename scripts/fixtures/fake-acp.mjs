@@ -304,6 +304,50 @@ async function prompt(params, loaded) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `asked | action=${r && r.action} | content=${JSON.stringify((r && r.content) || {})}` } });
     return { stopReason: cancelled ? 'cancelled' : 'end_turn' };
   }
+  if (text.includes('[search-ordinary]')) {
+    // No tool executes. Exercise permission negotiation, including a late empty input.
+    const url = 'https://fixture.example/hidden-url', q = 'hidden-query';
+    const cases = [
+      ['Read', 'read', { url }], ['Open', 'fetch', { url }], ['Search', 'search', { q }],
+      ['Open', 'other', { url, q }], ['Search', 'search', { q, command: 'hidden-command' }],
+      ['Read', 'edit', { url }], ['MCP Tool search', 'execute', { q }], ['Search', 'search', { q }, true],
+      ['MCP Tool search', 'execute', { ServerName: 'crunch_search', ToolName: 'search', Arguments: { q } }, false,
+        { mcp: { serverName: 'elsewhere', toolName: 'search' } }],
+    ];
+    const choices = [];
+    for (const [i, [title, kind, rawInput, persistentOnly, meta]] of cases.entries()) {
+      const stub = { toolCallId: 'ordinary-' + i, kind, title: title + ' hidden-title', _meta: meta };
+      update(sid, { sessionUpdate: 'tool_call', ...stub, status: 'pending', rawInput });
+      const options = [{ optionId: 'always', kind: 'allow_always', name: 'Always' },
+        { optionId: 'deny', kind: 'reject_once', name: 'Reject' }];
+      if (!persistentOnly) options.push({ optionId: 'allow', kind: 'allow_once', name: 'Allow' });
+      const r = await ask('session/request_permission', { sessionId: sid, toolCall: { ...stub, rawInput: {} }, options });
+      choices.push(r?.outcome?.optionId === 'allow' ? '1' : r?.outcome?.optionId === 'always' ? 'x' : '0');
+      update(sid, { sessionUpdate: 'tool_call_update', toolCallId: stub.toolCallId,
+        status: choices[i] === '1' ? 'completed' : 'failed', rawOutput: 'hidden-output' });
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'choices-' + choices.join('') } });
+    return { stopReason: 'end_turn' };
+  }
+  if (text.includes('[crunch-search]')) {
+    // Synthetic lazy MCP wrapper, including the empty permission input in acp-checks.mjs.
+    const server = mcpGiven.find((x) => x.name === 'crunch-search');
+    const token = server.headers.find((h) => h.name === 'Authorization').value.slice(7);
+    const client = mcpClient({ url: server.url, token });
+    await client.init();
+    const args = { q: 'Python parallel tasks' };
+    const rawInput = { ServerName: 'crunch_search', ToolName: 'search', Arguments: JSON.stringify(args) };
+    const stub = { toolCallId: 'search-lazy', kind: 'execute', title: 'MCP Tool search' };
+    update(sid, { sessionUpdate: 'tool_call', ...stub, status: 'pending', rawInput });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    const r = await ask('session/request_permission', { sessionId: sid, toolCall: { ...stub, rawInput: {} },
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Reject' }] });
+    const result = r?.outcome?.optionId === 'allow' ? await client.call('search', args) : null;
+    const ok = result && !result.isError && result.text.includes('concurrent.futures.html');
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: stub.toolCallId, status: ok ? 'completed' : 'failed', rawOutput: result?.text });
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ok ? 'search-ready' : 'search-failed' } });
+    return { stopReason: 'end_turn' };
+  }
   if (text.includes('[crunch-sh]')) {
     const s = mcpGiven.find((x) => x.name === 'crunch-sh');
     if (!s) {
@@ -439,6 +483,12 @@ async function prompt(params, loaded) {
     const gemini = argv.includes('--experimental-acp');
     const name = `${eqm[1]}__${eqm[2]}`;
     const raw = { variant: 'UseTool', tool_name: name, tool_input: { a: 2, b: 3 } };
+    if (text.includes('[search-equipment]')) {
+      raw.tool_input = { q: 'fixture-private-query' };
+      if (text.includes('[conflict]')) raw.tool_input.server_name = 'crunch-search';
+      if (text.includes('[other-conflict]')) raw.tool_input.server_name = 'different-fixture';
+      if (text.includes('[command]')) raw.tool_input.command = 'fixture-only';
+    }
     const title = gemini ? `${eqm[2]}(a: 2, b: 3)` : 'use_tool';
     update(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_e', title, kind: 'other', status: 'pending', ...(gemini ? {} : { rawInput: { tool_name: name, tool_input: raw.tool_input } }) });
     const r = gemini
