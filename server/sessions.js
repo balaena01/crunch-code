@@ -39,6 +39,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { attachSearch } from './search/mcp.js';
+import { searchHost } from './search/host.js';
 import { estimateTokens, contentText } from './tokens.js';
 import { requestApproval, checkProhibited, askChanged, writesNothingCommand, approvalState, revokeAlways, forgetScope, applyMode, onAlwaysChange, restoreAlways, setWorkspaceOf, setGameMasterOf, setFenceOf, PERMISSION_MODES } from './approvals.js';
 import { outcomeGuard, noteWrite, watchedSession } from './outcome.js';
@@ -1073,6 +1075,7 @@ export class SessionStore {
     if (s.kind === 'gm') throw httpError(409, 'err.gm.delete');
     if (s.partner) throw httpError(409, 'err.partnerSession.delete');
     if (this.runs.has(id)) throw httpError(409, 'err.deleteRunning');
+    searchHost(this).forget(id);
     this.sessions.delete(id);
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
@@ -1264,6 +1267,7 @@ export class SessionStore {
       gate: null,
       orch: null,
       uiLang, // the language of the page that sent it (the BOSS's one-line description is written in it)
+      searchMode: turnPerm, // also cap the local panel before the runner and during turns without AI tools
       // 'notice': GameMaster woken by the notices of the sessions it watches (server/gm/host.js); 'partner': a
       // CrunchServer partner's own message (partnerSend)
       origin: origin === 'queue' || origin === 'notice' || origin === 'partner' ? origin : null,
@@ -1431,10 +1435,15 @@ export class SessionStore {
           approve.outcome = outcome;
           const noPlan = s.kind === 'review';
           if (noPlan) approve.noPlan = true;
+          const search = attachSearch(this, s, run, {
+            model, caps, mode: turnPerm, turnRef: modelRef, kit: gmSet ? gmSet.equipKit : kit,
+            extras: gmSet?.extraTools, system: gmSet?.system,
+          });
           try {
             const notice = model.provider === 'harness' ? this.harnessNotice(s, model, caps) : '';
-            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: turnPerm(), equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(noPlan ? { noPlan: true } : {}), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}) });
+            await this.runner({ messages: runMessages, emit, signal: run.ac.signal, approve: gmSet ? gmSet.approve : approve, workspace: s.workspace, model, effort, replyLang, harnessSession, resumeSessionAt, forkSession, onHarnessSession, onCheckpoint, permission: turnPerm(), equipKit: gmSet ? gmSet.equipKit : kit, scratch: this.scratchOf(s), sessionId: s.id, turnId: run.turnId, notice, carryHistory, inbox: run.inbox, ask: (q) => this.ask(s, run, q), ...(noPlan ? { noPlan: true } : {}), ...(run.skillCall ? { skillCall: run.skillCall } : {}), ...(gmSet ? { extraTools: gmSet.extraTools, system: gmSet.system, folders: gmSet.folders } : {}), ...(outcome ? { watched: true } : {}), ...search?.options });
           } finally {
+            search?.dispose();
             if (outcome) await outcome.end({ signal: run.ac.signal }).catch(() => {});
           }
           // Claude Code could not find the conversation or rewind checkpoint it was asked to resume (it stops with an

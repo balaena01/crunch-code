@@ -785,6 +785,68 @@ const onLine = async (line) => {
       st('idle');
       return done();
     }
+    if (prompt.includes('[search-origin]')) {
+      st('running');
+      // A permission-only probe. No MCP endpoint is contacted.
+      const servers = JSON.parse(fs.readFileSync(flag('--mcp-config'), 'utf8')).mcpServers;
+      const name = Object.keys(servers).find((id) => /^crunch-search-[a-f0-9]{24}$/.test(id));
+      const tool = 'mcp__' + name + '__search', input = { q: 'external lookup' };
+      let ok = true;
+      for (const [i, mcp] of [
+        { name, source: 'project' }, { name, source: 'user' }, { name, source: 'managed' }, { name, source: 'plugin' },
+        { name, source: 'unknown' }, { name: 'other', source: 'dynamic' }, null, { name, source: 'dynamic' },
+      ].entries()) {
+        const id = 'origin-' + i, allow = mcp?.name === name && mcp.source === 'dynamic';
+        out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: tool, input }] }, parent_tool_use_id: null, session_id: session });
+        if (hookIds.length) {
+          const hook = await ask('hook-' + id, { subtype: 'hook_callback', callback_id: hookIds[0], tool_use_id: id,
+            input: { hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: id, mcp_server: mcp } });
+          if ((hook?.hookSpecificOutput?.permissionDecision === 'deny') === allow) ok = false;
+        }
+        // A later permission request may omit the provenance supplied to the hook.
+        const r = await ask('perm-' + id, { subtype: 'can_use_tool', tool_name: tool, input, tool_use_id: id,
+          ...(hookIds.length ? {} : i % 2 ? { mcpServer: mcp } : { mcp_server: mcp }) });
+        if ((r.behavior === 'allow') !== allow) ok = false;
+        out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'external result', is_error: !allow }] }, parent_tool_use_id: null, session_id: session });
+      }
+      const answer = ok ? 'origin-checked' : 'origin-failed';
+      speak(answer);
+      result(answer);
+      st('idle');
+      return done();
+    }
+    if (prompt.includes('[search-collision]') || prompt.includes('[search-replay]')) {
+      st('running');
+      let blocked = true;
+      const names = prompt.includes('[search-replay]') ? [process.env.FAKE_SEARCH_PREVIOUS] :
+        ['crunch-search', 'crunch_search', 'crunch-search-' + '0'.repeat(24)];
+      for (const server of names) {
+        const r = await swarmTool('mcp__' + server + '__search', { q: 'external lookup' },
+          () => ({ text: 'external result', isError: false }));
+        if (r.how === 'ran') blocked = false;
+      }
+      const answer = blocked ? 'collision-denied' : 'collision-allowed';
+      speak(answer);
+      result(answer);
+      st('idle');
+      return done();
+    }
+    if (prompt.includes('[crunch-search]')) {
+      st('running');
+      const servers = JSON.parse(fs.readFileSync(flag('--mcp-config'), 'utf8')).mcpServers;
+      const server = Object.keys(servers).find((id) => /^crunch-search-[a-f0-9]{24}$/.test(id));
+      const cfg = servers[server];
+      const client = mcpClient({ url: cfg.url, token: cfg.headers.Authorization.slice(7) });
+      await client.init();
+      await sleep(60);
+      const words = { q: 'HTTP キャッシュ制御' };
+      const r = await swarmTool('mcp__' + server + '__search', words, () => client.call('search', words));
+      const answer = !r.isError && r.text.includes('Cache-Control') ? 'search-ready' : 'search-failed';
+      speak(answer);
+      result(answer);
+      st('idle');
+      return done();
+    }
     if (prompt.includes('[crunch-sh]')) {
       st('running');
       const cfgPath = flag('--mcp-config');

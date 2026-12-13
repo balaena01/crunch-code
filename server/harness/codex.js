@@ -17,6 +17,7 @@
 // (tokenUsage.last.totalTokens, of modelContextWindow). One CRUNCH line in the LOG (server/crunch.js crunchEvent).
 
 import fs from 'node:fs';
+import { searchEvents } from '../search/events.js';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -428,13 +429,14 @@ export async function forkThread({ workspace, threadId, beforeTurnId } = {}) {
 }
 
 export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, onCheckpoint = null, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
+  emit = searchEvents(equipKit, emit);
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
   const tempFiles = [];
   // the session's equipment as MCP servers Codex runs itself, asking before every use (prompt)
   const cx = equipKit && !noTools ? equipKit.codexConfig() : null;
-  const asEquip = (server, tool) => (cx && (cx.ids.includes(server) || (server === 'crunch-mouse' && cx.ids.includes('crunch_mouse')) || (server === 'crunch-sh' && cx.ids.includes('crunch_sh'))) ? equipKit.resolve(`${server}/${tool}`) : null);
+  const asEquip = (server, tool) => (cx && (cx.ids.includes(server) || (server === 'crunch-search' && cx.ids.includes('crunch_search')) || (server === 'crunch-mouse' && cx.ids.includes('crunch_mouse')) || (server === 'crunch-sh' && cx.ids.includes('crunch_sh'))) ? equipKit.resolve(`${server}/${tool}`) : null);
   // its request_user_input, only where someone answers (CAPS)
   const asks = !!ask && !noTools && !jsonSchema;
   // (CRUNCH_SCRATCH: the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test

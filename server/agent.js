@@ -482,12 +482,19 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     // past the limit a tool call is dropped: it would never get a result
     const toolCalls = last ? [] : r.toolCalls.filter((tc) => tc && tc.name);
     const assistant = { role: 'assistant', content: r.content || '' };
+    const searchInputs = new WeakMap();
     if (toolCalls.length) {
       assistant.tool_calls = toolCalls.map((tc, i) => routeCall({
         id: tc.id || `call_${step}_${i}`,
         type: 'function',
         function: { name: tc.name, arguments: tc.arguments || '{}' },
       }));
+      // Protect even calls cancelled before their turn in a serial batch.
+      for (const tc of assistant.tool_calls) {
+        if (!extra.get(tc.function.name)?.searchPrivate) continue;
+        searchInputs.set(tc, tc.function.arguments);
+        tc.function.arguments = '{}';
+      }
     }
     // DeepSeek thinking mode wants reasoning echoed back inside the same tool loop, not across turns.
     convo.push(isDeepSeek && r.reasoning && toolCalls.length ? { ...assistant, reasoning_content: r.reasoning } : assistant);
@@ -520,10 +527,11 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
 
     const runOne = async (tc) => {
       const name = tc.function.name;
-      const args = tc.function.arguments;
+      const searchPrivate = searchInputs.has(tc);
+      const args = searchPrivate ? searchInputs.get(tc) : tc.function.arguments;
       if (name === 'equipment_tools' || name === 'use_equipment') return runEquip(tc);
       if (name === 'request_prohibition_change') return runRuleChange(tc);
-      emit({ type: 'tool.call', id: tc.id, name, args: shownArgs(name, args, config.workspace) });
+      emit({ type: 'tool.call', id: tc.id, name, args: searchPrivate ? '{}' : shownArgs(name, args, config.workspace) });
       if (name === 'use_skill' && skillDefs.length) {
         // reads the skill's own files only (the home skills are outside the work folder)
         let a = null;
@@ -543,13 +551,13 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         try {
           res = await extra.get(name).run(JSON.parse(args || '{}'), { id: tc.id, signal });
         } catch (err) {
-          res = { ok: false, summary: 'error', output: String((err && err.message) || err) };
+          res = { ok: false, summary: 'error', output: searchPrivate ? 'invalid_input' : String((err && err.message) || err) };
         }
         res = nudge(tc, res);
         // pictures (GameMaster's character_image: [{ path, name, mimeType, data }]): the LOG shows the file; the model
         // gets them after the tool results, as an image message, when it reads images
         const pics = Array.isArray(res.images) ? res.images.filter((p) => p && p.data) : [];
-        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: String(res.output).slice(0, 4000), ms: Date.now() - started, ...(pics.length ? { images: pics.map((p) => p.path).filter(Boolean) } : {}) });
+        emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: searchPrivate ? res.summary : String(res.output).slice(0, 4000), ms: Date.now() - started, ...(pics.length ? { images: pics.map((p) => p.path).filter(Boolean) } : {}) });
         const note = pics.length && !config.vision ? '\n(The picture is not sent: this model has no image input. The user sees it in the LOG.)' : '';
         return { role: 'tool', tool_call_id: tc.id, content: String(res.output) + note, ...(pics.length && config.vision ? { _images: pics } : {}) };
       }

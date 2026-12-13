@@ -31,6 +31,7 @@
 // question becomes a BOSS ENCOUNTER, so nothing runs without the user's say.
 
 import fs from 'node:fs';
+import { searchEvents, searchKitActive, searchMcpName, searchOriginMatches } from '../search/events.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
@@ -496,6 +497,7 @@ export function resolvePermissionConfig({ permission = 'ask', noPlan = false, di
 // addDirs: more folders the session works in (GameMaster: the user's folders): --add-dir, so Claude Code reads there
 // without asking; a write there is still asked (default mode) and answered by the permission mode, as in the workspace
 function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, resumeSessionAt = null, forkSession = false, onSession, onCheckpoint = null, permission = 'ask', noPlan = false, jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', carryHistory = null, env = null, ask = null, addDirs = null }, stoppedPrev) {
+  emit = searchEvents(equipKit, emit);
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode unless noPlan is set (e.g. review sessions disallow write/plan tools instead)
@@ -534,12 +536,17 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
   // its tools "mcp__<equipment>__<tool>" are shown and approved as the equipment's own
   const mcp = equipKit && !noTools ? equipKit.harnessConfig() : null;
   if (mcp) args.push('--mcp-config', mcp.file);
+  const hasSearch = mcp && searchKitActive(equipKit);
+  const privateSearch = (name) => hasSearch && searchMcpName(name);
+  const wrongSearch = 'This tool does not belong to the current Crunch Search session.';
   const asEquip = (name) => {
     const m = /^mcp__(.+?)__(.+)$/.exec(String(name || ''));
     if (!m || !mcp) return null;
     const srv = m[1];
     if (!mcp.ids.includes(srv) && !(srv === 'crunch_sh' && mcp.ids.includes('crunch-sh')) && !(srv === 'crunch_mouse' && mcp.ids.includes('crunch-mouse'))) return null;
-    return equipKit.resolve(`${srv}/${m[2]}`);
+    const eq = equipKit.resolve(`${srv}/${m[2]}`);
+    if (eq?.searchPrivate && (!hasSearch || !/^crunch-search-[a-f0-9]{24}$/.test(srv))) return null;
+    return eq;
   };
   // the prohibitions alone (approvals.js checkProhibited), when the session gives it: the hook is registered then
   const hookCheck = approve && typeof approve.check === 'function' ? approve.check : null;
@@ -972,6 +979,12 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 closeThinking();
                 toolCalls.add(c.id);
                 const eq = asEquip(c.name);
+                if (privateSearch(c.name)) {
+                  const name = eq?.searchPrivate ? eq.full : 'crunch-search/tool';
+                  toolNames.set(c.id, name);
+                  emit({ type: 'tool.call', id: c.id, name, args: '{}' });
+                  continue;
+                }
                 toolNames.set(c.id, eq ? eq.full : c.name);
                 // a write to one of the app's key files is shown without what it writes (tools.js hideKeyArgs)
                 const input = c.input || {};
@@ -1001,6 +1014,10 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 } catch {
                   /* the result as it is */
                 }
+              }
+              if (hasSearch && toolNames.get(c.tool_use_id)?.startsWith('crunch-search/')) {
+                emit({ type: 'tool.result', id: c.tool_use_id, ok: !c.is_error, summary: c.is_error ? 'failed' : 'done', output: '' });
+                continue;
               }
               const out = resultText(c.content);
               resultTokens += estimateTokens(out);
@@ -1040,6 +1057,13 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 break;
               }
               const eq = asEquip(req.tool_name);
+              if (privateSearch(req.tool_name) && (!eq?.searchPrivate || denied.has(req.tool_use_id) || !searchOriginMatches(req.tool_name, req))) {
+                if (signal) signal.removeEventListener('abort', onTurnAbort);
+                asking.delete(msg.request_id);
+                if (req.tool_use_id) denied.add(req.tool_use_id);
+                send({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'deny', message: wrongSearch, toolUseID: req.tool_use_id } } });
+                break;
+              }
               // Self-guarded built-in MCP servers (crunch-sh, crunch-mouse): their HTTP MCP endpoints run approval,
               // prohibitions, and outcome guard once, so pass through here without a second BOSS encounter.
               if (eq && eq.selfGuarded) {
@@ -1089,7 +1113,12 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 let decision = null;
                 let reason = null;
                 try {
-                  const h = asEquip(input.tool_name) ? null : await hookOperation(String(input.tool_name || ''), input.tool_input || {}, workspace, extra);
+                  const eq = asEquip(input.tool_name);
+                  if (privateSearch(input.tool_name) && (!eq?.searchPrivate || !searchOriginMatches(input.tool_name, input))) {
+                    decision = 'deny';
+                    reason = wrongSearch;
+                  }
+                  const h = eq || decision === 'deny' ? null : await hookOperation(String(input.tool_name || ''), input.tool_input || {}, workspace, extra);
                   if (h) decision = await hookCheck({ id: `hook-${input.tool_use_id || req.tool_use_id || msg.request_id}`, tool: h.tool, emit, signal: ctl.signal, details: h.details, onBlocked: (r) => (reason = r) });
                   // a command that goes on: its files before it runs (the outcome guard; a command that only reads gets none)
                   const useId = input.tool_use_id || req.tool_use_id;

@@ -390,6 +390,33 @@ async function runTurn(params, thread, turnId) {
   // request_user_input (Codex 0.172): offered in Default mode only with the feature default_mode_request_user_input, and
   // sent only to a client that initialized with experimentalApi; without both the model is told it is unavailable.
   // Two questions: one with options and "other", one secret (its answer is echoed only as its length)
+  if (text.includes('[crunch-search]')) {
+    // Synthetic delayed discovery and permission exchange. Never echo arguments or credentials.
+    const url = JSON.parse(argOf('mcp_servers.crunch_search.url'));
+    const name = JSON.parse(argOf('mcp_servers.crunch_search.bearer_token_env_var'));
+    const client = mcpClient({ url, token: process.env[name] });
+    const init = await client.init();
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    const args = { q: 'Python parallel tasks' };
+    const item = { type: 'mcpToolCall', id: 'search1', server: 'crunch_search', tool: 'search' };
+    notify('item/started', { threadId, turnId, item: { ...item, status: 'inProgress', arguments: args } });
+    const permission = await ask('mcpServer/elicitation/request', {
+      threadId, turnId, serverName: item.server, mode: 'form', message: 'Search?',
+      _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: item.tool, tool_params: args },
+      requestedSchema: { type: 'object', properties: {} },
+    });
+    const result = permission?.action === 'accept' ? await client.call(item.tool, args) : null;
+    const ok = init.tools.length === 5 && result && !result.isError && result.text.includes('concurrent.futures.html');
+    notify('item/completed', { threadId, turnId, item: { ...item, status: ok ? 'completed' : 'failed',
+      result: { content: [{ type: 'text', text: result?.text || '' }] } } });
+    const reply = ok ? 'search-ready' : 'search-failed';
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: reply });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: reply } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   if (text.includes('[crunch-sh]')) {
     const rawUrl = argOf('mcp_servers.crunch_sh.url');
     const rawTokVar = argOf('mcp_servers.crunch_sh.bearer_token_env_var');

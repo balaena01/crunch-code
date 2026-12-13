@@ -7,6 +7,7 @@
 import { isLocalRequest } from '../security.js';
 import { msg, reqLang } from '../i18n.js';
 import { NEXT } from './next.js';
+import { MCP_PATH, SEARCH_PATH, searchRoute } from '../search/mcp.js';
 
 function errorText(lang, code) {
   switch (code) {
@@ -27,7 +28,8 @@ function errorText(lang, code) {
   }
 }
 
-export async function extensionsRoute(req, res, url, p, m, { extensions, sendJson }) {
+export async function extensionsRoute(req, res, url, p, m, { extensions, sendJson, store }) {
+  if (p === SEARCH_PATH || p === MCP_PATH) return searchRoute(req, res, p, store);
   const isList = p === '/api/extensions';
   const match = !isList ? p.match(/^\/api\/extensions\/([a-z0-9-]{1,32})\/install$/) : null;
   if (!isList && !match) return NEXT;
