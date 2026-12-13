@@ -195,6 +195,8 @@ function closeOf(text, at, open, close, dialect) {
   return text.length;
 }
 
+export const PS_FILE_CALL = /(?:^|[;\n])\s*(?:\$\w+\s*=\s*)?\[(?:System\.)?IO\.(?:File|Directory)\]::/i;
+
 function parse(text, dialect, env, out) {
   if (dialect === 'both') {
     parse(text, 'posix', env, out);
@@ -206,6 +208,11 @@ function parse(text, dialect, env, out) {
     return;
   }
   const isPs = dialect === 'pwsh';
+  // A .NET method call can otherwise leave just a quoted argument as the
+  // parsed program, which looks like a print with no file access.
+  if (isPs && out.followVars && PS_FILE_CALL.test(text)) {
+    out.opaque.push({ text, cwd: env.cwd, via: env.via, code: true, prog: 'pwsh' });
+  }
   const n = text.length;
   let i = 0;
   let words = [];
@@ -1241,7 +1248,7 @@ export function commandWritesFromParsed(parsed, cwd = null) {
       const baseCwd = pw.from !== undefined ? pw.from : u.cwd;
       const sub = text.includes(NUL);
       const abs = sub || hasVarText(text) ? [] : [...new Set([placeWord(text, baseCwd), placeWord(pw.word.alt, baseCwd)].filter(Boolean))];
-      if (abs.length) words.push({ text, alt: pw.word.alt, abs, script: ran && !coded, dirOpt, src: u.src });
+      if (abs.length) words.push({ text, alt: pw.word.alt, abs, write: pw.write, cwd: baseCwd, script: ran && !coded, dirOpt, src: u.src });
       if (!pw.write) continue;
       if (abs.length) paths.push(...abs);
       else if (sub || hasVarText(text)) varWords.push({ text: subShown(text), cwd: baseCwd, sub, subs: pw.word.subs || [], pipeFrom: u.pipeFrom || [], via: u.via || [], prog: u.prog || '' });
@@ -1403,11 +1410,65 @@ const STARTS_PROGRAM = /child_process|subprocess|\b(exec|execSync|execFile|execF
 const runsPrograms = (o) => !o.code || !LANG_CODE.test(o.prog || '') || STARTS_PROGRAM.test(stripCodeStrings(o.text)) || (/^(perl|ruby|php)$/.test(o.prog) && /`/.test(o.text));
 // code that writes a file or runs something (node, deno, bun, python, ruby, perl, php …). Printing is not a write
 const WRITE_CALL = /\b(write\w*|append\w*|createWriteStream|copy\w*|cp(Sync)?|rename\w*|move\w*|unlink\w*|rm\w*|mkdir\w*|makedirs|mkdtemp\w*|symlink\w*|link(Sync)?|truncate\w*|chmod\w*|chown\w*|lchown\w*|utimes\w*|lutimes\w*|remove\w*|replace|touch|dump\w*|save\w*|delete\w*|del)\s*\(/i;
-const OPEN_WRITE = /\bopen(Sync)?\s*\([^)]*['"`][wax+>]/i;
+const OPEN_WRITE = /\bopen(Sync)?\s*\([^)]*['"`](?:[wax+>]|r[bt]?\+)/i;
+// open(os.path.join("dir", "file"), "w") has a closing parenthesis
+// before the mode. Restrict this extra case to known path constructors.
+const OPEN_JOIN_WRITE = /\bopen(?:Sync)?\s*\(\s*(?:\w+\.)*(?:join|resolve|Path)\s*\([^()]*\)\s*,\s*['"`](?:[wax+>]|r[bt]?\+)/i;
+const IO_CREATE = /\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Create(?:Text|Directory|SymbolicLink)?|OpenWrite)\s*\(/i;
 export const codeWrites = (code) => {
   const c = String(code || '').replace(/\b(process\.)?(stdout|stderr)\.write\s*\(/g, '');
-  return WRITE_CALL.test(c) || OPEN_WRITE.test(c) || STARTS_PROGRAM.test(c);
+  return WRITE_CALL.test(c) || OPEN_WRITE.test(c) || OPEN_JOIN_WRITE.test(c) || IO_CREATE.test(c) || STARTS_PROGRAM.test(c);
 };
+
+// Fold a joined literal source so the second path stays visible after chdir.
+// Omit the source only for a known copy API with two plain path operands,
+// and only in the skills write check. Moves and key checks need both.
+const PATH_LITERAL = String.raw`(?:"[\p{L}\p{M}\p{N}_./\\ :-]+"|'[\p{L}\p{M}\p{N}_./\\ :-]+')`;
+const COPY_API = String.raw`(?:\bfs\.(?:promises\.)?(?:copyFile|cp)(?:Sync)?|\bshutil\.copy(?:file|2|tree)?|\[(?:System\.)?IO\.File\]::Copy)`;
+const MOVE_API = String.raw`(?:\bfs\.rename(?:Sync)?|\bshutil\.move|\bos\.(?:replace|rename)|\[(?:System\.)?IO\.(?:File|Directory)\]::Move)`;
+const PATH_JOIN = String.raw`(?:path\.(?:join|resolve)|os\.path\.join|Path|\[(?:System\.)?IO\.Path\]::Combine)`;
+const PATH_PAIR = new RegExp(String.raw`((?:(${COPY_API})|${MOVE_API})\s*\(\s*)(${PATH_LITERAL}|${PATH_JOIN}\s*\(\s*((?:${PATH_LITERAL}\s*,\s*)*${PATH_LITERAL})\s*\))(\s*,\s*${PATH_LITERAL}\s*[,)])`, 'giu');
+export function inlineTransferCode(code, writesOnly) {
+  return code.replace(PATH_PAIR, (match, head, copy, source, parts, tail) => {
+    if (copy && writesOnly) return head + '""' + tail;
+    if (!parts) return match;
+    const joined = parts.split(',').map((p) => p.trim().slice(1, -1)).join('/');
+    return head + '"' + joined + '"' + tail;
+  });
+}
+
+// Literal path operands in inline code. Keep ".." until the guard checks
+// links. Only path constructors join arguments. In particular, the second
+// argument of writeFileSync is data. A computed suffix leaves the known prefix.
+export function inlinePaths(code, writesOnly = false) {
+  // Exclude only unambiguous reads from the additional write candidates.
+  // The ordinary checks for keys and explicit protected paths still see them.
+  if (!writesOnly) code = inlineTransferCode(code, false);
+  if (writesOnly) {
+    code = code.replace(/\bopen(?:Sync)?\s*\(\s*(?:["'][^"'\r\n]*["']|(?:\w+\.)*(?:join|resolve|Path)\s*\(\s*["'][^"'\r\n]*["'](?:\s*,\s*["'][^"'\r\n]*["'])*\s*\))\s*,\s*["']r[bt]?["']\s*\)/gi, '');
+    if (!codeWrites(code)) return [];
+  }
+  const paths = [];
+  const calls = /\b(chdir|SetCurrentDirectory|join|resolve|Path|Combine|copy(?:File(?:Sync)?|2|tree)?|cp(?:Sync)?|move|rename(?:Sync)?|os\.replace|IO\.File\]::Replace|create(?:WriteStream|Text|Directory|SymbolicLink)?|(?:read|write|append|open|unlink|rm|mkdir|remove|delete)\w*)\s*\(\s*(?:(\w+)\s*,\s*)?((?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?\w+)(?:\s*,\s*(?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?\w+))*)/gi;
+  let dir = '';
+  for (const m of code.matchAll(calls)) {
+    const args = [...m[3].matchAll(/["'`]([^"'`\r\n]*)["'`]|(\$(?:env:)?\w+)/gi)].map((a) => a[1] ?? a[2]);
+    if (m[2]) args.unshift(''); // Unknown source, known second argument.
+    const join = /^(join|resolve|Path|Combine)$/i.test(m[1]);
+    if (join && m[2]) continue;
+    if (writesOnly && (/^read/i.test(m[1]) || (join && /(?:\breadFile(?:Sync)?\s*\(|\b(?:write|append)File(?:Sync)?\s*\(\s*["'`][^"'`\r\n]*["'`]\s*,)\s*(?:\w+\.)*$/i.test(code.slice(0, m.index))))) continue;
+    // File.Replace takes an optional third path for the backup.
+    const count = /::Replace$/i.test(m[1]) ? 3 : /^(copy|cp|move|rename|os\.replace)/i.test(m[1]) ? 2 : 1;
+    const operands = join ? [args.join('/')] : args.slice(0, count);
+    for (const value of operands) {
+      if (!value) continue;
+      const target = dir && !ABS_PATTERN.test(slashes(value)) ? dir + '/' + value : value;
+      if (/^(chdir|SetCurrentDirectory)$/i.test(m[1])) dir = target;
+      paths.push(target);
+    }
+  }
+  return paths;
+}
 // a path shape found in code given as text in a programming language counts only when the code may write or run
 // something (a read, require(), JSON.parse, console.log of the file is not a write); awk and sed: always
 // sed and awk: only a script that can write a file or run a command (sed's w / W / e, s///w; awk's >, | and
@@ -1435,6 +1496,23 @@ function rightOf(u) {
   } else right = [];
   const command = right.length > 1 || (right.length === 1 && !right[0].quoted && /^[A-Za-z][\w.-]*$/.test(right[0].alt));
   return command ? makeUnit(right, u.redirects || [], u.src, { cwd: u.cwd, via: u.via || [] }) : { progs: new Set(), prog: '', args: [], redirects: u.redirects || [], src: u.src, cwd: u.cwd, via: u.via || [] };
+}
+
+// Use the parsed words for both "$p=Join-Path ..." and "$p = Join-Path ...".
+export function joinedPath(u, previous) {
+  if (u.prog !== 'join-path' && !u.assign) return null;
+  const rhs = rightOf(u);
+  if (rhs.prog !== 'join-path') return null;
+  // Subcommands are parsed first. Only substitute an entire, known
+  // Join-Path expression, never arbitrary command output.
+  const parts = rhs.args.map((a) => a.text === NUL && a.subs?.length === 1
+    ? previous.get(a.subs[0].trim()) || a.text : a.text);
+  // PowerShell permits -ChildPath before -Path.
+  const root = parts.findIndex((t) => /^-Path$/i.test(t));
+  if (root > 0 && root + 1 < parts.length) parts.unshift(parts.splice(root + 1, 1)[0]);
+  const value = parts.filter((t) => !/^-(Path|ChildPath|AdditionalChildPath)$/i.test(t)).join('/');
+  if (value && !value.includes(NUL)) previous.set(u.src.trim(), value);
+  return value || null;
 }
 
 // a command read as text because a word it writes holds a variable (parseCommand's line: git diff -- AGENTS.md >

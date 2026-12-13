@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use crate::matcher::{
-    code_writes, command_writes_from_parsed, replace_var_in_form, CommandWrites, VarProg, VarWord,
-    WordEntry,
+    code_writes, command_writes_from_parsed, inline_paths, inline_transfer_code, joined_path,
+    powershell_paths, ps_file_call, replace_var_in_form, CommandWrites, VarProg, VarWord, WordEntry,
 };
 use crate::parser::parse_command;
 use crate::paths::{
@@ -45,17 +45,84 @@ impl SkillsConfig {
             .any(|r| a == *r || a.starts_with(&format!("{r}/")))
     }
 
+    fn in_scratch(&self, abs: &str) -> bool {
+        dir_within(abs, &format!("{}/scratch", self.data_dir), self.is_win)
+    }
+
     fn writes_home(&self, abs: &str) -> bool {
-        if self.inside_home(abs) {
+        self.inside_home(abs) || (self.in_scratch(abs) && self.linked_home(abs).is_some())
+    }
+
+    fn linked_home(&self, abs: &str) -> Option<String> {
+        if !dir_within(abs, &self.data_dir, self.is_win) {
+            return None;
+        }
+        // Follow the data root even before the skills folder has been created.
+        let roots = [&self.skills_dir, &self.links_root]
+            .map(|r| (r, real_through_parent(r, self.is_win).unwrap_or_else(|| r.clone())));
+        // A second link inside skill-links can lead back out to a repo skill.
+        for p in std::path::Path::new(abs).ancestors() {
+            let p = p.to_string_lossy();
+            if norm_key(&p, self.is_win) == norm_key(&self.data_dir, self.is_win) {
+                break;
+            }
+            let Some(real) = real_through_parent(&p, self.is_win) else { break };
+            if let Some((dir, _)) = roots.iter().find(|(_, r)| dir_within(&real, r, self.is_win)) {
+                return Some((*dir).clone());
+            }
+            if norm_key(&real, self.is_win) == norm_key(&p, self.is_win) {
+                break;
+            }
+        }
+        None
+    }
+
+    // A shell can follow a scratch link before ".." removes it in place_word.
+    fn linked_parent(&self, text: &str, cwd: Option<&str>) -> Option<String> {
+        if !text.contains("..") {
+            return None;
+        }
+        let target = crate::matcher::scratch_parent_target(text, cwd, &self.data_dir, &self.home_dir, self.is_win);
+        if let Some(dir) = target {
+            if self.inside_home(&dir) {
+                return Some(dir);
+            }
+            if let Some(linked) = self.linked_home(&dir) {
+                return Some(linked);
+            }
+        }
+        let parts: Vec<_> = text.split(['/', '\\']).collect();
+        for (i, part) in parts.iter().enumerate() {
+            if *part != ".." {
+                continue;
+            }
+            let prefix = if i == 0 { ".".to_string() } else { parts[..i].join("/") };
+            if let Some(dir) = place_word(&prefix, cwd, &self.home_dir, self.is_win) {
+                if self.in_scratch(&dir) && self.writes_home(&dir) {
+                    return Some(dir);
+                }
+            }
+        }
+        None
+    }
+
+    // Check the known directory even if the output filename is dynamic.
+    fn scratch_target(&self, text: &str, cwd: Option<&str>) -> bool {
+        let fixed = match text.find(['$', '%', '`']) {
+            Some(i) => &text[..text[..i].rfind(['/', '\\']).map_or(0, |j| j + 1)],
+            None => text,
+        };
+        let fixed = if fixed.is_empty() { "." } else { fixed };
+        if self.linked_parent(fixed, cwd).is_some() {
             return true;
         }
-        let scratch = format!("{}/scratch", self.data_dir);
-        dir_within(abs, &scratch, self.is_win)
-            && real_through_parent(abs, self.is_win).is_some_and(|real| {
-                [&self.skills_dir, &self.links_root].iter().any(|root| {
-                    dir_within(&real, &real_or_lexical(root, self.is_win), self.is_win)
-                })
-            })
+        let Some(abs) = place_word(fixed, cwd, &self.home_dir, self.is_win) else { return false };
+        if self.in_scratch(&abs) {
+            return self.writes_home(&abs);
+        }
+        // A joined path or a preceding "cd link/.." can leave scratch.
+        self.inside_home(&abs) || (cwd.is_some_and(|c| dir_within(c, &self.data_dir, self.is_win))
+            && self.linked_home(&abs).is_some())
     }
 
     fn names_home(&self, text: &str) -> bool {
@@ -645,7 +712,8 @@ fn value_places(x: &VarWord, w: &CommandWrites, cfg: &SkillsConfig) -> Vec<Strin
     forms
         .into_iter()
         .filter(|f| !f.contains(['$', '%', '`', NUL]))
-        .filter_map(|f| place_word(&f, x.cwd.as_deref(), &cfg.home_dir, cfg.is_win))
+        .filter_map(|f| cfg.linked_parent(&f, x.cwd.as_deref())
+            .or_else(|| place_word(&f, x.cwd.as_deref(), &cfg.home_dir, cfg.is_win)))
         .collect()
 }
 
@@ -699,6 +767,50 @@ fn reads_file_re() -> &'static Regex {
     })
 }
 
+// Match the entire decoded prefix, including any syntax between parsed units.
+// Keep this grammar and the permitted environment names in sync with safeScriptSetup.
+fn safe_script_setup(text: &str) -> bool {
+    // PowerShell also treats smart quotes as delimiters.
+    if has_dotdot(text) || text.chars().any(|c| matches!(c, '\u{2018}'..='\u{201f}')) {
+        return false;
+    }
+    static ASSIGN: OnceLock<Regex> = OnceLock::new();
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    static GUARD: OnceLock<Regex> = OnceLock::new();
+    const VAR: &str = r"((?:env:)?[a-z0-9_]+)";
+    const LITERAL: &str = r#"(?:"[^"$]+"|'[^'$]+')"#;
+    let assignment = ASSIGN.get_or_init(|| Regex::new(concat!(
+        r"^\$([a-z_][a-z0-9_]*|env:(?:temp|tmp|tmpdir|home|userprofile|appdata|localappdata|",
+        r"codex_home|crunch_(?:data_dir|browser_profiles|claude_bin|codex_bin)))\s*=\s*(.+)$"
+    )).unwrap());
+    let value = VALUE.get_or_init(|| Regex::new(&format!(
+        r#"^(?:(?:join-path\s+\${VAR}\s+)?{LITERAL}|\${VAR}|"\${VAR}(?:[\\/][^"$]+)?")$"#
+    )).unwrap());
+    let guard = GUARD.get_or_init(|| Regex::new(&format!(
+        r"^if\s*\(\s*(?:\$([a-z0-9_]+)|\[(?:system\.)?io\.path\]::getfullpath\(\$([a-z0-9_]+)\))\s+-[ci]?ne\s+{LITERAL}\s*\)\s*\{{\s*throw\s+{LITERAL}\s*\}}$"
+    )).unwrap());
+    let text = text.to_ascii_lowercase();
+    let mut known = HashSet::from(["env:crunch_scratch"]);
+    for s in text.split([';', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
+        // The only captures in a guard or a value are variable references.
+        let defined = |m: &regex::Captures<'_>| {
+            m.iter().skip(1).flatten().all(|v| known.contains(v.as_str()))
+        };
+        if let Some(m) = guard.captures(s) {
+            if !defined(&m) {
+                return false;
+            }
+            continue;
+        }
+        let Some(a) = assignment.captures(s) else { return false };
+        if !value.captures(&a[2]).is_some_and(|m| defined(&m)) {
+            return false;
+        }
+        known.insert(a.get(1).unwrap().as_str());
+    }
+    true
+}
+
 // Mirror boundScriptCall in server/skills/guard.js. A PowerShell variable can
 // name a runner, but only a single, adjacent binding proves what it runs here.
 fn bound_script_call(vp: &VarProg, w: &CommandWrites, ctx: &GuardCtx<'_>) -> bool {
@@ -722,7 +834,8 @@ fn bound_script_call(vp: &VarProg, w: &CommandWrites, ctx: &GuardCtx<'_>) -> boo
         return false;
     }
     static TAIL: OnceLock<Regex> = OnceLock::new();
-    let tail_re = TAIL.get_or_init(|| Regex::new(r"(?i)/skills/[\w-]+/scripts/[\w.-]+$").unwrap());
+    // JS \w is ASCII. Only the suffix is restricted, not the parent path.
+    let tail_re = TAIL.get_or_init(|| Regex::new(r"(?i-u)/skills/[\w-]+/scripts/[\w.-]+$").unwrap());
     let path = norm_key(script, ctx.cfg.is_win);
     let Some(tail) = tail_re.find(&path) else { return false };
     if let Some(real) = real_through_parent(script, ctx.cfg.is_win) {
@@ -739,8 +852,15 @@ fn bound_script_call(vp: &VarProg, w: &CommandWrites, ctx: &GuardCtx<'_>) -> boo
         [v] if matches!(v.as_str(), "pwsh -Command" | "powershell -Command") => {
             let mut outer = ctx.parsed.units.iter().filter(|u| u.via.is_empty());
             let Some(u) = outer.next() else { return false };
-            let [.., opt, arg] = u.args.as_slice() else { return false };
+            let [flags @ .., opt, arg] = u.args.as_slice() else { return false };
             if outer.next().is_some() || !opt.alt.eq_ignore_ascii_case("-command") {
+                return false;
+            }
+            if w.assigns.iter().any(|a| a.dialect != "pwsh")
+                || flags.iter().any(|f| !matches!(
+                    f.alt.to_ascii_lowercase().as_str(), "-noprofile" | "-nologo" | "-noninteractive"
+                ))
+            {
                 return false;
             }
             arg.text.as_str()
@@ -762,29 +882,18 @@ fn bound_script_call(vp: &VarProg, w: &CommandWrites, ctx: &GuardCtx<'_>) -> boo
     let Some(a) = bindings.next() else { return false };
     static BINDING: OnceLock<Regex> = OnceLock::new();
     let binding = BINDING.get_or_init(|| Regex::new(
-        r#"(?i)^\$\w+\s*=\s*(?:"node(?:\.exe)?"|'node(?:\.exe)?'|\(Get-Command\s+node(?:\.exe)?\)\.Source)$"#
+        r#"(?i-u)^\$\w+\s*=\s*(?:"node(?:\.exe)?"|'node(?:\.exe)?'|\(Get-Command\s+node(?:\.exe)?\)\.Source)$"#
     ).unwrap());
     if bindings.next().is_some() || a.dialect != "pwsh" || !a.ps || !binding.is_match(&a.src)
         || body.contains(['#', '`'])
     {
         return false;
     }
-    // Other commands could change the meaning of the program or variable.
-    static SETUP: OnceLock<Regex> = OnceLock::new();
-    let setup = SETUP.get_or_init(|| Regex::new(
-        r#"(?i)^(?:\$(?:env:)?\w+\s*=\s*(?:["'$]|Join-Path\s)|\$\w+(?:$|\s+-[ci]?(?:eq|ne)\s)|throw\s|Get-Command\s+node(?:\.exe)?$)"#
-    ).unwrap());
-    for u in &ctx.parsed.units {
-        if std::ptr::eq(u, call) || u.src == a.src || (!vp.via.is_empty() && u.via.is_empty()) {
-            continue;
-        }
-        if !setup.is_match(&u.src) {
-            return false;
-        }
-    }
-    Regex::new(&format!(r"(?i)\${name}\b")).is_ok_and(|re| re.find_iter(body).count() == 2)
-        && Regex::new(&format!(r"(?:^|;)\s*{}\s*[;\n]\s*$", regex::escape(&a.src)))
-            .is_ok_and(|re| re.is_match(before))
+    let Ok(last) = Regex::new(&format!(r"(?:^|;)\s*{}\s*[;\n]\s*$", regex::escape(&a.src))) else {
+        return false;
+    };
+    Regex::new(&format!(r"(?i-u)\${name}\b")).is_ok_and(|re| re.find_iter(body).count() == 2)
+        && last.find(before).is_some_and(|m| safe_script_setup(&before[..m.start()]))
 }
 
 #[derive(Clone)]
@@ -801,10 +910,26 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
     let mut cut: HashSet<String> = HashSet::new();
     let mut values: HashMap<String, Vec<Option<TrackedVal>>> = HashMap::new();
 
+    // Join-Path is not a write. Track the expression only if its result
+    // is written directly or through a variable.
+    let mut joins = HashSet::new();
+    let mut paths = HashMap::new();
+    for u in &ctx.parsed.units {
+        if joined_path(u, &mut paths).is_some_and(|p| {
+            powershell_paths(&p, ctx.parsed, ctx.vars, ctx.cfg.is_win).iter()
+                .any(|path| ctx.cfg.scratch_target(path, u.cwd.as_deref()))
+        }) {
+            joins.insert(u.src.trim());
+        }
+    }
+
     for a in &w.assigns {
         for (k, n) in a.names.iter().enumerate() {
             let low = n.to_ascii_lowercase();
             given.insert(low.clone());
+            if joins.contains(a.src.trim()) {
+                home.insert(low.clone());
+            }
             let v = a.vals.get(k).and_then(|x| x.as_ref());
             let tracked = v.map(|av| TrackedVal {
                 text: av.text.clone(),
@@ -882,7 +1007,7 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
     let sub_home = |x: &VarWord| -> bool {
         x.subs
             .iter()
-            .any(|t| holds_home(t) || (named && reads_file_re().is_match(t)))
+            .any(|t| joins.contains(t.trim()) || holds_home(t) || (named && reads_file_re().is_match(t)))
             || (x.subs.is_empty() && named)
     };
 
@@ -890,7 +1015,9 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
         if value_place(x, w, ctx.command, ctx.cfg).is_some() {
             return false;
         }
-        if holds_home(&x.text) || x.cwd.as_deref().is_some_and(|c| ctx.cfg.inside_home(c)) {
+        if holds_home(&x.text) || x.cwd.as_deref().is_some_and(|c| ctx.cfg.writes_home(c))
+            || ctx.cfg.scratch_target(&x.text, x.cwd.as_deref().or(ctx.cwd))
+        {
             return true;
         }
         if x.sub && sub_home(x) {
@@ -928,9 +1055,11 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
         if ctx.ps && !ran_by && !vp.call_op && !calls_var(ctx.command, &n) {
             return false;
         }
+        let home_arg = || vp.args.iter().any(|a| {
+            holds_home(a) || ctx.cwds.iter().any(|c| ctx.cfg.scratch_target(a, c.as_deref()))
+        });
         if !given.contains(&low) {
-            return vp.args.iter().any(|a| holds_home(a))
-                || pipe_holds_home(&vp.pipe_from, None);
+            return home_arg() || pipe_holds_home(&vp.pipe_from, None);
         }
         let vals = values.get(&low).map(|v| v.as_slice()).unwrap_or(&[]);
         if !vals.is_empty()
@@ -957,13 +1086,13 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
                     .any(|m| home.contains(&m.to_ascii_lowercase()))
         };
         if !vals.is_empty() && vals.iter().all(one_word) {
-            return vp.args.iter().any(|a| holds_home(a));
+            return home_arg();
         }
         if vals.iter().any(|v| match v {
             None => true,
             Some(tv) => !plain(&tv.text) || !plain(&tv.alt),
         }) {
-            return home.contains(&low) || vp.args.iter().any(|a| holds_home(a));
+            return home.contains(&low) || home_arg();
         }
         vals.iter().any(|v| {
             let Some(tv) = v else {
@@ -991,7 +1120,7 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
     }
 
     if let Some(fed_hit) = w.fed.iter().find(|f| {
-        if f.cwd.as_deref().is_some_and(|c| ctx.cfg.inside_home(c)) {
+        if f.cwd.as_deref().is_some_and(|c| ctx.cfg.writes_home(c)) {
             return true;
         }
         if !f.pipe_from.is_empty() {
@@ -1022,11 +1151,30 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
     };
 
     if let Some(code) = w.codes.iter().find(|c| {
-        code_writes(&c.text)
-            && (ctx.cfg.names_home(&c.text)
-                || uses_home(&c.text)
-                || carved(&c.text)
-                || c.cwd.as_deref().is_some_and(|d| ctx.cfg.inside_home(d)))
+        if !code_writes(&c.text) {
+            return false;
+        }
+        let text = inline_transfer_code(&c.text, true);
+        if ctx.cfg.names_home(&text) || uses_home(&text) || carved(&text)
+            || c.cwd.as_deref().is_some_and(|d| ctx.cfg.writes_home(d))
+        {
+            return true;
+        }
+        let ps = ps_file_call(&text);
+        let Some(cwd) = c.cwd.as_deref().filter(|d| ps || dir_within(d, &ctx.cfg.data_dir, ctx.cfg.is_win)) else { return false };
+        for p in inline_paths(&text, true) {
+            if ctx.cfg.scratch_target(&p, Some(cwd))
+                || (ps && p.starts_with('$') && powershell_paths(&p, ctx.parsed, ctx.vars, ctx.cfg.is_win)
+                    .iter().skip(1).any(|s| ctx.cfg.scratch_target(s, Some(cwd))))
+            {
+                return true;
+            }
+        }
+        static LITERAL: OnceLock<Regex> = OnceLock::new();
+        let literal = LITERAL.get_or_init(|| Regex::new(r#"["'`]([^"'`\r\n]+)["'`]"#).unwrap());
+        literal.captures_iter(&text).any(|m| {
+            m[1].contains(['/', '\\']) && ctx.cfg.scratch_target(&m[1], Some(cwd))
+        })
     }) {
         let preview: String = code.text.chars().take(80).collect();
         return Some(format!("code that writes: {preview}"));
@@ -1053,8 +1201,9 @@ pub fn skills_home_write(
         let hit: Vec<String> = op
             .paths
             .iter()
+            .map(|p| cfg.linked_parent(p, op.cwd.as_deref())
+                .unwrap_or_else(|| resolve_path_str(p, op.cwd.as_deref(), cfg.is_win)))
             .filter(|p| cfg.writes_home(p))
-            .cloned()
             .collect();
         return if hit.is_empty() {
             None
@@ -1091,8 +1240,10 @@ pub fn skills_home_write(
         }
         false
     });
+    // A relative write through a scratch link need not name either folder.
     if !names && !via_vars && !cfg.names_data(command)
         && !slashes(command).to_ascii_lowercase().contains("/scratch/")
+        && !op.cwd.as_deref().is_some_and(|c| cfg.in_scratch(c) || cfg.inside_home(c))
     {
         return None;
     }
@@ -1121,10 +1272,19 @@ pub fn skills_home_write(
         .filter(|abs| cfg.writes_home(abs))
         .cloned()
         .collect();
-    if let Some(ref cwd) = op.cwd {
-        if cfg.inside_home(cwd) {
-            for r in &w.rels {
-                hit.push(resolve_path_str(r, Some(cwd), cfg.is_win));
+    for wd in w.words.iter().filter(|wd| wd.write) {
+        if let Some(dir) = cfg.linked_parent(&wd.text, wd.cwd.as_deref())
+            .or_else(|| cfg.linked_parent(&wd.alt, wd.cwd.as_deref()))
+        {
+            hit.push(dir);
+        }
+    }
+    if let Some(cwd) = op.cwd.as_deref().filter(|_| !w.rels.is_empty()) {
+        let from_home = cfg.writes_home(cwd);
+        for r in &w.rels {
+            let abs = resolve_path_str(r, Some(cwd), cfg.is_win);
+            if from_home || cfg.writes_home(&abs) || cfg.linked_parent(r, Some(cwd)).is_some() {
+                hit.push(abs);
             }
         }
     }

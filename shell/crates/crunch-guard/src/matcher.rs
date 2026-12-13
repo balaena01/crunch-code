@@ -13,8 +13,9 @@ use crate::parser::{
 };
 use crate::paths::{
     anchor_of, common_dir_of, dedup_strings, dir_within, glob_to_regex, has_var_text,
-    is_remote_url, norm_key, path_matches, place_word, remotes_of, repo_of, resolve_path_str,
-    shown_path, text_has_anchor, url_key, NUL,
+    is_remote_url, norm_key, path_dirname, path_matches, place_word, real_or_lexical,
+    real_through_parent, relative_fwd, remotes_of, repo_of, resolve_path_str, shown_path,
+    text_has_anchor, url_key, NUL,
 };
 use crate::types::{
     Assign, HitUnit, Opaque, Operation, ParsedCommand, ProhibitionHit, ProhibitionItem, Redirect,
@@ -327,10 +328,19 @@ pub fn runs_programs(o: &Opaque) -> bool {
     matches!(prog, "perl" | "ruby" | "php") && o.text.contains('`')
 }
 
+pub(crate) fn ps_file_call(text: &str) -> bool {
+    static PS_FILE: OnceLock<Regex> = OnceLock::new();
+    PS_FILE.get_or_init(|| Regex::new(
+        r"(?i)(?:^|[;\n])\s*(?:\$[A-Za-z0-9_]+\s*=\s*)?\[(?:System\.)?IO\.(?:File|Directory)\]::"
+    ).unwrap()).is_match(text)
+}
+
 pub fn code_writes(code: &str) -> bool {
     static STDOUT_W: OnceLock<Regex> = OnceLock::new();
     static WRITE_CALL: OnceLock<Regex> = OnceLock::new();
     static OPEN_WRITE: OnceLock<Regex> = OnceLock::new();
+    static JOIN_WRITE: OnceLock<Regex> = OnceLock::new();
+    static IO_CREATE: OnceLock<Regex> = OnceLock::new();
 
     let cleaned = STDOUT_W
         .get_or_init(|| Regex::new(r"\b(process\.)?(stdout|stderr)\.write\s*\(").expect("stdout_w"))
@@ -339,9 +349,112 @@ pub fn code_writes(code: &str) -> bool {
         Regex::new(r"(?i)\b(write\w*|append\w*|createWriteStream|copy\w*|cp(Sync)?|rename\w*|move\w*|unlink\w*|rm\w*|mkdir\w*|makedirs|mkdtemp\w*|symlink\w*|link(Sync)?|truncate\w*|chmod\w*|chown\w*|lchown\w*|utimes\w*|lutimes\w*|remove\w*|replace|touch|dump\w*|save\w*|delete\w*|del)\s*\(").expect("write_call")
     });
     let ow = OPEN_WRITE.get_or_init(|| {
-        Regex::new(r#"(?i)\bopen(Sync)?\s*\([^)]*['"`][wax+>]"#).expect("open_write")
+        Regex::new(r#"(?i)\bopen(Sync)?\s*\([^)]*['"`](?:[wax+>]|r[bt]?\+)"#).expect("open_write")
     });
-    wc.is_match(&cleaned) || ow.is_match(&cleaned) || starts_program_re().is_match(&cleaned)
+    let joined_write = JOIN_WRITE.get_or_init(|| Regex::new(
+        r#"(?i)\bopen(?:Sync)?\s*\(\s*(?:\w+\.)*(?:join|resolve|Path)\s*\([^()]*\)\s*,\s*['"`](?:[wax+>]|r[bt]?\+)"#
+    ).unwrap());
+    let io_create = IO_CREATE.get_or_init(|| Regex::new(
+        r"(?i)\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Create(?:Text|Directory|SymbolicLink)?|OpenWrite)\s*\("
+    ).unwrap());
+    wc.is_match(&cleaned) || ow.is_match(&cleaned) || joined_write.is_match(&cleaned) || io_create.is_match(&cleaned)
+        || starts_program_re().is_match(&cleaned)
+}
+
+// Fold joined sources so the destination stays visible after chdir. Only
+// omit a known copy's plain source for skills, never for moves or keys.
+pub(crate) fn inline_transfer_code(code: &str, writes_only: bool) -> std::borrow::Cow<'_, str> {
+    static PAIR: OnceLock<Regex> = OnceLock::new();
+    let pair = PAIR.get_or_init(|| {
+        let path = r#"(?:"[\p{L}\p{M}\p{N}_./\\ :-]+"|'[\p{L}\p{M}\p{N}_./\\ :-]+')"#;
+        let copy = r"(?:\bfs\.(?:promises\.)?(?:copyFile|cp)(?:Sync)?|\bshutil\.copy(?:file|2|tree)?|\[(?:System\.)?IO\.File\]::Copy)";
+        let mov = r"(?:\bfs\.rename(?:Sync)?|\bshutil\.move|\bos\.(?:replace|rename)|\[(?:System\.)?IO\.(?:File|Directory)\]::Move)";
+        let join = r"(?:path\.(?:join|resolve)|os\.path\.join|Path|\[(?:System\.)?IO\.Path\]::Combine)";
+        Regex::new(&format!(r"(?i)((?:({copy})|{mov})\s*\(\s*)({path}|{join}\s*\(\s*((?:{path}\s*,\s*)*{path})\s*\))(\s*,\s*{path}\s*[,)])")).unwrap()
+    });
+    pair.replace_all(code, |m: &regex::Captures| {
+        if writes_only && m.get(2).is_some() {
+            return format!("{}\"\"{}", &m[1], &m[5]);
+        }
+        let Some(parts) = m.get(4) else { return m[0].to_owned() };
+        let joined = parts.as_str().split(',').map(|p| p.trim().trim_matches(['"', '\''])).collect::<Vec<_>>().join("/");
+        format!("{}\"{joined}\"{}", &m[1], &m[5])
+    })
+}
+
+// Mirror inlinePaths in server/prohibit-match.js. Keep the literal prefix
+// of computed paths and leave ".." intact until links have been checked.
+pub(crate) fn inline_paths(code: &str, writes_only: bool) -> Vec<String> {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    static LITERAL: OnceLock<Regex> = OnceLock::new();
+    static READ: OnceLock<Regex> = OnceLock::new();
+    static DATA: OnceLock<Regex> = OnceLock::new();
+    // Only exclude explicit reads and data arguments from the extra write
+    // candidates. All of them remain visible to key checks.
+    let cleaned;
+    let code = if writes_only {
+        let read = READ.get_or_init(|| Regex::new(
+            r#"(?i)\bopen(?:Sync)?\s*\(\s*(?:["'][^"'\r\n]*["']|(?:\w+\.)*(?:join|resolve|Path)\s*\(\s*["'][^"'\r\n]*["'](?:\s*,\s*["'][^"'\r\n]*["'])*\s*\))\s*,\s*["']r[bt]?["']\s*\)"#
+        ).unwrap());
+        cleaned = read.replace_all(code, "");
+        if !code_writes(&cleaned) {
+            return Vec::new();
+        }
+        cleaned.as_ref()
+    } else {
+        cleaned = inline_transfer_code(code, false);
+        cleaned.as_ref()
+    };
+    let data = DATA.get_or_init(|| Regex::new(
+        r#"(?i)(?:\breadFile(?:Sync)?\s*\(|\b(?:write|append)File(?:Sync)?\s*\(\s*["'`][^"'`\r\n]*["'`]\s*,)\s*(?:\w+\.)*$"#
+    ).unwrap());
+    let calls = CALL.get_or_init(|| Regex::new(
+        r#"(?i)\b(chdir|SetCurrentDirectory|join|resolve|Path|Combine|copy(?:File(?:Sync)?|2|tree)?|cp(?:Sync)?|move|rename(?:Sync)?|os\.replace|IO\.File\]::Replace|create(?:WriteStream|Text|Directory|SymbolicLink)?|(?:read|write|append|open|unlink|rm|mkdir|remove|delete)\w*)\s*\(\s*(?:([A-Za-z0-9_]+)\s*,\s*)?((?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?[A-Za-z0-9_]+)(?:\s*,\s*(?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?[A-Za-z0-9_]+))*)"#
+    ).unwrap());
+    let literal = LITERAL.get_or_init(|| Regex::new(r#"(?i)["'`]([^"'`\r\n]*)["'`]|(\$(?:env:)?[A-Za-z0-9_]+)"#).unwrap());
+    let mut paths = Vec::new();
+    let mut dir = String::new();
+    for m in calls.captures_iter(code) {
+        let name = m[1].to_ascii_lowercase();
+        let mut args: Vec<_> = literal.captures_iter(&m[3])
+            .map(|a| a.get(1).or_else(|| a.get(2)).unwrap().as_str()).collect();
+        if m.get(2).is_some() {
+            args.insert(0, ""); // Unknown source, known second argument.
+        }
+        let join = matches!(name.as_str(), "join" | "resolve" | "path" | "combine");
+        if join && m.get(2).is_some() {
+            continue;
+        }
+        if writes_only && (name.starts_with("read") || (join && data.is_match(&code[..m.get(0).unwrap().start()]))) {
+            continue;
+        }
+        let count = match name.as_str() {
+            "io.file]::replace" => 3, // File.Replace can write a backup.
+            "move" | "rename" | "renamesync" | "os.replace" => 2,
+            n if n.starts_with("copy") || n.starts_with("cp") => 2,
+            _ => 1,
+        };
+        let joined;
+        if join {
+            joined = args.join("/");
+            args = vec![joined.as_str()];
+        }
+        for value in args.into_iter().take(count) {
+            if value.is_empty() {
+                continue;
+            }
+            let target = if !dir.is_empty() && !crate::paths::is_abs_str(value) && !value.starts_with("~/") {
+                format!("{dir}/{value}")
+            } else {
+                value.to_owned()
+            };
+            if matches!(name.as_str(), "chdir" | "setcurrentdirectory") {
+                dir.clone_from(&target);
+            }
+            paths.push(target);
+        }
+    }
+    paths
 }
 
 pub fn may_write(o: &Opaque) -> bool {
@@ -1022,6 +1135,8 @@ pub struct WordEntry {
     pub text: String,
     pub alt: String,
     pub abs: Vec<String>,
+    pub write: bool,
+    pub cwd: Option<String>,
     pub script: bool,
     pub dir_opt: bool,
     pub src: String,
@@ -1065,6 +1180,254 @@ fn is_block_taker(prog: &str) -> bool {
     )
 }
 
+// A shell can follow a scratch link before interpreting "..". Mirror
+// scratchParentTarget in server/tools.js, including new files and linked roots.
+pub(crate) fn scratch_parent_target(
+    word: &str, cwd: Option<&str>, data: &str, home: &str, win: bool,
+) -> Option<String> {
+    if !word.contains("..") {
+        return None;
+    }
+    let parts: Vec<_> = word.split(['/', '\\']).collect();
+    let mut base = None;
+    let mut start = 0;
+    for (i, part) in parts.iter().enumerate() {
+        if *part != ".." {
+            continue;
+        }
+        let prefix = if i == start { ".".into() } else { parts[start..i].join("/") };
+        let Some(dir) = place_word(&prefix, base.as_deref().or(cwd), home, win) else { continue };
+        if base.is_none() && !dir_within(&dir, &format!("{data}/scratch"), win) {
+            continue;
+        }
+        let real = real_through_parent(&dir, win)?;
+        if base.is_none() && norm_key(&dir, win) == norm_key(&real, win) {
+            continue;
+        }
+        base = Some(path_dirname(&real, win));
+        start = i + 1;
+    }
+    let target = resolve_path_str(&format!("./{}", parts[start..].join("/")), Some(&base?), win);
+    let root = real_or_lexical(data, win);
+    if dir_within(&target, &root, win) {
+        return Some(resolve_path_str(&relative_fwd(&root, &target, win)?, Some(data), win));
+    }
+    Some(target)
+}
+
+pub(crate) fn joined_path(u: &Unit, previous: &mut HashMap<String, String>) -> Option<String> {
+    if u.prog != "join-path" && !u.assign {
+        return None;
+    }
+    let rhs = right_of(u);
+    if rhs.prog != "join-path" {
+        return None;
+    }
+    // Only substitute a complete nested Join-Path parsed before this unit.
+    let mut args: Vec<_> = rhs.args.iter().map(|a| {
+        if a.text == "\0" && a.subs.len() == 1 {
+            if let Some(path) = previous.get(a.subs[0].trim()) {
+                return path.as_str();
+            }
+        }
+        a.text.as_str()
+    }).collect();
+    if let Some(i) = args.iter().position(|s| s.eq_ignore_ascii_case("-path")) {
+        if i > 0 && i + 1 < args.len() {
+            let root = args.remove(i + 1);
+            args.insert(0, root);
+        }
+    }
+    let parts: Vec<_> = args.into_iter().filter(|s| !matches!(
+        s.to_ascii_lowercase().as_str(), "-path" | "-childpath" | "-additionalchildpath"
+    )).collect();
+    let value = parts.join("/");
+    if !value.is_empty() && !value.contains(NUL) {
+        previous.insert(u.src.trim().to_owned(), value.clone());
+    }
+    (!value.is_empty()).then_some(value)
+}
+
+fn cd_argument(u: &Unit) -> Option<&Word> {
+    static CD_OPT: OnceLock<Regex> = OnceLock::new();
+    let opt = CD_OPT.get_or_init(|| Regex::new(r"(?i)^(/d|-L|-P|--|-Path|-LiteralPath)$").unwrap());
+    let mut args = u.args.iter().filter(|a| !opt.is_match(&a.alt));
+    let first = args.next()?;
+    args.next().is_none().then_some(first)
+}
+
+// Mirror the flag and variable operands checked by keyfiles, before path
+// normalization discards a possible link followed by "..".
+fn parent_operands(word: &Word, assigns: &[Assign]) -> Vec<String> {
+    static VAR: OnceLock<Regex> = OnceLock::new();
+    let mut out = Vec::new();
+    for s in variants(word).into_iter().filter(|s| s.contains("..")) {
+        if let Some((_, value)) = s.split_once('=') {
+            out.push(value.to_owned());
+        }
+        if assigns.is_empty() || !has_var_text(s) {
+            continue;
+        }
+        let var = VAR.get_or_init(|| Regex::new(
+            r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%"
+        ).unwrap());
+        for m in var.captures_iter(s) {
+            let name = m.get(1).or_else(|| m.get(2)).unwrap().as_str();
+            for (n, val) in assigns.iter().flat_map(|a| a.names.iter().zip(&a.vals)) {
+                if let Some(v) = val.as_ref().filter(|_| n.eq_ignore_ascii_case(name)) {
+                    out.push(s.replacen(&m[0], &v.text, 1));
+                }
+            }
+        }
+    }
+    out
+}
+
+// Mirror powerShellPaths. Keep the original word and add only a single
+// prefix from a session folder or an assignment known to the shell parser.
+pub(crate) fn powershell_paths(
+    word: &str, parsed: &ParsedCommand, vars: &HashMap<String, String>, win: bool,
+) -> Vec<String> {
+    let mut paths = vec![word.to_owned()];
+    let Some(rest) = word.strip_prefix('$') else { return paths };
+    let prefix = rest.split(['/', '\\']).next().unwrap_or("");
+    let name = prefix.strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(prefix);
+    let tail = &rest[prefix.len()..];
+    if name.eq_ignore_ascii_case("env:CRUNCH_SCRATCH") {
+        if let Some(root) = vars.get("CRUNCH_SCRATCH")
+            .filter(|v| crate::paths::is_abs_str(v) && !v.contains([NUL, '\r', '\n']))
+        {
+            let root = resolve_path_str(root, None, win).replace('\\', "/");
+            paths.push(format!("{root}{tail}"));
+        }
+    } else {
+        for (n, val) in parsed.assigns.iter().flat_map(|a| a.names.iter().zip(&a.vals)) {
+            if let Some(v) = val.as_ref().filter(|v| n.eq_ignore_ascii_case(name) && !v.text.is_empty()) {
+                paths.push(format!("{}{tail}", v.text));
+            }
+        }
+    }
+    paths
+}
+
+// Supplement the key and skills checks only. The original parse (including
+// all logical paths) is still used for other rules and returned to callers.
+pub(crate) fn scratch_guard_paths(
+    parsed: &ParsedCommand, op: &Operation, data: &str, home: &str, win: bool,
+) -> Option<ParsedCommand> {
+    let mut extra = Vec::new();
+    let mut code = Vec::new();
+    let mut operands = Vec::new();
+    // keyfiles checks paths in opaque lines. Quote them as data and use
+    // forward slashes because the word reader interprets backslash escapes.
+    let mut add_operand = |word: String, cwd: &str| {
+        let linked = scratch_parent_target(&word, Some(cwd), data, home, win);
+        for p in std::iter::once(word).chain(linked) {
+            operands.push(Opaque {
+                text: format!("\"{}\"", p.replace('\\', "/")),
+                cwd: Some(cwd.to_string()),
+                line: true,
+                ..Default::default()
+            });
+        }
+    };
+    // Like the JS parser, retain .NET file calls in every cwd. Otherwise
+    // a quoted path alone can look like a command that reads no files.
+    let mut check_ps = |text: &str, cwd: Option<&str>| {
+        if ps_file_call(text) {
+            code.push(Opaque {
+                text: text.to_owned(), cwd: cwd.map(str::to_owned), code: true,
+                prog: Some("pwsh".into()), ..Default::default()
+            });
+        }
+    };
+    if op.dialect.as_deref() == Some("pwsh") {
+        check_ps(op.command.as_deref().unwrap_or(""), op.cwd.as_deref());
+    }
+    let mut cd: Option<(String, String)> = None;
+    let mut alternate_code = Vec::new();
+    let mut joins = HashMap::new();
+    for u in &parsed.units {
+        if matches!(u.prog.as_str(), "pwsh" | "powershell") {
+            if let Some(pair) = u.args.windows(2).find(|p| is_pwsh_command_opt(&p[0].alt)) {
+                check_ps(&pair[1].text, u.cwd.as_deref());
+            }
+        }
+        let alt = cd.as_ref().and_then(|(logical, real)| {
+            u.cwd.as_ref().filter(|c| norm_key(c, win) == norm_key(logical, win)).map(|_| real)
+        });
+        if let Some(path) = joined_path(u, &mut joins) {
+            for cwd in u.cwd.iter().chain(alt).filter(|c| dir_within(c, data, win)) {
+                for p in powershell_paths(&path, parsed, &op.vars, win) {
+                    add_operand(p, cwd);
+                }
+            }
+        }
+        let base = alt.or(u.cwd.as_ref()).map(String::as_str);
+        let physical = |s: &str| scratch_parent_target(s, base, data, home, win);
+        if let Some(cwd) = alt {
+            for o in &parsed.opaque {
+                if o.code && o.cwd == u.cwd && u.args.iter().any(|a| a.text == o.text) {
+                    alternate_code.push(Opaque { cwd: Some(cwd.clone()), ..o.clone() });
+                }
+            }
+        }
+        if alt.is_some() || u.src.contains("..") {
+            let mut unit = u.clone();
+            let mut changed = alt.is_some();
+            unit.cwd = base.map(str::to_owned);
+            for w in unit.args.iter_mut().chain(unit.redirects.iter_mut().map(|r| &mut r.word)) {
+                if let Some(cwd) = base.filter(|_| !u.assign && !is_cd(&u.prog)) {
+                    for value in parent_operands(w, &parsed.assigns) {
+                        if let Some(target) = physical(&value) {
+                            add_operand(target, cwd);
+                        }
+                    }
+                }
+                for s in [&mut w.text, &mut w.alt] {
+                    if let Some(target) = physical(s) {
+                        *s = target;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                extra.push(unit);
+            }
+        }
+        if is_cd(&u.prog) {
+            cd = cd_argument(u).and_then(|a| {
+                let logical = place_word(&a.text, u.cwd.as_deref(), home, win)?;
+                let real = physical(&a.text).or_else(|| place_word(&a.text, Some(alt?), home, win))?;
+                Some((logical, real))
+            });
+        }
+    }
+    code.extend(alternate_code);
+    for o in parsed.opaque.iter().chain(&code).filter(|o| o.code) {
+        let Some(cwd) = o.cwd.as_deref().filter(|c| o.prog.as_deref() == Some("pwsh") || dir_within(c, data, win)) else {
+            continue;
+        };
+        for word in inline_paths(&o.text, false) {
+            if o.prog.as_deref() == Some("pwsh") && word.starts_with('$') {
+                for p in powershell_paths(&word, parsed, &op.vars, win) {
+                    add_operand(p, cwd);
+                }
+            } else {
+                add_operand(word, cwd);
+            }
+        }
+    }
+    if extra.is_empty() && operands.is_empty() && code.is_empty() {
+        return None;
+    }
+    let mut both = parsed.clone();
+    both.units.extend(extra);
+    both.opaque.extend(code);
+    both.opaque.extend(operands);
+    Some(both)
+}
+
 pub fn command_writes_from_parsed(
     parsed: &ParsedCommand,
     cwd: Option<&str>,
@@ -1073,7 +1436,6 @@ pub fn command_writes_from_parsed(
 ) -> CommandWrites {
     static DIR_OPT: OnceLock<Regex> = OnceLock::new();
     static VAR_ONLY: OnceLock<Regex> = OnceLock::new();
-    static CD_OPT: OnceLock<Regex> = OnceLock::new();
     static SH_C: OnceLock<Regex> = OnceLock::new();
     let dir_opt_re = DIR_OPT.get_or_init(|| {
         Regex::new(r"(?i)^(-C|--git-dir|--work-tree|--cwd|--directory|--prefix|--root|-WorkingDirectory|-wd)(=|$)").expect("dir_opt")
@@ -1081,8 +1443,6 @@ pub fn command_writes_from_parsed(
     let var_only_re = VAR_ONLY.get_or_init(|| {
         Regex::new(r#"^"?(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[^%\s]+%)"?$"#).expect("var_only")
     });
-    let cd_opt_re = CD_OPT
-        .get_or_init(|| Regex::new(r"(?i)^(/d|-L|-P|--|-Path|-LiteralPath)$").expect("cd_opt"));
     let sh_c_re = SH_C.get_or_init(|| Regex::new(r"^-[a-zA-Z]*c[a-zA-Z]*$").expect("sh_c"));
 
     let mut paths = Vec::new();
@@ -1100,9 +1460,8 @@ pub fn command_writes_from_parsed(
             continue;
         }
         if is_cd(&u.prog) {
-            let rest: Vec<&Word> = u.args.iter().filter(|w| !cd_opt_re.is_match(&w.alt)).collect();
-            if rest.len() == 1 {
-                let t = rest[0].text.as_str();
+            if let Some(arg) = cd_argument(u) {
+                let t = arg.text.as_str();
                 if t.contains(NUL) || has_var_text(t) {
                     cd_targets.push(CdTarget { text: sub_shown(t) });
                 }
@@ -1236,6 +1595,8 @@ pub fn command_writes_from_parsed(
                     text: text.to_string(),
                     alt: pw.word.alt.clone(),
                     abs: abs.clone(),
+                    write: pw.write,
+                    cwd: base_cwd.map(str::to_string),
                     script: ran && !coded,
                     dir_opt,
                     src: u.src.clone(),

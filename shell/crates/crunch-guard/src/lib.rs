@@ -103,13 +103,19 @@ pub fn evaluate_guard(req: &EvaluateRequest) -> EvaluateResult {
         None
     };
 
+    let data_dir = req.data_dir.clone().unwrap_or_else(|| {
+        PathBuf::from(&home_dir)
+            .join(".crunch-code")
+            .to_string_lossy()
+            .into_owned()
+    });
+    let alternate = parsed_follow.as_ref()
+        .filter(|p| (req.check_skills || req.check_keys)
+            && (cmd_str.contains("..") || cmd_str.contains("::") || p.opaque.iter().any(|o| o.code)
+                || p.units.iter().any(|u| u.prog == "join-path" || u.assign)))
+        .and_then(|p| matcher::scratch_guard_paths(p, &req.op, &data_dir, &home_dir, is_win));
+    let guard_parsed = alternate.as_ref().or(parsed_follow.as_ref());
     let skills = if req.check_skills {
-        let data_dir = req.data_dir.clone().unwrap_or_else(|| {
-            PathBuf::from(&home_dir)
-                .join(".crunch-code")
-                .to_string_lossy()
-                .into_owned()
-        });
         let skills_dir = req.skills_dir.clone().unwrap_or_else(|| {
             PathBuf::from(&data_dir)
                 .join("skills")
@@ -129,7 +135,7 @@ pub fn evaluate_guard(req: &EvaluateRequest) -> EvaluateResult {
             home_dir: home_dir.clone(),
             is_win,
         };
-        skills::skills_home_write(&req.op, parsed_follow.as_ref(), &cfg)
+        skills::skills_home_write(&req.op, guard_parsed, &cfg)
     } else {
         None
     };
@@ -154,7 +160,7 @@ pub fn evaluate_guard(req: &EvaluateRequest) -> EvaluateResult {
         };
         keyfiles::check_keys(
             &req.op,
-            parsed_follow.as_ref(),
+            guard_parsed,
             &off_limits,
             &off_limits_except,
             &home_dir,
@@ -324,7 +330,64 @@ mod tests {
             ..Default::default()
         };
         assert!(evaluate_guard(&req).skills.is_some());
+        let mut relative = req;
+        relative.op.cwd = Some(scratch.to_string_lossy().into_owned());
+        relative.op.command = Some("echo x > linked/skills/new.txt".into());
+        assert!(evaluate_guard(&relative).skills.is_some());
+        relative.op.command = Some(r#"echo x > "linked/skills/$name""#.into());
+        assert!(evaluate_guard(&relative).skills.is_some());
+        relative.op.command = Some(r#"node -e 'require("fs").writeFileSync("linked/skills/new.txt","x")'"#.into());
+        assert!(evaluate_guard(&relative).skills.is_some());
+        relative.op.command = Some("cat linked/skills/new.txt".into());
+        assert!(evaluate_guard(&relative).skills.is_none());
+        fs::create_dir(data.join("skills/demo")).unwrap();
+        std::os::unix::fs::symlink(data.join("skills/demo"), scratch.join("alias")).unwrap();
+        fs::create_dir(data.join("worktrees")).unwrap();
+        std::os::unix::fs::symlink(data.join("worktrees"), scratch.join("hop")).unwrap();
+        for cmd in [
+            "echo x > alias/../new.txt",
+            "cd alias && echo x > ../new.txt",
+            "$unknown alias/test",
+            "echo x > hop/../skills/demo/new.txt",
+            "cd hop/.. && echo x > skills/demo/new.txt",
+            r#"node -e 'process.chdir("alias");fs.writeFileSync("new.txt","x")'"#,
+            r#"python -c 'open(os.path.join("alias","new.txt"),"w")'"#,
+        ] {
+            relative.op.command = Some(cmd.into());
+            assert!(evaluate_guard(&relative).skills.is_some(), "{cmd}");
+        }
+        relative.check_keys = true;
+        relative.op.command = Some("cat hop/../config.json".into());
+        assert!(evaluate_guard(&relative).keys.is_some());
+        relative.op.command = Some(r#"python -c 'open(os.path.join("alias","file"),"r")'"#.into());
+        assert!(evaluate_guard(&relative).skills.is_none());
+        relative.op.command = Some("cat alias/../new.txt > new.txt".into());
+        assert!(evaluate_guard(&relative).skills.is_none());
+        // The first write can create the protected folder under a linked data root.
+        relative.op.command = Some("mkdir -p linked/skill-links/turn".into());
+        assert!(evaluate_guard(&relative).skills.is_some());
+        fs::create_dir(data.join("skill-links")).unwrap();
+        fs::create_dir(base.join("repo")).unwrap();
+        std::os::unix::fs::symlink(base.join("repo"), data.join("skill-links/entry")).unwrap();
+        relative.op.command = Some("echo x > linked/skill-links/entry/new.txt".into());
+        assert!(evaluate_guard(&relative).skills.is_some());
+        relative.op.cwd = Some(scratch.join("linked/skills").to_string_lossy().into_owned());
+        relative.op.command = Some(r#"echo x > "$output""#.into());
+        assert!(evaluate_guard(&relative).skills.is_some());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn relative_writes_from_scratch() {
+        let mut req = win_req("echo x > ../../skills/demo/new.txt", "posix");
+        req.op.cwd = req.op.vars.get("CRUNCH_SCRATCH").cloned();
+        req.check_skills = true;
+        assert!(evaluate_guard(&req).skills.is_some());
+        req.op.command = Some("echo x > ordinary/new.txt".into());
+        assert!(evaluate_guard(&req).skills.is_none());
+        req.op.kind = "write".into();
+        req.op.paths = vec!["../../skill-links/demo/new.txt".into()];
+        assert!(evaluate_guard(&req).skills.is_some());
     }
 
     #[test]
@@ -344,7 +407,9 @@ mod tests {
             format!(r#"node "{script}""#),
             run.clone(),
             run.replace('/', r"\\"),
+            run.replace("/scripts/", "/./scripts/"),
             format!("$r=(Get-Command node).Source; {invoke}"),
+            format!(r#"$env:TMP=Join-Path $lab "tmp"; $env:LOCALAPPDATA="$lab\local"; {run}"#),
         ] {
             let result = check(&body);
             assert!(result.keys.is_none() && result.skills.is_none(), "{body}");
@@ -357,6 +422,17 @@ mod tests {
             format!("$false && {run}"),
             format!("Set-Alias node Remove-Item; {run}"),
             format!("Invoke-Expression $unknown; {run}"),
+            format!(r#"$env:Path="$lab"; {run}"#),
+            format!(r#"$env:NODE_OPTIONS="--trace-warnings"; {run}"#),
+            format!(r#"$env:TEMP="$lab" + $unknown; {run}"#),
+            format!(r#"$env:TEMP="test” | Set-Alias node Remove-Item | echo “end"; {run}"#),
+            format!(r#"$env:TEMP="$lab\..\..\..\skills"; {run}"#),
+            format!(r#"$env:TMP=Join-Path $lab "tmp" -Resolve; {run}"#),
+            format!(r#"if ($flag -eq $other) {{throw "unknown"}}; {run}"#),
+            run.replace("demo/", "検査/"),
+            run.replace("scenario.mjs", "検査.mjs"),
+            run.replace("scenario.mjs", "K.mjs"),
+            format!("{run} 検査"),
             format!(r#"$r="Remove-Item"; {invoke}"#),
             format!("{run} --out $unknown"),
             format!("{run} > {script}"),
@@ -367,6 +443,14 @@ mod tests {
             assert!(check(&body).skills.is_some(), "{body}");
         }
         assert!(check(&format!("{run}; Get-Content ~/.crunch-code/config.json")).keys.is_some());
+        let wrapper = format!(r#"pwsh -NoProfile -NonInteractive -Command '{setup} {run}; exit $LASTEXITCODE'"#);
+        let mut req = win_req(&wrapper, "posix");
+        req.check_skills = true;
+        assert!(evaluate_guard(&req).skills.is_none());
+        req.op.command = Some(format!("PATH=./tmp {wrapper}"));
+        assert!(evaluate_guard(&req).skills.is_some());
+        req.op.command = Some(wrapper.replace("-Command", "-WorkingDirectory elsewhere -Command"));
+        assert!(evaluate_guard(&req).skills.is_some());
     }
 
     #[test]
