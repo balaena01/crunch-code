@@ -112,7 +112,7 @@ The first time you open it (when the data folder has no settings file and no ses
   - Cr shows in MENU, in the bar above the LOG, and in the COMBO box in STATUS (under COLOR). Coins fly to the number you can see.
   - The arena is the page on the right. When you send a prompt, "ARENA ▶" shows at the right edge of the LOG (tap or swipe to move). When the turn ends while you watch the arena, "◀ RESULT" shows at the left edge. Turn on "Phone: go to the arena after sending" in OPTIONS → VISUAL to move to the arena by itself when you send, and back to the LOG when the turn ends.
   - You can write in the input box while the AI works. QUEUE sends it after the current turn. With an AI that can take a message in the middle of a turn, TELL NOW shows too ([Sending instructions while the AI works](play.md#sending-instructions-while-the-ai-works)). While the input box is shrunk to one line (before you tap it), only the number of queued instructions shows and TELL NOW is hidden. Tap the input box and the list and the buttons come back.
-  - In a new session, the LOG explains only what you can do with a tap (tap the ARENA; allow or deny a BOSS). No key lines show. The SEND and STOP buttons and the input box hints show no keys either (`Ctrl`+`Enter`, `Esc`). The small text under the BOSS buttons is only "Allow", "Always allow" and "Deny" (no keys; the high-risk PARRY shows "Allow · press and hold").
+  - In a new session, the LOG shows how to tap the ARENA and allow or deny a BOSS. The LOG, SEND and STOP buttons, and input hints omit keyboard shortcuts such as `Ctrl+Enter` and `Ctrl+Shift+.`. The BOSS buttons show “Allow”, “Always allow” and “Deny”. For high-risk actions, PARRY shows “Allow · press and hold”.
 
 ## Using it over your LAN (sign-in)
 

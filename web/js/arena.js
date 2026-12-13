@@ -120,6 +120,7 @@ export class Arena {
     this.seen = true;
     this.covered = false; // the DIFF panel is in its place (setCovered)
     this.paused = false; // external display pause/off hook (setPaused / setEnabled)
+    this.tapVisible = false; // another view can expose targets while the 2D canvas is off screen
     this.hidden = typeof document !== 'undefined' ? !!document.hidden : false;
     this.maxDpr = 1.5; // PC DPR cap: keeps text crisp and Bayer cells integer (2 * 1.5 = 3 px) with 44% fewer pixels than 2x
     this.fpsCap = 0; // optional external FPS cap (0 = automatic per-scene pacing)
@@ -630,13 +631,18 @@ export class Arena {
     if (this.onLoot && amount > 0) this.onLoot({ amount, x, y, count, color });
   }
 
+  // The selected table covers the work scene without changing its timeline.
+  // A real approval takes the controls until it is answered or dismissed.
+  get showingTable() {
+    return !!this.cz && !(this.enc?.state === 'wait' && !this.enc.auto);
+  }
+
   // ── what a tap (click) does ─────────────────────────────────────────
   // locale keys for the scene on screen: tap = one tap, hold = a long press (null: a long press does
   // nothing more). Matches click() / clickXxx below and the rapid repeat in frame().
   tapHint() {
     const strike = { tap: 'arena.tap.strike', hold: null }; // every scene pays: a plain strike where nothing else is
-    // a Cr game covers the idle arena (casino.js): its own line
-    if (this.hintOver && this.scene === 'idle') return this.hintOver;
+    if (this.showingTable && this.hintOver) return this.hintOver;
     switch (this.scene) {
       case 'prefill':
         return { tap: this.prefillWall() ? 'arena.tap.prefill' : 'arena.tap.prefillDone', hold: 'arena.tap.rapid' };
@@ -695,7 +701,7 @@ export class Arena {
   }
 
   // ── input ───────────────────────────────────────────────────────────
-  click(e, repeat = false) {
+  click(e, repeat = false, star = null) {
     this.sfx.init();
     this.drawNow = true; // the tap shows on the next frame, even on a calm screen
     if (this.t - this.lastTapAt > 0.35) this.quickUntil = this.t + 0.15;
@@ -720,7 +726,7 @@ export class Arena {
         hit = { base: this.clickPrefill(x, y, crit) };
         break;
       case 'think':
-        hit = this.clickThink(x, y);
+        hit = this.clickThink(x, y, star);
         break;
       case 'write':
         hit = { base: this.clickWrite(x, y) };
@@ -932,6 +938,9 @@ export class Arena {
     }
 
     const visible = this.isDrawing();
+    // A live counter needs the same target simulation (minions, runes,
+    // orbs, allies) even though it never asks us to paint the 2D canvas.
+    const interactive = !this.showingTable && (visible || (this.tapVisible && !this.hidden && !this.covered && !this.paused));
     const I = this.idle;
     if (I.kick) I.kick = I.kick < 0.001 ? 0 : I.kick * Math.pow(0.08, dt);
     if (visible && this.scene === 'idle' && !this.cz && !this.reduceMotion) I.spin += dt * (0.6 + I.kick * 4);
@@ -939,7 +948,7 @@ export class Arena {
     if (this.th) this.updateThink(dt);
     if (this.wr) this.updateWrite(dt);
     if (this.wf) {
-      if (visible) {
+      if (interactive) {
         this.wfBgAcc = 0;
         this.updateRaid(simDt);
       } else {
@@ -953,7 +962,7 @@ export class Arena {
       }
     }
     if (this.pm) {
-      if (visible) {
+      if (interactive) {
         this.pmBgAcc = 0;
         this.pmUpdate(simDt);
       } else {
@@ -970,7 +979,7 @@ export class Arena {
       }
     }
     if (this.swarmBoard) {
-      if (visible) {
+      if (interactive) {
         this.swarmBgAcc = 0;
         this.swarmBoard.update(simDt);
       } else {
@@ -1039,10 +1048,13 @@ export class Arena {
       this.recoil.y *= k;
     }
     g.textBaseline = 'alphabetic';
-    switch (this.scene) {
+    const table = this.showingTable;
+    switch (table ? 'casino' : this.scene) {
+      case 'casino':
+        this.drawCasino(g);
+        break;
       case 'idle':
-        if (this.cz) this.drawCasino(g);
-        else this.drawIdle(g);
+        this.drawIdle(g);
         break;
       case 'prefill':
         this.drawPrefill(g);
@@ -1074,21 +1086,24 @@ export class Arena {
       default:
         break;
     }
-    if (this.waitShown()) this.drawWait(g);
-    if (this.spells.length) this.drawSpells(g);
+    if (!table && this.waitShown()) this.drawWait(g);
+    if (!table && this.spells.length) this.drawSpells(g);
+    if (table) this.pops.length = this.rings.length = this.impacts.length = 0;
     this.drawParts(g);
-    this.drawRush(g);
-    if (this.scene === 'party') this.drawPartyTop(g);
-    if (this.scene === 'swarm' && this.swarmBoard) this.swarmBoard.drawTop(g);
+    if (!table) {
+      this.drawRush(g);
+      if (this.scene === 'party') this.drawPartyTop(g);
+      if (this.scene === 'swarm' && this.swarmBoard) this.swarmBoard.drawTop(g);
+    }
     this.drawShield(g); // over every scene: a kernel refusal can come at any time
     g.restore();
 
-    if (this.flashAll > 0 && !this.reduceMotion && this.density >= 0.3) {
+    if (!table && this.flashAll > 0 && !this.reduceMotion && this.density >= 0.3) {
       g.fillStyle = `rgba(255,255,255,${this.lowFlash ? Math.min(0.045, this.flashAll) : this.flashAll})`;
       g.fillRect(0, 0, this.w, this.h);
     }
 
-    if (this.reduceMotion || this.density < 0.3) this.wipe = 0;
+    if (table || this.reduceMotion || this.density < 0.3) this.wipe = 0;
     if (this.wipe > 0) {
       const info = this.scene === 'party' && this.pm ? this.pmInfo() : SCENES[this.scene];
       const k = 1 - this.wipe;
@@ -1139,7 +1154,7 @@ export class Arena {
     }
     this.calmSince = this.t;
     if (this.touchDraw && !this.hold && this.scrollBusyUntil > performance.now()) return Math.max(CALM_STEP, cap);
-    if (this.cz && this.scene === 'idle') return cap;
+    if (this.showingTable) return cap;
 
     // A first strike gets a short full-speed response. Further taps always force their own next frame.
     const active = save ? Math.max(1 / 30 - 0.004, cap) : cap;
@@ -1174,8 +1189,8 @@ export class Arena {
 
   // IDLE, settled RESULT and the WAITING box use calm pacing when no effect is running.
   everyFrame() {
-    if (this.hasActiveFx()) return true;
-    if (this.scene === 'idle') return !!this.cz; // a Cr game's table: its bulbs and beams move all the time
+    if (this.showingTable || this.hasActiveFx()) return true;
+    if (this.scene === 'idle') return false;
     if (this.scene === 'clear') return !this.res || this.t - this.res.born < CLEAR_INTRO;
     return !this.waitShown();
   }

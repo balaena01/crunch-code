@@ -392,44 +392,48 @@ function stateNode(s) {
 
 // Right-click (mouse) or 500 ms long-press (touch): opens the element's menu and swallows the following click so a
 // touch long-press neither selects the tab nor flips mobile.js back to the LOG page
-function bindContext(el, onMenu) {
+export function bindContext(el, onMenu, { signal, resolve = () => el } = {}) {
   let press = 0;
   let touch = false;
   let held = false;
   let sx = 0;
   let sy = 0;
-  el.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
+  const cancel = () => {
     clearTimeout(press);
+    press = 0;
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  el.addEventListener('contextmenu', (e) => {
+    const target = resolve(e);
+    if (!target) return;
+    e.preventDefault();
+    cancel();
     if (touch) {
       if (held) return; // the long press opened it already (some phones send both)
       held = true;
     }
-    onMenu(el);
-  });
+    onMenu(target, e);
+  }, { signal });
   el.addEventListener('pointerdown', (e) => {
+    cancel();
     held = false;
     touch = e.pointerType !== 'mouse';
-    if (!touch) return;
+    if (!touch || !e.isPrimary) return;
+    const target = resolve(e);
+    if (!target) return;
     sx = e.clientX;
     sy = e.clientY;
     press = setTimeout(() => {
       held = true;
-      onMenu(el);
+      if (el.isConnected) onMenu(target, e);
     }, 500);
-  });
+  }, { signal });
   el.addEventListener('pointermove', (e) => {
     if (!press) return;
-    if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) {
-      clearTimeout(press);
-      press = 0;
-    }
-  });
+    if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) cancel();
+  }, { signal });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) {
-    el.addEventListener(ev, () => {
-      clearTimeout(press);
-      press = 0;
-    });
+    el.addEventListener(ev, cancel, { signal });
   }
   return () => {
     if (!held) return false;
@@ -1168,6 +1172,7 @@ export class Switcher {
       const h = document.createElement('div');
       if (gr.userGroup) {
         h.className = 'sw-group g-user';
+        h.dataset.groupId = gr.userGroup.id;
         h.style.setProperty('--ghue', groupHue(gr.userGroup.id));
         const dot = document.createElement('i');
         dot.className = 'sw-group-dot';
@@ -1181,6 +1186,7 @@ export class Switcher {
         const row = document.createElement('div');
         row.className = 'sw-row';
         const id = s.id;
+        row.dataset.sessionId = id;
         const armed = (this.armed.get(id) || 0) > Date.now();
         // (a CrunchServer partner's own session: no rename, no archive: it is named as the partner and stays)
         const acts = s.partner ? `<span class="sw-pinned" title="${t('ses.tab.partner')}">${t('ses.sw.partner')}</span>` : `<button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del${armed ? ' armed' : ''}" title="${t('ses.sw.delete')}">${armed ? t('ses.sw.confirmDelete') : '🗑'}</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}`;

@@ -250,11 +250,13 @@ export class Sfx {
 
   setVolume(v) {
     this.volume = v;
+    this.recordPlayer?.syncVolume();
     if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : v, this.ctx.currentTime, 0.03);
   }
 
   setMuted(m) {
     this.muted = m;
+    this.recordPlayer?.syncVolume();
     if (this.master) this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.03);
     if (m) {
       this.humStop();
@@ -379,6 +381,7 @@ export class Sfx {
   // ── composer ────────────────────────────────────────────────────────
   key(kind, combo, crit) {
     if (!this.live || this.typingOff) return;
+    if (this.tavern) return this.tavern('key',{kind,combo,crit});
     const pan = (Math.random() - 0.5) * 0.5;
     if (kind === 'space') {
       this.noise({ dur: 0.055, vol: 0.32, type: 'bandpass', f: 650 * jitter(), q: 1.1, wet: 0.06, pan });
@@ -429,17 +432,20 @@ export class Sfx {
 
   backspace() {
     if (!this.live || this.typingOff || !this.gate('bs', 30)) return;
+    if (this.tavern) return this.tavern('erase');
     this.noise({ dur: 0.05, vol: 0.13, type: 'bandpass', f: 2400, f2: 900, q: 1.5, wet: 0.04 });
     this.shepStep = (this.shepStep || 0) - 1;
     this.shepard({ step: this.shepStep, dur: 0.09, vol: 0.022, type: 'triangle' });
   }
 
   enterEmpty() {
+    if (this.tavern) return this.tavern('enter');
     this.noise({ dur: 0.06, vol: 0.25, type: 'lowpass', f: 1100, wet: 0.05 });
     this.tone({ f: 95, f2: 60, dur: 0.1, vol: 0.25, wet: 0.02 });
   }
 
   confirm(combo, mult) {
+    if (this.tavern) return this.tavern('enter',{combo,mult});
     if (!this.live) return;
     this.enterEmpty();
     const root = this.shepStep || 0;
@@ -800,6 +806,7 @@ export class Sfx {
       this.sparkle({ t: land + 0.3 });
       this.sparkle({ t: land + len, vol: 0.03 });
     }
+    return land;
   }
 
   // The turn's payout climax (BIG WIN / MEGA WIN / GRAND JACKPOT):
@@ -897,6 +904,7 @@ export class Sfx {
   }
 
   deny() {
+    if (this.tavern) return this.tavern('denied');
     this.tone({ f: 155, type: 'square', dur: 0.11, vol: 0.06, wet: 0.05 });
     this.tone({ t: 0.09, f: 118, type: 'square', dur: 0.14, vol: 0.06, wet: 0.05 });
   }
@@ -908,6 +916,7 @@ export class Sfx {
   }
 
   send() {
+    if (this.tavern) return this.tavern('send');
     // launch: a short riser into a heavy impact
     this.noise({ dur: 0.55, vol: 0.22, type: 'bandpass', f: 280, f2: 5200, q: 1.2, wet: 0.3 });
     this.tone({ f: hz(12), f2: hz(36), type: 'triangle', dur: 0.45, vol: 0.05, wet: 0.5 });
@@ -931,6 +940,7 @@ export class Sfx {
 
   grind() {
     if (!this.live || !this.gate('grind', 75)) return;
+    if (this.tavern) return this.tavern('grind');
     this.noise({ dur: 0.04, vol: 0.05, type: 'bandpass', f: 1300 + Math.random() * 900, q: 4, wet: 0.04, pan: 0.2 });
   }
 
@@ -1306,6 +1316,7 @@ export class Sfx {
   // hopping between tabs: a quick card-flip whoosh whose pitch is the session's own colour,
   // so each session also gets a recognisable "note"
   sessionSwitch(hue = 0) {
+    if (this.tavern) return this.tavern('switch');
     if (!this.live || !this.gate('sw', 60)) return;
     const s = Math.round((hue / 360) * 12);
     this.noise({ dur: 0.12, vol: 0.12, type: 'bandpass', f: 900, f2: 5200, q: 1.4, wet: 0.15 });
@@ -1336,6 +1347,7 @@ export class Sfx {
   }
 
   sessionNew() {
+    if (this.tavern) return this.tavern('switch');
     if (!this.live) return;
     [0, 4, 7, 12, 16].forEach((st, i) => this.tone({ t: i * 0.035, f: hz(st + 12), type: 'triangle', dur: 0.22, vol: 0.045, wet: 0.45 }));
     this.noise({ t: 0.1, dur: 0.2, vol: 0.05, type: 'highpass', f: 7000, wet: 0.6 });
@@ -1346,6 +1358,7 @@ export class Sfx {
   //   done:    a treasure chime (rising bells + glitter)
   //   error:   a short low buzz
   sessionAlert(kind) {
+    if (this.tavern) return this.tavern(kind === 'done' ? 'done' : kind === 'blocked' ? 'blocked' : 'error');
     if (!this.live) return;
     if (kind === 'blocked') {
       [[-5, 0], [-8, 0.2]].forEach(([st, t]) => {
@@ -1365,6 +1378,7 @@ export class Sfx {
   // the card of another session slides in (web/js/xboss.js): two short card flicks and two soft high notes.
   // Quieter than the BOSS and the session alert, and without their horn, siren or low hit
   crossCard() {
+    if (this.tavern) return this.tavern('cross');
     if (!this.live) return;
     this.noise({ dur: 0.035, vol: 0.05, type: 'bandpass', f: 2600, q: 2.2, wet: 0.1, pan: 0.3 });
     this.noise({ t: 0.06, dur: 0.035, vol: 0.04, type: 'bandpass', f: 3300, q: 2.2, wet: 0.1, pan: 0.3 });
@@ -1390,6 +1404,7 @@ export class Sfx {
 
   // ── approval encounter ──
   encounterStart(risk = 'medium') {
+    if (this.tavern) return this.tavern('approval',risk);
     if (!this.live) return;
     this.bossAppear();
     this.impact({ t: 0.05, power: risk === 'high' ? 1.1 : 0.7 });
@@ -1435,6 +1450,7 @@ export class Sfx {
 
   // allow: a bright metallic clang as the attack is deflected
   parry() {
+    if (this.tavern) return this.tavern('approved');
     if (!this.live) return;
     [1, 2.76, 5.4, 8.9].forEach((m, i) => this.tone({ f: 520 * m, dur: 0.6 / (i + 1), vol: 0.07 / (i + 1), wet: 0.4 }));
     this.noise({ dur: 0.05, vol: 0.3, type: 'highpass', f: 3000, wet: 0.1 });
@@ -1444,6 +1460,7 @@ export class Sfx {
 
   // deny: the attack whiffs past you
   dodge() {
+    if (this.tavern) return this.tavern('denied');
     if (!this.live) return;
     this.noise({ dur: 0.28, vol: 0.18, type: 'bandpass', f: 600, f2: 4800, q: 1.6, wet: 0.2 });
     this.noise({ t: 0.06, dur: 0.2, vol: 0.12, type: 'bandpass', f: 3500, f2: 900, q: 1.4, wet: 0.2 });
@@ -1495,13 +1512,13 @@ export class Sfx {
     if (!M) return;
     clearInterval(M.timer);
     this.music = null;
-    if (resolve && this.live) [0, 4, 7, 12].forEach((s) => this.tone({ t: 0.05, f: hz(s), type: 'triangle', dur: 1.4, vol: 0.05, wet: 0.5 }));
+    if (resolve && this.live && !this.recordPlayer?.playing) [0, 4, 7, 12].forEach((s) => this.tone({ t: 0.05, f: hz(s), type: 'triangle', dur: 1.4, vol: 0.05, wet: 0.5 }));
   }
 
   _musicTick() {
     const M = this.music;
     if (!M || !this.ctx) return;
-    if (!this.live) {
+    if (!this.live || this.recordPlayer?.playing) {
       M.next = this.ctx.currentTime + 0.05;
       return;
     }
@@ -1574,6 +1591,7 @@ export class Sfx {
   // work-loop beats: each act has its own tactile, ASMR-ish rhythm
   theaterBeat(kind, n) {
     if (!this.live) return;
+    if (this.tavern) return this.tavern('tool', { kind, n });
     const pan = Math.random() * 0.6 - 0.1;
     switch (kind) {
       case 'scan': // sonar ping with a long tail
@@ -1744,6 +1762,7 @@ export class Sfx {
   // with a bell on a crit. light: the scene played its own hit (the SKILL CAST needle) — coins and pitch only.
   tapHit({ n = 1, stage = 0, crit = false, light = false, voice = 0 } = {}) {
     if (!this.live || !this.gate('tap', 40)) return;
+    if (this.tavern) return this.tavern('tap',{n,stage,crit,light,voice});
     const pan = (Math.random() - 0.5) * 0.6;
     const W = 0.55 + stage * 0.12 + (crit ? 0.4 : 0);
     if (!light) {
@@ -1918,6 +1937,7 @@ export class Sfx {
 
   // a task card dealt onto the table: flick, slap on the wood, and a pluck that climbs per card
   cardDeal(i = 0) {
+    if (this.tavern) return this.tavern('card',i);
     if (!this.live) return;
     const pan = Math.random() * 0.8 - 0.4;
     this.noise({ dur: 0.03, vol: 0.1, type: 'bandpass', f: 3400, f2: 1600, q: 1.2, wet: 0.05, pan });
@@ -2089,15 +2109,18 @@ export class Sfx {
   }
 
   clear(rank) {
+    if (this.tavern) return this.tavern('clear',rank);
     this.fanfare();
     if (rank === 'S') this.tone({ t: 0.6, f: hz(36), dur: 1.5, vol: 0.05, wet: 0.8 });
   }
 
   fail() {
+    if (this.tavern) return this.tavern('error');
     [7, 4, 0].forEach((s, i) => this.tone({ t: i * 0.12, f: hz(s), type: 'triangle', dur: 0.3, vol: 0.08, wet: 0.3 }));
   }
 
   tick() {
+    if (this.tavern) return this.tavern('tick');
     if (!this.gate('ui', 25)) return;
     this.tone({ f: 2100, dur: 0.02, vol: 0.03, wet: 0.05 });
   }
@@ -2108,6 +2131,7 @@ export class Sfx {
   // no event for a few seconds: a soft wooden tick-tock, and every 4th one a quiet note that climbs
   waitTick(n = 0) {
     if (!this.live || !this.gate('wait', 400)) return;
+    if (this.tavern) return this.tavern('sand', n);
     const pan = n % 2 ? 0.25 : -0.25;
     this.tone({ f: n % 2 ? 1180 : 1480, type: 'triangle', dur: 0.05, vol: 0.045, wet: 0.12, pan });
     this.noise({ dur: 0.012, vol: 0.035, type: 'bandpass', f: 2600, q: 4, wet: 0.05, pan });

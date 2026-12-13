@@ -64,12 +64,12 @@
   - 通常セッション（Claude Code・Codex・Grok Build・Gemini CLI・試用の AI）: 「ふつうは編集のツール（Edit・Write・Codex の `apply_patch` など）。コマンドやスクリプトで書き換えてもよい。コマンドが変えたファイルは記録され、守るファイルが変わったらターンが止まる」。コマンドが変えたファイルは Crunch Code が調べるため（[approvals.md](approvals.md) の「変わったファイルの記録と、守るファイル」）。
   - GameMaster・RAID のワーカー・Swarm の AI: 「ファイルの書き換えは編集のツール（Codex の `apply_patch` など）を使う。`node -e`・`sed -i`・`cat >>` などのコマンドで書き換えない」。編集のツールは許可モードに従う（「自動編集」なら確認なしで通る）が、コマンドでの書き換えは毎回確認するため。
   - 全部許可するモード（`--dangerously-skip-permissions`・`--yolo`・`--always-approve` など）は使わない。
-- **STOP（プロセスツリーの停止）**: STOP（`Esc`）を押すと、まずそのターンの CLI プロセス配下の子・孫プロセスを PID と起動時刻で記録し（コマンド行の文字列では探さない）、CLI に正規の停止要求を送る。CLI が終わったあと（または猶予時間後）に残っている記録済みプロセスを、起動時刻が一致するものだけ停止する。応答しない ACP エージェントのキャンセルも中断として扱う。
+- **STOP（プロセスツリーの停止）**: STOP（`Ctrl+Shift+.`）を押すと、まずそのターンの CLI プロセス配下の子・孫プロセスを PID と起動時刻で記録し（コマンド行の文字列では探さない）、CLI に正規の停止要求を送る。CLI が終わったあと（または猶予時間後）に残っている記録済みプロセスを、起動時刻が一致するものだけ停止する。応答しない ACP エージェントのキャンセルも中断として扱う。
 - **会話の続き**: ハーネスは自分で会話を持つ。Crunch Code はハーネスのセッション ID（Claude Code の session_id、Codex の thread id）を覚え、次のターンで再開する（`--resume` / `thread/resume`）。
 - **裏の作業（Claude Code）**: AI が答えたあとも、AI が始めた作業（長いテスト、学習など）が裏で続くことがある。
   - 時間では止めない（最初の値）。Claude Code にも「上限なし」を渡す。10 時間かかる作業でも、終わるまでターンは開いたまま。
   - その間、タブに「⏳ BACKGROUND <作業>」と出る。STOP ボタンは「裏の作業を止める」になる。押すと、その作業ごとターンを止める。
-  - その間も、ARENA で Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）が遊べる（[game.md](game.md#ai-が止まっているときの-arena-tapdouble-upholdemship-it)）。
+  - 通常の作業中も、裏の作業中も、ARENA で Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）が遊べる（[game.md](game.md#arena-のゲーム)）。
   - 作業が終わって AI が続きを答えると、ふつうのターンの終わりと同じく知らせる。
   - 時間で止めたいときは、OPTIONS → MODELS の「裏の作業の上限」で 1 / 3 / 10 時間を選ぶ（`CRUNCH_BG_LIMIT_MIN` で固定もできる）。
   - 裏の作業中にふつうに送った指示（次に回す）は、ターンが終わるまで待つ。その間に AI に伝えたいときは「今伝える」を使う。

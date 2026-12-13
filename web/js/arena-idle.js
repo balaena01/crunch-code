@@ -46,19 +46,19 @@ export class ArenaIdle {
     g.restore();
   }
 
-  // ── idle: the Cr games (casino.js) ──────────────────────────────────
+  // ── the Cr games (casino.js) ────────────────────────────────────────
   // casino.js lays the cards and the buttons out in the page; the arena draws what is behind them, in place of the
   // crystal: a casino table round the cards (table), bulbs round its rim that chase each other, light beams from the
   // top, and the dealer — the mascot's arena sprite — standing in the place casino.js keeps for it (stand). DOUBLE UP's
   // wins in a row (heat 0–10) make the bulbs faster, the beams more and brighter, and from 5 wins a sunburst turns
   // behind the dealer. The colours are TAP RUSH's (blue → green → red → gold → rainbow). Rects are in the arena's
-  // pixels. null: the usual IDLE scene
+  // pixels. null: show the current work scene again.
   setCasino(c) {
-    if (!c) {
-      this.cz = null;
-      return;
+    if (!!c !== !!this.cz) {
+      this.cancelHold();
+      this.tapT = 0;
     }
-    this.cz = { pose: 'idle', poseAt: this.t, heat: 0, ...(this.cz || {}), ...c };
+    this.cz = c && { pose: 'idle', poseAt: this.t, heat: 0, ...(this.cz || {}), ...c };
     this.drawNow = true;
   }
 

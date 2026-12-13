@@ -314,7 +314,8 @@ export class CrossBoss {
     const cs = this.card.style;
     const ts = this.tab.style;
     const duoPortrait = document.documentElement.classList.contains('is-duo') && window.innerHeight > window.innerWidth;
-    if (this.phone() || duoPortrait) {
+    // The tavern uses its own viewport rail. Its 2D side column has no layout box.
+    if (document.documentElement.hasAttribute('data-tavern') || this.phone() || duoPortrait) {
       cs.top = cs.left = cs.width = cs.maxHeight = ts.top = '';
       return;
     }

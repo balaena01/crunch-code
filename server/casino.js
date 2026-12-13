@@ -1,5 +1,5 @@
-// The idle ARENA's Cr games (web/js/casino.js): DOUBLE UP, HOLD'EM and SHIP IT (the slot game, rules in
-// server/slot.js). The page shows them only while no AI works.
+// ARENA's Cr games (web/js/casino.js): DOUBLE UP, HOLD'EM and SHIP IT (rules in server/slot.js).
+// A session can earn Cr during a game. Check each bet against the current balance.
 // The server deals: the cards are drawn here (node:crypto), a card nobody may see yet never leaves the server, and
 // the Cr are taken and paid through server/progress.js (stake, payout). What is won or lost moves the balance only:
 // the level (lifetime) counts Cr earned, not Cr won. A bet may be larger than the balance: the Cr go below 0 (a debt;

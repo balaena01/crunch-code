@@ -26,7 +26,6 @@ let gmTodo = null;
 let root = null;
 let composer = null;
 let arena = null;
-let casino = null;
 let onSlashAction = null;
 // made in initComposerExtras
 export let attachments = null;
@@ -35,7 +34,7 @@ let composerEl = null; // the composer (.composer)
 
 // main.js calls this once, where this code ran when it loaded (after the session tabs and GameMaster's TODO are made)
 export function initComposerExtras(deps) {
-  ({ drafts, sfx, fx, mobile, bar, paintInputHint, pushPrompt, hub, gmTodo, root, composer, arena, casino, onSlashAction = null } = deps);
+  ({ drafts, sfx, fx, mobile, bar, paintInputHint, pushPrompt, hub, gmTodo, root, composer, arena, onSlashAction = null } = deps);
   // ── attachments ───────────────────────────────────────────────────────
   attachments = new Attachments({
     notify: (msg) => toast(msg, C.red),
@@ -218,7 +217,6 @@ export function initComposerExtras(deps) {
     true,
   );
   $('input').addEventListener('input', () => $('input').value && wakeComposer());
-  $('input').addEventListener('input', () => $('input').value && casino.toTap()); // typing: the usual arena again
   // "/" at the start of the input: built-in commands and the skills this session can call (slash.js; server/skills/command.js)
   new SlashMenu({
     input: $('input'),

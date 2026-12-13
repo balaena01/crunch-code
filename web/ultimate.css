@@ -1,0 +1,835 @@
+@import url("./ultimate-music.css");
+@import url("./ultimate-panels.css");
+@import url("./ultimate-sessions.css");
+/* Opt-in guild tavern. Chat, the composer and inspectors stay in the DOM. */
+html[data-tavern] {
+  --u-edge: clamp(14px, 2.7vw, 54px);
+  --u-top: calc(max(14px, env(safe-area-inset-top)) + 64px);
+  --u-bottom: max(24px, env(safe-area-inset-bottom));
+  --u-log: 54vw;
+  --u-aqua: #83f5ff;
+  --u-amber: #ffc47a;
+  --u-glass: linear-gradient(115deg, #0e2633f5, #06131cf2 72%);
+  --u-border: 1px solid #79dce673;
+  --u-ui: system-ui, "Yu Gothic UI", sans-serif;
+  --u-game: var(--display);
+}
+html[data-tavern] body {
+  --panel: #0a1924;
+  --panel2: #0f2431;
+  --bg: #060e16;
+  --bg2: #091722;
+  --line: #2e4c59;
+  --ink: #edfaff;
+  --ink2: #cbe4ec;
+  --dim: #99b6c4;
+  --on: #05111b;
+  --acc: var(--u-aqua);
+  --cyan: #64e4f9;
+  --pink: #ff9dc8;
+  --gold: #ffbe78;
+  --mint: #85f4bc;
+  --orange: #ffac6f;
+  --red: #ff7e81;
+  --lemon: #ffe098;
+  --grape: #bdb9ff;
+  --body: var(--u-ui);
+  --display: var(--u-ui);
+}
+html[data-tavern] body::before, html[data-tavern] body::after,
+html[data-tavern] :is(#fx, #cutin, #colorwash) { display: none; }
+#ult-room, #ult-ui { position: fixed; inset: 0; pointer-events: none; }
+/* A persistent space warning must leave the footer, board pagination,
+   game controls and input accessible. Give it its own row and keep the
+   canvas and all projected keyboard targets in the same rectangle. */
+html[data-tavern] body:has(> .dk-bar:not([hidden])) { --u-alert: 48px; }
+html[data-tavern] body > .dk-bar:not([hidden]) {
+  top: env(safe-area-inset-top); bottom: auto; left: 0; right: 0; max-width: none;
+  height: var(--u-alert); padding: 0 max(6px,env(safe-area-inset-right)) 0 max(6px,env(safe-area-inset-left));
+  box-sizing: border-box; justify-content: center; flex-wrap: nowrap; gap: 8px; border-width: 0 0 2px;
+}
+html[data-tavern] body > .dk-bar .dk-text { flex: 0 1 auto; max-height: 100%; overflow: auto; }
+html[data-tavern] body > .dk-bar .chip { flex: none; min-height: 44px; padding: 0 6px; }
+html[data-tavern] body > .dk-bar .dk-x { min-width: 44px; }
+html[data-tavern] :is(#ult-room, #ult-ui, #ult-play, #ult-studs, .ult-notes) { top: var(--u-alert, 0px); }
+@media (max-width: 480px) {
+  html[data-tavern] body > .dk-bar:not([hidden]) { gap: 4px; font-size: 11px; line-height: 1.25; }
+  html[data-tavern] body > .dk-bar .dk-btn { max-width: 31vw; font-size: 11px; white-space: normal; }
+}
+#ult-room { background: #07141e url(/assets/ultimate/tavern.webp) center/cover no-repeat; isolation: isolate; overflow: hidden; }
+#ult-room canvas { display: block; width: 100%; height: 100%; }
+html:is([data-tavern="desk"],[data-tavern="board"],[data-tavern="music"],[data-tavern-game],[data-tavern="log"]:not([data-tavern-phone])):not([data-tavern-status]):not(:has(#encounter:not([hidden]))) #ult-room canvas {
+  pointer-events: auto; touch-action: pinch-zoom;
+}
+#ult-room::after {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(ellipse 74% 89% at 50% 44%, transparent 42%, #04070c4f 78%, #02080bea),
+    linear-gradient(#020810d9, transparent 18%, transparent 74%, #030c14ce);
+}
+html[data-tavern="log"] #ult-room::after {
+  background: radial-gradient(ellipse 82% 98% at 53% 49%, transparent 49%, #04070c69 90%, #02080bb5),
+    linear-gradient(#020810c9, transparent 16%, transparent 89%, #030c146e);
+}
+html[data-tavern="desk"] #ult-room:has(+ #ult-ui [data-rail])::after {
+  background: radial-gradient(ellipse 80% 120% at 50% 58%, transparent 50%, #04070c4f 86%, #02080bea),
+    linear-gradient(#020810d9, transparent 18%, transparent 93%, #030c1499);
+}
+.ult-flat { position: absolute; inset: 0; background: #07182928; }
+#ult-room[data-renderer="webgl2"] .ult-flat { display: none; }
+.ult-flat::after {
+  content: ""; position: absolute; inset: 79% 0 0;
+  background: linear-gradient(#147481, #46312722 2%, #59372855 27%, #120e11), url(/assets/ultimate/walnut.webp) center/cover;
+  border-top: 2px solid #a1f6ff;
+}
+.ult-flat > div {
+  position: absolute; top: 12%; left: 50%; width: 46vh; height: 124vh; transform: translateX(-50%);
+  background: url(/assets/ultimate/kujira.webp) 6.8% 0 / auto 100% no-repeat;
+  transition: left .55s ease;
+}
+html[data-tavern="log"] .ult-flat > div { left: 78%; }
+
+/* Navigation and the interaction points on the bar. */
+#ult-ui { z-index: 3; color: #edfbff; font: 600 14px/1.3 var(--u-ui); }
+#ult-ui [hidden] { display: none !important; }
+#ult-ui button, #app :is(.ult-home,.ult-tools-page,.ult-todo-nav button) {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  color: inherit; background: transparent; border: 0; padding: 0 15px; min-height: 44px; border-radius: 5px;
+  pointer-events: auto; touch-action: manipulation; white-space: nowrap;
+  transition: color .18s, background-color .18s, border-color .18s, box-shadow .18s;
+}
+#ult-ui button:focus-visible, #app :is(.ult-home,.ult-tools-page,.ult-todo-nav button):focus-visible { outline: 2px solid var(--u-aqua); outline-offset: 3px; }
+#ult-ui svg, #app :is(.ult-home,.ult-tools-page,.ult-todo-nav button) svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; flex-shrink: 0; }
+.ult-top, .ult-footer {
+  position: absolute; left: max(env(safe-area-inset-left), var(--u-edge)); right: max(env(safe-area-inset-right), var(--u-edge));
+  display: flex; align-items: center; gap: 16px;
+}
+.ult-top { top: max(14px, env(safe-area-inset-top)); }
+.ult-mark { display: flex; align-items: center; gap: 11px; filter: drop-shadow(0 2px 6px #001018); }
+#ult-ui .ult-mark svg {
+  width: 42px; height: 42px; color: var(--u-aqua); padding: 4px; border: 1px solid #99faffb5;
+  background: radial-gradient(circle at 55% 100%,#206376,#071820e3 70%);
+  box-shadow: inset 0 0 0 3px #05111c, inset 0 0 0 4px #446570, 0 0 12px #29bdcb35;
+}
+.ult-mark b { font: italic 900 23px/.98 var(--u-ui); letter-spacing: .045em; white-space: nowrap; }
+.ult-mark small { display: block; color: var(--u-aqua); font: 700 9px/1.4 var(--u-ui); letter-spacing: .245em; margin-top: 4px; }
+/* Raised keys. The two bevels are separate from the hit area so the
+   clipped corners never take a tap away or hide the floating TAP payout. */
+.ult-key {
+  --rim: #72c4ce;
+  --lit: #91f8ff;
+  --face: linear-gradient(170deg,#183640f7,#0a202aff 56%,#0a161feb);
+  --cut: 9px;
+  --shape: polygon(var(--cut) 0,100% 0,100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%,0 var(--cut));
+  position: relative; isolation: isolate;
+  font-variant-numeric: tabular-nums; text-shadow: 0 1px 2px #0009;
+  -webkit-tap-highlight-color: transparent;
+}
+.ult-key::before, .ult-key::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; z-index: -1;
+  clip-path: var(--shape); transition: translate .09s, filter .14s;
+}
+.ult-key::before {
+  background: linear-gradient(135deg, var(--rim), #42545c 34%, #18242b 58%, var(--rim) 94%, #fff6e5);
+  box-shadow: inset 0 -2px #030c12a6;
+}
+.ult-key::after {
+  inset: 1px 1px 3px;
+  background:
+    var(--signal, linear-gradient(transparent,transparent)),
+    linear-gradient(var(--lit),var(--lit)) left 8px bottom 3px / 14px 2px no-repeat,
+    repeating-linear-gradient(120deg,var(--rim) 0 2px,transparent 2px 4px) right 6px top 4px / 12px 3px no-repeat,
+    repeating-linear-gradient(0deg,#ffffff05 0 1px,transparent 1px 3px), var(--face);
+  box-shadow: inset 0 1px #e4ffff2b, inset 0 -1px #050c17b3, inset 0 0 0 3px #020c131c;
+}
+.ult-key:is(.live,.waiting) { --signal: radial-gradient(circle at calc(100% - 9px) 8px,#fff1b6 0 2px,#ffa32f 3px,#542500 4px,transparent 6px); }
+.ult-key:is(:focus-visible,[aria-expanded="true"],[aria-pressed="true"])::after,
+#ult-gm button:is(:hover,:focus-visible) .ult-key::after { filter: brightness(1.35); }
+@media (hover: hover) {
+  .ult-key:enabled:hover::after { filter: brightness(1.36); }
+  .ult-key:enabled:hover svg { filter: drop-shadow(0 0 4px currentColor); }
+}
+.ult-key:is(:active,[data-held])::after, #ult-gm:active .ult-key::after {
+  translate: 0 2px; filter: brightness(1.55); box-shadow: inset 0 3px 5px #020d1b70;
+}
+.ult-key:disabled { cursor: default; }
+.ult-key svg { color: var(--lit); }
+.ult-home { --lit: #a4ffff; --rim: #81ecf5; }
+#ult-ui .ult-home { color: #e2fcff; }
+.ult-nav, .ult-more, .ult-index {
+  display: flex; align-items: center; padding: 3px; gap: 2px;
+  background: linear-gradient(168deg,#28424a,#020a0fde 38%,#050e14f5 80%,#3e5556);
+  border: 1px solid #81969691; box-shadow: inset 0 1px #bfd5cd42, 0 5px 17px #0107097d;
+}
+.ult-nav { margin-left: auto; }
+#ult-ui .ult-nav button { color: #e1f7fa; font: 700 12px/1.15 var(--u-ui); letter-spacing: .06em; }
+.ult-nav .ult-key, .ult-index .ult-key:not(.ult-home), .ult-more .ult-key {
+  --cut: 4px; --rim: #476169; --face: linear-gradient(180deg,#172c34,#0e1c25 55%,#10232b);
+}
+:is(.ult-nav, .ult-index, .ult-more) .ult-key:not(.ult-home)::after {
+  background: linear-gradient(var(--rim),var(--rim)) center bottom 2px / 11px 2px no-repeat, var(--face);
+}
+#ult-ui .ult-nav button:is([aria-expanded="true"],[aria-pressed="true"]) {
+  --face: linear-gradient(#185767,#0e383f); --rim: var(--u-aqua); color: #fff;
+}
+#ult-ui .ult-nav [data-action="retro"] {
+  --rim: #dbaa74; --face: linear-gradient(150deg,#593522,#2b2019); color: #ffcf8d;
+  font-size: 14px; letter-spacing: .1em;
+}
+.ult-more {
+  flex-direction: column; align-items: stretch; position: absolute; right: 0;
+  top: calc(100% + 8px); z-index: 3; max-height: calc(100dvh - var(--u-top) - var(--u-bottom) - var(--u-alert,0px) - 10px);
+  overflow-y: auto; background-color: #04101a;
+}
+#ult-ui .ult-more button { justify-content: flex-start; min-width: 175px; }
+#ult-ui .ult-more svg { color: var(--u-aqua); }
+html[data-tavern="desk"] #ult-ui:not([data-roaming]) [data-action="back"], html:not([data-tavern="desk"]) .ult-mark,
+#ult-ui[data-roaming] .ult-mark { display: none; }
+.ult-footer { bottom: var(--u-bottom); }
+.ult-cr {
+  font: 700 clamp(16px,1.4vw,20px)/1.25 var(--u-game); font-variant-numeric: tabular-nums; color: #ffdc9d;
+  text-shadow: 0 2px 5px #000; white-space: nowrap; padding: 7px 13px 7px 9px;
+  background: linear-gradient(102deg,#160f0add,#22160988 85%,transparent); border-left: 2px solid #e8aa6e;
+}
+.ult-cr::before { content: ""; display: inline-block; margin-right: 9px; width: 9px; height: 9px; transform: rotate(45deg); border: 2px solid; background: #f6ae5b6b; box-shadow: 0 0 8px #ffc98699; }
+#ult-ui .ult-footer button { margin-left: auto; font-size: 13px; min-width: 0; max-width: min(430px, 68vw); flex-direction: row-reverse; }
+.ult-footer button span { overflow: hidden; text-overflow: ellipsis; }
+.ult-footer button svg { box-sizing: content-box; padding-left: 9px; border-left: 1px dashed #97dfe899; }
+.ult-loading { position: absolute; left: 50%; transform: translateX(-50%); color: var(--u-aqua); }
+#ult-ui #ult-gm {
+  position: absolute; inset: 14% auto auto 50%; transform: translateX(-50%); height: 67%; width: min(39vw, 47vh);
+  display: flex; justify-content: center; align-items: flex-end; pointer-events: none;
+}
+#ult-ui #ult-gm button { padding: 0; touch-action: pinch-zoom; }
+.ult-name {
+  display: grid; grid-template-columns: 1fr auto; text-align: left; align-items: center; gap: 2px 26px;
+  padding: 12px 14px 12px 25px; position: relative; isolation: isolate;
+  background:
+    radial-gradient(circle at 9px 15px, #c2e1df 1px, #34505b 2px, #000 3px, transparent 3.6px),
+    radial-gradient(circle at 9px calc(100% - 12px), #c2e1df 1px, #34505b 2px, #000 3px, transparent 3.6px),
+    repeating-linear-gradient(0deg,#85e7fb08 0 1px,transparent 1px 4px),
+    linear-gradient(115deg,#123140f5 35%,#0b1b25fa 35%,#071520f0);
+  clip-path: polygon(12px 0, 42% 0, calc(42% + 4px) 4px, 100% 4px, 100% calc(100% - 11px),
+    calc(100% - 11px) 100%, 0 100%,0 12px);
+  box-shadow: inset 0 -2px #4bb7c5, inset 0 2px #83efff, inset 0 0 0 1px #8cdbe19e;
+}
+.ult-name::before, .ult-name::after { content: ""; height: 3px; position: absolute; pointer-events: none; }
+.ult-name::before { top: 3px; right: 0; width: 58%; background: linear-gradient(90deg,#4e9096, #77fbff); }
+.ult-name::after { bottom: 2px; left: 20px; width: 37px; background: repeating-linear-gradient(-58deg,#75cdd9 0 3px,transparent 3px 6px); }
+.ult-name small { font-size: 10px; font-weight: 800; letter-spacing: .19em; color: var(--u-aqua); text-transform: uppercase; }
+.ult-name b { grid-row: 2; font-size: 21px; letter-spacing: .06em; text-shadow: 0 2px 4px #02090d; }
+.ult-name em {
+  --rim: #dbffff; --lit: #095066; --face: linear-gradient(157deg,#b2fff8,#58e8f6 65%,#3abadc);
+  grid-row: 1 / 3; grid-column: 2; font: inherit; font-weight: 800; display: flex; align-items: center;
+  gap: 7px; padding: 12px 15px; margin-top: 3px; color: #042334; text-shadow: 0 1px #caffffa1;
+}
+.ult-name em svg { stroke-width: 2.2; }
+#ult-gm button:is(:hover,:focus-visible) .ult-name { box-shadow: inset 0 0 0 2px #c3faff, inset 0 0 23px #41e7ff61; }
+.ult-tables {
+  position: absolute; top: 81%; left: 6%; right: 6%; display: flex; gap: 8px;
+}
+/* Leave the bell and the vinyl directly tappable, including their front rims. */
+html:not([data-tavern-phone]) #ult-ui .ult-tables { right: 40%; }
+#ult-ui .ult-tables button, #ult-ui[data-facing="slot"] .ult-orbit [data-action="visit"] {
+  --lit: #ffcb81; --rim: #df9955;
+  --face: linear-gradient(157deg,#54311e 0%,#312014fa 50%,#231713fa);
+  color: #ffe6b9; font: 700 17px/1.12 var(--u-game); letter-spacing: .065em;
+}
+#ult-ui .ult-tables [data-action="tap"] {
+  --lit: #632a0b; --rim: #fff1b0; --face: linear-gradient(165deg,#ffde98,#ffae4d 58%,#e78d32);
+  margin-left: auto; touch-action: none; user-select: none; color: #291100; text-shadow: 0 1px #fff6cf88;
+}
+#ult-room[data-point="double"] + #ult-ui [data-action="double"],
+#ult-room[data-point="holdem"] + #ult-ui [data-action="holdem"],
+#ult-room:is([data-point="tap"],[data-point="hostTap"]) + #ult-ui [data-action="tap"],
+#ult-room[data-point="slot"] + #ult-ui [data-action="slot"] { filter: brightness(1.35) drop-shadow(0 0 7px #ffb5547d); }
+.ult-rush {
+  position: absolute; bottom: calc(100% + 9px); right: 0; padding: 5px 12px;
+  font: 700 17px/1.3 var(--u-game); letter-spacing: .025em; white-space: nowrap;
+  color: #a0faff; background: linear-gradient(108deg,#12313bed,#04121dfc); border: 1px solid #63d2de;
+  clip-path: polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
+  pointer-events: none; text-shadow: 0 1px 6px #13575d;
+}
+.ult-rush[data-crit] { color: #ffe588; border-color: #ffbe78; background: linear-gradient(110deg,#583012,#150e0a); }
+.ult-rush b { margin-left: .6em; color: #fff; text-shadow: 0 0 8px currentColor; }
+.ult-gain {
+  position: fixed; pointer-events: none; opacity: 0; white-space: nowrap;
+  font: 700 clamp(24px,2.1vw,34px)/1.12 var(--u-game); letter-spacing: .03em;
+  color: #ffe7a5; -webkit-text-stroke: 4px #1d0c08; paint-order: stroke fill;
+  text-shadow: 0 4px #241206, 0 2px 10px #ff9e16;
+}
+.ult-gain[data-crit] { color: #fffabe; font-size: clamp(28px,2.6vw,40px); text-shadow: 0 5px #8a410e, 0 1px 12px #ff9e16; }
+html[data-tavern-phone] .ult-rush {
+  font-size: clamp(13px,4vw,17px); right: min(-20vw, -42px); max-width: 94vw;
+}
+html[data-tavern="desk"]:not([data-tavern-phone]) .ult-rush {
+  bottom: auto; top: calc(100% + 6px); right: 50%; translate: 50% 0;
+}
+/* The score is a transient caption. All play targets remain on the table. */
+.ult-score {
+  position: absolute; left: 50%; top: 43%; pointer-events: none; opacity: 0;
+  display: grid; justify-items: center; gap: .12em; white-space: nowrap;
+  font: 700 clamp(28px,min(9vw,7vh),68px)/1.1 var(--u-game); letter-spacing: .025em;
+  color: #ffdf6f; text-shadow: 0 .085em #753512, 0 .12em .03em #180b04, 0 0 .42em #ffac28c2;
+}
+.ult-score::before {
+  content: ""; position: absolute; z-index: -1; inset: -.43em -1.3em -.5em;
+  background: radial-gradient(ellipse closest-side,#130801fa 18%,#140902de 59%,#190d0580 79%,transparent);
+}
+.ult-score span {
+  display: flex; align-items: center; gap: .55em; color: #fffbc9;
+  font-size: .49em; letter-spacing: .13em; text-shadow: 0 2px #211005, 0 0 .3em #451700;
+  -webkit-text-stroke: .16em #270f05; paint-order: stroke fill;
+  background: linear-gradient(90deg,transparent,#241306ef 22% 78%,transparent); padding: .07em .3em;
+}
+.ult-score span::before, .ult-score span::after {
+  content: ""; width: 2.45em; height: .46em; background: linear-gradient(90deg,#ff971100,#ffdb6e 68%,#fff8cc);
+  clip-path: polygon(0 38%,75% 38%,75% 62%,0 62%,0 38%,80% 38%,90% 0,100% 50%,90% 100%,80% 62%);
+}
+.ult-score span::after { transform: scaleX(-1); }
+.ult-score b { -webkit-text-stroke: .15em #251007; paint-order: stroke fill; }
+.ult-score[data-kind="points"] b { color: #a6ffff; text-shadow: 0 .08em #046377,0 0 .36em #00ffdd; }
+.ult-score[data-kind="paid"]:not([data-level="0"]) b { color: #fff3a2; }
+.ult-score[data-level="0"] { font-size: clamp(22px,5vw,35px); color: #f2e5cd; text-shadow: 0 .07em #4d4134; }
+html[data-tavern="slot"] .ult-score { top: 36%; }
+@media (max-width: 540px) {
+  .ult-score { top: 38%; }
+}
+#ult-ui .ult-tables button[aria-disabled="true"] { filter: grayscale(.7); opacity: .8; }
+html:not([data-tavern="desk"]) :is(.ult-tables, #ult-ui #ult-gm, #ult-ui [data-action="resume"], .ult-loading),
+html[data-tavern="log"] .ult-footer { display: none; }
+html[data-tavern-status] #ult-ui :is(.ult-footer, .ult-tables, #ult-gm),
+html[data-tavern]:has(#encounter:not([hidden])) #ult-ui :is(.ult-footer, .ult-tables, #ult-gm) { display: none; }
+html[data-tavern]:has(#encounter:not([hidden])) :is(#ult-play, #ult-studs, #ult-ui .ult-board),
+html[data-tavern-game]:has(#encounter:not([hidden])) #ult-ui { visibility: hidden; }
+/* Keep the same bell shortcut at the counter while reading on desktop.
+   A phone log and an open viewer have no spare space on that side. */
+html[data-tavern="log"]:not([data-tavern-phone],[data-tavern-status]):not(:has(#encounter:not([hidden]),.diff-panel:not([hidden]),.lightbox))
+  #ult-room[data-renderer="webgl2"] + #ult-ui .ult-tables {
+  display: flex; inset: auto var(--u-edge) var(--u-bottom) auto;
+}
+html[data-tavern="log"] #ult-ui .ult-tables button:not([data-action="tap"]) { display: none; }
+
+/* Free look is local to the room. All log gestures remain on the DOM. */
+html[data-tavern="desk"] #ult-room canvas, html[data-tavern="desk"] #ult-ui #ult-gm { touch-action: pinch-zoom; }
+html[data-tavern="desk"] #ult-room canvas { cursor: grab; }
+#ult-room canvas[data-panning] { cursor: grabbing !important; }
+#ult-ui .ult-orbit { position: absolute; inset: 0; }
+#ult-ui .ult-orbit button {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 48px;
+  --face: linear-gradient(125deg,#132d39d1,#040c12cf); --rim: #81bfc9; --cut: 11px;
+  padding: 0; color: #e0fcff;
+}
+#ult-ui .ult-orbit [data-action="turnLeft"] { left: max(10px, env(safe-area-inset-left)); }
+#ult-ui .ult-orbit [data-action="turnRight"] { right: max(10px, env(safe-area-inset-right)); }
+#ult-ui .ult-orbit button:not([data-action="visit"]) span { display: none; }
+#ult-ui .ult-orbit [data-action="turnLeft"] {
+  --shape: polygon(0 var(--cut),var(--cut) 0,100% 0,100% 100%,var(--cut) 100%,0 calc(100% - var(--cut)));
+}
+#ult-ui .ult-orbit [data-action="turnRight"] {
+  --shape: polygon(0 0,calc(100% - var(--cut)) 0,100% var(--cut),100% calc(100% - var(--cut)),calc(100% - var(--cut)) 100%,0 100%);
+}
+#ult-ui .ult-orbit [data-action="visit"] {
+  top: auto; bottom: max(14%, 74px); left: 50%; transform: translateX(-50%);
+  width: auto; padding: 0 22px; flex-direction: row-reverse; color: var(--u-aqua);
+}
+.ult-look-tip {
+  position: absolute; top: max(30px, calc(14px + env(safe-area-inset-top))); left: 34%;
+  color: #d1e3e8; transform: translateX(-50%); font-size: 12px; font-weight: 500;
+  letter-spacing: .045em; white-space: nowrap; text-shadow: 0 1px 8px black;
+}
+.ult-look-tip[data-cue] {
+  top: max(22px, calc(6px + env(safe-area-inset-top))); color: #ffdc9f;
+  font-weight: 700; letter-spacing: normal; background: #11140fe0;
+  padding: 6px 12px; border-bottom: 1px solid #dca44d;
+}
+@media (max-width: 1080px) {
+  .ult-look-tip[data-cue] { top: calc(var(--u-top) + 4px); left: 50%; }
+}
+html:not([data-tavern="desk"]) .ult-orbit, html[data-tavern-status] .ult-orbit,
+html[data-tavern]:has(#encounter:not([hidden])) .ult-orbit,
+#ult-ui:not([data-roaming]) [data-action="visit"], #ult-ui[data-roaming] :is(.ult-tables,#ult-gm,.ult-look-tip) { display: none; }
+html[data-tavern="desk"] #ult-room[data-travelling] + #ult-ui :is(#ult-gm button,.ult-tables,[data-action="visit"]) { opacity: 0; pointer-events: none; }
+@media (max-width: 970px) {
+  .ult-look-tip { top: calc(var(--u-top) + 3px); left: 50%; font-size: 11px; }
+}
+@media (max-height: 600px) {
+  .ult-look-tip:not([data-cue]) { display: none; }
+  .ult-look-tip[data-cue] { font-size: 11px; padding: 4px 7px; }
+}
+
+/* Neutralize the pager's visual placement only. It still owns the phone controls. */
+html[data-tavern] body #app {
+  position: fixed; inset: calc(var(--u-top) + var(--u-alert, 0px)) auto var(--u-bottom) max(var(--u-edge), env(safe-area-inset-left));
+  width: var(--u-log); height: auto !important; min-height: 0; display: flex; flex-direction: column; gap: 11px; padding: 0 !important;
+  pointer-events: none; transform: none !important; z-index: 2;
+}
+html[data-tavern] #app :is(.grid,.duo-log,.m-pager,.m-main,.m-side,.side) { display: contents !important; }
+html[data-tavern] #app :is(.hud,.sessions,.m-menu,.m-top,.m-hint,.m-ticker,.m-scrim,.m-row,.d-scrim,.d-side-top,.side-row,.split,.kujira,.combo-box) { display: none !important; }
+html[data-tavern] #app .panel {
+  pointer-events: auto; background: var(--u-glass); border: var(--u-border); border-radius: 8px;
+  box-shadow: 0 12px 42px #02051280, inset 0 0 24px #6fedff0a, inset 0 1px #9afaff42 !important; margin: 0;
+}
+html[data-tavern] #app .panel-title { position: static; display: flex; gap: 8px; padding: 10px 14px; align-items: center; border-bottom: 1px solid #4163707a; }
+html[data-tavern] #app .panel-title > span { color: var(--u-aqua); background: none; border: 0; padding: 0; }
+html[data-tavern] #app .panel-title .log-session { display: none; }
+html[data-tavern] #app .log-panel { flex: 1 1 0; min-height: 0; overflow: hidden; }
+html[data-tavern] #app .transcript { padding: 13px; font-size: 15px; }
+html[data-tavern] #app .empty-hint :is(.welcome-logo,.kb-only,.touch-only) { display: none !important; }
+html[data-tavern] #app .msg.sys.empty-hint { background: #18435845; border: 1px solid #487481; padding: 15px; color: var(--ink2); }
+html[data-tavern] #app .transcript .msg {
+  --dim: #abccda; --ink2: #d8edf7; --line: #426270;
+  border-radius: 5px;
+}
+html[data-tavern] #app .md-code > pre { border-color: #436a79; background: #050f18; font-size: 14px; color: #e5f2fa; }
+html[data-tavern] #app .md-code > pre code { font-size: 13px; }
+html[data-tavern] #app .md-code-lang { font-size: 11px; }
+html[data-tavern] #app .md-copy:not(.ok,.fail) { opacity: 1; color: #d1f8ff; border-color: #4b7b90; background: #103044; }
+html[data-tavern] #app .md-copy:hover { border-color: var(--u-aqua); }
+html[data-tavern] #app .composer:focus-within { border-color: #91f2ff; box-shadow: 0 0 18px #3eddff30, inset 0 -2px #72f3ff !important; }
+html[data-tavern] #app .composer { flex: none; gap: 8px; padding: 10px; min-width: 0; }
+html[data-tavern] #app .input-tools { flex-wrap: wrap; }
+/* Compact keys for the chat, switcher and options. Keep the existing
+   warning, permission and destructive-action colours and labels. */
+html[data-tavern] :is(#app .composer .tool-btn:not(.live), #app .empty-hint button,
+    .modal .chip:not(.armed,.danger,.save,.on,.off), .sw-btn:not(.armed), #app .md-copy:not(.ok,.fail)) {
+  color: #e1f4f7; border: 1px solid #507681; border-bottom-color: #335762;
+  background:
+    linear-gradient(135deg,#76bbc48f 3px,transparent 3.5px) top left / 8px 8px no-repeat,
+    linear-gradient(165deg,#1a3845,#0a202b 80%);
+  box-shadow: inset 0 1px #cefaff15, inset 0 -2px #030e19a6;
+}
+html[data-tavern] :is(#app .composer .tool-btn, #app .empty-hint button, .modal .chip:not(.danger,.armed), .sw-btn:not(.armed)):enabled:is(:hover,:focus-visible) {
+  border-color: var(--u-aqua); filter: brightness(1.2);
+}
+html[data-tavern] #app .composer .tool-btn { min-height: 31px; }
+html[data-tavern] #app .actions button, html[data-tavern] .ns-start {
+  --metal: #a8fff9; --shade: #41c3d6; --edge: #d5ffff;
+  color: #051f2b; font-weight: 800; text-shadow: 0 1px #f0fffe87;
+  border: 1px solid var(--edge);
+  clip-path: polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);
+  background:
+    repeating-linear-gradient(-55deg,currentColor 0 2px,transparent 2px 5px) right 5px top 4px / 19px 3px no-repeat,
+    linear-gradient(currentColor,currentColor) left 6px bottom 5px / 18px 2px no-repeat,
+    repeating-linear-gradient(0deg,#07192708 0 1px,transparent 1px 3px),
+    linear-gradient(150deg,var(--metal),var(--shade));
+  box-shadow: inset 0 2px #f4ffff40, inset 0 -3px #010e1c60, inset 0 0 0 3px #06182514;
+}
+html[data-tavern] #app .actions :is(.mic,.queue) {
+  --metal: #185461; --shade: #092531; --edge: #62ccd8; color: #a6f9ff; text-shadow: none;
+}
+html[data-tavern] #app .actions .steer, html[data-tavern] .ns-start {
+  --metal: #ffda95; --shade: #ee9e37; --edge: #ffefc6; color: #2b1703;
+}
+html[data-tavern] #app .actions .stop {
+  --metal: #5f2026; --shade: #280e1b; --edge: #ff707b; color: #ffd6d5; text-shadow: none;
+}
+html[data-tavern] #app .actions button:focus-visible, html[data-tavern] .ns-start:focus-visible {
+  outline: 2px solid currentColor; outline-offset: -5px;
+}
+html[data-tavern] #app .actions button:enabled:active, html[data-tavern] .ns-start:enabled:active {
+  box-shadow: inset 0 4px 6px #010e1c88; filter: brightness(1.12);
+}
+html[data-tavern]:not([data-tavern-phone]) body:not(.busy) #app #btn-send {
+  font-size: 23px; letter-spacing: .1em;
+}
+/* Printed ticket with two notches and a tear line. */
+html[data-tavern]:not([data-tavern-phone]) body:not(.busy) #app #btn-send::before {
+  content: ""; width: 33px; height: 21px; rotate: -10deg; border: 2px solid;
+  background:
+    linear-gradient(currentColor,currentColor) 4px 5px / 12px 2px no-repeat,
+    linear-gradient(currentColor,currentColor) 4px 10px / 8px 2px no-repeat,
+    repeating-linear-gradient(currentColor 0 3px,transparent 3px 5px) right 6px top / 2px 100% no-repeat;
+  clip-path: polygon(0 0,100% 0,100% 34%,90% 50%,100% 66%,100% 100%,0 100%,0 66%,10% 50%,0 34%);
+}
+html[data-tavern] #app #input { font-size: 16px; line-height: 1.55; }
+html[data-tavern="log"] #app :is(.log-panel,.composer) {
+  animation: ult-enter .4s ease-out;
+  background:
+    linear-gradient(90deg, var(--u-aqua), transparent) 0 0 / 21% 2px no-repeat,
+    linear-gradient(270deg, #7cf1ffba, transparent) 100% 100% / 14% 2px no-repeat,
+    radial-gradient(ellipse 68% 100% at 0 0, #1595b01f, transparent),
+    var(--u-glass);
+}
+/* Keep the type on a flat plane. Only the light on the edges has depth. */
+html[data-tavern="log"] #app .log-panel {
+  box-shadow: 0 12px 42px #02051280, 3px 4px 0 #0d334963, 5px 6px 0 -1px #76d5ff4a,
+    3px 2px 24px #45e9ff1c, inset 0 0 24px #6fedff0a !important;
+}
+html[data-tavern]:not([data-tavern="log"]) #app :is(.log-panel,.composer) { visibility: hidden; pointer-events: none; }
+@keyframes ult-enter { from { opacity: .15; transform: perspective(950px) rotateY(6deg) translateX(-2%); } }
+
+html[data-tavern] #app :is(.diff-panel,.quest-panel,.arena-panel) {
+  position: fixed; inset: var(--u-top) var(--u-edge) var(--u-bottom) auto;
+  width: calc(100vw - var(--u-log) - 3 * var(--u-edge)); padding: 0; z-index: 5;
+}
+html[data-tavern] #app .diff-panel { z-index: 7; background: #071521fa; }
+html[data-tavern] .diff-head { padding-top: 8px; }
+/* Status contains the task phase and the quest log. The playable ARENA
+   controls and TAP surface live at the bar. Keep approval controls intact. */
+html[data-tavern] #app .arena-panel { bottom: auto; min-height: 0; height: auto; }
+html[data-tavern] #app .quest-panel { top: calc(var(--u-top) + 56px); }
+html[data-tavern] #app :is(.arena-tap,.cz-tabs,.cz-panel) { display: none; }
+html[data-tavern] #app .arena-panel:not(:has(.encounter:not([hidden]))) .arena-wrap {
+  position: fixed; top: 0; left: -600px; width: 480px; height: 320px;
+  visibility: hidden; pointer-events: none;
+}
+html[data-tavern]:is(:not([data-tavern-status]),[data-tavern="todo"]):not(.arena-off) #app .arena-panel:not(:has(.encounter:not([hidden]))) {
+  display: flex; top: 0; left: -600px; right: auto; visibility: hidden; pointer-events: none;
+}
+html[data-tavern].arena-off #app .quest-panel { top: var(--u-top); }
+html[data-tavern]:not([data-tavern-status]) #app .quest-panel { display: none; }
+html[data-tavern] #app .arena-panel:has(.encounter:not([hidden])) {
+  display: flex; z-index: 9; top: var(--u-top); bottom: var(--u-bottom);
+  max-height: 630px; min-height: 0; background: #081626;
+}
+html[data-tavern] #app .arena-panel:has(.encounter:not([hidden])) .arena-wrap { flex: 1 1 auto; min-height: 0; height: auto; }
+html[data-tavern] .modal { background: #020b14a3; }
+html[data-tavern] :is(.sw-card,.opt-card,.ns-card) {
+  background: var(--u-glass); border: var(--u-border); box-shadow: 0 20px 60px #01040c99;
+  border-radius: 9px; animation: ult-enter .3s ease-out;
+}
+html[data-tavern] :is(.sw-head,.opt-head,.ns-head) {
+  background: linear-gradient(108deg,#103b48, #0c2632 68%,#172f36);
+  color: var(--u-aqua); border-bottom: 1px solid #558091;
+}
+html[data-tavern] :is(.sw-head,.opt-head,.ns-head) b { color: var(--u-aqua); font-weight: 700; }
+html[data-tavern] :is(.sw-close,.opt-close,.ns-close) { min-width: 38px; min-height: 36px; }
+html[data-tavern] .opt-nav { background: #04121eaa; border-color: #2a4a58; }
+html[data-tavern] .opt-tab {
+  border: 1px solid #284451; border-left: 3px solid #385565;
+  background: linear-gradient(110deg,#182f39cc,#0c1f29b3); color: #c5dce3; transform: none;
+}
+html[data-tavern] .opt-tab.on, html[data-tavern] .opt-tab:hover {
+  background: linear-gradient(105deg,#154d5c,#143340); border-color: #48848f; color: #e6ffff;
+  border-left-color: var(--u-aqua); box-shadow: inset 6px 0 12px #77f7ff18;
+}
+html[data-tavern] .opt-tab.on::before { display: none; }
+html[data-tavern] .opt-tab.on i { color: var(--u-aqua); }
+html[data-tavern] .opt-slider input { accent-color: var(--u-amber); }
+html[data-tavern] .opt-card .switch {
+  --lamp: #92aab0; color: var(--lamp); font: 800 11px/1 var(--u-ui); letter-spacing: .06em;
+  background: #030e16; border: 1px solid #486471; box-shadow: inset 0 2px 5px #000,0 1px #94c7d238;
+}
+html[data-tavern] .opt-card .switch[aria-pressed="true"] {
+  --lamp: #85fff5; border-color: #4dabb0; background: #08292f;
+}
+html[data-tavern] .opt-card .switch i {
+  width: 22px; height: calc(100% - 6px); border: 1px solid #415767;
+  background:
+    repeating-linear-gradient(90deg,#091c29 0 2px,transparent 2px 4px) center / 10px 60% no-repeat,
+    linear-gradient(155deg,#e0ebec,var(--lamp) 50%,#587383);
+  box-shadow: inset 0 1px #fff9,inset 0 -2px #28394995,0 2px 5px #000;
+}
+html[data-tavern] .seg button.on { background: var(--u-aqua); color: #05202b; }
+html[data-tavern-phone] :is(.opt-card .switch, .opt-tab, .opt-close, .ns-close, .sw-close, .sw-new) { min-height: 44px; }
+html[data-tavern-phone] :is(.opt-close, .ns-close, .sw-close) { min-width: 44px; }
+html[data-tavern-phone] .opt-head { gap: 4px 8px; padding: 7px 10px; }
+html[data-tavern-phone] .opt-head .opt-setup { min-height: 44px; margin-left: auto; }
+@media (max-width: 539px) {
+  html[data-tavern-phone] .opt-head { flex-wrap: wrap; }
+  html[data-tavern-phone] .opt-hint { order: 1; flex: 1 1 100%; line-height: 1.4; }
+  html[data-tavern-phone] .opt-nav { gap: 3px; padding: 5px; }
+  html[data-tavern-phone] .opt-tab { padding-inline: 4px; gap: 3px; justify-content: center; }
+}
+@media (max-width: 365px) {
+  html[data-tavern-phone] .opt-tab i { display: none; }
+}
+/* Keep the settings reachable on a phone held sideways. */
+@media (min-width: 540px) and (max-height: 510px) {
+  html[data-tavern-phone] .opt-main { grid-template-columns: 142px minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+  html[data-tavern-phone] .opt-nav { flex-flow: column nowrap; overflow-y: auto; border-right: 1px solid #2a4a58; }
+  html[data-tavern-phone] .opt-tab { flex: none; font-size: 11px; gap: 5px; }
+}
+html[data-tavern] .opt-label small { font-size: 12px; line-height: 1.55; color: #b4d4e2; }
+html[data-tavern] .sw-row { min-height: 48px; }
+html[data-tavern] .sw-row.sel { background: #1c495f91; border-color: var(--u-aqua); }
+html[data-tavern] .sw-title { color: #f5fbff; font-size: 14px; }
+@media (min-width: 1150px) and (min-height: 620px) and (min-aspect-ratio: 6/5) {
+  html[data-tavern] #switcher { place-items: center start; padding-inline: var(--u-edge); background: linear-gradient(90deg,#02101ee0,#050b1944); }
+  html[data-tavern] #options { place-items: center end; padding-inline: var(--u-edge); background: linear-gradient(-90deg,#02101ee0,#050b1944); }
+  html[data-tavern] #switcher .sw-card { width: min(60vw, 900px); }
+  html[data-tavern] #options .opt-card { width: min(65vw, 1024px); height: min(84vh, 820px); }
+  html[data-tavern]:has(#options:not([hidden]), #switcher:not([hidden])) :is(#app,#ult-ui) { visibility: hidden; }
+  html[data-tavern] #ult-room[data-renderer="flat"]:has(~ #switcher:not([hidden])) .ult-flat > div { left: 78%; }
+  html[data-tavern] #ult-room[data-renderer="flat"]:has(~ #options:not([hidden])) .ult-flat > div { left: 21%; }
+}
+html[data-tavern] .lightbox { background: #020812e3; }
+
+/* The game is played entirely on the meshes. Keep the regular casino state
+   machine mounted without painting or hit-testing any of the ARENA panel. */
+html[data-tavern-game] :is(#banner,.ult-footer) { display: none; }
+html[data-tavern-game] #ult-room::after {
+  background: radial-gradient(ellipse 76% 94% at 50% 55%, transparent 54%, #02080b60 92%, #01060bc7);
+}
+html[data-tavern-game] .ult-nav { visibility: hidden; }
+#ult-play, #ult-studs, .ult-notes {
+  position: fixed; inset: 0; pointer-events: none; overflow: hidden;
+  outline: 0; clip-path: inset(50%);
+}
+#ult-play > *, #ult-studs > *, #ult-ui .ult-notes button {
+  position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; margin: 0; border: 0;
+  white-space: nowrap; overflow: hidden; pointer-events: none;
+}
+
+/* Paper, pins and their text are 3D objects on the wall. Leave only
+   navigation here, outside the area occupied by the sheets. */
+html[data-tavern="board"] :is(.ult-footer,.ult-nav,#banner) { display: none; }
+html[data-tavern="board"] #ult-room::after {
+  background: linear-gradient(#020a13b3, transparent 18%, transparent 82%, #020a13da);
+}
+.ult-book, .ult-index, .ult-empty {
+  position: absolute; left: 50%; transform: translateX(-50%);
+}
+.ult-book, .ult-empty {
+  background: linear-gradient(150deg,#213c42f5,#071820ed);
+  border: 1px solid #729aa3; box-shadow: inset 0 2px #bbebeb20,0 5px 15px #01091260;
+}
+.ult-book {
+  top: max(14px,env(safe-area-inset-top)); font-size: clamp(14px, 1.4vw, 18px); color: var(--file-color);
+  display: flex; min-height: 46px; align-items: center; max-width: min(52vw,720px); width: max-content;
+  white-space: nowrap; border-inline: 3px solid var(--file-color); padding-inline: 14px;
+  pointer-events: auto; user-select: none; -webkit-touch-callout: none;
+}
+.ult-book > div { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ult-book-name { overflow: hidden; text-overflow: ellipsis; color: #fcfcf0; }
+.ult-book-count { padding: 3px 7px; background: #05151c; font: 800 14px/1.2 var(--u-ui); }
+.ult-board[data-level="groups"] .ult-book :is(.ult-book-name,svg:nth-child(2)),
+.ult-board[data-level="sessions"] .ult-book > div > svg:first-child { display: none; }
+.ult-board[data-level="sessions"] .ult-book { background: linear-gradient(125deg,#36291c,#151f25 55%); }
+.ult-board[data-level="sessions"] .ult-book-level { color: var(--u-amber); font-size: .8em; }
+#ult-ui .ult-book button { color: var(--u-aqua); width: 44px; padding: 0; margin: 0 -10px 0 5px; }
+#ult-ui .ult-book button:is(:hover,.pop-open) { background: #83f5ff21; }
+.ult-index {
+  bottom: max(10px,env(safe-area-inset-bottom)); width: max-content; max-width: calc(100vw - 12px);
+}
+.ult-pages { display: flex; align-items: center; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ult-page { padding-inline: 6px; text-align: center; color: #ffdb94; }
+#ult-ui .ult-pages button { padding: 0; width: 44px; }
+#ult-ui .ult-pages button span { display: none; }
+#ult-ui .ult-index button { font-size: 13px; color: var(--u-aqua); }
+#ult-ui .ult-index button:disabled { opacity: .46; }
+#ult-ui .ult-index [data-action="create"] { --lit: #ffdc99; --rim: #e7a668; color: #ffdc99; }
+.ult-empty { top: 44%; width: max-content; max-width: 84vw; padding: 18px 26px; }
+@media (max-width: 680px), (max-height: 510px) {
+  .ult-book { top: max(8px,env(safe-area-inset-top)); max-width: 62vw; padding: 0 10px; }
+  .ult-book > div { gap: 6px; }
+  .ult-index { bottom: max(4px,env(safe-area-inset-bottom)); gap: 0; padding: 1px; }
+  #ult-ui .ult-index button { padding: 0 10px; gap: 5px; min-width: 44px; }
+  #ult-ui .ult-index [data-action="groups"] span,
+  #ult-ui .ult-index:has(.ult-pages:not([hidden])) button span { display: none; }
+}
+
+html[data-tavern] #banner { left: 78%; top: 88%; background: #081722e8; padding: 8px 12px; }
+html[data-tavern] #banner .b-title { font-size: 16px; filter: none; -webkit-text-stroke: 0; }
+html[data-tavern] #banner .b-sub { font-size: 12px; }
+html[data-tavern] #banner .b-title span { transform: none !important; opacity: 1 !important; }
+/* The turn result sits between the navigation controls, clear of the paper. */
+html[data-tavern="log"] #banner {
+  top: max(14px, env(safe-area-inset-top)); left: calc(50vw - 218px);
+  max-width: min(45vw, 100vw - 785px); border-radius: 6px; padding: 4px 10px;
+  border: var(--u-border); transform: translateX(-50%) !important; filter: none !important;
+}
+html[data-tavern="log"] #banner :is(.b-title,.b-sub) {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3;
+}
+html[data-tavern]:has(.diff-open,.modal:not([hidden])) #banner { display: none; }
+
+/* Foldables and small windows. Keep readable text and ample space for the keyboard. */
+#ult-ui .ult-nav [data-action="more"] span { display: none; }
+#ult-ui .ult-mark svg { border-radius: 50% !important; }
+html[data-tavern] #app .panel, html[data-tavern] :is(.sw-card,.opt-card,.ns-card) { border-radius: 7px !important; }
+html[data-tavern] #app .msg { border-radius: 4px !important; }
+@media (max-width: 1050px), (max-height: 620px) {
+  html[data-tavern="log"] #banner { left: calc(50vw - 76px); max-width: calc(100vw - 500px); }
+  #ult-ui .ult-nav button { padding: 0 12px; }
+  #ult-ui .ult-nav button:not([data-action="retro"]) span { display: none; }
+  html[data-tavern] #app .panel-title { padding: 6px 9px; }
+  html[data-tavern] #app .transcript { padding: 8px; }
+  html[data-tavern] #app .composer { padding: 7px; }
+  html[data-tavern] #app :is(.diff-panel,.arena-panel:has(.encounter:not([hidden]))) { width: min(680px, 94vw); }
+}
+@media (max-width: 850px) {
+  html[data-tavern] { --u-edge: 10px; --u-bottom: max(12px, env(safe-area-inset-bottom)); }
+  #ult-ui .ult-tables button { padding: 0 10px; font-size: 15px; }
+  .ult-tables { left: 3%; right: 3%; }
+  .ult-name { padding: 9px 10px 9px 20px; gap: 2px 16px; }
+  .ult-name b { font-size: 18px; }
+  html[data-tavern-status] #app .panel:is(.arena-panel,.quest-panel) { width: min(440px, 94vw); }
+}
+@media (max-aspect-ratio: 9/10), (max-width: 740px) and (max-aspect-ratio: 7/6) {
+  html[data-tavern] { --u-log: calc(100vw - 2 * var(--u-edge)); --u-top: calc(max(8px, env(safe-area-inset-top)) + 54px); }
+  .ult-top { top: max(8px, env(safe-area-inset-top)); gap: 6px; }
+  .ult-mark b, #ult-ui [data-action="back"] span, #ult-ui .ult-nav button:not([data-action="retro"]) span { display: none; }
+  #ult-ui [data-action="back"] { padding: 0 12px; }
+  #ult-ui .ult-nav button { width: clamp(37px, 12vw, 47px); padding: 0; }
+  /* Reserve room for the studs. A new work phase must never move TAP
+     away from a finger that is already pressing it. */
+  #ult-ui #ult-gm { width: 76%; height: min(55%, calc(86% - 190px)); }
+  .ult-tables {
+    top: auto; bottom: max(117px, calc(12.6% + 35px));
+    left: var(--u-edge); right: var(--u-edge); gap: 6px;
+  }
+  #ult-ui .ult-tables button { flex: 1; min-width: 0; font-size: clamp(13px,3.9vw,16px); padding: 0 4px; }
+  #ult-ui .ult-tables [data-action="tap"] { flex: .56; }
+  #ult-ui .ult-tables button { flex-direction: column; gap: 3px; min-height: 55px; }
+  #ult-ui .ult-tables button svg { width: 19px; height: 19px; }
+  .ult-loading { bottom: 15vh; }
+  html[data-tavern] body #app { gap: 7px; }
+  html[data-tavern] #app :is(.diff-panel,.quest-panel,.arena-panel) { width: var(--u-log); }
+  html[data-tavern] #banner { left: 27%; top: 14%; white-space: normal; max-width: 44vw; }
+  html[data-tavern] #app .input-tools { gap: 5px; }
+  html[data-tavern] #app .log-panel { min-height: 0; }
+}
+@media (max-height: 660px) {
+  html[data-tavern] { --u-top: calc(52px + env(safe-area-inset-top)); --u-bottom: max(6px,env(safe-area-inset-bottom)); }
+  .ult-top { top: max(4px,env(safe-area-inset-top)); }
+  html[data-tavern] #app #input { min-height: 42px; height: 50px; }
+  html[data-tavern-game] .ult-footer { display: none; }
+  html:not([data-tavern-phone]) .ult-tables { top: 75%; }
+  #ult-ui #ult-gm { height: min(56%, calc(86% - 190px)); }
+}
+@media (max-height: 510px) {
+  .ult-footer { bottom: 6px; }
+  .ult-tables { top: auto; bottom: max(55px, 14%); left: var(--u-edge); right: var(--u-edge); }
+  #ult-ui #ult-gm { height: min(56%, calc(86% - 106px)); }
+  #ult-ui .ult-footer button { position: fixed; right: 8px; top: calc(58px + var(--u-alert, 0px)); padding: 0 10px; max-width: 29vw; }
+  html[data-tavern] body #app { gap: 5px; }
+  html[data-tavern] #app .input-tools { flex-wrap: nowrap; overflow-x: auto; }
+  html[data-tavern] #app .input-tools > * { flex: none; }
+  html[data-tavern] #app .actions { width: auto; }
+  html[data-tavern] #app .send { font-size: 16px; }
+  html[data-tavern] #app .actions :is(.send,.stop) { min-height: 44px; }
+  #ult-ui .ult-footer button { z-index: 2; }
+}
+/* Slide only chat and TODO. Viewers and approval controls stay fixed. */
+html[data-tavern-phone] {
+  --u-edge: 7px;
+  --u-log: calc(100vw - max(var(--u-edge), env(safe-area-inset-left)) - max(var(--u-edge), env(safe-area-inset-right)));
+  --u-top: calc(max(5px, env(safe-area-inset-top)) + 56px);
+  --u-bottom: max(7px, env(safe-area-inset-bottom));
+}
+html[data-tavern-phone] .ult-top { top: max(5px, env(safe-area-inset-top)); }
+html[data-tavern-phone] #ult-ui .ult-top .ult-home {
+  position: fixed; left: max(var(--u-edge),env(safe-area-inset-left)); bottom: var(--u-bottom);
+  min-width: 46px; padding: 0 12px; z-index: 1;
+}
+html[data-tavern-phone] #ult-ui[data-roaming] .ult-home span,
+html[data-tavern-phone] #app .ult-home span { display: none; }
+html[data-tavern-phone] #ult-ui[data-roaming] .ult-footer { padding-left: 59px; gap: 7px; }
+html[data-tavern-phone] #app .composer { position: relative; padding: 7px; }
+html[data-tavern-phone] #app .composer .ult-home {
+  position: absolute; bottom: 7px; left: 7px; padding: 0; width: 46px; height: 44px;
+  color: var(--u-aqua);
+}
+html[data-tavern-phone] #app .composer .input-tools {
+  margin-left: 53px; min-height: 44px; min-width: 0; align-items: center;
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain;
+}
+html[data-tavern-phone] #app .composer .input-tools > * { flex: none; }
+html[data-tavern-phone] #app .composer #chips:has(.chip-todo) { order: -1; flex: none; }
+html[data-tavern-phone] #app .composer .chip-todo {
+  max-width: calc(var(--u-log) - 122px); flex: none; min-height: 34px;
+  animation: none; background: var(--u-tile);
+}
+html[data-tavern-phone] #app .composer .chip-todo > span { overflow: hidden; text-overflow: ellipsis; }
+html[data-tavern-phone] #app .composer .chip-todo button { flex: none; min-width: 28px; min-height: 28px; }
+/* The phone pager defaults to pan-y for every descendant. Restore horizontal
+   panning on the scroll container and the icons where a gesture starts. */
+html[data-tavern] #app .composer :is(.input-tools,.input-tools *) { touch-action: manipulation; }
+#app .composer .ult-tools-page[hidden] { display: none; }
+html[data-tavern-phone] #app .composer .ult-tools-page {
+  position: absolute; bottom: 7px; right: 7px; width: 44px; height: 44px; padding: 0;
+  --lit: #ffda8d; --rim: #dfad6b;
+}
+html[data-tavern-phone] #app .composer .ult-tools-page.first svg { transform: rotate(180deg); }
+html[data-tavern-phone] #app .composer:has(.ult-tools-page:not([hidden])) .input-tools { margin-right: 51px; }
+html[data-tavern-phone] #app .composer .tool-btn { min-height: 40px; }
+html[data-tavern-phone] #ult-ui .ult-index { bottom: var(--u-bottom); }
+html[data-tavern-phone] #ult-ui .ult-index .ult-home { min-width: 44px; }
+html[data-tavern-phone] #ult-ui .ult-book { max-width: 90vw; }
+@media (max-width: 420px) {
+  html[data-tavern-phone] #ult-ui .ult-nav button { width: clamp(44px,12vw,47px); }
+  html[data-tavern-phone] #ult-ui .ult-index button { padding: 0 7px; }
+}
+@media (max-width: 350px) {
+  html[data-tavern-phone] #ult-ui .ult-mark { display: none; }
+  html[data-tavern-phone] #ult-ui .ult-nav { margin: auto; }
+  html[data-tavern-phone] #ult-ui .ult-page { padding-inline: 3px; font-size: 11px; }
+}
+html[data-tavern-phone] #app :is(.quest-panel,.diff-panel,.arena-panel:has(.encounter:not([hidden]))),
+html[data-tavern-phone][data-tavern-status] #app .arena-panel {
+  width: var(--u-log); right: max(var(--u-edge), env(safe-area-inset-right));
+}
+html[data-tavern-phone] body #app { gap: 6px; }
+html[data-tavern-phone] #app :is(.log-panel,.transcript,.ult-todo-page,.ult-todo-page .todo) { touch-action: pan-y pinch-zoom; }
+html[data-tavern-phone] #app :is(.log-panel,.composer) {
+  translate: var(--u-drag,0) 0;
+  transition: translate .18s ease-out;
+}
+html[data-tavern-phone] #app[data-swiping] :is(.log-panel,.composer) { transition: none; animation: none; }
+html[data-tavern-phone]:is([data-tavern="desk"],[data-tavern="board"]) #app :is(.log-panel,.composer) {
+  translate: var(--u-away,-105vw) 0;
+  transition: translate .22s ease-out, visibility 0s linear .22s;
+}
+html[data-tavern-phone][data-tavern="board"] #app { --u-away: 105vw; }
+html[data-tavern-phone][data-tavern="log"] #app :is(.log-panel,.composer) { animation: none; }
+html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) .ult-flat > div { left: calc(100% + 25vh); }
+html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) #banner { display: none; }
+html[data-tavern-phone][data-tavern="todo"] #app :is(.log-panel,.composer) {
+  translate: calc(-100vw + var(--u-drag,0px)) 0;
+  transition: translate .18s ease-out, visibility 0s linear .18s;
+}
+html[data-tavern-phone][data-tavern="todo"] #app[data-swiping] :is(.log-panel,.composer) { transition: none; }
+html[data-tavern-phone][data-tavern="todo"] #app[data-swiping="log"] :is(.log-panel,.composer) { visibility: visible; }
+html[data-tavern-phone] #app .quest-panel.ult-todo-page {
+  display: flex; flex-direction: column;
+  translate: var(--u-drag,0px) 0; transition: translate .18s ease-out;
+}
+html[data-tavern-phone] #app[data-swiping] .ult-todo-page { transition: none; }
+html[data-tavern-phone] #app[data-swiping="todo"] .ult-todo-page {
+  translate: calc(100vw + var(--u-drag,0px)) 0; pointer-events: none;
+}
+html[data-tavern-phone] #app .ult-todo-page[inert] { translate: 100vw 0; }
+html[data-tavern-phone][data-tavern="desk"] #app .ult-todo-page[inert] { translate: -100vw 0; }
+.ult-todo-nav { display: none; }
+#app .ult-todo-page .ult-todo-nav {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 7px;
+  background: #091924; border-top: 1px solid #437282;
+}
+#app .ult-todo-nav button {
+  flex: 0 1 calc(50% - 4px); padding-inline: 4px; gap: 5px; font: 650 13px/1.3 var(--u-ui);
+}
+html[data-tavern-phone] #app .ult-todo-nav .ult-home span { display: inline; }
+#app .ult-todo-nav .ult-home { --lit: var(--u-amber); --rim: #e5ad72; }
+#app .ult-todo-page .qtab[data-tab="log"] { display: none; }
+#app .ult-todo-page .qtab.on {
+  border: 0; padding: 0; min-height: 26px; background: none; color: var(--u-aqua); font-size: 18px;
+}
+#app .ult-todo-page .todo { padding: 12px; overscroll-behavior: contain; font: 14px/1.5 var(--u-ui); }
+#app .ult-todo-page .todo-h { color: var(--u-aqua); font: 700 14px/1.5 var(--u-ui); margin: 14px 0 5px; }
+#app .ult-todo-page .todo-h:first-child { margin-top: 0; }
+#app .ult-todo-page .todo-h.need { color: var(--u-amber); }
+#app .ult-todo-page .todo-h::after { content: ""; flex: 1; align-self: center; height: 1px; background: #527e8c88; }
+#app .ult-todo-page .todo-none { font-size: 13px; color: #b1cbd4; }
+#app .ult-todo-page :is(.todo-row,.todo-memo) {
+  min-height: 44px; padding: 5px 7px; margin-block: 3px; align-items: center; background: var(--u-tile); font-size: 14px;
+}
+#app .ult-todo-page :is(.todo-go,.todo-del,.todo-at) { min-width: 32px; min-height: 34px; justify-content: center; }
+#app .ult-todo-page .todo-at-ic { width: 17px; height: 17px; }
+#app .ult-todo-page .todo-tick { width: 20px; height: 20px; }
+html[data-tavern] #app .panel-title .ult-receipt { display: none; }
+html[data-tavern] #app .panel-title:has(.ult-receipt:not(:empty)) .ult-session-head { display: none; }
+html[data-tavern] #app .panel-title .ult-receipt:not(:empty) {
+  display: inline-flex; align-items: center; gap: 7px; font: 600 13px/1.35 var(--u-ui); color: var(--u-amber);
+}
+html[data-tavern] #app .panel-title .ult-receipt[data-type="report"] { color: var(--u-aqua); }
+.ult-receipt::before {
+  content: ""; width: 10px; height: 13px; border: 1px solid;
+  background: repeating-linear-gradient(currentColor 0 1px, transparent 1px 3px) center/6px 7px no-repeat;
+}
+.ult-receipt[data-type="report"]::before {
+  width: 15px; height: 10px; background: linear-gradient(34deg, transparent 47%, currentColor 49% 54%, transparent 56%);
+}
+html[data-tavern] body #app[data-keyboard] { top: max(calc(var(--u-top) + var(--u-alert, 0px)), var(--u-viewport-top)); bottom: var(--u-keyboard); }
+html[data-tavern] #app[data-keyboard] .input-tools { flex-wrap: nowrap; overflow-x: auto; }
+html[data-tavern] #app[data-keyboard] .input-tools > * { flex: none; }

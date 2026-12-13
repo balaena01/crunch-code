@@ -18,9 +18,9 @@ import { trajectorySection } from './trajectory.js';
 import { extensionsSection } from './extensions.js';
 
 export const KEYMAP = [
-  [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Alt+V', t('opt.keys.altV')]]],
+  [t('opt.keys.group.input'), [['Enter', t('opt.keys.enter')], ['Ctrl+Enter', t('opt.keys.ctrlEnter')], ['Esc', t('opt.keys.esc')], ['Ctrl+Shift+.', t('opt.keys.stop')], ['Alt+V', t('opt.keys.altV')]]],
   [t('opt.keys.group.session'), [[t('opt.keys.altNumKey'), t('opt.keys.altNum')], ['Alt+J', t('opt.keys.altJ')], ['Alt+[  /  Alt+]', t('opt.keys.altBrackets')], ['Alt+N', t('opt.keys.altN')], ['Alt+W', t('opt.keys.altW')], ['Ctrl+K', t('opt.keys.ctrlK')], [t('opt.keys.renameKey'), t('opt.keys.rename')]]],
-  [t('opt.keys.group.approval'), [['Enter', t('opt.keys.parry')], ['Shift+Enter', t('opt.keys.always')], ['Esc', t('opt.keys.dodge')], [t('opt.keys.holdKey'), t('opt.keys.hold')]]],
+  [t('opt.keys.group.approval'), [['Enter', t('opt.keys.parry')], ['Shift+Enter', t('opt.keys.always')], ['DODGE → Enter', t('opt.keys.dodge')], [t('opt.keys.holdKey'), t('opt.keys.hold')]]],
   [t('opt.keys.group.other'), [['Alt+M', t('opt.keys.altM')], ['Alt+P', t('opt.keys.altP')], ['Alt+O', t('opt.keys.altO')], ['Alt+G', t('opt.keys.altG')], ['Alt+I', t('opt.keys.altI')], ['Ctrl+,', 'OPTIONS'], [t('opt.keys.arenaKey'), t('opt.keys.arena')]]],
 ];
 
@@ -284,6 +284,10 @@ export class OptionsMenu {
   }
 
   buildVisual() {
+    const ultimate = this.toggle('ultimate', { onChange: () => this.close() });
+    ultimate.id = 'opt-ultimate';
+    ultimate.setAttribute('aria-label', t('ult.name'));
+    this.row(t('ult.name'), t('ult.help'), ultimate);
     this.row(t('opt.visual.fx'), t('opt.visual.fxHelp'), this.segmented('fx', [{ value: 0, label: 'FULL' }, { value: 1, label: 'LITE' }, { value: 2, label: 'CALM' }]));
     this.row(t('opt.visual.arenaOff'), t('opt.visual.arenaOffHelp'), this.toggle('arenaOff'));
     this.row(t('opt.visual.shake'), t('opt.visual.shakeHelp'), this.toggle('shake'));

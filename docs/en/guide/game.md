@@ -2,7 +2,7 @@
 
 # The game parts
 
-Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the ARENA effects, ARENA taps, the Cr games while no AI is working (DOUBLE UP, HOLD'EM, SHIP IT), the player's attacks in a RAID, and the big-win effects. Contents: [README.md](README.md).
+Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the ARENA effects, ARENA taps, the Cr games (DOUBLE UP, HOLD'EM, SHIP IT), the player's attacks in a RAID, and the big-win effects. Contents: [README.md](README.md).
 
 ## Incremental parts
 
@@ -38,7 +38,7 @@ Cr, LV, SHOP, RECORDS, GOALS and the shared battle (the incremental parts), the 
   | Turns in one battle | the number of turns that ended within one battle | 5, 10, 25, 50, 100, then every ×2 |
   | Past RAINBOW MAX | the stages past RAINBOW MAX | +1, +3, +5, +10, then +5 each |
   | BOSS DEFEAT BONUS | the colour stages brought back by one BOSS DEFEAT BONUS | 1, 2, 3, 4, 6, then +2 each |
-  | DOUBLE UP | DOUBLE UP wins in a row while no AI is working (separate from the battle) | 5, 7, 10, 15, then +5 each |
+  | DOUBLE UP | DOUBLE UP wins in a row (separate from the battle) | 5, 7, 10, 15, then +5 each |
   | SHIP IT BEST RELEASE | The furthest version released in one SHIP IT run | v0.1, v0.2, v0.3, v1.0 (the last step) |
   | SHIP IT v1.0 SHIPPED | The SHIP IT runs that released v1.0 | 1, 2, 3, 5, 10, then +5 each |
   | SHIP IT BEST SPIN | The most PT in one SHIP IT spin | 300, 1,000, 2,500, 5,000, 10,000, then ×2 each |
@@ -171,21 +171,21 @@ The line under the ARENA shows what a tap does in the current scene ("tap" on a 
 - The needle gets a little faster with each hit, up to a fixed speed. The gold range also gets a little narrower, down to a fixed width.
 - So that it can be seen on a phone, the ring is thick (with a black outline) and the needle is a thick bar with a round head. The gold gets brighter as the needle comes near it. The card shrinks to fit inside the ring, and the ring is drawn over the card. Five marks outside the ring show the steps to the next Lv (a GOOD fills half a mark). Under the card, the current multiplier shows, like `CAST ×2.99`.
 
-## The ARENA while no AI is working: TAP, DOUBLE UP, HOLD'EM, SHIP IT
+## ARENA games
 
-When no AI is working (the IDLE scene, and RESULT after a turn ends), and when the AI has answered and only work it started runs in the background (tests, training…; while the `STOP BACKGROUND` button shows), four buttons appear at the top left of the ARENA: `TAP` `DOUBLE UP` `HOLD'EM` `SHIP IT`.
+You can play `DOUBLE UP`, `HOLD'EM` and `SHIP IT` while the AI works. In 2D, choose a game at the top left of the ARENA. In the tavern, tap a game name at the bar, the cards or the slot machine.
 
-- `TAP`: the usual ARENA. Taps earn Cr. Pressing it on RESULT closes RESULT and goes back to the usual ARENA (tapping on RESULT only earns Cr; it does not close RESULT).
-- `DOUBLE UP`, `HOLD'EM` and `SHIP IT`: games where you bet Cr. The game's screen shows over the ARENA.
-- When you start typing in the input box, it goes back to `TAP`. When an AI starts working, it also goes back to `TAP` and the buttons disappear.
-- During background work, the buttons appear once the AI's tool cards have played out. While a game is open, the ARENA shows its IDLE scene; `TAP` brings back the AI's scene. When the AI goes on (the background work ends and the AI's next event comes), when the turn ends, or when you press `STOP BACKGROUND`, it goes back to `TAP`. The game stays on the server, and you can go on with it later.
+- Work continues while you play. The game stays open when you type and when work starts or ends.
+- An approval request pauses the game controls. Answer it to keep playing the same hand or slot run.
+- In 2D, press `TAP` to see the current work or result. Press `TAP` on RESULT to close it. Tapping the ARENA itself earns Cr.
+- In the tavern, press “Back to the bar” to leave a game. At the bar, `TAP` rings the bell.
 - A game in progress is kept on the server. Press its button again to go on from where you were. The same game goes on across the PC and the phone. A button with a game in progress has a dot.
 - Behind the game's screen, the ARENA draws a casino table: the sea background (darker), an oval table around the cards, light bulbs chasing around its edge, and lights from above. The more DOUBLE UP wins in a row, the faster the bulbs chase and the more lights there are, brighter; from 5 wins in a row, beams of light turn behind it.
 - The dealer (your opponent in HOLD'EM) is the mascot chosen in GUILD → CHARACTERS. The character's full-body ARENA picture stands beside the table. It moves its hands when it deals, looks hurt when you win, is pleased when the dealer wins, uses a special move on ALL IN, and falls down on TABLE CLEAR. On your turn in HOLD'EM, it is shown waiting for you. A mascot with no full-body picture shows its face (the same face as Kujira next to the input box). Cut-ins appear at big moments.
 - The dealer speaks in Kujira's speech bubble next to the input box: "All in!" on ALL IN, "Still going?!" from 5 DOUBLE UP wins in a row, "You got me!" on TABLE CLEAR, and "Come again!" when your chips run out.
 - Winning and losing change only your Cr balance. LV (experience) neither goes up nor down (a GOALS reward still goes into LV, like any other GOALS reward).
-- **The most you can bet is the most Cr you ever held.** You can bet up to your highest balance so far (`MOST Cr HELD` in RECORDS → STATS). Choices above it cannot be pressed. The `MAX` choice picks that amount. The highest balance before this record started (2026-12-04) is not known, so it counts from the balance at that time.
-- **Up to that amount, you can bet even without enough Cr.** What you do not have becomes a debt, and the balance goes below zero. While it is below zero, the Cr on screen shows like `-94,000 Cr DEBT`. The SHOP still cannot sell when you do not have enough Cr.
+- **You can bet up to twice your current balance.** When you choose a percentage, work rewards can increase the amount shown. Enter an amount to keep the bet fixed.
+- If you bet more than you have, the difference becomes debt. The balance appears as `-94,000 Cr DEBT`, for example. In the SHOP you can only spend what you have.
 - **While in debt, you cannot place a new bet** (BET in DOUBLE UP, SIT DOWN in HOLD'EM, BET in SHIP IT). A game already started can go on (COLLECT or the next DOUBLE UP, the hands of HOLD'EM, the spins and the shop of SHIP IT).
 - **When the turn of any session ends successfully (DONE), the debt is paid off.** The balance becomes the Cr that turn had earned so far (its reward). Cr that comes in after that (the SCORE Cr of the result, coins that arrive late, the LOOT of turns you were not watching) is added on top. A stopped or failed turn does not pay off the debt. When it is paid off, a `DEBT CLEARED` banner appears and the dealer says "All paid off! Nice work".
 - The server decides the cards and SHIP IT's board (random numbers from `node:crypto`). Cards that are not face up yet are not sent to the page. A SHIP IT spin is decided and saved by the server when you press it, so a reload shows the same board.

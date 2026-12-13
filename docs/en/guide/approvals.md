@@ -49,7 +49,9 @@ In ordinary sessions (built-in loop, Claude Code, Codex, Grok Build, Gemini CLI 
 `write_file` (create or overwrite), `edit_file` (replace a unique string) and `run_command` (run a shell command in the workspace) need your approval every time.
 
 - **Bosses**: each tool has its boss (FILE GOLEM / PATCH HYDRA / SHELL DRAGON). The dialog shows the target, the diff or the command, and the risk.
-- **Keys**: `Enter` = ⚔ PARRY (allow), `Shift+Enter` = ALWAYS (always allow in this session; it is saved with the session, so it stays after a server restart; deleting the session deletes it), `Esc` = DODGE (refuse). The buttons work too. Above the buttons, it shows what ALWAYS would allow. GameMaster's dangerous tools are not asked on this screen but on a card in GameMaster's chat (see "Permissions for GameMaster's tools" below).
+- Press `Enter` for PARRY (allow) or `Shift+Enter` for ALWAYS (allow for this session). Select DODGE to refuse. `Esc` leaves the request pending. If DODGE has focus, `Enter` refuses the request.
+- The text above the buttons shows what ALWAYS permits. The choice is saved with the session. It survives a server restart and is removed when you delete the session.
+- GameMaster asks for permission to use risky tools on a card in its own chat. See “Permissions for GameMaster's tools” below.
 - **The buttons are always in view**: PARRY, ALWAYS and DODGE are fixed at the bottom of the card. When the target, the diff or the ALWAYS range is long, the part above them scrolls inside the card (it opens at the top). On a phone, while a BOSS is showing, the arena grows to 58% of the STATUS page. On screens 700–1100px wide and 760px or less tall (such as an opened foldable), the QUEST LOG is hidden while a BOSS is showing, and the arena grows. When the BOSS card is 400px wide or less, the small text under the buttons shows no keys, as on a phone ("Allow", "Always allow", "Deny" only).
 - **What ALWAYS covers**:
   - Commands (`run_command`, Claude Code's `Bash` and `PowerShell`, the commands of Codex, Grok Build and Gemini CLI) are allowed only when they have the same head. The head is the program name and the first argument (up to the last `/` when the argument is a path or a URL). Examples: `node scripts/check.js` → `node scripts/`, `git status` → `git status`, `npm test` → `npm test`. A subfolder is a different head (`node scripts/sub/x.js` → `node scripts/sub/`)
@@ -96,7 +98,7 @@ In ordinary sessions (built-in loop, Claude Code, Codex, Grok Build, Gemini CLI 
   - Commands the AI runs do not get environment variables that look like API keys, tokens or passwords (names that contain `API_KEY`, `TOKEN`, `SECRET`, `PASSWORD` and so on). Claude Code, Codex, Grok Build and Gemini CLI each keep only their own login variables (`ANTHROPIC_*`, `CLAUDE_*` / `OPENAI_*`, `CODEX_*` / `XAI_*`, `GROK_*` / `GEMINI_*`, `GOOGLE_*`)
   - There is no time limit and no charge gauge. The boss waits as long as it takes
   - Allowing and refusing have effects of the same size, so nothing pushes you toward "yes"
-  - Interrupting a turn (STOP / `Esc`) counts waiting approvals as refused. Closing the browser leaves them waiting, and you can answer them the next time you open it
+  - Interrupting a turn (STOP / `Ctrl+Shift+.`) counts waiting approvals as refused. Closing the browser leaves them waiting, and you can answer them the next time you open it
 - **Cards from other sessions**: when a session you are not watching waits for an approval, a card appears. You can answer it without going to that session.
   - Where: on a PC, under the ARENA in the right column (over the QUEST LOG). On a phone, under the top bar (on every page; on the right side in landscape)
   - What it shows: the session's mark, name and model, "OTHER SESSION", the boss, the target and the risk. When the open sessions use two or more working folders, the folder name too (as on the tabs)

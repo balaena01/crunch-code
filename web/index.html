@@ -36,6 +36,7 @@
   <link rel="stylesheet" href="/groups.css">
   <link rel="stylesheet" href="/tailnet.css">
   <link rel="stylesheet" href="/trajectory.css">
+  <link rel="stylesheet" href="/ultimate.css">
 </head>
 <body>
   <div id="app">
@@ -156,7 +157,7 @@
         <!-- while the AI works, where its agent can take a message in the middle of a turn (main.js paintSendBtn) -->
         <button class="steer" id="btn-steer" hidden title="Tell the AI now: it reads this from its next step" data-i18n-title="html.steer.title"><span data-i18n="html.steer.label">TELL NOW</span><small class="kb-only">Ctrl + ⇧ + ⏎</small></button>
         <button class="mic" id="btn-mic" title="Voice input" aria-label="Voice input" data-i18n-title="html.mic.title" data-i18n-aria-label="html.mic.title">🎙</button>
-        <button class="stop" id="btn-stop">STOP<small class="kb-only">Esc</small></button>
+        <button class="stop" id="btn-stop" aria-keyshortcuts="Control+Shift+. Meta+Shift+.">STOP<small class="kb-only" data-i18n="html.stop.keys">Ctrl + ⇧ + .</small></button>
       </div>
     </footer>
 

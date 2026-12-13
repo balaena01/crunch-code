@@ -80,7 +80,7 @@ export class GmUi {
   }
 
   // its tab's right-click / long press: five items at most. The settings are in their own screen (openSettings)
-  menu(anchor) {
+  menu(anchor, pin) {
     if (this.isOpen) return this.close();
     const g = this.hub.gm();
     this.root.innerHTML = '';
@@ -109,6 +109,7 @@ export class GmUi {
       return b;
     };
     item(t('gmaster.menu.open'), () => this.open());
+    if (pin) item(pin.label, pin.toggle);
     if (g) {
       item(t('gmaster.menu.settings'), () => this.openSettings());
       // its notes still one notes.md (no notes/index.md): "Split my notes" — the server keeps a copy, then GameMaster
@@ -122,7 +123,7 @@ export class GmUi {
         }, { title: t('gmaster.menu.splitNotesTitle') });
       }
       // a new conversation (server/gm/host.js reset): asked again in the menu first
-      item(t('gmaster.menu.reset'), () => this.askReset(anchor), { danger: true, keep: true });
+      item(t('gmaster.menu.reset'), () => this.askReset(anchor, pin), { danger: true, keep: true });
       item(t('gmaster.menu.hide'), async () => this.upsert(await api('PATCH', '/api/gm', { shown: false })));
     }
     if (this.tick) this.tick();
@@ -130,7 +131,7 @@ export class GmUi {
   }
 
   // "Reset the conversation": the menu asks again (what stays, what changes), with Reset and Cancel
-  askReset(anchor) {
+  askReset(anchor, pin) {
     this.root.innerHTML = '';
     const box = document.createElement('div');
     box.className = 'gmaster-ask';
@@ -156,7 +157,7 @@ export class GmUi {
     no.textContent = t('gmaster.menu.resetNo');
     no.addEventListener('click', () => {
       this.close();
-      this.menu(anchor);
+      this.menu(anchor, pin);
     });
     const acts = document.createElement('div');
     acts.className = 'gmaster-ask-acts';

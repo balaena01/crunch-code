@@ -780,6 +780,7 @@ export class SlotTable {
     if (!(L.total > 0)) return;
     const tier = tierOf(L.total, S.quota);
     this.snd.payout(tier, order.length);
+    if (tier && S.phase === 'spin') H.tableReward?.({ game: 'slot', kind: 'points', amount: L.total, tier });
     if (!tier || H.calm || S.phase !== 'spin') return;
     this.summary.classList.add('bonus');
     const now = performance.now();
