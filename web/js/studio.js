@@ -7,7 +7,7 @@
 //   4 REVIEW     every picture, the AI's own check, the compare sheets; "redraw" with one instruction
 //   5 DONE       into the app; make it the mascot
 // Each action runs as this session's turn: progress, pictures and errors flow through the LOG below,
-// and STOP (Esc) stops it. The server side is server/characters/studio.js.
+// and STOP (Ctrl+Shift+.) stops it. The server side is server/characters/studio.js.
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';

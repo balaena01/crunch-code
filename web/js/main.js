@@ -159,6 +159,7 @@ const workerLog = new WorkerLog($('worker-log'), {
 });
 
 const params = new URLSearchParams(location.search);
+let tavern = null;
 // dev: ?replay plays web/dev/replay.json; ?raid=demo plays a recorded orchestrator RAID (party arena)
 const RAID_DEMO = params.get('raid');
 const REPLAY = params.has('replay') || params.has('raid');
@@ -237,7 +238,7 @@ initQuestLog();
 
 // ── arena / composer ──────────────────────────────────────────────────
 const phaseEl = $('phase');
-let casino = null; // the idle arena's TAP / DOUBLE UP / HOLD'EM (made right after the arena)
+let casino = null; // shared by the ARENA and the tavern
 const arena = new Arena($('arena'), {
   onCelebrate: (level, title, opts) => celebrate(level, title, opts),
   onPartyClick: () => party.reopen(),
@@ -247,59 +248,35 @@ const arena = new Arena($('arena'), {
   onReward: (amount, x, y, crit, stage = 0) => {
     battleInput.tap(crit);
     econ.add(amount, 'click');
-    flyCoins(Math.min(14, (crit ? 5 : 1) + stage * 2), { x, y });
+    if (tavern) tavern.reward(amount, crit);
+    else flyCoins(Math.min(14, (crit ? 5 : 1) + stage * 2), { x, y });
   },
   onLoot: ({ amount, x, y, count, color }) => {
     battleInput.loot();
     const r = $('arena').getBoundingClientRect();
     econ.add(amount, 'loot');
-    flyCoins(Math.min(14, count), { x: r.left + x, y: r.top + y }, color);
+    if (tavern) tavern.reward(amount, false);
+    else flyCoins(Math.min(14, count), { x: r.left + x, y: r.top + y }, color);
   },
   onScene: (name, info) => {
     phaseEl.textContent = info.label;
     phaseEl.style.setProperty('--c', toVar(info.color));
     phaseEl.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.2,1.6,.4,1)' });
-    if (casino) casino.sync();
   },
   onPartyPayout: (total, tier) => payoutFinale(total, tier),
 });
 transcript.onScrollActivity = (active) => arena.noteScroll(active);
-// the agent of the session on screen has answered and only work it started runs in the background (meta.phase 'bg':
-// a long test, training a model; the STOP button says STOP BACKGROUND), with no BOSS, PARTY, RAID or Swarm waiting on
-// the arena, and the AI's tool cards played out (while they play, the arena keeps its TOOL scene: arena.js frame):
-// the arena is as free as when no AI works
-const bgOnly = () => {
-  if (!busy || REPLAY) return false; // (first: the hub is made further down, after the casino's first sync)
-  const s = hub.get(focusId);
-  return !!(s && s.phase === 'bg') && !encounter.active && !arena.holdScene() && !arena.theaterBusy() && arena.scene !== 'boss' && arena.scene !== 'swarm';
-};
-// background work: the scene the arena had (the AI's last one) while a game covers it in its IDLE scene
-let bgScene = null;
-let bgSyncT = 0; // seconds until the casino's buttons are looked at again while a turn runs (the frame loop)
-// while no AI works, and while only background work runs, the arena has four modes: TAP (as above), DOUBLE UP,
-// HOLD'EM and SHIP IT (casino.js, server/casino.js). Typing in the input, a turn starting, or (in background work) the
-// AI's next event, the turn ending or STOP BACKGROUND, puts it back to TAP; the game stays on the server
+// A table can cover the current scene while the session and its rewards keep running.
 casino = new Casino({
   wrap: $('arena').closest('.arena-wrap'),
   econ,
   sfx,
-  // the mode buttons show on the RESULT of a turn too: any of them leaves the RESULT for the IDLE arena (TAP) or a game.
-  // In background work they show over the AI's scene; a game there holds the IDLE scene (a scene of the AI coming back
-  // means the AI goes on: back to TAP)
-  isIdle: () => !REPLAY && !settings.arenaOff && ((!busy && (arena.scene === 'idle' || arena.scene === 'clear')) || (bgOnly() && (!casino || casino.mode === 'tap' || arena.scene === 'idle'))),
-  onPick: () => arena.scene === 'clear' && arena.setScene('idle'),
+  enabled: () => !REPLAY && (!!tavern || !settings.arenaOff),
+  onPick: (mode) => {
+    if (mode === 'tap' && casino.mode === 'tap' && arena.scene === 'clear') arena.setScene('idle');
+  },
   onMode: (mode) => {
     arena.hintOver = mode === 'tap' ? null : { tap: `casino.hint.${mode}`, hold: null };
-    // background work: a game draws its table in the IDLE scene (arena-idle.js drawCasino); TAP puts back the AI's
-    // scene, unless the AI moved it meanwhile (its next event) or the turn ended (RESULT)
-    if (mode !== 'tap' && busy && arena.scene !== 'idle') {
-      bgScene = arena.scene;
-      arena.setScene('idle');
-    } else if (mode === 'tap' && bgScene) {
-      const back = bgScene;
-      bgScene = null;
-      if (busy && arena.scene === 'idle') arena.setScene(back);
-    }
   },
   onTabs: (shown) => (arena.idleTop = shown ? 30 : 0),
   flyCoins: (n, from) => flyCoins(n, from),
@@ -314,9 +291,9 @@ casino = new Casino({
   scene: (state) => arena.setCasino(state),
   pose: (name) => arena.casinoPose(name),
   burst: (x, y, level) => arena.casinoBurst(x, y, level),
-  hasSprite: () => !!arena.dealerSprite(),
+  hasSprite: () => !tavern && !!arena.dealerSprite(),
 });
-// a few words in a bubble over くじら next to the input (the dealer of the idle arena's games). Nothing when she is
+// a few words in a bubble over くじら next to the input (the dealer of the arena's games). Nothing when she is
 // not on screen (a phone on another page)
 function kujiraSay(text, ms = 2200) {
   const host = $('kujira');
@@ -368,7 +345,7 @@ const studio = new Studio($('studio'), {
     const info = { power: 0, mult: 1, lines: 0 };
     transcript.addUser(label, info, [], { at: Date.now() });
     setBusy(true);
-    if (!settings.arenaOff) mobile.turnStarted({ auto: !!settings.autoArena });
+    if (!tavern && !settings.arenaOff) mobile.turnStarted({ auto: !!settings.autoArena });
     attachRun(id, { turnId, startedAt: Date.now(), display: { text: label, info }, model: { label: 'STUDIO' } }, { own: true, info });
   },
   sfx,
@@ -514,6 +491,13 @@ function colorUp(stage, { by = null } = {}) {
   name.classList.remove('stage-pop');
   void name.offsetWidth;
   name.classList.add('stage-pop');
+  if (arena.tavernFx) {
+    const tier = Math.min(MAX_COLOR, stage);
+    const level = soft ? 1 : tier >= 5 ? 3 : 2;
+    arena.tavernFx(level, 'combo', pickStyles('combo', level, tier), tier);
+    showBanner(tag, { level, kind: 'combo', color: C.lemon, sub: `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}` });
+    return;
+  }
   if (stage >= 4 && !soft) setTimeout(() => cutin.show('peak', { stage: Math.min(MAX_COLOR, stage), text: tag }), 380);
   if (calmFx()) {
     showBanner(tag, { level: soft ? 1 : 2, color: C.lemon, sub: `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`, kind: 'combo', entrance: 'slam' }); // CALM: sound + label
@@ -589,7 +573,7 @@ function playBonus(r) {
   quest('⚔', `${title.replace('!', '')} · ${who ? `${who} · ` : ''}×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${r.waited || 0}s${r.cr ? ` · +${fmtBig(r.cr)} ◆` : ''}`, C.lemon);
   // Boss Bounty (SHOP): the server paid Cr for the stages that came back; the coins fly to the counter
   if (r.cr > 0 && !document.hidden) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(r.cr + 1))), here ? arenaCenter() : hudTarget(), C.lemon), 600);
-  if (document.hidden || calmFx()) {
+  if (document.hidden || (!arena.tavernFx && calmFx())) {
     if (!document.hidden) sfx.tally(8, 0.4, 0, here ? 1 : 0.5);
     if (here && !document.hidden) showBanner(title, { level: 2, color: C.lemon, sub, kind: 'combo' });
     return;
@@ -607,6 +591,7 @@ function playBonus(r) {
   if (!here) return;
   setTimeout(() => {
     const level = stages >= 4 ? 4 : stages >= 2 ? 3 : 2;
+    if (arena.tavernFx) return celebrate(level, title, { sub, color: C.lemon, kind: 'combo', tier: Math.min(MAX_COLOR, r.to.stage) });
     if (stages >= 4) cutin.show('peak', { stage: Math.min(MAX_COLOR, r.to.stage), text: title });
     if (!stages) return celebrate(level, title, { sub, color: C.lemon, kind: 'combo' });
     // colour stages came back: the band of that stage's palette carries the title (one label on the screen, not a
@@ -1325,7 +1310,6 @@ function setBusy(on) {
   document.body.classList.toggle('busy', on);
   // the battle has the HUD while the AI works; the typing numbers start again from 0 after the turn (composer.js)
   if (on && !was) composer.hold();
-  if (casino) casino.sync();
   paintSendBtn();
   paintInputHint();
   renderQueue();
@@ -1364,7 +1348,7 @@ async function runTurn(text, info) {
   transcript.addUser(userText(text, sent), info, sent, { at: Date.now() });
   attachments.clear();
   setBusy(true);
-  if (!settings.arenaOff) mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
+  if (!tavern && !settings.arenaOff) mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
   mobile.ticker('▶', text ? lastLine(text) || text : t('main.m.sent'));
   quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
   let r;
@@ -1380,6 +1364,7 @@ async function runTurn(text, info) {
   }
   sendingTo = null;
   if (focusId !== id) return; // you already hopped elsewhere: it keeps running in the background
+  tavern?.play('ticket');
   if (turn && turn.turnId === r.turnId) return; // already joined (it began elsewhere first: never, but safe)
   attachRun(id, { turnId: r.turnId, startedAt: Date.now(), display }, { own: true, info });
 }
@@ -1443,6 +1428,7 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   }
   attachments.clear();
   sfx.scroll('equip');
+  if (id === focusId) tavern?.play('ticket');
   // the list above the input, the LOG and the QUEST LOG say what happened; a toast only when it is not what the
   // button said (told → queued, queued → started at once)
   if (toldQuest(r)) {
@@ -1609,7 +1595,7 @@ function queueEditStart(row) {
   row.querySelector('[data-act="stop"]').textContent = t('main.queue.keep');
   if (!mobile.touch) row.querySelector('[data-act="save"]').title = 'Ctrl + ⏎';
   ta.addEventListener('keydown', (e) => {
-    // its own keys: they never reach the composer, STOP (Esc) or a BOSS (Enter)
+    // Its own keys never reach the composer or a BOSS (Enter).
     e.stopPropagation();
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
@@ -2171,6 +2157,7 @@ function finishTurn(end = {}) {
   if (T.lineText || end.outcome) mobile.ticker((end.outcome || 'ok') === 'ok' ? '✓' : '✗', T.lineText || t((end.outcome || 'ok') === 'ok' ? 'main.m.cleared' : 'main.m.stopped'), { done: true });
   setAbortCtl(null);
   const outcome = end.outcome || 'ok';
+  if (outcome === 'ok' && T.sessionId === focusId) tavern?.play('report');
   kujira.react(outcome === 'ok' ? 'done' : 'fail', outcome === 'ok' ? 2.6 : 2.4);
   if (outcome === 'aborted') {
     T.aborted = true;
@@ -2232,7 +2219,7 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   const { streak = 0, bestBefore = 0, lostStreak = 0 } = res;
   heat.result({ rank, ok: cleared });
   const stats = { ...base, score, scoreBonus, dopa, rank };
-  if (!turn) arena.showResult(stats); // a new turn may have begun on this page meanwhile: its arena stays
+  if (!turn) arena.showResult({ ...stats, cleared }); // a new turn may have begun on this page meanwhile: its arena stays
   T.view.finish(stats);
   const loot = arena.wr ? { jackpots: arena.wr.jackpots, cashouts: arena.wr.cashouts } : { jackpots: 0, cashouts: 0 };
   let finale = 0;
@@ -2437,7 +2424,7 @@ function setMascot(id) {
   cutin.load(id);
   kujira.loadPortrait(id);
   arena.loadHero(id);
-  casino.setMascot(id);
+  casino.setMascot(tavern ? 'kujira' : id);
 }
 
 // the characters (for their faces in PARTY SELECT): a summary list, loaded at start and after changes
@@ -2640,6 +2627,7 @@ function syncFocused({ force = false } = {}) {
 async function focusSession(id, { force = false, keepFocus = false, silent = false } = {}) {
   if (!id) return;
   const same = id === focusId;
+  if (!silent) tavern?.open(!same);
   if (same && !force && !focusFailed && !isFocusedStale(hub.get(id))) return;
   const my = ++focusSeq;
   const prevId = focusId;
@@ -2671,6 +2659,7 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   if (location.hash.slice(1) !== id) history.replaceState(null, '', `${location.pathname}${location.search}#${id}`);
   const meta = hub.get(id);
   applySessionIdentity(meta);
+  if (!same) tavern?.updateBoard();
   refreshCtxChip(id);
   bar.render();
   xboss.sync({ quiet: !prevId || silent }); // this session's items leave the cards; the one you left joins them
@@ -2796,14 +2785,16 @@ async function ensureSession() {
   }
 }
 
-async function newSession() {
+async function newSession({ group } = {}) {
   sfx.init();
-  const res = await newDialog.open({ mode: 'new' });
+  const res = await newDialog.open({ mode: 'new', group });
   if (!res) return;
   const cur = hub.get(focusId);
   try {
     let meta;
-    if (cur && !cur.turns && !isRunning(cur)) {
+    // Creating from the board must never move the last focused session
+    // (which could be empty and belong to a different group).
+    if (group === undefined && cur && !cur.turns && !isRunning(cur)) {
       const body = { workspace: res.workspace, modelRef: res.modelRef, effort: res.effort, permission: res.permission, orch: res.orch };
       if (res.title) body.title = res.title;
       if (res.groupName) body.groupName = res.groupName;
@@ -3277,6 +3268,7 @@ async function closeSession(id) {
   if (!s.turns) {
     hub.map.delete(id);
     bar.render();
+    tavern?.updateBoard();
   } else toast(t('main.toast.archived', { title: s.title }), C.dim);
   sfx.tick();
   if (id === focusId) {
@@ -3330,6 +3322,7 @@ async function deleteSession(id) {
   hub.map.delete(id);
   bar.render();
   switcher.refresh();
+  tavern?.updateBoard();
   if (id === focusId) {
     setFocusId(null);
     const next = hub.open()[0];
@@ -3392,6 +3385,8 @@ function sessionAlert(kind, meta) {
 function onSessionChange(meta, prev, initial) {
   bar.render();
   switcher.refresh();
+  if (!prev || ['state', 'title', 'group', 'archived', 'seq', 'folder', 'gmWatched', 'partner'].some(key => prev[key] !== meta[key])
+    || prev.gm?.shown !== meta.gm?.shown) tavern?.updateBoard();
   updateBadge();
   paintGmKids(); // GameMaster on screen: the line of how its sessions are doing
   paintGmButton();
@@ -3400,8 +3395,6 @@ function onSessionChange(meta, prev, initial) {
   gmCards.sync({ quiet: initial }); // GameMaster's chat on screen: its sessions' waiting items as cards there
   gmTodo.sync(); // its TODO tab: what waits, what runs, what is put off
   if (meta.id === focusId) applySessionIdentity(meta);
-  // the session on screen began or ended its background work (meta.phase 'bg'): the Cr games' buttons follow
-  if (meta.id === focusId && casino && (!prev || prev.phase !== meta.phase)) casino.sync();
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
   if (meta.id === focusId) paintGmNote(); // GameMaster's lines on this session's BOSS (boss_note)
   // the model changed: the skill candidates' "made by" line follows, and an empty session's hint clears any stale no-key warning
@@ -3625,11 +3618,13 @@ const hub = new SessionHub({
   onGroups: () => {
     bar.render();
     switcher.refresh();
+    tavern?.updateBoard();
   },
   onBattle: (v) => onBattle(v),
   onRemove: (id) => {
     bar.render();
     switcher.refresh();
+    tavern?.updateBoard();
     updateBadge();
     xboss.sync();
     if (id === focusId) {
@@ -3703,6 +3698,7 @@ const groupMenu = new GroupMenu({
   onAfterChange: () => {
     bar.render();
     switcher.refresh();
+    tavern?.updateBoard();
   },
   toast,
   colors: C,
@@ -3785,7 +3781,7 @@ const gmTodo = new GmTodo({
   cards: gmCards,
   bossOf: (ev) => bossOf(ev),
   toolShown: (tool) => toolShown(tool),
-  toLog: () => mobile.on && mobile.go(1, false),
+  toLog: () => root.hasAttribute('data-tavern-status') ? tavern?.open(false) : mobile.on && mobile.go(1, false),
   toast: (text) => toast(text, C.red),
   wakeNow: () => gmUi.wakeNow(),
   // an item's words pressed: it goes on GameMaster's input as a tag (attachments.js toggleTodo); pressed again, the tag
@@ -3847,7 +3843,7 @@ async function importOldSave() {
 initDemo({ arena, composer, params });
 
 // ── attachments, the input's drafts, voice input, the composer at rest on a phone: composer-extras.js ──
-// (made here, where their code was: the session tabs, GameMaster's TODO and the casino are made by now)
+// (made here, where their code was: the session tabs and GameMaster's TODO are made by now)
 initComposerExtras({
   syncReplies: (items) => transcript.syncReplies(items),
   drafts,
@@ -3862,7 +3858,6 @@ initComposerExtras({
   root,
   composer,
   arena,
-  casino,
   onSlashAction: (cmd) => {
     if (cmd === 'rewind' && focusId && canRewindSession(hub.get(focusId))) {
       openRewindModal({ sessionId: focusId, onDone: () => afterRewind(focusId) });
@@ -3980,7 +3975,7 @@ function applyCutin() {
   cutin.enabled = settings.cutin !== false;
 }
 function applyArenaOff() {
-  const off = !!settings.arenaOff;
+  const off = !tavern && !!settings.arenaOff;
   root.classList.toggle('arena-off', off);
   arena.setEnabled(!off);
   if (!off) requestAnimationFrame(() => arena.resize());
@@ -3988,7 +3983,8 @@ function applyArenaOff() {
 }
 function applyPref(key) {
   saveSettings();
-  if (key === 'volume') sfx.setVolume(settings.volume);
+  if (key === 'ultimate') applyUltimate();
+  else if (key === 'volume') sfx.setVolume(settings.volume);
   else if (key === 'muted') {
     sfx.setMuted(settings.muted);
     paintSound();
@@ -4002,6 +3998,48 @@ function applyPref(key) {
   else if (key === 'voiceLang') voice.lang = settings.voiceLang;
   else if (key === 'crossCard') xboss.sync({ quiet: true });
   else if (key === 'colorFix' || key === 'colorOff') applyLook();
+}
+
+// Load the optional room only after the initial session has been restored.
+let tavernSeq = 0;
+async function applyUltimate(openLog = false) {
+  const seq = ++tavernSeq;
+  if (!settings.ultimate) {
+    tavern?.dispose();
+    tavern = null;
+    applyArenaOff();
+    casino.setMascot(settings.mascot);
+    if (mobile.on) {
+      mobile.measure();
+      mobile.go(1, false);
+    }
+    return;
+  }
+  if (tavern || REPLAY) return;
+  try {
+    const { mountTavern } = await import('./ultimate/index.js');
+    if (seq !== tavernSeq) return;
+    tavern = mountTavern({
+      settings, casino, arena, sfx, xboss, openLog, hub, focusSession, newSession, gm: gmUi, gmTodo, getSession: () => hub.get(focusId),
+      sessionTools: {
+        groupMenu, renameSession, closeSession, setSessionGroup, jumpAttention,
+        hasDraft: id => drafts.has(id), closeSessions: () => switcher.close(),
+      },
+      sessions: () => switcher.open(), closeViewer: () => diffView.close({ quiet: true }),
+      message: (text) => toast(text, C.cyan), focus: focusInput,
+      exit: () => {
+        settings.ultimate = false;
+        applyPref('ultimate');
+      },
+    });
+    casino.setMascot('kujira');
+    applyArenaOff();
+  } catch {
+    if (seq !== tavernSeq) return;
+    settings.ultimate = false;
+    saveSettings();
+    toast(t('ult.failed'), C.red);
+  }
 }
 // how the colour stages look (look.js): the screen and the LOG's finished turns follow at once
 function applyLook() {
@@ -4142,7 +4180,7 @@ $('btn-ctx').addEventListener('click', () => {
   openGrimoire();
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || e.isComposing || nativeModalOpen()) return;
+  if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat || nativeModalOpen()) return;
   if (party.isOpen) {
     if (party.mode === 'formation') party.endFormation();
     else party.minimize();
@@ -4156,12 +4194,22 @@ window.addEventListener('keydown', (e) => {
   else if (switcher.isOpen) switcher.close();
   else if (!$('shop').hidden) openShop(false);
   else if (!$('records').hidden) openRecords(false);
-  else if (busy) stopTurn();
+  else if ($('encounter').hidden) tavern?.back();
 });
 // session + menu shortcuts (Alt+letters use the physical key so IME / layouts don't matter)
 window.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229 || nativeModalOpen()) return;
   const mod = e.ctrlKey || e.metaKey;
+  // Esc is reserved for navigation. Keep the stop chord away from IME
+  // composition, key repeats, other dialogs and sessions out of view.
+  if (mod && e.shiftKey && !e.altKey && e.code === 'Period') {
+    if (e.defaultPrevented || !busy || e.repeat || document.querySelector('.modal:not([hidden]),.lightbox,dialog[open]')) return;
+    const stop = $('btn-stop');
+    if (stop.disabled || !stop.getClientRects().length || getComputedStyle(stop).visibility !== 'visible') return;
+    e.preventDefault();
+    stop.click();
+    return;
+  }
   if (mod && !e.altKey && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault();
     if (switcher.isOpen) switcher.close();
@@ -4176,7 +4224,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'F2' && !switcher.isOpen && !options.isOpen) {
     e.preventDefault();
-    bar.rename(focusId);
+    if (tavern) tavern.rename();
+    else bar.rename(focusId);
     return;
   }
   if (!e.altKey || mod) return;
@@ -4304,6 +4353,7 @@ async function boot() {
   const pick = fromHash || (last && open.find((s) => s.id === last)) || [...open].sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (pick) await focusSession(pick.id);
   else await ensureSession();
+  if (settings.ultimate) applyUltimate(!!fromHash || pick?.state === 'blocked');
   // the first-run setup: pending, asked for (?setup), or the page reloaded by its language switch (on that step)
   const again = SetupGuide.reopenStep();
   if (setupNow || params.has('setup') || again != null) setup.open({ step: again != null ? again : Number(params.get('setup')) - 1 || 0 });
@@ -4420,15 +4470,6 @@ function loop(now) {
   stepAcc = 0;
   const quiet = quietSeconds(now);
   arena.waiting(quiet);
-  // a turn running: the Cr games' buttons may come or go with no scene change (background work begins to show them
-  // once the AI's tool cards have played out: bgOnly). Looked at 4 times a second, only while a turn runs
-  if (busy && casino) {
-    bgSyncT -= dt;
-    if (bgSyncT <= 0) {
-      bgSyncT = 0.25;
-      casino.sync();
-    }
-  }
   // the battle's clock is the server's (it stops while some AI works quietly); this moves the S rank's moment and a
   // BOSS DEFEAT BONUS count-up on, and REPLAY's own battle
   heat.tick(dt, { quiet });

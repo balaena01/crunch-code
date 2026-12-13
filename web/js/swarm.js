@@ -1734,7 +1734,7 @@ export class SwarmBoard {
       o.y = o.y0 + (this.calm ? 0 : Math.sin((now - o.born) * 2.2 + o.ph) * 14);
     }
     if (this.orbs.length) this.orbs = this.orbs.filter((o) => o.x > -o.r * 3 && o.x < a.w + o.r * 3);
-    const live = !background && !this.ended && !this.silent && a.scene === 'swarm' && a.seen !== false && !a.covered && this.agents.size > 0;
+    const live = !background && !this.ended && !this.silent && a.scene === 'swarm' && (a.seen !== false || a.tapVisible) && !a.covered && this.agents.size > 0;
     if (!live) this.orbAt = Math.max(this.orbAt, now + 4);
     else if (now >= this.orbAt) {
       this.spawnOrb();

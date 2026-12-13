@@ -120,8 +120,12 @@ export function celebrate(level, title, { color = C.lemon, rainbow = false, sub 
     return;
   }
   setLastCelebration({ at: now, level });
-  sfx.celebrate(level, kind, { tier });
+  const hit = sfx.celebrate(level, kind, { tier });
   showBanner(title, { level, color, rainbow, sub, kind, entrance: entrance || ENTRANCE[kind] || 'slam' });
+  if (arena?.tavernFx) {
+    arena.tavernFx(level, kind, pickStyles(kind, level, tier), tier, hit);
+    return;
+  }
   if (settings.fx === 2) return; // CALM: sound + banner only
   fx.celebrate({ x: x ?? window.innerWidth / 2, y: y ?? window.innerHeight * 0.32, level, color, rainbow, styles: pickStyles(kind, level, tier) });
   setAppShake(Math.max(appShake, [0, 3, 6, 10, 14, 20][level]));
@@ -147,12 +151,24 @@ const BANNER_IN = {
 };
 
 export function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '', kind = '', entrance = 'slam', hold } = {}) {
-  if (settings.cutin === false) return;
+  const tavern = document.documentElement.hasAttribute('data-tavern');
+  if (settings.cutin === false && !tavern) return;
   const el = $('banner');
   const titleEl = el.querySelector('.b-title');
   el.getAnimations({ subtree: true }).forEach((a) => a.cancel());
   el.className = `banner lv-${level}${rainbow ? ' rainbow' : ''}${kind ? ` k-${kind}` : ''}${entrance === 'letters' ? ' letters' : ''}`;
   el.style.setProperty('--c', toVar(color));
+  if (tavern) {
+    titleEl.textContent = title;
+    el.querySelector('.b-sub').textContent = sub;
+    el.animate([
+      { opacity:0, translate:'0 -6px' },
+      { opacity:1, translate:'0', offset:.09 },
+      { opacity:1, offset:.83 },
+      { opacity:0, translate:'0 -3px' },
+    ],{duration:(hold??(720+level*225))+370,easing:'ease-out'});
+    return;
+  }
   titleEl.textContent = '';
   if (entrance === 'letters') {
     Array.from(title).forEach((ch, i) => {
@@ -194,7 +210,7 @@ export function showBanner(title, { level = 2, color = C.pink, rainbow = false, 
 // in and the counter rolls up under a siren and riser, then the tier name lands with a huge hit,
 // fireworks, a coin fountain and a long fanfare over a victory beat.
 export function payoutFinale(total, tier, rank) {
-  if (settings.fx === 2 && settings.cutin === false) return;
+  if (!arena?.tavernFx && settings.fx === 2 && settings.cutin === false) return;
   const NAMES = ['', 'BIG WIN!', 'MEGA WIN!!', 'GRAND JACKPOT!!!'];
   const COLORS = ['', '#ffd23f', '#ff3b5c', '#ffd23f'];
   const hit = sfx.jackpotFinale(tier);
@@ -202,7 +218,8 @@ export function payoutFinale(total, tier, rank) {
   finaleUntil = now + (hit + 2.4) * 1000;
   setLastCelebration({ at: now + hit * 1000, level: 6 });
   const calm = settings.fx === 2;
-  if (!calm) {
+  if (arena?.tavernFx) arena.tavernFx(3, 'payout', ['starfall', 'marquee'], tier, 0, hit);
+  else if (!calm) {
     fx.marqueeFor(hit + 2.8, tier >= 3 ? [C.pink, C.lemon, C.cyan, C.mint, C.grape] : null);
     fx.celebrate({ level: 2, styles: ['starfall'], color: '#ffd23f' });
     setAppShake(Math.max(appShake, 4));
@@ -218,10 +235,11 @@ export function payoutFinale(total, tier, rank) {
   requestAnimationFrame(roll);
   setTimeout(() => {
     showBanner(NAMES[tier], { level: 3 + tier, kind: 'finale', rainbow: tier >= 3, color: COLORS[tier], sub: `+${fmt(total)} ◆${rank ? `  ·  RANK ${rank}` : ''}`, entrance: 'letters', hold: 2200 + tier * 400 });
-    if (calm) return;
     const styles = ['fireworks', 'fountain', 'sunburst'];
     if (tier >= 2) styles.push('starfall', 'ripple');
     if (tier >= 3) styles.push('lightning', 'spiral');
+    if (arena?.tavernFx) return arena.tavernFx(5, 'finale', styles, tier);
+    if (calm) return;
     fx.celebrate({ level: 5, color: COLORS[tier], rainbow: tier >= 3, styles });
     setAppShake(Math.max(appShake, 14 + tier * 4));
   }, hit * 1000);

@@ -14,6 +14,7 @@ import { listDirs } from '../settings.js';
 import { GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from '../prompt.js';
 import { ProgressError } from '../progress.js';
 import { CasinoError } from '../casino.js';
+import { musicRoute } from '../music.js';
 import { NEXT } from './next.js';
 
 // "Fetch available models": ask an OpenAI-compatible endpoint for GET /models
@@ -217,6 +218,7 @@ export async function appRoute(req, res, url, p, m, { store, settings, harnesses
     }
   }
   // ── workspaces / folder browser ──
+  if (p === '/api/music' || p.startsWith('/api/music/')) return musicRoute(req, res, p, m, { settings, readJson, sendJson });
   if (p === '/api/workspaces' && m === 'GET') return sendJson(res, 200, workspaceList());
   if (p === '/api/workspaces' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);

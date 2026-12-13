@@ -71,23 +71,21 @@ export function initBossUi(deps) {
   ['pointerup', 'pointerleave', 'pointercancel'].forEach((n) => $('enc-turn').addEventListener(n, cancelHold));
   $('enc-turn').addEventListener('contextmenu', (e) => e.preventDefault());
   $('enc-deny').addEventListener('click', () => decide('deny'));
-  // while a decision is pending the dialog owns Enter / Esc (capture phase, before the composer)
+  // Esc can release a hold or close another surface. It never answers a request.
   window.addEventListener(
     'keydown',
     (e) => {
       if (!encounter.active || hazard.isOpen || e.isComposing || e.keyCode === 229) return; // the warning has its own keys
       if (nativeModalOpen()) return;
       if (document.activeElement && document.activeElement.closest('#queue-list')) return; // a queued prompt being fixed has its own keys
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        decide('deny');
-      } else if (e.key === 'Enter') {
+      if (e.key === 'Escape') cancelHold();
+      if (e.key === 'Enter') {
         // Enter inside the prompt box stays a newline: approving needs focus outside of it
         if (document.activeElement === $('input')) return;
         e.preventDefault();
         e.stopPropagation();
         if (e.repeat) return;
+        if (document.activeElement === $('enc-deny')) return decide('deny');
         if (encounter.active.risk === 'high') startHold();
         else decide(e.shiftKey ? 'always' : 'allow');
       }

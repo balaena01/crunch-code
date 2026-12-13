@@ -1,0 +1,389 @@
+/* Street signs and paper slips share the thin brass rail on the casework.
+   Only the tavern uses this skin. Keep the original roles and action timers. */
+html[data-tavern] {
+  --u-sheet:
+    linear-gradient(90deg,#89ffff,transparent) left top / 34% 2px no-repeat,
+    repeating-linear-gradient(115deg,#85d3d880 0 3px,transparent 3px 6px) right 12px top 5px / 32px 3px no-repeat,
+    radial-gradient(ellipse at 8% 0,#1a536035,transparent 68%),
+    linear-gradient(116deg,#0b222efc,#06131bfa 75%,#0e202afa);
+  --u-shadow: inset 0 0 0 3px #020d1673, inset 0 0 0 4px #89bdbe21,
+    0 12px 36px #01071194, 3px 4px #0f354a9e, 4px 5px #60909a5c;
+  --u-tile: linear-gradient(115deg,#1b3a44a8,#081923d9);
+  --u-active: linear-gradient(100deg,#1b5260,#10343c 84%,#174351);
+  --u-key-edge: polygon(7px 0,100% 0,100% calc(100% - 7px),calc(100% - 7px) 100%,0 100%,0 7px);
+}
+/* Notice rail. Leave the controls and the keyboard free, even on a short phone. */
+html[data-tavern] body #toast {
+  --signal: var(--u-amber);
+  top: calc(var(--u-top) + var(--u-alert,0px) + 4px); right: max(var(--u-edge),env(safe-area-inset-right));
+  left: auto; bottom: auto; max-width: min(410px,90vw); padding: 10px 16px 12px 21px; border-width: 1px 1px 1px 4px;
+  background:
+    repeating-linear-gradient(120deg,var(--signal) 0 2px,transparent 2px 4px) right 13px top 11px / 27px 5px no-repeat,
+    linear-gradient(var(--signal),transparent) left 7px top 10px / 1px 70% no-repeat,
+    radial-gradient(ellipse at 0 0,color-mix(in srgb,var(--signal) 12%,transparent),transparent 70%),
+    linear-gradient(125deg,#0a232e,#020c14f7);
+  color: #f2faff; border-radius: 2px 11px 2px 8px; box-shadow: var(--u-shadow);
+  font: 530 14px/1.58 var(--u-ui); text-align: left; overflow-wrap: anywhere;
+}
+html[data-tavern] body #toast::before {
+  display: block; content: attr(data-notice); color: var(--signal); font: 800 11px/1.6 var(--u-ui);
+  letter-spacing: .16em; margin-bottom: 3px; text-transform: uppercase;
+}
+html[data-tavern] body #toast.clickable::after {
+  display: block; content: attr(data-open) " →"; text-align: right; margin-top: 5px;
+  color: var(--signal); font: 750 13px/1.45 var(--u-ui); border-top: 1px dashed #7a9ca066; padding-top: 5px;
+}
+html[data-tavern].xb-on:not([data-tavern-phone]) body #toast {
+  right: auto; left: var(--u-edge); max-width: min(420px,41vw);
+}
+html[data-tavern] body #toast:focus-visible { outline: 2px solid var(--u-aqua); outline-offset: 3px; }
+html[data-tavern-phone] body #toast {
+  max-width: calc(100vw - 2 * var(--u-edge)); max-height: min(245px,36dvh);
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+}
+html[data-tavern-phone].xb-on body #toast { top: auto; bottom: calc(var(--u-bottom) + 62px); }
+html[data-tavern] body > .dk-bar:not([hidden]), html[data-tavern] :is(.up-bar,.rs-bar,.conn-box) {
+  border-radius: 0; border-color: #c18852; color: #ffdeb9; font-family: var(--u-ui); box-shadow: 0 4px 22px #14090499;
+  background:
+    repeating-linear-gradient(120deg,#fcba635c 0 4px,transparent 4px 8px) left / 15px 100% no-repeat,
+    linear-gradient(100deg,#321e15,#151b21 48%,#302015);
+}
+html[data-tavern] body #banner {
+  color: var(--c); border-radius: 2px 9px 2px 9px; border: var(--u-border); border-left: 3px solid currentColor;
+  box-shadow: inset 6px 0 14px #61ecf51c, 0 4px 22px #080f18ad;
+  background: linear-gradient(115deg,#0f303dfc,#05131ef7); text-align: start; padding-inline: 14px;
+  max-width: min(44vw,490px); font-family: var(--u-ui);
+}
+html[data-tavern] body #banner .b-title {
+  color: currentColor; font-weight: 800; line-height: 1.28; letter-spacing: .06em; padding: 0;
+  -webkit-text-stroke: 0; text-shadow: none; background: none; animation: none; filter: none;
+}
+html[data-tavern] body #banner .b-sub { color: #d5eff9; font: 620 12px/1.4 var(--u-ui); letter-spacing: .03em; text-shadow: none; }
+html[data-tavern-phone][data-tavern="log"] body:not(:has(.modal:not([hidden]),#encounter:not([hidden]),.ult-receipt:not(:empty),.diff-open)) #banner {
+  display: flex; align-items: baseline; gap: 9px; left: 50%; top: calc(var(--u-top) + var(--u-alert,0px) + 1px);
+  max-width: var(--u-log); padding: 5px 10px; white-space: nowrap;
+}
+html[data-tavern-phone][data-tavern="log"] body #banner .b-title { font-size: 13px; }
+html[data-tavern-phone][data-tavern="log"] body #banner .b-sub { margin: 0; min-width: 0; }
+html[data-tavern-phone]:not(.xb-on) body:has(#toast[data-live]) {
+  --u-next-note: calc(var(--u-top) + var(--u-alert,0px) + var(--u-note-size,92px) + 12px);
+}
+/* A completion notice must leave the chat heading and the first task
+   reachable, even during the swipe between them. */
+html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) body #toast {
+  max-height: min(112px,17dvh); padding: 6px 14px 7px; font-size: 13px;
+  background-size: 0 0,1px 70%,auto,auto;
+}
+html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) body #toast::before { display: none; }
+html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) body #toast.clickable::after {
+  display: inline; margin-left: 8px; border: 0; padding: 0; white-space: nowrap;
+}
+html[data-tavern-phone][data-tavern="log"] body #app:not([data-keyboard]),
+html[data-tavern-phone] body #app .quest-panel.ult-todo-page {
+  top: var(--u-next-note,calc(var(--u-top) + var(--u-alert,0px)));
+}
+html[data-tavern-phone][data-tavern="log"] body:has(#toast[data-live]):not(:has(.modal:not([hidden]))) #banner {
+  top: var(--u-next-note,var(--u-top));
+}
+html[data-tavern-phone][data-tavern="desk"] body:has(#toast[data-live]) #banner {
+  top: calc(var(--u-next-note,var(--u-top)) + 26px);
+}
+html[data-tavern] #ult-ui .ult-more [data-action="waiting"] { --rim: #ffb16d; color: #ffca88; }
+html[data-tavern] #ult-ui .ult-more [data-action="waiting"] svg { color: inherit; }
+html[data-tavern] #ult-ui .ult-nav .waiting::after {
+  background: var(--signal),linear-gradient(#ffc77a,#ffc77a) center bottom 2px / 16px 2px no-repeat,var(--face);
+}
+html[data-tavern] #ult-ui .ult-nav .waiting svg { color: var(--u-amber); }
+
+/* Other sessions have a separate rail. It must never cover the current
+   approval, a protected warning, or another menu's confirmation button. */
+html[data-tavern] body > .xb, html[data-tavern] body > .xb-tab {
+  top: calc(var(--u-top) + var(--u-alert,0px) + 5px); left: auto; bottom: auto;
+  right: max(var(--u-edge),env(safe-area-inset-right)); border: 1px solid #59848c; border-left: 4px solid var(--c);
+  background: var(--u-sheet); border-radius: 2px 14px 2px 10px; box-shadow: var(--u-shadow);
+}
+html[data-tavern] body > .xb {
+  width: min(450px,calc(100vw - 2 * var(--u-edge))); max-height: min(60dvh,calc(100dvh - var(--u-top) - var(--u-alert,0px) - 72px));
+  gap: 9px; padding: 11px 13px 14px; font: 550 14px/1.5 var(--u-ui);
+}
+html[data-tavern] body > .xb-tab {
+  right: env(safe-area-inset-right); min-height: 46px; padding: 10px 15px; border-radius: 2px 0 0 8px;
+}
+html[data-tavern="log"]:not([data-tavern-phone]) body > .xb {
+  top: auto; bottom: calc(var(--u-bottom) + 68px);
+  width: clamp(320px,calc(100vw - var(--u-log) - 3 * var(--u-edge)),450px);
+  max-height: min(43dvh,calc(100dvh - var(--u-top) - 86px));
+}
+html[data-tavern] body:has(#encounter:not([hidden]),.model-menu:not([hidden]),.hazard:not([hidden])) > :is(.xb,.xb-tab) {
+  visibility: hidden; pointer-events: none;
+}
+html[data-tavern] .xb-head { border-bottom: 1px solid #436573; padding-bottom: 5px; }
+html[data-tavern] .xb-other { font: 760 15px/1.4 var(--u-ui); color: #ffcd82; letter-spacing: .07em; }
+html[data-tavern] .xb-fold { color: var(--u-aqua); min-height: 40px; min-width: 43px; background: var(--u-tile); border-radius: 2px; }
+html[data-tavern] :is(.xb-title,.xb-name,.gmc-title,.gmc-kind) { font: 700 14px/1.42 var(--u-ui); }
+html[data-tavern] :is(.xb-target,.gmc-target,.gmc-pre,.hz-cmd,.hz-diff,.bq-row code) {
+  color: #dbf6ff; background: #030f19; border: 1px solid #405964; border-radius: 3px;
+  font: 13px/1.6 var(--mono); padding: 8px 10px; overflow-wrap: anywhere;
+}
+html[data-tavern] :is(.xb-why,.xb-only,.xb-explain,.gmc-why,.gmc-explain) { font-size: 13px; line-height: 1.55; }
+html[data-tavern] :is(.xb-risk,.gmc-risk) { border-radius: 2px; padding: 3px 7px; font-size: 11px; }
+html[data-tavern] :is(.gmc,.bq-row,.ask-card,.swarm-card,.sp-gate,.raid-report,.rw-banner,.gmc-fold) {
+  border-width: 1px 1px 1px 3px; border-radius: 2px 9px 2px 9px; box-shadow: inset 0 1px #8ef2ff10,0 4px 12px #0002;
+  background: linear-gradient(112deg,#11313b,#071922 75%); padding: 12px;
+}
+html[data-tavern] :is(.gmc-high,.gmc-warnline,.gmc-test-bad) { border-color: var(--red); }
+html[data-tavern] :is(.ask-opt,.ask-other,.ask-input,.rw-mode,.rw-turn-row,.sp-row,.wl-file,.gmc-cand) {
+  border-radius: 3px; border-width: 1px; background-color: #071720;
+}
+html[data-tavern] .ask-opt:not([disabled]):is(:hover,:focus-visible,.sel,[aria-pressed="true"]) {
+  background: var(--u-active); border-color: var(--u-aqua);
+}
+html[data-tavern] .ask-label { font: 680 14px/1.55 var(--u-ui); }
+html[data-tavern] .ask-desc { font-size: 13px; }
+
+/* The active approval is a slip in front of the host. No second 2D arena
+   behind it. Only the body scrolls, so the real hold controls stay in reach. */
+html[data-tavern] body #app .arena-panel:has(#encounter:not([hidden])) {
+  max-height: none; background: none; border: none; box-shadow: none !important; pointer-events: none;
+}
+html[data-tavern] body #app .arena-panel:has(#encounter:not([hidden])) > .panel-title,
+html[data-tavern] body #app .arena-wrap:has(#encounter:not([hidden])) > canvas { visibility: hidden; pointer-events: none; }
+html[data-tavern] #app .arena-wrap:has(#encounter:not([hidden])) { background: none; border: 0; box-shadow: none; }
+html[data-tavern] #app .arena-wrap:has(#encounter:not([hidden]))::after { display: none; }
+html[data-tavern-phone] body #app:has(#encounter:not([hidden])) .log-panel { visibility: hidden; }
+html[data-tavern] body #app #encounter {
+  pointer-events: auto; max-height: calc(100% - 10px); inset: auto 3px 4px; border-radius: 2px 12px 2px 12px;
+  padding: clamp(11px,1.4vw,20px); gap: 12px; animation: ult-enter .19s ease-out;
+  background: repeating-linear-gradient(125deg,var(--enc) 0 4px,transparent 4px 8px) right 15px top 4px / 46px 4px no-repeat,
+    linear-gradient(90deg,var(--enc),transparent) left top / 48% 3px no-repeat,var(--u-sheet);
+  border: 1px solid color-mix(in srgb,var(--enc) 75%,#b7d1df); border-left-width: 4px;
+  box-shadow: inset 5px 0 17px color-mix(in srgb,var(--enc) 12%,transparent),0 18px 65px #030810c7;
+}
+html[data-tavern] #encounter .enc-body { gap: 9px; }
+html[data-tavern] #encounter .enc-head { border-bottom: 1px solid #61808a7a; padding-bottom: 9px; gap: 6px; }
+html[data-tavern] #encounter .enc-title { font: 800 14px/1.4 var(--u-ui); color: color-mix(in srgb,var(--enc) 63%,#fff); }
+html[data-tavern] #encounter .enc-risk { border-radius: 2px; font: 800 11px/1.5 var(--u-ui); letter-spacing: .055em; }
+html[data-tavern] #encounter .enc-name { font: 750 clamp(15px,1.28vw,20px)/1.4 var(--u-ui); overflow-wrap: anywhere; }
+html[data-tavern] #encounter :is(.enc-note,.enc-scope,.enc-explain,.enc-worker,.enc-queue) { font-size: 13px; line-height: 1.5; }
+html[data-tavern] #encounter .enc-preview {
+  background: #020d16; border: 1px solid #355565; border-left: 2px solid #528e9b; border-radius: 2px;
+  padding: 9px 12px; font-size: 13px; line-height: 1.55;
+}
+html[data-tavern] :is(.enc-btn,.gmc-btn,.xb-btn,.hz-btn,.ask-send,.ask-skip,.ps-btn,.gms-btn) {
+  font-family: var(--u-ui); font-weight: 740; border-radius: 2px 8px 2px 8px; min-height: 46px;
+  box-shadow: inset 0 1px #eaffff38,inset 0 -3px #04091250; border-width: 1px; text-shadow: none;
+}
+html[data-tavern] :is(.enc-btn,.gmc-btn,.xb-btn).allow,
+html[data-tavern] .ask-send:enabled {
+  color: #241704; border-color: #ffe6b0;
+  background: repeating-linear-gradient(120deg,#794c22 0 2px,transparent 2px 4px) right 6px top 4px / 14px 3px no-repeat,
+    linear-gradient(155deg,#ffe4a9,#f2aa58);
+}
+html[data-tavern] :is(.enc-btn,.gmc-btn,.xb-btn).deny {
+  color: #bcfaff; background: linear-gradient(155deg,#15434e,#0a202c); border-color: #6ac5cf;
+}
+html[data-tavern] :is(.enc-btn.always,.enc-btn.turn) { color: #ffd698; background: linear-gradient(155deg,#43311e,#1c1715); }
+html[data-tavern] .hazard .hz-card { border-radius: 2px 13px 2px 13px; background: linear-gradient(120deg,#291a1f,#0a111b 64%); }
+html[data-tavern] .hazard .hz-title { font-family: var(--u-ui); font-weight: 800; }
+html[data-tavern-phone] #app:has(#encounter:not([hidden])) .arena-panel { bottom: max(8px,env(safe-area-inset-bottom)); }
+html[data-tavern-phone][data-tavern="log"] #app:has(#encounter:not([hidden])) .arena-panel {
+  bottom: max(130px,calc(env(safe-area-inset-bottom) + 113px));
+}
+@media (max-height: 520px) {
+  html[data-tavern-phone] body #app:has(#encounter:not([hidden])) .arena-panel { top: 3px; bottom: 3px; }
+  html[data-tavern-phone] body #app:has(#encounter:not([hidden])) .arena-panel > .panel-title { display: none; }
+  html[data-tavern-phone] body #app #encounter { padding: 10px; gap: 5px; }
+  html[data-tavern-phone] body #app #encounter .enc-btn { padding-block: 4px; }
+}
+
+/* Model, agent, folder, equipment, GM and permission selectors keep the
+   shared popover placement logic, keyboard navigation and danger guards. */
+html[data-tavern] body :is(.model-menu,.slash-menu,.todo-at-pick) {
+  --trim: var(--u-aqua);
+  padding: 10px; background: var(--u-sheet); border: 1px solid #62949e; box-shadow: var(--u-shadow);
+  color: #e7f5fa; font-family: var(--u-ui); border-radius: 2px 10px 2px 10px;
+  overscroll-behavior: contain; scrollbar-color: #517c88 #041019; touch-action: pan-y pinch-zoom;
+}
+html[data-tavern] body .model-menu.pop { animation: ult-pop .15s ease-out; }
+@keyframes ult-pop { from { opacity: .15; transform: scale(.98) translateY(4px); } }
+html[data-tavern] body :is(.orch-menu,.eq-menu,.ws-menu,.gmaster-menu) { --trim: var(--u-amber); }
+html[data-tavern] .model-menu .mm-head {
+  padding: 8px 12px; margin: 0 0 8px; background: linear-gradient(120deg,#15434c,#09202d);
+  border-left: 3px solid var(--trim); border-bottom: 1px solid #75cad533; gap: 4px;
+}
+html[data-tavern] .model-menu .mm-head b { color: var(--trim); font: 800 14px/1.4 var(--u-ui); letter-spacing: .06em; }
+html[data-tavern] .model-menu :is(.mm-head small,.pm-text small,.pm-note,.mm-row small,.om-swarm-note,.ml-eff-label) {
+  color: #b3d0dc; font-size: 12px; line-height: 1.5;
+}
+html[data-tavern] .model-menu :is(.pm-row,.mm-row,.mm-manage,.ml-head,.sgrp-mi) {
+  border-radius: 3px; border: 1px solid #3559648c; background: var(--u-tile); min-height: 42px;
+  color: #d7ecf4; padding: 7px 11px; font: 560 13px/1.4 var(--u-ui);
+}
+html[data-tavern] .model-menu :is(.pm-row,.mm-row) + :is(.pm-row,.mm-row) { margin-top: 4px; }
+html[data-tavern] .model-menu :is(.pm-row,.mm-row,.mm-manage,.ml-head,.sgrp-mi):enabled:is(:hover,:focus-visible) {
+  border-color: var(--trim); background: #133845; color: white;
+}
+html[data-tavern] .model-menu :is(.pm-row,.mm-row,.ml-head):is(.on,[aria-expanded="true"]) {
+  background: var(--u-active); border-color: #63a6ad; color: white; box-shadow: inset 3px 0 var(--trim);
+}
+html[data-tavern] .model-menu .mm-check, html[data-tavern] .model-menu .ml-caret { color: var(--trim); }
+html[data-tavern] .model-menu :is(.pm-text b,.mm-name) { font: 700 14px/1.45 var(--u-ui); }
+html[data-tavern] .model-menu .pm-row:is(.danger,.perm-full) { border-color: #ff87798a; --trim: #ff8e82; }
+html[data-tavern] .model-menu .pm-row:is(.danger,.perm-full) b { color: #ffa298; }
+html[data-tavern] .model-menu .pm-row.perm-full:is(.cover-open,.on) { background: #501c26; border-color: #ff6966; }
+html[data-tavern] .model-menu .mm-manage { color: var(--trim); border-style: dashed; }
+html[data-tavern] .model-menu .ml-groups { gap: 4px; }
+html[data-tavern] .model-menu .ml-head { min-height: 36px; letter-spacing: .03em; }
+html[data-tavern] .model-menu .ml-why { font-size: 11px; }
+html[data-tavern] .model-menu .ml-eff { margin: 5px 4px 8px 14px; }
+html[data-tavern] .model-menu .pm-text, html[data-tavern] .model-menu .mm-head { overflow-wrap: anywhere; }
+html[data-tavern] .model-menu .pm-row .pm-icon { font-size: 17px; }
+html[data-tavern] #ult-ui .ult-more {
+  padding: 8px; gap: 4px; background: var(--u-sheet); box-shadow: var(--u-shadow); border-color: #597f89;
+  max-width: calc(100vw - 2 * var(--u-edge)); overscroll-behavior: contain; pointer-events: auto;
+}
+html[data-tavern] #ult-ui .ult-more .ult-key { min-width: min(222px,72vw); font-size: 14px; gap: 13px; justify-content: start; }
+html[data-tavern] #ult-ui .ult-more .ult-key::after {
+  background: linear-gradient(var(--lit),var(--lit)) right 8px center / 3px 11px no-repeat, var(--face);
+}
+html[data-tavern] #ult-ui .ult-more :is([data-action="tailnet"],[data-action="sound"]) {
+  --lit: #a4b9c2; padding-right: 21px;
+}
+html[data-tavern] #ult-ui .ult-more :is([data-on],[aria-pressed="true"]) { --lit: var(--u-aqua); --rim: #489398; }
+html[data-tavern] #ult-ui .ult-more [aria-pressed="false"] { --lit: var(--u-amber); --rim: #c29161; }
+html[data-tavern] #ult-ui .ult-more [aria-pressed] svg { color: var(--lit); }
+html[data-tavern] :is(.ult-more .ult-state,.tn-card .tn-badge) {
+  margin-left: auto; min-width: 48px; padding: 4px 6px; text-align: center;
+  font: 850 13px/1.15 var(--u-ui); letter-spacing: .09em;
+  background: #051117; color: var(--lit,#c7dce3); border: 1px solid; border-radius: 2px;
+}
+html[data-tavern] :is(.ult-more :is([data-on],[aria-pressed="true"]) .ult-state,.tn-card .tn-badge.on) {
+  background: var(--u-aqua); color: #04232c; border-color: var(--u-aqua); box-shadow: 0 0 10px #73feff4d;
+}
+html[data-tavern] #tailnet .tn-card :is(.tn-desc,.tn-err) { font-size: 14px; }
+html[data-tavern] #tailnet .tn-card :is(.tn-toggle,.tn-refresh,.tn-copy) {
+  min-height: 44px; padding: 7px 14px; font: 700 14px/1.3 var(--u-ui);
+}
+html[data-tavern] #tailnet .tn-card .tn-ctl .tn-toggle:not(.on) { color: var(--u-aqua); border-color: #77d9dc; background: var(--u-active); }
+html[data-tavern] #tailnet .tn-card .tn-toggle.on { color: var(--u-amber); border-color: #c29161; background: #39261e; }
+
+/* Guild terminals, settings, session controls, progress and stockroom. */
+html[data-tavern] body :is(.modal-card,.us-card,.gd-card,.gm-card,.ps-card,.gms-card,.sp-box,.rs-card,.up-card,.sw-card,.ns-card,.opt-card) {
+  border: 1px solid #568291; color: var(--ink); background: var(--u-sheet); box-shadow: var(--u-shadow);
+  border-radius: 3px 14px 3px 14px; animation: ult-enter .22s ease-out;
+  scrollbar-color: #467788 #07131c; overscroll-behavior: contain;
+}
+html[data-tavern] body :is(.modal-head,.gd-head,.gm-head,.us-head,.ps-head,.gms-head,.sp-box-head,.sw-head,.opt-head,.ns-head) {
+  color: var(--u-aqua); background:
+    linear-gradient(90deg,var(--u-aqua),transparent) left top / 34% 2px no-repeat,
+    linear-gradient(102deg,#17404c,#0c2533 65%,#182a31);
+  border-bottom: 1px solid #568191; font-family: var(--u-ui); min-height: 54px;
+}
+html[data-tavern] body :is(.modal-head,.gd-head,.gm-head,.us-head,.ps-head,.gms-head,.sp-box-head) b {
+  color: inherit; letter-spacing: .06em; font: 800 16px/1.3 var(--u-ui); text-shadow: none;
+}
+html[data-tavern] .modal-card > .modal-head {
+  margin: -16px -18px 12px; padding: 9px 14px; position: sticky; top: -16px; z-index: 2; gap: 10px;
+}
+html[data-tavern] .modal-head :is(.chip.icon,.bq-close), html[data-tavern] .modal :is(.opt-close,.sw-close,.ns-close,.gd-close,.us-close,.gm-close,.gms-close) {
+  min-width: 44px; min-height: 44px; border-radius: 2px; box-shadow: inset 0 -3px #03131a;
+}
+html[data-tavern] .modal :is(.gd-tabs,.rec-tabs,.ps-filter,.qtabs) { background: #04141e80; border-color: #355464; }
+html[data-tavern] body :is(.gd-tab,.qtab,.ps-ft,.rec-tab,.gm-tab,.opt-tab,.gms-btn,.sw-btn) {
+  font-weight: 680; border-radius: 3px; border-width: 1px; box-shadow: none; transform: none;
+}
+html[data-tavern] body :is(.gd-tab,.ps-ft,.qtab,.gm-tab) {
+  background: var(--u-tile); border-color: #40606e; color: #b9d8e3;
+}
+html[data-tavern] body :is(.gd-tab,.rec-tab,.ps-ft,.gm-tab,.qtab):is(.on,[aria-selected="true"]) {
+  color: var(--u-aqua); border-color: #72c6ce; background: var(--u-active); box-shadow: inset 0 -3px var(--u-aqua);
+}
+html[data-tavern] body .gd-tab.on b, html[data-tavern] .gd-logo-ico { color: var(--u-aqua); text-shadow: none; }
+html[data-tavern] .gd-tab.on::after { opacity: 0; }
+html[data-tavern] .gd-tab-text b { font-weight: 700; }
+html[data-tavern] .gd-logo-ico { border-radius: 1px; border: 1px solid #59838e; background: var(--u-tile); }
+html[data-tavern] .gd-body, html[data-tavern] .ps-main { background: #06131c5c; }
+html[data-tavern] :is(.gd-sec,.ps-sec,.gms-part,.gm-sec,.us-name,.opt-title,.ns-label,.mm-group) {
+  color: var(--u-amber); font-weight: 740; letter-spacing: .045em;
+}
+html[data-tavern] :is(.gd-hero,.gd-li,.gd-row,.gd-editor,.gd-field,.gd-step,.gd-ib,.eq-card,.rl-card,.us-agent,
+    .gm-rule,.ps-chip,.hero-mini,.gd-phase,.sw-row,.opt-row,.ns-col,.ns-model,.gms-row,.hero,.us-track,.gm-folder) {
+  border-radius: 3px; border-width: 1px; box-shadow: none;
+}
+html[data-tavern] :is(.gd-hero,.eq-card,.us-agent,.hero,.gm-rule,.us-agent-main,.gd-phase,.us-detail,.rl-card) {
+  background: linear-gradient(145deg,#123039d6,#04121ec9); border-left-width: 3px;
+}
+html[data-tavern] :is(.gd-hero-name,.hc-name,.us-name,.ps-title,.gd-label,.gd-li-text b) { font-family: var(--u-ui); font-weight: 720; }
+html[data-tavern] :is(.gd-input,.gd-select,.gd-textarea,.ml-search,.sw-search,.ns-title,.opt-text,.fb-path,.ask-input) {
+  background: #031119; color: #effaff; border: 1px solid #476876; border-radius: 3px; box-shadow: inset 0 2px 4px #02080d;
+}
+html[data-tavern] :is(.gd-input,.gd-select,.gd-textarea,.ml-search,.sw-search,.ns-title,.opt-text,.fb-path,.ask-input):focus {
+  border-color: var(--u-aqua); outline: 1px solid #70d9ed55;
+}
+html[data-tavern] body #app .quest-panel, html[data-tavern] body #app .diff-panel { background: var(--u-sheet); }
+html[data-tavern] #app :is(.diff-head,.quest-panel .panel-title,.arena-panel .panel-title) {
+  background: linear-gradient(100deg,#13404d,#0c212a); border-bottom: 1px solid #47737d; color: var(--u-aqua);
+}
+html[data-tavern] :is(.todo-row,.quest-line,.diff-file,.diff-hunk,.ql-row,.log-img,.log-file) { border-radius: 3px; }
+html[data-tavern] :is(.quest,.todo-row) { line-height: 1.5; font-size: 13px; }
+html[data-tavern] #app .quest-panel #quest:not([hidden]) {
+  display: block; flex: 1; overflow: auto; padding: 12px; min-height: 0; touch-action: pan-y pinch-zoom;
+}
+html[data-tavern] #app #quest:empty::before {
+  content: attr(data-empty); margin: 6px; display: block; padding: 16px 13px;
+  background: var(--u-tile); border: 1px dashed #51808a; color: #b8d4dd; font: 550 14px/1.6 var(--u-ui);
+}
+html[data-tavern] #app #quest li {
+  border-bottom: 1px solid #57878d4d; border-radius: 0; padding: 9px 5px; gap: 10px;
+}
+html[data-tavern] #app #quest li.link { min-height: 44px; align-items: center; }
+html[data-tavern] #app #quest li:last-child { background: var(--u-active); }
+html[data-tavern] :is(.gms-body,.gd-body,.us-body,.ns-body,.opt-body,.sw-list,.quest,.enc-body) {
+  scrollbar-color: #487986 #05101b; overscroll-behavior: contain;
+}
+html[data-tavern] #shop .modal-head, html[data-tavern] #records .modal-head {
+  color: #ffdb9f; background:
+    repeating-linear-gradient(120deg,#d8b374 0 3px,transparent 3px 6px) right 75px center / 25px 7px no-repeat,
+    linear-gradient(115deg,#483322,#1a2225 50%,#1e1712); border-color: #956e54;
+}
+html[data-tavern] #shop .up-group { border-bottom: 1px solid #875b38; background: #231b1744; }
+html[data-tavern] #shop .ug-name { color: #ffce85; font: 780 13px/1.5 var(--u-ui); }
+html[data-tavern] #shop .ug-sum { color: #b9d7df; font-size: 12px; line-height: 1.45; }
+html[data-tavern] #shop .up, html[data-tavern] #records :is(.goal-row,.dex-card,.shop-stats > div) {
+  background: linear-gradient(117deg,#14313cd9,#0a1d27); border: 1px solid #3a5865; border-radius: 2px;
+  box-shadow: inset 0 1px #89f2ff0b;
+}
+html[data-tavern] #shop .up.can { border-left: 3px solid #d9a969; }
+html[data-tavern] #shop .up-name, html[data-tavern] #records .goal-name { font: 700 14px/1.4 var(--u-ui); }
+html[data-tavern] #shop .up-desc, html[data-tavern] #records :is(.goal-meta,.dex-meta) { font-size: 12px; line-height: 1.5; color: #a8c7d2; }
+html[data-tavern] #shop :is(.up-buy,.ug-buy):enabled {
+  background:
+    repeating-linear-gradient(115deg,#693c1c 0 2px,transparent 2px 4px) right 6px top 4px / 14px 3px no-repeat,
+    linear-gradient(150deg,#ffe6ad,#df9046); color: #251807; border: 1px solid #ffdfad;
+  box-shadow: inset 0 -3px #824e28; clip-path: var(--u-key-edge); font-weight: 780; min-height: 44px;
+}
+html[data-tavern] #shop :is(.up-buy,.ug-buy).holding { filter: brightness(1.21); }
+html[data-tavern] #records .goal-row.got { border-left: 3px solid var(--u-amber); }
+html[data-tavern] #records :is(.goal-bar,.dex-bar) { height: 5px; background: #020d13; }
+html[data-tavern] #records :is(.goal-bar,.dex-bar) i { background: linear-gradient(90deg,#378795,#9af9fc); }
+html[data-tavern] #records .rec-tabs { gap: 5px; }
+html[data-tavern] #records .rec-tab { flex: 1 1 auto; min-width: 0; padding: 8px; font-size: 12px; }
+@media (min-width: 1150px) and (min-height: 620px) {
+  html[data-tavern] :is(#shop,#records,#usage) {
+    place-items: center end; padding-inline: var(--u-edge); background: linear-gradient(-90deg,#010710be,#0b131b1f);
+  }
+  html[data-tavern] :is(#shop,#records,#usage) > div { max-width: 55vw; }
+}
+html[data-tavern-phone] .model-menu :is(.mm-row,.mm-manage,.pm-row,.ml-head),
+html[data-tavern-phone] :is(.gd-tab,.rec-tab,.fb-choose,.gmc-btn,.us-update,.ask-opt,.xb-fold,.qtab) { min-height: 44px; }
+html[data-tavern-phone] .model-menu .ml-groups { gap: 3px; }
+html[data-tavern-phone] :is(.model-menu,.gd-card,.ns-card) :is(input[type="text"],input[type="search"],.ml-search,.fb-path) { font-size: 16px; }
+@media (max-width: 470px) {
+  html[data-tavern] :is(#shop,#records,#usage) { padding: 7px; }
+  html[data-tavern] :is(#shop,#records) .modal-card { padding: 10px; }
+  html[data-tavern] :is(#shop,#records) .modal-head { top: -10px; margin: -10px -10px 9px; padding: 6px 11px; }
+  html[data-tavern] #shop .up { gap: 7px; grid-template-columns: 25px minmax(0,1fr) auto; padding: 9px; }
+  html[data-tavern] #shop .up-buy { min-width: 75px; padding: 7px; }
+  html[data-tavern] #records .rec-tab { padding: 5px; font-size: 11px; }
+  html[data-tavern] .gd-head { gap: 6px; }
+}

@@ -8,7 +8,7 @@ npm run i18n    # 日本語・英語の辞書のチェックだけ
 npm run links   # README.md・README.ja.md・SECURITY.md・docs 配下の相対リンクと GitHub 規則の #アンカーを検査（node scripts/links-check.mjs）
 npm run sim     # シミュレーションの詳細出力（--trace でシーン遷移を1秒ごとに表示。--coverage で一度も呼ばれない ARENA のメソッドを出す）
 node scripts/split-check.mjs web/js/arena.js --moved   # 大きいファイルを分けたあと、名前の行き先と import を確かめる（下の「大きいファイルを分けるとき」）
-node scripts/server-test.js --casino   # AI が止まっているときの Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）の検査だけ（下の「カジノ」）
+node scripts/server-test.js --casino   # ARENA と酒場の Cr のゲーム（DOUBLE UP・HOLD'EM・SHIP IT）の検査だけ（下の「カジノ」）
 node scripts/server-test.js --storage  # 作業場所の自動の削除・大きさ・空きの知らせの検査だけ（下の「作業場所と空き」）
 node scripts/session-store-test.mjs --server   # セッションの保存（新しい形・移し・書きかけの直し）の検査だけ（下の「セッションの保存」）
 node scripts/server-test.js --media    # LOG の画像と動画（/api/sessions/:id/file: 出す場所・断る場所・種類・大きさ・動画の Range）の検査だけ（scripts/lib/media-checks.mjs。動画のファイルはテストの中で一時フォルダに作る）

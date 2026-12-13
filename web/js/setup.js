@@ -72,7 +72,7 @@ export class SetupGuide {
         e.preventDefault();
         this.finish('later');
       } else if (e.key === 'Tab') this.trap(e);
-      e.stopPropagation(); // the page behind (its shortcuts, Esc stopping a turn) never sees these keys
+      e.stopPropagation(); // the page behind (its shortcuts) never sees these keys
     });
     // a key while the focus is outside the card (a tap on the dark around it): kept from the page too; Tab comes back
     // into the card, Esc is "Later"

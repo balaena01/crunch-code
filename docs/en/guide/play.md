@@ -15,7 +15,8 @@ What typing, sending and the keys do (COMBO, the multiplier, POWER), and how to 
 | `Ctrl`+`Enter` | Send. The draft's total score becomes the drill's **POWER** as it is |
 | `Ctrl`+`Enter` / `Ctrl`+`Shift`+`Enter` while the AI works | Queues the instruction for the next turn / tells it to the current turn ([Sending instructions while the AI works](#sending-instructions-while-the-ai-works)) |
 | Click the ARENA while the AI works | Earn Cr in a mini-game for each phase. The line under the ARENA says what happens ([ARENA taps](game.md#arena-taps-clicks)) |
-| `Esc` | Stops the turn |
+| `Esc` | Close the current panel or go back. The turn keeps running. |
+| `Ctrl` + `Shift` + `.` | Stop the current turn. On Mac, you can use `⌘` instead of `Ctrl`. |
 
 IME (Japanese input) works: key presses during conversion count as typing, and the Enter that confirms a conversion does not commit the line.
 

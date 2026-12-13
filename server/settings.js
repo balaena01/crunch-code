@@ -489,6 +489,23 @@ export class Settings {
     return w && this.file.workspaces.includes(w) ? w : DEFAULT_WORKSPACE;
   }
 
+  // A music library is never a workspace or part of the model configuration.
+  get musicFolder() {
+    return typeof this.file.musicFolder === 'string' ? this.file.musicFolder : '';
+  }
+
+  setMusicFolder(folder) {
+    const before = this.file.musicFolder;
+    if (folder) this.file.musicFolder = folder;
+    else delete this.file.musicFolder;
+    try {
+      this.save();
+    } catch (err) {
+      this.file.musicFolder = before;
+      throw err;
+    }
+  }
+
   addWorkspace(p, { last = false } = {}) {
     const abs = path.resolve(String(p || ''));
     let st;

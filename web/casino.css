@@ -1,6 +1,19 @@
-/* The idle arena's mode buttons and Cr games (web/js/casino.js). */
+/* The arena's mode buttons and Cr games (web/js/casino.js). */
 .cz-tabs { position: absolute; left: 8px; top: 8px; z-index: 3; display: flex; gap: 4px; max-width: calc(100% - 16px); }
 .cz-tabs[hidden] { display: none; }
+/* Keep the table's layout during an approval, but remove its controls from focus and hit testing. */
+#encounter:not([hidden]) ~ :is(.cz-tabs,.cz-panel) { visibility: hidden; }
+/* A delayed payout can start after the next approval has already opened. */
+body:has(#encounter:not([hidden])) :is(#fx,#cutin,#banner,#colorwash) { visibility: hidden; }
+/* Let work celebrations continue without hiding the cards or the offers. */
+html:not([data-tavern]) body:has(.cz-panel:not([hidden])) #fx { opacity: .18; }
+/* The result shortcut otherwise sits directly on the TAP and DOUBLE UP tabs. */
+html.is-mobile .m-side:has(.cz-panel:not([hidden])) .m-hint.to-result:not([hidden]) { display: none; }
+/* Work scenes use the top of both canvases for labels and tap targets. */
+html:not([data-tavern]) body.busy .arena-wrap:has(.cz-tabs:not([hidden]) + .cz-panel[hidden]):not(:has(#encounter:not([hidden]))) > canvas {
+  top: 42px;
+  height: calc(100% - 42px);
+}
 .cz-tab {
   flex: none;
   padding: 6px 9px;

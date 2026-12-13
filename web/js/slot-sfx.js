@@ -25,6 +25,7 @@ export class SlotSfx {
   // the reels turning, from now for `dur` seconds: a ratchet's ticks, a little faster at first. from: seconds from now
   reelSpin(dur, from = 0) {
     if (!this.live) return;
+    if (this.sfx.tavern) return this.sfx.tavern('reels',{dur,from});
     const s = this.sfx;
     if (from === 0) s.noise({ dur: 0.18, vol: 0.05, type: 'bandpass', f: 600, f2: 2400, q: 0.8, wet: 0.1 }); // the lever
     for (let t = from; t < from + dur; t += 0.06) s.noise({ t, dur: 0.012, vol: 0.022, type: 'bandpass', f: 2400 + Math.random() * 900, q: 2, wet: 0.04, pan: Math.random() * 0.6 - 0.3 });
@@ -33,6 +34,7 @@ export class SlotSfx {
   // a column stops: a wooden thunk and a pluck that climbs column by column (left to right)
   reelStop(col = 0) {
     if (!this.live) return;
+    if (this.sfx.tavern) return this.sfx.tavern('stopReel',col);
     const s = this.sfx;
     const pan = (col - 2) * 0.25;
     s.noise({ dur: 0.05, vol: 0.12, type: 'lowpass', f: 700, wet: 0.05, pan });

@@ -1,10 +1,5 @@
-// The idle ARENA's four modes: TAP (the arena as it is: every tap pays Cr), DOUBLE UP, HOLD'EM and SHIP IT (Cr games;
-// server/casino.js deals the cards and moves the Cr; SHIP IT, the slot game, is drawn by slot.js). The mode buttons
-// sit in the arena's top left corner while no AI works (the IDLE scene and no turn running), and while the AI has
-// answered and only work it started runs in the background (STOP BACKGROUND; main.js isIdle). A game covers the arena.
-// Typing in the input puts the arena back to TAP, and so does a turn starting (in background work: the AI's next
-// event, the turn ending, STOP BACKGROUND). A game left halfway is kept by the server and is there again when its mode
-// is opened (on this page or another one).
+// TAP, DOUBLE UP, HOLD'EM and SHIP IT share the ARENA. server/casino.js deals the cards, moves Cr
+// and keeps unfinished games. The selected game stays open across prompts and changes of work scene.
 // The dealer (the CPU at HOLD'EM) is the mascot picked in GUILD → CHARACTERS: its face (kujira.js, the same faces as
 // next to the input) reacts to the cards, and its cut-ins (cutin.js) come at the big moments.
 import { t } from './i18n.js';
@@ -98,8 +93,7 @@ const late = (node, at) => {
 };
 
 export class Casino {
-  // wrap: the arena's box (.arena-wrap). isIdle(): no AI works and the arena shows IDLE or a turn's RESULT, or only
-  // background work runs (main.js). onPick(mode):
+  // wrap: the arena's box (.arena-wrap). enabled(): games are available in this UI. onPick(mode):
   // a mode button was pressed (also the one already on: from RESULT, TAP goes back to the IDLE arena). onMode(mode): the
   // mode changed (main.js puts the game's line under the arena). flyCoins / celebrate / toast: main.js
   // onTabs(shown): the mode buttons came or went (the arena moves its top line below them). mascot: the dealer's
@@ -108,7 +102,7 @@ export class Casino {
   // The arena draws the table behind the cards (arena-idle.js drawCasino): scene(state | null) tells it where the table and
   // the dealer's place are and how many wins in a row there are; pose(name) moves the dealer's sprite; burst(x, y,
   // level) throws coins at a point of the page; hasSprite() says whether the mascot has a sprite (else its face shows)
-  constructor({ wrap, econ, sfx, isIdle, onPick = () => {}, onMode = () => {}, onTabs = () => {}, flyCoins = () => {}, celebrate = () => {}, toast = () => {}, mascot = 'kujira', tier = () => 0, cutin = () => {}, say = () => {}, scene = () => {}, pose = () => {}, burst = () => {}, hasSprite = () => false }) {
+  constructor({ wrap, econ, sfx, enabled, onPick = () => {}, onMode = () => {}, onTabs = () => {}, flyCoins = () => {}, celebrate = () => {}, toast = () => {}, mascot = 'kujira', tier = () => 0, cutin = () => {}, say = () => {}, scene = () => {}, pose = () => {}, burst = () => {}, hasSprite = () => false }) {
     this.wrap = wrap;
     this.motionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     this.say = say;
@@ -122,7 +116,12 @@ export class Casino {
     // cleared is shown once (progress.js clearDebt: debtClear { at, debt, kept })
     this.debtSeen = Number(loadAmount('debtSeen')) || Date.now();
     econ.on('sync', (v) => {
-      if (this.pickPaint && this.mode !== 'tap') this.pickPaint();
+      if (this.pickPaint) {
+        // Work rewards can arrive between a press and its release. The 3D
+        // table reads the new balance at the start of its next free frame.
+        this.balancePending = true;
+        if (!this.stakePress && !document.documentElement.hasAttribute('data-tavern')) this.refreshStake();
+      }
       const d = v && v.debtClear;
       if (d && d.at > this.debtSeen) {
         this.debtSeen = d.at;
@@ -139,7 +138,7 @@ export class Casino {
     });
     this.econ = econ;
     this.sfx = sfx;
-    this.isIdle = isIdle;
+    this.enabled = enabled;
     this.onPick = onPick;
     this.onMode = onMode;
     this.onTabs = onTabs;
@@ -219,7 +218,7 @@ export class Casino {
     }, true);
     this.body.addEventListener('scroll', () => this.layoutScene(), { passive: true });
     this.paintTabs();
-    // ?casino=slot (or double / holdem): that mode opens the first time the arena is idle (screenshots, npm run sweep)
+    // ?casino=slot (or double / holdem): that mode opens the first time the arena is available (screenshots, npm run sweep)
     const want = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('casino') : null;
     this.wantMode = MODES.some(([id]) => id === want && id !== 'tap') ? want : null;
     this.sync();
@@ -228,6 +227,7 @@ export class Casino {
   }
 
   get calm() {
+    if (document.documentElement?.hasAttribute?.('data-tavern')) return false;
     return document.body.classList.contains('calm') || !!this.motionQuery?.matches;
   }
 
@@ -350,20 +350,19 @@ export class Casino {
   }
 
   // ── which mode ─────────────────────────────────────────────────────────
-  // called when the scene or the turn changes: the buttons only while nothing runs; anything else goes back to TAP
+  // Called on startup and when the ARENA or the tavern is turned on or off.
   sync() {
-    const idle = !!this.isIdle();
-    if (this.tabs.hidden === idle) this.onTabs(idle);
-    this.tabs.hidden = !idle;
-    if (!idle && this.mode !== 'tap') this.setMode('tap');
-    if (idle && this.wantMode) {
+    const show = this.enabled();
+    if (this.tabs.hidden === show) this.onTabs(show);
+    this.tabs.hidden = !show;
+    if (!show) this.toTap();
+    if (show && this.wantMode) {
       const mode = this.wantMode;
       this.wantMode = null;
       this.setMode(mode);
     }
   }
 
-  // typing started: the usual arena again
   toTap() {
     if (this.mode !== 'tap') this.setMode('tap');
   }
@@ -383,7 +382,7 @@ export class Casino {
     this.panel.hidden = mode === 'tap';
     this.panel.dataset.game = mode;
     this.onMode(mode);
-    if (mode === 'tap') return this.scene(null); // the usual IDLE scene again
+    if (mode === 'tap') return this.scene(null); // the current work scene again
     this.sfx.tick();
     this.last[mode] = null; // drawn fresh: what is on the table just shows
     this.render();
@@ -410,6 +409,9 @@ export class Casino {
     this.lockUntil = 0;
     this.body.inert = false;
     this.pickPaint = null;
+    this.stakePress?.abort();
+    this.stakePress = null;
+    this.balancePending = false;
     this.body.scrollTop = 0;
   }
 
@@ -648,6 +650,7 @@ export class Casino {
     };
     if (D.phase === 'won') {
       const r = D.round;
+      this.tableReward?.({ game: 'double', kind: 'pot', amount: D.pot, streak: r });
       this.sfx.cardReveal(Math.min(4, r - 1));
       this.sfx.jangle(8 + Math.min(10, r) * 4, 0.4 + Math.min(10, r) * 0.08, 0.05);
       if (r === 1) this.sfx.lucky();
@@ -671,10 +674,12 @@ export class Casino {
   // Cr paid back: the coins fly from the arena to the Cr counter, louder for more
   payFx(amount, times) {
     if (!(amount > 0)) return;
-    const r = this.wrap.getBoundingClientRect();
     const size = Math.max(0, Math.log2(Math.max(1, times)));
     this.sfx.cashOut(Math.min(4, size));
-    this.flyCoins(Math.min(14, 4 + Math.round(size * 2)), { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    if (!this.tableReward?.({ game: this.mode, kind: 'paid', amount, times })) {
+      const r = this.wrap.getBoundingClientRect();
+      this.flyCoins(Math.min(14, 4 + Math.round(size * 2)), { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    }
     if (times >= 8) this.celebrate(Math.min(5, Math.round(size) - 1), `COLLECT ${fmtBig(amount)} Cr`, { kind: 'money' });
   }
 
@@ -889,6 +894,7 @@ export class Casino {
         // the chips stay at the table (the Cr counter is paid on LEAVE): a jangle, no coins to the counter.
         // The dealer's face: sorry when you take the pot, pleased when it does
         if (r.winner === 'you') {
+          this.tableReward?.({ game: 'holdem', kind: 'win', amount: r.net, times: r.pot / H.buyIn });
           this.sfx.jangle(10 + Math.min(20, Math.round((r.pot / H.buyIn) * 10)), 0.5, 0.05);
           this.react('fail', 2.4);
           // the pot's coins come out at your cards, more for a bigger pot
@@ -961,11 +967,31 @@ export class Casino {
     input.setAttribute('aria-label', t('casino.amount', { what: label }));
     box.append(input, el('small', '', 'Cr'));
     const start = this.button(caption, () => valid(v) && onStart(v), 'main');
+    // On the 2D table, keep the amount the player saw on press until the
+    // click has run. Native buttons cancel a click when released outside.
+    start.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !e.isPrimary || this.stakePress) return;
+      const press = new AbortController();
+      this.stakePress = press;
+      const release = (up) => {
+        if (up.type !== 'blur' && up.pointerId !== e.pointerId) return;
+        press.abort();
+        requestAnimationFrame(() => {
+          if (this.stakePress !== press) return;
+          this.stakePress = null;
+          if (this.balancePending) this.refreshStake();
+        });
+      };
+      for (const type of ['pointerup', 'pointercancel', 'blur']) {
+        window.addEventListener(type, release, { capture: type !== 'blur', signal: press.signal });
+      }
+    });
     const row = el('div', 'cz-stake-row');
     row.append(box, start);
     const note = el('div', 'cz-note');
     const picker = el('div', 'cz-stake');
     picker.append(choices, row, note);
+    let painted;
     const paint = () => {
       const top = limit();
       const dopa = this.econ.dopa;
@@ -978,12 +1004,6 @@ export class Casino {
           if (inRange(v)) saveAmount(game, v);
         }
       }
-      for (const [sh, b] of chips) {
-        const a = amountOf(sh);
-        b.textContent = `${Math.round(sh * 100)}% · ${fmtBig(a)}`;
-        b.classList.toggle('on', sh === share);
-        b.disabled = !(a >= min) || a > top || dopa < 0;
-      }
       const left = Math.floor(dopa - v);
       let why = '';
       if (dopa < 0) why = t('casino.inDebt', { n: fmtBig(-dopa) });
@@ -991,6 +1011,17 @@ export class Casino {
       else if (v > top) why = t('casino.overPeak', { what: label, n: fmtBig(top) });
       else if (left < 0) why = t('casino.debt', { n: fmtBig(left) });
       const ok = valid(v);
+      // Identical labels must not rebuild the 3D meshes on every progress event.
+      const amounts = shares.map(amountOf);
+      const signature = [fmtBig(dopa), share, v, ok, why, ...amounts].join('|');
+      if (signature === painted) return;
+      painted = signature;
+      chips.forEach(([sh, b], i) => {
+        const a = amounts[i];
+        b.textContent = `${Math.round(sh * 100)}% · ${fmtBig(a)}`;
+        b.classList.toggle('on', sh === share);
+        b.disabled = !(a >= min) || a > top || dopa < 0;
+      });
       start.textContent = ok ? `${caption} · ${fmtBig(v)} Cr` : caption;
       start.disabled = !ok;
       note.textContent = why;
@@ -1015,6 +1046,11 @@ export class Casino {
     });
     paint();
     return picker;
+  }
+
+  refreshStake() {
+    this.balancePending = false;
+    this.pickPaint?.();
   }
 
   // the CPU's move as a sound

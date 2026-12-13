@@ -81,21 +81,33 @@ export class FolderBrowser {
         this.go(this.input.value);
       }
     });
-    this.root.querySelector('.fb-choose').addEventListener('click', () => this.data && this.onChoose(this.data.path));
+    this.choose = this.root.querySelector('.fb-choose');
+    this.choose.addEventListener('click', () => this.data && this.onChoose(this.data.path));
+    this.input.addEventListener('input', () => {
+      this.choose.disabled = !this.data || this.data.path !== this.input.value;
+    });
     this.go(start || '');
   }
 
   async go(p) {
+    // A late response or a failed navigation must not select the last folder.
+    const request = this.pending = {};
+    this.choose.disabled = true;
+    this.data = null;
+    this.root.querySelector('.fb-cur').textContent = '';
     let d;
     try {
       d = await api('GET', `/api/fs?path=${encodeURIComponent(p || '')}`);
     } catch (err) {
+      if (this.pending !== request) return;
       this.list.innerHTML = '';
       this.list.appendChild(el('div', 'fb-err', err.message));
       return;
     }
+    if (this.pending !== request) return;
     this.data = d;
     this.input.value = d.path;
+    this.choose.disabled = false;
     const roots = this.root.querySelector('.fb-roots');
     roots.innerHTML = '';
     for (const r of [...d.roots, d.home]) {
@@ -185,7 +197,7 @@ export class NewSessionDialog {
   // mode 'new' creates a session; 'setup' re-points the current (empty) session; 'gm' starts GameMaster (web/js/gm.js:
   // its model only: its folder is fixed (the folder column is hidden, gmaster.css); no title, no PARTY, it starts
   // with EDIT)
-  async open({ mode = 'new', session = null, error = '' } = {}) {
+  async open({ mode = 'new', session = null, error = '', group = '' } = {}) {
     if (this.resolve) this.finish(null);
     this.mode = mode;
     this.root.dataset.mode = mode;
@@ -233,7 +245,7 @@ export class NewSessionDialog {
     this.renderModels();
     this.renderPerm();
     this.renderOrch();
-    if (mode === 'new') this.renderGroup();
+    if (mode === 'new') this.renderGroup(group);
     this.root.querySelector('.ns-start').focus();
     return new Promise((r) => (this.resolve = r));
   }
@@ -260,7 +272,7 @@ export class NewSessionDialog {
   }
 
   // optional session group: existing group, or create a new one inline
-  renderGroup() {
+  renderGroup(group) {
     this.groupBox.innerHTML = '';
     this.groupBox.appendChild(el('span', 'ns-perm-label', t('grp.ns.label')));
     const sel = el('select', 'ns-group-sel');
@@ -274,6 +286,7 @@ export class NewSessionDialog {
     addOpt('', t('grp.ns.none'));
     for (const g of this.groups || []) addOpt(g.id, g.name);
     addOpt('__new__', t('grp.ns.newOpt'));
+    if (group && this.groups.some(g => g.id === group)) sel.value = group;
     const input = el('input', 'ns-group-new');
     input.type = 'text';
     input.maxLength = 40;

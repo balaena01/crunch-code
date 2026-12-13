@@ -133,12 +133,14 @@ export class ArenaThink {
 
   // a star near the finger pops (worth 2); anywhere else the tap goes to the core in the middle, which flares.
   // Every tap also spins the network faster (THINK_SPIN); when the taps stop it slows down again.
-  clickThink(x, y) {
+  clickThink(x, y, star = null) {
     const T = this.ensureThink();
     T.spin = Math.min(this.reduceMotion ? 1 : THINK_SPIN.max, T.spin + THINK_SPIN.add + T.spin * THINK_SPIN.grow);
-    let best = -1;
+    // Outside the 2D view drawThink never projects the stars. A dedicated
+    // 3D button selects its actual star, even when every sx/sy is zero.
+    let best = star ? T.nodes.indexOf(star) : -1;
     let bd = 34 * 34;
-    T.nodes.forEach((n, i) => {
+    if (!star) T.nodes.forEach((n, i) => {
       const d = (n.sx - x) ** 2 + (n.sy - y) ** 2;
       if (d < bd) {
         bd = d;

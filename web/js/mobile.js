@@ -401,7 +401,12 @@ export class Mobile {
     clearTimeout(this.autoT);
     if (this.cur !== 2) return;
     if (auto && this.autoMoved) {
-      this.autoT = setTimeout(() => this.cur === 2 && this.go(1), 2200); // after the win (or the fall)
+      // The user can open a game during the turn or during the result.
+      this.autoT = setTimeout(() => {
+        if (!this.on || this.cur !== 2) return;
+        if (this.panes[2].querySelector('.cz-panel:not([hidden])')) this.showHint('result');
+        else this.go(1);
+      }, 2200);
     } else this.showHint('result');
     this.autoMoved = false;
   }
@@ -528,6 +533,7 @@ export class Mobile {
   }
 
   touchStart(e) {
+    if (document.documentElement.hasAttribute('data-tavern')) return;
     this.drag = null;
     if (!this.on || e.touches.length !== 1) return;
     const p = e.touches[0];
@@ -601,6 +607,7 @@ export class Mobile {
 
   // a trackpad's sideways swipe (a narrow computer window in the phone layout): one page per swipe
   wheel(e) {
+    if (document.documentElement.hasAttribute('data-tavern')) return;
     if (!this.on || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
     const now = performance.now();
     if (now - (this.wheelAt || 0) > 300) this.wheelSum = 0;
@@ -726,6 +733,7 @@ export class Mobile {
   }
 
   duoTouchStart(e) {
+    if (document.documentElement.hasAttribute('data-tavern')) return;
     this.duoDrag = null;
     if (!this.duo || e.touches.length !== 1) return;
     const open = !!this.duoMenu;

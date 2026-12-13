@@ -74,15 +74,16 @@ export class GroupMenu {
   }
 
   // menu for a normal session tab: put in group, create new group & add, remove from group, rename, close
-  openSession(sessionId, anchor) {
+  openSession(sessionId, anchor, tools = {}) {
     const s = this.hub.get(sessionId);
-    if (!s || s.kind === 'gm' || s.partner) return;
+    if (!s || s.kind === 'gm' || (s.partner && !tools.pin)) return;
     const key = `session:${sessionId}`;
     if (this.isOpen && this.popAnchor === anchor && this.modeKey === key) return this.close();
     this.modeKey = key;
     this.root.setAttribute('aria-label', t('grp.menu.sessionAria'));
     this.root.innerHTML = '';
     this.addHead(`${s.sigil || '◆'} ${s.title}`, s.seq ? `#${s.seq}` : '');
+    if (tools.pin) this.addItem(tools.pin.label, tools.pin.toggle);
 
     if (!s.partner) {
       const groups = this.hub.groupList();
@@ -99,7 +100,7 @@ export class GroupMenu {
           }, { check: on });
         }
       }
-      this.addItem(t('grp.menu.newGroup'), () => this.askCreateGroup(s, anchor), { keep: true });
+      this.addItem(t('grp.menu.newGroup'), () => this.askCreateGroup(s, anchor, tools), { keep: true });
       if (s.group) {
         this.addItem(t('grp.menu.removeFrom'), async () => {
           const m = await api('PATCH', `/api/sessions/${s.id}`, { group: null });
@@ -119,6 +120,7 @@ export class GroupMenu {
         });
       }
       this.addItem(t('grp.menu.renameSession'), () => {
+        if (tools.rename) return this.editSession(s.id, anchor, tools.rename);
         if (this.onRenameSession) this.onRenameSession(s.id);
       });
       if (s.state !== 'working' && s.state !== 'blocked') {
@@ -132,7 +134,26 @@ export class GroupMenu {
     showPopover(this, anchor);
   }
 
-  askCreateGroup(s, anchor) {
+  // Sessions in the room have no visible 2D tab for the inline editor.
+  editSession(id, anchor, save) {
+    const s = this.hub.get(id);
+    if (!s || s.partner || s.kind === 'gm' || s.archived) return;
+    const label = t('grp.menu.renameSession');
+    this.modeKey = `rename:${id}`;
+    this.root.setAttribute('aria-label', label);
+    this.root.innerHTML = '';
+    this.addHead(label, s.title);
+    showPopover(this, anchor);
+    this.renderNameForm({
+      initial: s.title,
+      placeholder: label,
+      okLabel: t('grp.form.renameBtn'),
+      onSubmit: name => save(id, name),
+      onCancel: () => this.close(true),
+    });
+  }
+
+  askCreateGroup(s, anchor, tools) {
     this.root.innerHTML = '';
     this.addHead(t('grp.menu.newGroup'), `${s.sigil || '◆'} ${s.title}`);
     this.renderNameForm({
@@ -148,7 +169,7 @@ export class GroupMenu {
       },
       onCancel: () => {
         this.close();
-        this.openSession(s.id, anchor);
+        this.openSession(s.id, anchor, tools);
       },
     });
   }
@@ -227,14 +248,15 @@ export class GroupMenu {
     no.focus();
   }
 
-  renderNameForm({ initial, okLabel, onSubmit, onCancel }) {
+  renderNameForm({ initial, placeholder = t('grp.form.namePlaceholder'), okLabel, onSubmit, onCancel }) {
     const form = document.createElement('div');
     form.className = 'sgrp-form';
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'sgrp-form-input';
     input.maxLength = 40;
-    input.placeholder = t('grp.form.namePlaceholder');
+    input.placeholder = placeholder;
+    input.setAttribute('aria-label', placeholder);
     input.value = initial || '';
     const acts = document.createElement('div');
     acts.className = 'sgrp-form-acts';
