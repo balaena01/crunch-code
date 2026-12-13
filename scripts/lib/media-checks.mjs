@@ -418,18 +418,20 @@ export async function antigravityMediaChecks({ check, request, rawGet, sessionTu
   }
 }
 
-// GameMaster's LOG media (server/routes/sessions.js sessionRoute, server/media.js): GameMaster (kind 'gm') may show
-// image and video files from any session's scratch folder (<dataDir>/scratch/<id>/...), while normal sessions stay
+// GameMaster's LOG (server/routes/sessions.js sessionRoute, server/media.js): the server's current GameMaster may show
+// text, images and videos from any session's scratch folder (<dataDir>/scratch/<id>/...), while normal sessions stay
 // limited to their own scratch folder. Runs sessionRoute over a local loopback HTTP server so it does not create a
 // GameMaster record on the shared test server (gmServerChecks expects none at first) and never imports server/index.js.
 export async function gmMediaChecks({ check, tmp, dataDir, sid, wide, made }) {
   const { sessionRoute } = await import('../../server/routes/sessions.js');
   const gmId = 'a1b2c3d4e5f6';
   const gmWideId = 'f6e5d4c3b2a1';
+  const staleId = '123abc456def';
   const gmDir = path.join(dataDir, 'gamemaster');
   const hadGmDir = fs.existsSync(gmDir);
   if (!hadGmDir) fs.mkdirSync(gmDir, { recursive: true });
   const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-gm-media-out-'));
+  const projectLink = path.join(tmp, `replaced-project-${process.pid}`);
   const links = [];
   const put = (file, bytes = PNG1) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -440,7 +442,8 @@ export async function gmMediaChecks({ check, tmp, dataDir, sid, wide, made }) {
   const sessions = new Map([
     [gmId, { id: gmId, kind: 'gm', workspace: gmDir }],
     [gmWideId, { id: gmWideId, kind: 'gm', workspace: gmDir }],
-    [sid, { id: sid, workspace: tmp }],
+    [staleId, { id: staleId, kind: 'gm', workspace: gmDir }],
+    [sid, { id: sid, seq: 185, workspace: tmp }],
     [wide, { id: wide, workspace: path.dirname(dataDir) }],
   ]);
   const sendJson = (res, status, body) => {
@@ -452,17 +455,21 @@ export async function gmMediaChecks({ check, tmp, dataDir, sid, wide, made }) {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
       const id = (url.pathname.match(/^\/api\/sessions\/([a-f0-9]{6,32})\//) || [])[1];
-      const gm = { mediaRoots: () => (id === gmWideId ? [path.dirname(dataDir)] : [tmp]) };
-      await sessionRoute(req, res, url, url.pathname, req.method, { store: { get: (k) => sessions.get(k) }, gm, studio: { root: null }, sendJson });
+      const settings = { workspaces: id === gmWideId ? [path.dirname(dataDir), path.join(dataDir, 'sessions')] : [tmp, projectLink] };
+      const gm = {
+        session: sessions.get(id === gmWideId ? gmWideId : gmId),
+        mediaRoots: () => [...settings.workspaces, outsideDir],
+      };
+      await sessionRoute(req, res, url, url.pathname, req.method, { store: { sessions, get: (k) => sessions.get(k) }, settings, gm, studio: { root: null }, sendJson });
     } catch (err) {
       if (!res.headersSent) sendJson(res, err.status || 500, { error: err.message });
     }
   });
   await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
   const { port } = srv.address();
-  const fetchFile = (id, p, method = 'GET') =>
+  const fetchFile = (id, p, method = 'GET', route = 'file', headers = {}) =>
     new Promise((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, method, path: `/api/sessions/${id}/file?path=${encodeURIComponent(p)}` }, (res) => {
+      const req = http.request({ host: '127.0.0.1', port, method, headers, path: `/api/sessions/${id}/${route}?path=${encodeURIComponent(p)}&gm=1&kind=gm` }, (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
@@ -471,12 +478,12 @@ export async function gmMediaChecks({ check, tmp, dataDir, sid, wide, made }) {
       req.end();
     });
   try {
-    const otherShot = path.join(dataDir, 'scratch', sid, 'out', 'release-v0.1.0-ja.png');
+    const otherShot = put(path.join(dataDir, 'scratch', sid, 'out', 'gm-preview.png'));
     const otherJpg = put(path.join(dataDir, 'scratch', wide, 'nested', 'shot.jpg'));
     const gmOwn = put(path.join(dataDir, 'scratch', gmId, 'own.png'));
     const outsidePic = put(path.join(outsideDir, 'outside.png'));
     const keyPlace = path.join(dataDir, 'browser-profiles', 'chrome', '1', 'icon.png');
-    const elsewhere = path.join(dataDir, 'sessions', 'stray.png');
+    const elsewhere = put(path.join(dataDir, 'sessions', 'stray.png'));
 
     // 1. GameMaster can read media from any session's scratch folder (GET and HEAD)
     const [g1, g2, gHead] = await Promise.all([fetchFile(gmId, otherShot), fetchFile(gmId, otherJpg), fetchFile(gmId, otherShot, 'HEAD')]);
@@ -552,6 +559,79 @@ export async function gmMediaChecks({ check, tmp, dataDir, sid, wide, made }) {
     const [e1, e2] = await Promise.all([fetchFile(gmId, badSvg), fetchFile(gmId, badTxt)]);
     check(e1.status === 415 && e2.status === 415,
       `GM media: non-media and SVG files in another session's scratch are refused (got ${e1.status}, ${e2.status})`);
+
+    const text = (id, p) => fetchFile(id, p, 'GET', 'text');
+    const other = path.join(dataDir, 'scratch', sid);
+    const md = put(path.join(other, 'out', 'design v2.md'), '# Design');
+    const html = put(path.join(other, 'out', 'design.HTML'), '<h1>Design</h1>');
+    const htm = put(path.join(tmp, 'report.htm'), '<p>Report</p>');
+    const otherVideo = put(path.join(other, 'out', 'demo.mp4'), 'demo');
+    const [a, b, c, d, e, f] = await Promise.all([text(gmId, md), text(gmId, html), text(gmId, htm), fetchFile(gmId, html), fetchFile(gmId, otherVideo), text(sid, md)]);
+    check(a.status === 200 && JSON.parse(a.body).text === '# Design' && JSON.parse(a.body).shown === '#185 · scratch/out/design v2.md' && f.status === 200,
+      'GM text: another session’s Markdown opens for GM and its owner with a short session label');
+    check([b, c].every((r) => r.status === 200 && /application\/json/.test(r.headers['content-type']) && r.headers['x-content-type-options'] === 'nosniff' && /sandbox/.test(r.headers['content-security-policy'])) && d.status === 415,
+      'GM text: scratch and registered project HTML is only JSON with nosniff and sandbox, never served as media');
+    check(e.status === 200 && e.headers['content-type'] === 'video/mp4', 'GM media: another session’s video opens');
+    const range = await fetchFile(gmId, otherVideo, 'GET', 'file', { Range: 'bytes=1-2' });
+    check(range.status === 206 && range.headers['content-range'] === 'bytes 1-2/4' && range.body.toString() === 'em',
+      'GM media: a partial video read returns just the requested bytes');
+    const denied = await Promise.all([text(wide, md), text(staleId, md), fetchFile(staleId, otherShot), text(staleId, htm), text(wide, html)]);
+    check(denied.every((r) => r.status === 403), 'GM LOG: query flags, a stale GM record and a wide work folder grant no extra access');
+    const missing = await text(gmId, path.join(other, 'removed.md'));
+    check(missing.status === 404 && JSON.parse(missing.body).code === 'scratchMissing', 'GM text: a missing temporary file can be distinguished from a refusal');
+    const stray = put(path.join(dataDir, 'sessions', 'extra.md'), 'private');
+    const outside = put(path.join(outsideDir, 'outside.md'), 'outside');
+    check((await text(gmId, outside)).status === 403 && (await fetchFile(gmId, outsidePic)).status === 403,
+      'GM LOG: a default folder that is no longer registered grants no project access');
+    fs.symlinkSync(outsideDir, projectLink, dirLinkType);
+    links.push(projectLink);
+    const redirected = await Promise.all([text(gmId, path.join(projectLink, 'outside.md')), fetchFile(gmId, path.join(projectLink, 'outside.png'))]);
+    check(redirected.every((r) => r.status === 403), 'GM LOG: replacing a registered project with a junction does not expose its target');
+    const internal = put(path.join(dataDir, 'scratch', '_test-browsers', 'stray.png'));
+    const orphan = put(path.join(dataDir, 'scratch', 'abcdef123456', 'orphan.md'), 'x');
+    const blocked = await Promise.all([
+      text(gmWideId, stray), text(gmId, outside), text(gmId, path.join(escOut, 'outside.md')),
+      text(gmId, path.join(escData, 'sessions', 'extra.md')), text(gmId, other + '/../../sessions/extra.md'),
+      fetchFile(gmId, internal), text(gmWideId, orphan), text(gmId, put(path.join(other, 'credentials.json'), '{}')),
+      text(gmId, put(path.join(other, '.ssh', 'x.md'), 'x')), fetchFile(gmId, put(path.join(other, '.ssh', 'x.png'))),
+    ]);
+    check(blocked.every((r) => [403, 404].includes(r.status) && !('text' in JSON.parse(r.body))),
+      `GM LOG: refuse internal folders, unknown sessions, secrets and escapes, including links (${blocked.map((r) => r.status).join(', ')})`);
+    const hard = path.join(other, 'linked.md');
+    fs.linkSync(outside, hard);
+    made.push(hard);
+    check((await text(gmId, hard)).status === 403, 'GM text: a hard link cannot make an outside file a scratch artifact');
+    const disguised = put(path.join(other, 'out', 'report.json'), JSON.stringify({ password: 'placeholder' }));
+    const filtered = JSON.parse((await text(gmId, disguised)).body);
+    check(filtered.redacted && !filtered.text.includes('placeholder'), 'GM text: sensitive values are hidden before display or copy');
+    const swap = put(path.join(other, 'out', 'swap.md'), 'original');
+    const { resolveText, readText } = await import('../../server/media.js');
+    const hit = resolveText(swap, { base: other, roots: [other] });
+    const saved = swap + '.old';
+    fs.renameSync(swap, saved);
+    made.push(saved);
+    fs.writeFileSync(swap, 'replacement');
+    check(!hit.status && readText(hit).status === 404, 'LOG: a file replaced after resolution cannot be read through the old result');
+    const rootLink = path.join(dataDir, 'scratch', staleId);
+    fs.symlinkSync(outsideDir, rootLink, dirLinkType);
+    links.push(rootLink);
+    check((await text(gmId, path.join(rootLink, 'outside.md'))).status === 403, 'GM text: even the scratch root of a known session cannot be redirected');
+    const attachment = put(path.join(other, 'partner', 'note.htm'), '<p>Partner</p>');
+    const direct = await fetchFile(sid, attachment, 'GET', 'partner-file');
+    check(direct.status === 200 && /^text\/plain/.test(direct.headers['content-type']) && /sandbox/.test(direct.headers['content-security-policy']) &&
+      (await fetchFile(gmId, attachment, 'GET', 'partner-file')).status === 403, 'Partner file: direct HTML stays inert and the route stays private to its owner');
+    const { textLinkOf, fileUrlPath, imagesInArgs, imagesInMarkdown } = await import('../../web/js/media.js');
+    const { renderMarkdown } = await import('../../web/js/markdown.js');
+    check(textLinkOf('file:///C:/notes/a%20b.HTML#L2')?.from === 2 && /class="md-file"/.test(renderMarkdown('[Report](page.htm)')) &&
+      !textLinkOf('file:////host/a.htm') && !textLinkOf('file:///%5Chost/a.htm'), 'LOG: both HTML extensions, escaped spaces and line links work, network file URLs do not');
+    const mediaUrl = 'file:///C:/notes/a%20b.png';
+    const local = renderMarkdown('file:///C:/notes/まとめ.htmlを表示。 ![Card](./photo(2).png)');
+    check(local.includes('data-path="C:/notes/まとめ.html"') && local.includes('data-path="./photo(2).png"') &&
+      imagesInMarkdown('![Card](./photo(2).png)')[0]?.src === './photo(2).png', 'LOG: Japanese filenames and parentheses in image links work in replies and thumbnails');
+    const linksHtml = renderMarkdown(`[Card](${mediaUrl}) ![Clip](./demo.mp4) [Web](https://example.com/test.html)`);
+    check((linksHtml.match(/class="md-file"/g) || []).length === 2 && /class="md-link"/.test(linksHtml) && !/href="file:/.test(linksHtml) &&
+      imagesInArgs({ file_path: mediaUrl })[0] === 'C:/notes/a b.png' && imagesInMarkdown(`![Card](${mediaUrl})`)[0]?.src === 'C:/notes/a b.png' &&
+      !fileUrlPath('file:////host/share/a.png'), 'LOG: local image and video links use the viewer, web links stay separate and tool paths decode once');
   } finally {
     await new Promise((resolve) => srv.close(resolve));
     for (const ln of links) {

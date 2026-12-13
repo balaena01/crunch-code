@@ -7,7 +7,7 @@
 // formula once its closing delimiter has come. A code block and a quote have a COPY button (below).
 import { ic } from './icons.js';
 import { t } from './i18n.js';
-import { isVideo, textLinkOf } from './media.js';
+import { isVideo, textLinkOf, mediaLinkOf, MARKDOWN_IMAGE } from './media.js';
 import { enhanceDiagram } from './flowchart.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -204,17 +204,18 @@ function cleanUrl(u) {
   }
 }
 
-// ── links to text files ──
+// ── links to local files ──
 // "[x-post.md](file:///C:/…/x-post.md)", "[a.js:10](src/a.js#L10)" and a bare "file:///…/notes.md#L3-L9" whose
 // target is a text file (media.js textLinkOf: Markdown, plain text, data files, logs, source code) become a button
 // that opens the file in the side panel (diffview.js showFile; transcript.js hands the press to main.js). The path and
 // the lines it points at are in data-path / data-from / data-to; nothing is fetched until it is pressed. A link to any
 // other file, a web page or another scheme (javascript:, data:) is left as it was
-const FILE_MD_LINK = /\[([^\]\n]+)\]\(\s*<?([^)\s<>]+)>?(?:\s+"[^"\n]*")?\s*\)/g;
-const FILE_BARE = /file:\/\/[^\s<>"'`\u{3000}-\u{309f}\u{e000}\u{e001}\u{ff01}-\u{ff0f}\u{ff1a}-\u{ff20}\u{ff3b}-\u{ff40}\u{ff5b}-\u{ff65}]+/giu;
-const fileHtml = (link, textHtml) => {
+const FILE_MD_LINK = /\[([^\]\n]+)\]\(\s*<?((?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+"[^"\n]*")?\s*\)/g;
+const FILE_BARE = /file:\/\/[^\s<>"'`\u{3000}-\u{303f}\u{e000}\u{e001}\u{ff01}-\u{ff0f}\u{ff1a}-\u{ff20}\u{ff3b}-\u{ff40}\u{ff5b}-\u{ff65}]+/giu;
+const fileLink = (target) => textLinkOf(target) || mediaLinkOf(target);
+const fileHtml = (link, textHtml, icon = 'file') => {
   const lines = link.from ? (link.to > link.from ? `#L${link.from}-L${link.to}` : `#L${link.from}`) : '';
-  return `<button type="button" class="md-file" data-path="${esc(link.path)}"${link.from ? ` data-from="${link.from}" data-to="${link.to}"` : ''} title="${esc(t('tr.view.linkTitle', { path: link.path + lines }))}">${ic('file')}<span>${textHtml}</span></button>`;
+  return `<button type="button" class="md-file" data-path="${esc(link.path)}"${link.from ? ` data-from="${link.from}" data-to="${link.to}"` : ''} title="${esc(t('tr.view.linkTitle', { path: link.path + lines }))}">${ic(icon)}<span>${textHtml}</span></button>`;
 };
 
 const emphasis = (h) => h.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
@@ -228,10 +229,15 @@ const inline = (s) => {
   // formulas before links: a URL inside a formula stays part of it
   t = findMath(t, hold);
   // (a picture's or a video's name in the text, with its mark; the thumbnail is under the reply: media.js)
-  t = t.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (_, alt, src) => hold(`<span class="md-imgref">${ic(isVideo(src) ? 'play' : 'image')}${esc(alt || src.split(/[\\/]/).pop())}</span>`));
-  // a link to a text file on this computer: the side panel's button (above)
+  t = t.replace(MARKDOWN_IMAGE, (_, alt, src) => {
+    const link = mediaLinkOf(src);
+    const icon = isVideo(src) ? 'play' : 'image';
+    const label = esc(alt || src.split(/[\\/]/).pop());
+    return hold(link ? fileHtml(link, label, icon) : `<span class="md-imgref">${ic(icon)}${label}</span>`);
+  });
+  // a local file: the side panel or media viewer
   t = t.replace(FILE_MD_LINK, (m, text, target) => {
-    const link = textLinkOf(target);
+    const link = fileLink(target);
     return link ? hold(fileHtml(link, emphasis(esc(text)))) : m;
   });
   t = t.replace(MD_LINK, (m, text, url) => (hostOk(url) ? hold(linkHtml(url, emphasis(esc(text)))) : m));
@@ -248,7 +254,9 @@ const inline = (s) => {
       if (/[.,;:!?*_~'"]/.test(last) || (last === ')' && count(u, '(') < count(u, ')')) || (last === ']' && count(u, '[') < count(u, ']'))) u = u.slice(0, -1);
       else break;
     }
-    const link = textLinkOf(u);
+    // Keep hiragana in the filename, but leave a trailing Japanese sentence outside the button.
+    u = u.replace(/(\.[a-z0-9]{1,16}(?:#L\d+(?:-L?\d+)?)?)[\u3040-\u309f][^./\\]*$/i, '$1');
+    const link = fileLink(u);
     return link ? hold(fileHtml(link, esc(u))) + m.slice(u.length) : m;
   });
   let html = emphasis(esc(t));
@@ -547,7 +555,7 @@ function plainInline(s) {
   const hold = (text) => `${H0}${held.push(text) - 1}${H1}`;
   let t = String(s).replace(HELD_ALL, '');
   t = t.replace(/`([^`]+)`/g, (_, code) => hold(code));
-  t = t.replace(/!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g, (_, alt, src) => hold(alt || src.split(/[\\/]/).pop()));
+  t = t.replace(MARKDOWN_IMAGE, (_, alt, src) => hold(alt || src.split(/[\\/]/).pop()));
   t = t.replace(MD_LINK, (m, text, url) => {
     if (!hostOk(url)) return m;
     const words = plainEmphasis(text).trim();

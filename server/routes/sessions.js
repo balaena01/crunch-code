@@ -4,14 +4,15 @@
 // rulesView); this file does not import server/index.js. → NEXT when none of these paths matched.
 import path from 'node:path';
 import { answerApproval, recheckProhibited, warningOfPending } from '../approvals.js';
-import { rootOf, writeRules, addItem, updateItem, removeItem, saveFileText, LIMITS as RULE_LIMITS, builtinsOf, builtinPatch, rootKey } from '../prohibitions.js';
+import { rootOf, checkOperation, writeRules, addItem, updateItem, removeItem, saveFileText, LIMITS as RULE_LIMITS, builtinsOf, builtinPatch, rootKey } from '../prohibitions.js';
 import { exampleMatches, sameAs, matchOperation } from '../prohibit-match.js';
 import { suggestNow, stopScan, reviewOf, answerReview, jobNow } from '../rules-suggest.js';
 import { HttpError, httpError, acceptsGzip } from '../sessions.js';
 import { reqLang } from '../i18n.js';
 import { WORKTREES_DIR } from '../orchestrator/worktree.js';
 import { resolveMedia, sendMedia, codexImageDir, harnessPictureDirs, resolveText, readText } from '../media.js';
-import { scratchDirOf, SCRATCH_ROOT, OFF_LIMITS } from '../tools.js';
+import { scratchDirOf, SCRATCH_ROOT, GM_ROOT, PARTNERS_ROOT, OFF_LIMITS } from '../tools.js';
+import { redactSecrets } from '../boss-line.js';
 import { TOOL_IMAGE_DIR } from '../tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from '../harness/grok.js';
 import { EQUIP_IMAGE_DIR } from '../equipments/index.js';
@@ -41,39 +42,72 @@ function testProhibition(s, body, ws = s.workspace) {
   return { matches: hits.length > 0, hit: hits[0] || null, examples, sameAs: Object.fromEntries(item.commands.map((c) => [c, sameAs(c)])) };
 }
 
-export async function sessionRoute(req, res, url, p, m, { store, settings, gm, studio, readJson, sendJson, rulesFolder, rulesView }) {
-  // ── a picture or a video for the LOG: only image and video files in the session's own folders (server/media.js);
-  // a video's player gets the part it asks for (Range → 206) ──
-  const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/file$/);
-  if (fm && (m === 'GET' || m === 'HEAD')) {
-    const s = store.get(fm[1]);
-    // (GameMaster also shows the studio's pictures, the user's folders and any session's scratch folder:
-    // server/gm/host.js mediaRoots, SCRATCH_ROOT)
-    // the session's own scratch folder too (a picture the AI made there and names in its reply); inside the data
-    // folder only through these roots, never a key file (server/media.js guard). Antigravity: only the folders of
-    // this session's own conversations (harnessPictureDirs), never its whole brain folder
-    const scratch = scratchDirOf(s.id);
-    const hit = resolveMedia(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, codexImageDir(), GROK_IMAGE_DIR, EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? [SCRATCH_ROOT, ...gm.mediaRoots(studio.root)] : [])], guard: { dataDirs: OFF_LIMITS } });
-    // (a file over the size limit: its limit too, the LOG says it: web/js/media.js)
-    if (hit.status) return sendJson(res, hit.status, { error: hit.error, ...(hit.maxBytes ? { maxBytes: hit.maxBytes } : {}) });
-    return sendMedia(req, res, hit);
+// Only the current GameMaster gets the registered projects and other sessions' artifacts. These roots are for
+// the two LOG reads only. Never make scratch/ itself a root: it also contains private browser profiles.
+function logScope(s, requested, media, { store, settings, gm, studio }) {
+  const master = s.kind === 'gm' && gm?.session?.id === s.id;
+  const base = s.workspace || scratchDirOf(s.id);
+  const roots = harnessPictureDirs(s);
+  const dataRoots = [WORKTREES_DIR];
+  if (master) {
+    // The default folder can still be the last workspace after the user removed it from the projects.
+    const registered = new Set(settings.workspaces.map(rootKey));
+    roots.push(...gm.mediaRoots().filter((r) => registered.has(rootKey(r))));
+    dataRoots.push(GM_ROOT, studio.root);
+  } else roots.push(s.workspace);
+  if (s.kind === 'character' && s.character && studio.root && path.relative(studio.root, s.workspace) === s.character) dataRoots.push(s.workspace);
+  if (s.partner && path.relative(PARTNERS_ROOT, s.workspace) === s.partner) dataRoots.push(s.workspace);
+  if (media) {
+    roots.push(codexImageDir(), GROK_IMAGE_DIR);
+    dataRoots.push(EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR);
   }
-  // ── a text file for the LOG's file view (web/js/diffview.js): a reply's link to a .md / .txt / .json / source file, a
-  // tool row's file. The session's own folders as for a picture (not the picture folders of Codex, Grok, the equipment
-  // and the tools), never a key file or a file that may hold a secret, never a binary file; the first 512 KB
-  // (server/media.js resolveText, readText) → { name, path, shown, size, text, cut, lossy } ──
-  const tm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/text$/);
-  if (tm && m === 'GET') {
-    const s = store.get(tm[1]);
-    const scratch = scratchDirOf(s.id);
-    const hit = resolveText(url.searchParams.get('path'), { base: s.workspace || scratch, roots: [s.workspace, scratch, WORKTREES_DIR, ...harnessPictureDirs(s), ...(s.kind === 'gm' ? gm.mediaRoots(studio.root) : [])], guard: { dataDirs: OFF_LIMITS } });
-    if (hit.status) return sendJson(res, hit.status, { error: hit.error });
+  const first = path.relative(SCRATCH_ROOT, path.resolve(base, requested)).split(path.sep)[0];
+  const id = process.platform === 'win32' ? first.toLowerCase() : first;
+  const scratch = id === s.id || (master && /^[a-f0-9]{12}$/.test(id));
+  const owner = scratch && (id === s.id ? s : store.sessions.get(id));
+  if (owner) dataRoots.push(scratchDirOf(id));
+  const allowRead = (abs, file, project) => {
+    // A LOG view cannot approve a blocked read.
+    const rule = checkOperation(project, { kind: 'read', paths: [abs, file], cwd: project }, { gm: master, readOnly: true });
+    return !rule?.error && !rule?.hits.length;
+  };
+  return { base, roots, guard: { dataDirs: OFF_LIMITS, dataRoots, allowRead }, scratch, owner };
+}
+
+// Keep scans bounded on long lines such as an embedded image. Never look up the user's stored keys.
+function viewerText(text) {
+  return redactSecrets(text)
+    .replace(/\b([\w-]{0,64}(?:key|token|secret|password|passwd)[\w-]{0,32}["']?\s*:\s*)(["'`])[^"'`\n]+\2/gi, '$1$2[secret]$2')
+    .replace(/(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '[email]');
+}
+
+export async function sessionRoute(req, res, url, p, m, { store, settings, gm, studio, readJson, sendJson, rulesFolder, rulesView }) {
+  // LOG links, tool rows and thumbnails. Keep HTML behind the JSON endpoint, even on direct navigation.
+  const fm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/(file|text)$/);
+  if (fm && (m === 'GET' || (fm[2] === 'file' && m === 'HEAD'))) {
+    const s = store.get(fm[1]);
+    const requested = url.searchParams.get('path') || '';
+    const media = fm[2] === 'file';
+    const scope = logScope(s, requested, media, { store, settings, gm, studio });
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
+    const failure = (r) => sendJson(res, r.status, {
+      error: r.error,
+      ...(r.maxBytes ? { maxBytes: r.maxBytes } : {}),
+      ...(scope.scratch && r.status === 404 ? { code: 'scratchMissing' } : {}),
+    });
+    if (scope.scratch && !scope.owner) return failure({ status: 404, error: 'no such file' });
+    const hit = media ? resolveMedia(requested, scope) : resolveText(requested, scope);
+    if (hit.status) return failure(hit);
+    if (media) return sendMedia(req, res, hit);
     const got = readText(hit);
-    if (got.status) return sendJson(res, got.status, { error: got.error });
+    if (got.status) return failure(got);
     // the place shown in the panel: below the work folder when it is there, else the whole path
     const rel = s.workspace ? path.relative(s.workspace, hit.file) : '';
-    const shown = rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : hit.file;
-    return sendJson(res, 200, { name: hit.name, path: hit.file, shown, size: hit.size, text: got.text, cut: got.cut, lossy: got.lossy });
+    const shown = scope.owner?.seq ? `#${scope.owner.seq} · scratch/${path.relative(scratchDirOf(scope.owner.id), hit.file).replace(/\\/g, '/')}`
+      : rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : hit.file;
+    const text = viewerText(got.text);
+    return sendJson(res, 200, { name: hit.name, path: hit.file, shown, size: hit.size, text, cut: got.cut, lossy: got.lossy, redacted: text !== got.text });
   }
   // ── a file a CrunchServer partner sent, for the LOG's open and save buttons: only from a partner/ folder of the
   // session's own scratch folder (server/crunch-server/files.js) ──

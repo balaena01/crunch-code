@@ -1,14 +1,12 @@
 // Images and videos for the LOG: the browser asks for a picture or a video the agent wrote, read, generated or named in
 // its reply, and gets it only when it is an image or video file inside one of the allowed folders: the session's work
-// folder, the session's own
-// scratch folder, the orchestrator's worktrees (workers write there), the folders where Codex and Grok save the
+// folder and scratch (GameMaster also has the registered projects and other sessions' scratch), the orchestrator's
+// worktrees (workers write there), the folders where Codex and Grok save the
 // pictures they generate, the folders of this session's own Antigravity conversations (harnessPictureDirs), and the
 // copies of pictures a tool handed to the agent (tool-images.js). Nothing else on the disk, and never a URL from the
 // internet (that would let a reply leak data by loading it).
-// Inside the app's data folder (guard.dataDirs) a picture is shown only through a root that does not hold the data
-// folder itself (the session's own scratch, tool-images, the equipment pictures, the worktrees, a work folder inside
-// the data folder): a work folder that holds the data folder (a home folder) shows nothing of it, so no other
-// session's scratch and nothing near the key files. A key file's place (server/keyfiles.js) is never shown.
+// The LOG has a separate list of permitted places in the app's data folder (guard.dataRoots). A registered
+// project, even a home folder or a link, never grants access to internal data.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -82,47 +80,94 @@ const inside = (child, parent) => {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
-// the real file (links and junctions followed) inside one of the roots, and the data folders' rules above (guard:
-// { dataDirs }) → null when it may be shown, else { status, error }
-function placeRefused(file, roots, guard) {
-  const realRoots = roots.map((r) => r && real(r)).filter(Boolean);
-  const ok = realRoots.some((r) => inside(file, r));
-  if (!ok) return { status: 403, error: 'outside the work folder' };
-  if (guard) {
-    const data = (guard.dataDirs || []).map((d) => d && real(d)).filter(Boolean);
-    if (keyShapeIn(data, file)) return { status: 403, error: 'a key file' };
-    const holds = (r) => data.some((d) => d === r || inside(d, r));
-    if (data.some((d) => inside(file, d)) && !realRoots.filter((r) => !holds(r)).some((r) => inside(file, r))) return { status: 403, error: 'inside the data folder' };
+const refused = { status: 403, error: 'outside the allowed folders' };
+const missing = { status: 404, error: 'no such file' };
+const identity = (stat) => `${stat.dev}:${stat.ino}:${stat.nlink}`;
+function realFolder(root) {
+  try {
+    // A project replaced with a junction must not change the files the LOG can open.
+    return fs.lstatSync(root).isDirectory() ? real(root) : null;
+  } catch {
+    return null;
   }
-  return null;
+}
+
+// Check the requested location before touching it (including Windows network paths), then check the final
+// file against the same root. An internal directory must still be in its original place under the real data
+// folder, even when the root itself, or scratch/ above it, was replaced with a junction.
+function locate(abs, { roots, guard, text = false }) {
+  if (process.platform === 'win32' && (/^\\\\[?.]\\/.test(abs) || abs.slice(2).includes(':'))) return refused;
+  if ((guard || text) && secretPlace(abs)) return refused;
+  const data = guard?.dataDirs || [];
+  const internal = data.find((d) => inside(abs, d));
+  const allowed = internal ? guard.dataRoots : roots;
+  const candidates = (allowed || []).filter((r) => r && inside(abs, r));
+  if (!candidates.length || keyShapeIn(data, abs)) return refused;
+  const file = real(abs);
+  if (!file) return missing;
+  if ((guard || text) && secretPlace(file)) return refused;
+  const realData = data.map(real).filter(Boolean);
+  if (keyShapeIn(realData, file)) return refused;
+  if (internal) {
+    const dir = real(internal);
+    if (!dir || !candidates.some((r) => inside(r, internal) && inside(file, path.join(dir, path.relative(internal, r))))) return refused;
+  } else {
+    if (realData.some((d) => inside(file, d))) return refused;
+    if (guard) {
+      // A broader parent project must not let a link leave a nested project or skip that project's rules.
+      const project = candidates.sort((a, b) => b.length - a.length)[0];
+      const folder = realFolder(project);
+      if (!folder || !inside(file, folder)) return refused;
+      if (guard.allowRead && !guard.allowRead(abs, file, folder)) return refused;
+      if (path.relative(abs, file)) {
+        const target = roots.filter((r) => r && inside(file, r)).sort((a, b) => b.length - a.length)[0];
+        if (target && path.relative(target, folder) && guard.allowRead && !guard.allowRead(abs, file, target)) return refused;
+      }
+    } else if (!candidates.some((r) => {
+      const folder = real(r);
+      return folder && inside(file, folder);
+    })) return refused;
+  }
+  let st;
+  try {
+    st = fs.statSync(file, { bigint: true });
+  } catch {
+    return missing;
+  }
+  if (!st.isFile()) return missing;
+  if (guard && st.nlink > 1n) return refused;
+  return { file, size: Number(st.size), identity: identity(st) };
+}
+
+// Keep the checked object open for the entire read. A replaced link or file must not redirect a later open.
+function openChecked(hit) {
+  const fd = fs.openSync(hit.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (st.isFile() && identity(st) === hit.identity && real(hit.file) === hit.file) return fd;
+    throw new Error('file changed');
+  } catch (err) {
+    fs.closeSync(fd);
+    throw err;
+  }
 }
 
 // → { file, type, size, video } or { status, error }. The real path (links and junctions followed) must be inside a
-// root, and its own extension decides the kind and the size limit. guard: { dataDirs } (the LOG's route): the data
-// folders' rules above
+// root, and its own extension decides the kind and the size limit. The LOG also checks the data and project rules.
 export function resolveMedia(requested, { base, roots, guard = null }) {
   const want = String(requested || '');
   if (!want || want.includes('\0') || want.length > 2048) return { status: 400, error: 'bad path' };
   if (!base) return { status: 404, error: 'the session has no work folder' };
   const abs = path.resolve(base, want);
   if (!MEDIA_TYPES[path.extname(abs).toLowerCase()]) return { status: 415, error: 'not an image or video file' };
-  const file = real(abs);
-  if (!file) return { status: 404, error: 'no such file' };
-  const type = MEDIA_TYPES[path.extname(file).toLowerCase()];
+  const hit = locate(abs, { roots, guard });
+  if (hit.status) return hit;
+  const type = MEDIA_TYPES[path.extname(hit.file).toLowerCase()];
   if (!type) return { status: 415, error: 'not an image or video file' };
-  const video = !!VIDEO_TYPES[path.extname(file).toLowerCase()];
-  const refused = placeRefused(file, roots, guard);
-  if (refused) return refused;
-  let st;
-  try {
-    st = fs.statSync(file);
-  } catch {
-    return { status: 404, error: 'no such file' };
-  }
-  if (!st.isFile()) return { status: 404, error: 'no such file' };
-  if (video && st.size > MAX_VIDEO_BYTES) return { status: 413, error: 'video too large', maxBytes: MAX_VIDEO_BYTES };
-  if (!video && st.size > MAX_BYTES) return { status: 413, error: 'image too large', maxBytes: MAX_BYTES };
-  return { file, type, size: st.size, video };
+  const video = !!VIDEO_TYPES[path.extname(hit.file).toLowerCase()];
+  if (video && hit.size > MAX_VIDEO_BYTES) return { status: 413, error: 'video too large', maxBytes: MAX_VIDEO_BYTES };
+  if (!video && hit.size > MAX_BYTES) return { status: 413, error: 'image too large', maxBytes: MAX_BYTES };
+  return { ...hit, type, video };
 }
 
 // the part of a file a Range header asks for: "bytes=a-b", "bytes=a-" or "bytes=-n" (the last n bytes) → { start, end }
@@ -162,17 +207,26 @@ export function sendMedia(req, res, hit) {
     res.writeHead(416, { ...head, 'Content-Range': `bytes */${hit.size}`, 'Content-Length': 0 });
     return res.end();
   }
+  let fd;
+  if (req?.method !== 'HEAD' && hit.size) {
+    try {
+      fd = openChecked(hit);
+    } catch {
+      res.writeHead(404, { 'Content-Length': 0 });
+      return res.end();
+    }
+  }
   if (part) res.writeHead(206, { ...head, 'Content-Range': `bytes ${part.start}-${part.end}/${hit.size}`, 'Content-Length': part.end - part.start + 1 });
   else res.writeHead(200, { ...head, 'Content-Length': hit.size });
-  if (req && req.method === 'HEAD') return res.end();
-  fs.createReadStream(hit.file, part || undefined)
-    .on('error', () => res.destroy())
-    .pipe(res);
+  if (fd == null) return res.end();
+  const stream = fs.createReadStream(hit.file, { fd, end: hit.size - 1, ...part });
+  res.once('close', () => stream.destroy());
+  stream.on('error', () => res.destroy()).pipe(res);
 }
 
 // ── text files for the LOG's file view (web/js/diffview.js; GET /api/sessions/:id/text) ──
 // A reply's link to a text file ([x-post.md](file:///…), a tool row's file) opens in the side panel. The same folders
-// and the same data-folder rules as a picture (placeRefused), and more refusals, because a text file can hold a secret:
+// and the same data-folder rules as a picture (locate), with a separate list of text extensions:
 //   - only these extensions (and a few files without one): Markdown, plain text, data files, logs, source code. No
 //     .env, .ini, .pem, .key and no file without an extension outside TEXT_NAMES
 //   - never a file whose name or folder says it holds a secret (SECRET_NAME, SECRET_DIRS), even with such an extension
@@ -190,15 +244,15 @@ export const TEXT_NAMES = new Set(['dockerfile', 'makefile', 'license', '.gitign
 export const MAX_TEXT_BYTES = 512 * 1024;
 // names that hold keys and sign-ins: secrets.json, client_secret.json, credentials.yaml, .git-credentials, Codex's
 // auth.json, Gemini's oauth_creds.json, token.json, service-account.json, id_rsa…
-const SECRET_NAME = /(?:^|[^a-z])(?:secrets?|credentials?|client[-_.]?secret|service[-_.]?account|private[-_.]?key)(?:[^a-z]|$)|^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.htpasswd|auth\.json|oauth_creds\.json|tokens?\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?)$/i;
+const SECRET_NAME = /(?:^|[^a-z])(?:secrets?|credentials?|client[-_.]?secret|service[-_.]?account|private[-_.]?key|api[-_.]?keys?|passwords?)(?:[^a-z]|$)|^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|\.htpasswd|auth\.json|oauth_creds\.json|tokens?\.(?:json|ya?ml|txt)|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?)$/i;
 // folders that hold keys (ssh, gpg, cloud sign-ins, the GitHub CLI's hosts.yml)
-const SECRET_DIRS = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker'];
+const SECRET_DIRS = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.git', 'browser-profiles', '_test-browsers'];
 const textKind = (p) => TEXT_EXTS.has(path.extname(p).toLowerCase()) || TEXT_NAMES.has(path.basename(p).toLowerCase());
 const secretPlace = (p) => {
   const segs = String(p).split(/[\\/]+/).map((s) => s.toLowerCase());
   const name = segs[segs.length - 1] || '';
   if (SECRET_NAME.test(name)) return true;
-  if (segs.slice(0, -1).some((s) => SECRET_DIRS.includes(s))) return true;
+  if (segs.slice(0, -1).some((s) => SECRET_DIRS.includes(s) || SECRET_NAME.test(s))) return true;
   // the GitHub CLI's sign-ins: …/.config/gh/hosts.yml
   return segs.slice(-3, -1).join('/') === '.config/gh';
 };
@@ -211,22 +265,10 @@ export function resolveText(requested, { base, roots, guard = null }) {
   if (!base) return { status: 404, error: 'the session has no work folder' };
   const abs = path.resolve(base, want);
   if (!textKind(abs)) return { status: 415, error: 'not a text file' };
-  if (secretPlace(abs)) return { status: 403, error: 'a file that may hold a secret' };
-  const file = real(abs);
-  if (!file) return { status: 404, error: 'no such file' };
-  // (a link may lead elsewhere: the real file is judged again)
-  if (!textKind(file)) return { status: 415, error: 'not a text file' };
-  if (secretPlace(file)) return { status: 403, error: 'a file that may hold a secret' };
-  const refused = placeRefused(file, roots, guard);
-  if (refused) return refused;
-  let st;
-  try {
-    st = fs.statSync(file);
-  } catch {
-    return { status: 404, error: 'no such file' };
-  }
-  if (!st.isFile()) return { status: 404, error: 'no such file' };
-  return { file, size: st.size, name: path.basename(file) };
+  const hit = locate(abs, { roots, guard, text: true });
+  if (hit.status) return hit;
+  if (!textKind(hit.file)) return { status: 415, error: 'not a text file' };
+  return { ...hit, name: path.basename(hit.file) };
 }
 
 // UTF-8 bytes cut at max: the cut moved back to the start of a character, so the last one is not split
@@ -242,7 +284,7 @@ function cutUtf8(buf, max) {
 export function readText(hit, { max = MAX_TEXT_BYTES } = {}) {
   let buf;
   try {
-    const fd = fs.openSync(hit.file, 'r');
+    const fd = openChecked(hit);
     try {
       const want = Math.min(hit.size, max + 4); // (a few bytes more: a character cut at max is found below)
       buf = Buffer.alloc(want);

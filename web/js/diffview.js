@@ -9,7 +9,8 @@
 // GET /api/sessions/:id/text (server/media.js resolveText, readText: the session's own folders, never a key file, a
 // file that may hold a secret or a binary file; the first 512 KB). Its lines have their numbers; the lines a link
 // points at (#L10-L20) are marked and scrolled to. COPY copies the text shown. A Markdown file opens as it reads
-// (PREVIEW, markdown.js) and RAW shows its lines; a link to a line opens RAW. A link in the preview opens its file here,
+// (PREVIEW, markdown.js), HTML opens in a sandbox, and RAW shows the lines. A link to a line opens RAW.
+// A link in the Markdown preview opens its file here,
 // a relative one from the file's own folder.
 // While it is open the ARENA draws nothing (arena.setCovered): it is not in view. The lines are drawn once, PAGE at
 // a time ("続きを表示"), each page of a diff a block the browser does not lay out while it is off screen
@@ -18,10 +19,13 @@
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { renderMarkdown, copyText } from './markdown.js';
+import { htmlPreview } from './html-preview.js';
+import { openLocalMedia } from './media.js';
 
 const PAGE = 400;
 const COPY_SHOWN = 1600; // ms COPY says "copied" (or that it could not)
 const MD_FILE = /\.(md|markdown|mdx)$/i;
+const HTML_FILE = /\.html?$/i;
 export const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 // "+ x" added, "- x" removed, "── path" the next file, "@@ …" a hunk, "… 12 lines" unchanged lines left out
 const kindOf = (l) => (l.startsWith('+ ') ? 'add' : l.startsWith('- ') ? 'del' : l.startsWith('──') ? 'file' : l.startsWith('@@') ? 'hunk' : l.startsWith('…') ? 'gap' : 'ctx');
@@ -31,7 +35,13 @@ const sizeOf = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` :
 const isWhole = (p) => /^(?:[A-Za-z]:[\\/]|[\\/])/.test(String(p || ''));
 const folderOf = (p) => String(p || '').replace(/[\\/][^\\/]*$/, '');
 // a request the server refused → the panel's words for it
-const fileError = (err) => (err.status === 404 || err.status === 400 ? t('tr.view.notFound') : err.status === 403 ? t('tr.view.refused') : err.status === 415 ? t('tr.view.notText') : t('tr.view.failed', { error: err.message }));
+function fileError(err) {
+  if (err.body?.code === 'scratchMissing') return t('tr.view.scratchMissing');
+  if (err.status === 404 || err.status === 400) return t('tr.view.notFound');
+  if (err.status === 403) return t('tr.view.refused');
+  if (err.status === 415) return t('tr.view.notText');
+  return t('tr.view.failed', { error: err.message });
+}
 
 export class DiffView {
   // mobile: web/js/mobile.js (pages on a phone); arena: web/js/arena.js (setCovered)
@@ -46,7 +56,7 @@ export class DiffView {
     this.mode = 'diff'; // 'diff' | 'text'
     this.lines = [];
     this.shown = 0;
-    // the text shown (the FILE view): { src, md, view: 'preview' | 'raw', from, to, path, drawn: the preview drawn }
+    // The FILE view holds the source separately from either preview.
     this.file = null;
     this.copyTimer = 0;
     const el = document.createElement('section');
@@ -73,8 +83,15 @@ export class DiffView {
       b.textContent = t(b.dataset.view === 'preview' ? 'tr.view.preview' : 'tr.view.raw');
       b.addEventListener('click', () => this.setView(b.dataset.view));
     }
+    const md = this.$('.tv-md');
+    // Keep the phone pager from turning at the edge of a table. Native scrolling and pinch zoom still work.
+    for (const type of ['touchstart', 'wheel']) {
+      this.$('.diff-body').addEventListener(type, (e) => {
+        if (this.mobile?.on && !md.hidden) e.stopPropagation();
+      }, { passive: true });
+    }
     // a link in the preview to another text file: it opens here (a relative one from this file's folder)
-    this.$('.tv-md').addEventListener('click', (e) => {
+    md.addEventListener('click', (e) => {
       const b = e.target && e.target.closest ? e.target.closest('.md-file') : null;
       if (!b || !this.file) return;
       e.preventDefault();
@@ -86,7 +103,7 @@ export class DiffView {
     window.addEventListener(
       'keydown',
       (e) => {
-        if (e.key !== 'Escape' || e.isComposing || el.hidden) return;
+        if (e.key !== 'Escape' || e.isComposing || el.hidden || document.querySelector('.lightbox')) return;
         e.stopImmediatePropagation();
         this.close();
       },
@@ -146,13 +163,14 @@ export class DiffView {
   }
 
   clearBody() {
+    this.$('.tv-html')?.remove();
     this.$('.diff-lines').textContent = '';
     this.$('.diff-lines').hidden = false;
     const md = this.$('.tv-md');
     md.textContent = '';
     md.hidden = true;
     this.$('.diff-more').hidden = true;
-    this.$('.diff-body').scrollTop = 0;
+    this.$('.diff-body').scrollTo(0, 0);
   }
 
   // sid: the session; turnId, toolId: the tool call; name, label: the row's tool and its argument (shown at once)
@@ -201,6 +219,7 @@ export class DiffView {
   // from, to: the lines to mark (0: none); now: opened from a tool row (the file as it is now, not as the tool left it)
   showFile({ sid, path, from = 0, to = 0, now = false }) {
     if (!sid || !path) return;
+    if (openLocalMedia(sid, path)) return;
     if (!this.openPanel('FILE', String(path))) return;
     this.sid = sid;
     const my = ++this.req;
@@ -214,7 +233,9 @@ export class DiffView {
         if (now) notes.push(t('tr.view.now'));
         if (d.cut) notes.push(t('tr.view.cut', { shown: sizeOf((d.size || 0) - d.cut), size: sizeOf(d.size || 0) }));
         if (d.lossy) notes.push(t('tr.view.lossy'));
-        this.fillText({ text: String(d.text || ''), path: d.path || String(path), md: MD_FILE.test(d.name || String(path)), from, to, notes, size: d.size });
+        if (d.redacted) notes.push(t('tr.view.redacted'));
+        const name = d.name || String(path);
+        this.fillText({ text: String(d.text || ''), path: d.path || String(path), md: MD_FILE.test(name), html: HTML_FILE.test(name), from, to, notes, size: d.size });
       })
       .catch((err) => {
         if (my !== this.req || !this.open) return;
@@ -223,9 +244,9 @@ export class DiffView {
       });
   }
 
-  // text: the file's text; md: a Markdown file (PREVIEW / RAW); from, to: the lines to mark; notes: the lines under the
+  // text: the file's text; md or html: PREVIEW / RAW; from, to: the lines to mark; notes: the lines under the
   // head; size: the file's bytes
-  fillText({ text, path, md = false, from = 0, to = 0, notes = [], size = null }) {
+  fillText({ text, path, md = false, html = false, from = 0, to = 0, notes = [], size = null }) {
     this.mode = 'text';
     const lines = text.replace(/\r\n?/g, '\n').split('\n');
     if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop(); // (the newline at the end is not a line)
@@ -233,15 +254,13 @@ export class DiffView {
     const last = Math.max(1, n);
     const a = from ? Math.min(Math.max(1, from), last) : 0;
     const b = a ? Math.min(Math.max(a, to || a), last) : 0;
-    this.file = { src: text, md, view: md && !a ? 'preview' : 'raw', from: a, to: b, path, drawn: false };
+    this.file = { src: text, md, html, view: (md || html) && !a ? 'preview' : 'raw', from: a, to: b, path, notes, drawn: false };
     this.lines = lines;
     this.shown = 0;
     this.$('.diff-stat').textContent = size != null ? t('tr.view.stat', { n, size: sizeOf(size) }) : t('tr.view.statLines', { n });
-    if (a) notes.push(a === b ? t('tr.view.line', { n: a }) : t('tr.view.lines', { from: a, to: b }));
     if (!text) notes.push(t('tr.view.empty'));
-    this.$('.diff-note').textContent = notes.join(' · ');
     this.$('.diff-tools').hidden = false;
-    this.$('.tv-modes').hidden = !md;
+    this.$('.tv-modes').hidden = !md && !html;
     this.paintCopy('');
     // the gutter as wide as the longest line number
     this.$('.diff-lines').style.setProperty('--gw', `${String(last).length}ch`);
@@ -249,24 +268,35 @@ export class DiffView {
   }
 
   setView(view) {
-    if (!this.file || !this.file.md || this.file.view === view) return;
+    if (!this.file || !(this.file.md || this.file.html) || this.file.view === view) return;
+    // The Markdown DOM is reused. Reset wide blocks before hiding them so the first column is visible on return.
+    if (this.file.md && view === 'raw') {
+      for (const block of this.$('.tv-md').querySelectorAll('.md-table, pre, .md-math, .md-flow-graph')) block.scrollLeft = 0;
+    }
     this.file.view = view;
-    this.$('.diff-body').scrollTop = 0;
+    this.$('.diff-body').scrollTo(0, 0);
     this.paintView();
   }
 
-  // PREVIEW: the Markdown drawn once (markdown.js); RAW: the lines, pages up to the marked ones, scrolled to them
+  // PREVIEW: Markdown or static HTML. RAW: the lines, pages up to the marked ones, scrolled to them.
   paintView() {
     const f = this.file;
-    const preview = f.md && f.view === 'preview';
+    const preview = f.view === 'preview';
+    const notes = [...f.notes];
+    if (!preview && f.from) notes.push(f.from === f.to ? t('tr.view.line', { n: f.from }) : t('tr.view.lines', { from: f.from, to: f.to }));
+    if (preview && f.html) notes.push(t('tr.view.htmlNote'));
+    this.$('.diff-note').textContent = notes.join(' · ');
     for (const b of this.el.querySelectorAll('.tv-mode')) b.setAttribute('aria-pressed', String(b.dataset.view === f.view));
     const md = this.$('.tv-md');
     const box = this.$('.diff-lines');
-    md.hidden = !preview;
+    md.hidden = !preview || !f.md;
     box.hidden = preview;
+    this.$('.tv-html')?.remove();
     if (preview) {
       this.$('.diff-more').hidden = true;
-      if (!f.drawn) {
+      if (f.html) {
+        this.$('.diff-body').appendChild(htmlPreview(f.src, t('tr.view.htmlTitle')));
+      } else if (!f.drawn) {
         md.innerHTML = renderMarkdown(f.src);
         f.drawn = true;
       }
@@ -279,7 +309,9 @@ export class DiffView {
       const line = box.querySelector(`[data-n="${f.from}"]`);
       const body = this.$('.diff-body');
       // (after the panel is laid out: a quarter of the body above the first marked line)
-      if (line) requestAnimationFrame(() => (body.scrollTop += line.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight / 4));
+      if (line) requestAnimationFrame(() => {
+        if (this.file === f && f.view === 'raw') body.scrollTop += line.getBoundingClientRect().top - body.getBoundingClientRect().top - body.clientHeight / 4;
+      });
     }
   }
 
@@ -317,6 +349,7 @@ export class DiffView {
     const ok = await copyText(f.src);
     if (f !== this.file) return;
     if (!ok) {
+      if (f.html) this.setView('raw');
       const node = f.md && f.view === 'preview' ? this.$('.tv-md') : this.$('.diff-lines');
       const r = document.createRange();
       r.selectNodeContents(node);
