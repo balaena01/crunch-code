@@ -738,6 +738,91 @@ async function skillsSmithChecks({ check }) {
   write('SKILL.md', '---\nname: hello-tool\ndescription: Say hello with scripts/hello.mjs.\nmetadata:\n  crunch-icon: "🧪"\n---\n\n1. Run `node scripts/hello.mjs`.\n');
   const listed = await smith.checkDraft(draft, 'hello-tool', { scratch: base });
   check(good.notes.includes('skills.smith.note.icon') && !listed.notes.includes('skills.smith.note.icon') && !listed.problems.length, `crunch-icon: one not in the icon list is noted (${good.notes}), one in it is not (${listed.notes})`);
+  // Fail only the named step of the real directory swap. Never patch global fs.
+  const windows = process.platform === 'win32';
+  const read = (dir) => fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
+  for (const fault of ['publish', 'missing', 'occupied', 'unverified', ...(windows ? ['locked', 'lost', 'transient', 'io'] : [])]) {
+    const dest = makeSkill(path.join(base, fault), 'hello-tool', 'Original.', { files: { 'scripts/old.txt': 'previous' } });
+    const original = read(dest);
+    let backup, failure;
+    let attempts = 0;
+    let restores = 0;
+    const rename = (from, to) => {
+      if (from === dest && !backup) backup = to;
+      if (from === dest && to !== backup && fault === 'unverified') throw Object.assign(new Error(from), { code: 'EBUSY' });
+      if (to === dest && path.basename(from).startsWith('.hello-tool.new-')) {
+        attempts++;
+        if (fault === 'missing') {
+          if (attempts === 1) fs.unlinkSync(path.join(from, 'SKILL.md'));
+        } else if (fault === 'unverified') fs.writeFileSync(path.join(from, 'SKILL.md'), 'Unreviewed edit.');
+        else if (fault === 'occupied') makeSkill(path.dirname(dest), 'hello-tool', 'Other writer.');
+        else if (fault !== 'transient' || attempts === 1) throw Object.assign(new Error('publish'), { code: fault === 'io' ? 'EIO' : 'EPERM' });
+      }
+      if ((fault === 'locked' || fault === 'lost') && to === dest) {
+        if (from === backup) throw Object.assign(new Error(from), { code: 'EPERM' });
+        if (path.basename(from).includes('.restore-')) {
+          restores++;
+          if (fault === 'lost' || restores === 1) throw Object.assign(new Error(from), { code: 'EPERM' });
+        }
+      }
+      fs.renameSync(from, to);
+    };
+    try {
+      smith.installSkillFiles(listed.skill, dest, { place: 'repo', base }, rename);
+    } catch (err) {
+      failure = err;
+    }
+    if (fault === 'transient') {
+      check(!failure && attempts === 2 && read(dest) === listed.text && !fs.existsSync(backup), 'a short Windows lock on the staged copy clears before publication');
+      continue;
+    }
+    const previous = ['occupied', 'unverified', 'lost'].includes(fault) ? backup : dest;
+    const stage = fault === 'missing' || fault === 'unverified' ? 'verify' : 'publish';
+    const detail = failure?.vars?.error || '';
+    const failedAtStage = failure?.key === 'err.skills.installFailed' && failure.status === 500 && detail.startsWith(stage) && !detail.includes(base) && !detail.includes('hello-tool');
+    check(failedAtStage && read(draft.dir) === listed.text && read(previous) === original && fs.readFileSync(path.join(previous, 'scripts/old.txt'), 'utf8') === 'previous', `failed replace (${fault}) keeps the draft and the whole original skill`);
+    if (fault === 'publish') check(attempts === (windows ? 2 : 1), 'a persistent publish error stops after at most one Windows retry');
+    if (fault === 'io') check(attempts === 1, 'an I/O error is not retried');
+    if (fault === 'occupied') check(attempts === 1 && read(dest).includes('Other writer.'), 'rollback leaves the other directory alone');
+    if (fault === 'unverified') check(read(dest) === 'Unreviewed edit.' && detail.includes('destination unverified') && detail.includes('backup retained'), 'a failed undo explicitly identifies the unverified destination');
+    if (fault === 'locked') check(restores === 2 && read(backup) === original, 'a locked backup stays intact after restoring a copy');
+    if (fault === 'lost') check(restores === 2 && !fs.existsSync(dest) && detail.includes('restore copy: EPERM') && detail.includes('destination missing') && detail.includes('backup retained'), 'when both restore paths fail, the destination is missing and the original remains recoverable');
+  }
+  // Cleanup cannot turn an already verified install into a failed review.
+  for (const fault of ['EPERM', 'EBUSY', 'swapped', 'added', 'edited', 'ignored', 'late']) {
+    const dest = makeSkill(path.join(base, fault), 'hello-tool', 'Original.');
+    if (fault === 'ignored') fs.writeFileSync(path.join(dest, '.keep'), 'not part of the review');
+    let backup;
+    const removed = [];
+    const rename = (from, to) => {
+      if (from === dest) {
+        backup = to;
+        if (fault === 'swapped') {
+          fs.renameSync(from, `${to}.saved`);
+          makeSkill(path.dirname(to), path.basename(to), 'Other writer.');
+          return;
+        }
+      }
+      fs.renameSync(from, to);
+      if (from === dest && fault === 'added') fs.writeFileSync(path.join(to, 'extra.txt'), 'other');
+      if (from === dest && fault === 'edited') fs.writeFileSync(path.join(to, 'SKILL.md'), 'Other writer.');
+    };
+    const removeFile = (at) => {
+      removed.push(at);
+      if (fault === 'late') {
+        fs.writeFileSync(path.join(backup, 'late.txt'), 'other');
+        return fs.unlinkSync(at);
+      }
+      throw Object.assign(new Error(at), { code: fault });
+    };
+    const result = smith.installSkillFiles(listed.skill, dest, { place: 'repo', base }, rename, removeFile);
+    const locked = fault === 'EPERM' || fault === 'EBUSY';
+    const attempted = locked || fault === 'late' ? removed.length === 1 && removed[0] === path.join(backup, 'SKILL.md') : !removed.length;
+    const reported = fault === 'late'
+      ? ['ENOTEMPTY', 'EEXIST'].includes(result.cleanup) && fs.readFileSync(path.join(backup, 'late.txt'), 'utf8') === 'other'
+      : result.cleanup === (locked ? fault : 'UNVERIFIED');
+    check(result.had && result.installed.hash === listed.skill.hash && read(dest) === listed.text && reported && attempted && fs.existsSync(backup), `verified install survives backup cleanup (${fault}) without deleting unknown files or reporting a path`);
+  }
   const tooMany = JSON.stringify(Array.from({ length: 7 }, () => ({ command: 'node -v', expect: 'v' })));
   fs.writeFileSync(draft.tests, tooMany);
   const more = smith.readTests(draft.tests);
@@ -1065,21 +1150,36 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   await Promise.race([feedReady, sleep(15000)]);
   const metaUntil = async (id, until, ms = 20000) => {
     const end = Date.now() + ms;
-    let d = null;
-    while (Date.now() < end) {
-      d = (await request('GET', `/api/sessions/${id}`)).json;
-      if (d && d.session && until(d.session, d)) return d;
+    let response;
+    do {
+      response = await request('GET', `/api/sessions/${id}`);
+      const d = response.json;
+      if (response.status !== 200 || (d?.session && until(d.session, d))) break;
       await sleep(150);
-    }
-    return d;
+    } while (Date.now() < end);
+    return response;
   };
   const candId = back.json.candidate.id;
   const make = await request('POST', '/api/skills/candidates/act', { session: S3.id, id: candId, action: 'make' });
   const M = make.json.session;
   // (a busy PC may take longer than 20 s to write the draft)
-  const dm = await metaUntil(M, (m) => m.skill && m.skill.state === 'review', 60000);
+  const dm = (await metaUntil(M, (m) => m.skill && m.skill.state === 'review', 60000)).json;
   const draftDir = path.join(dataDir, 'scratch', M, 'draft', 'npm-run');
   const repoSkill = path.join(ws, '.crunch-code', 'skills', 'npm-run');
+  const repoFile = path.join(repoSkill, 'SKILL.md');
+  // check() reports at the end. Stop at a failed prerequisite before a later
+  // read hides its cause or we start polling a nonexistent session.
+  const requireStep = (stage, response, ok) => {
+    if (response.status === 200 && ok) return;
+    const codes = String(response.json?.error || '').match(/\b(?:copy|backup retained|backup|publish|verify|restore|destination unverified|destination missing|EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EIO)\b/g) || [];
+    throw new Error(`npm-run ${stage} failed (HTTP ${response.status}, SKILL.md ${fs.existsSync(repoFile) ? 'present' : 'missing'}, ${codes.join(' ') || 'no error code'})`);
+  };
+  const installedText = (stage, response, reviewed) => {
+    requireStep(stage, response, response.json?.installed?.key === skillKey('npm-run') && fs.existsSync(repoFile));
+    const text = fs.readFileSync(repoFile, 'utf8');
+    check(text === reviewed, `${stage} publishes the reviewed SKILL.md`);
+    return text;
+  };
   const d1b = (await request('GET', `/api/sessions/${S1.id}`)).json;
   const cardNow = d1b.turns[d1b.turns.length - 1].events.find((e) => e.type === 'skill.candidate');
   // each condition by name: a failure says which ones were not met
@@ -1107,6 +1207,7 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   const tried = (await request('POST', '/api/skills/review', { session: M, action: 'test' })).json;
   check(again2.status === 409 && tried.results && tried.results.length === 1 && tried.results[0].ok && tried.results[0].found, `while a session makes it, the candidate is answered there; "test" runs tests.json from the work folder (${again2.status} ${JSON.stringify(tried.results && tried.results.map((r) => [r.ok, r.exit]))})`);
   const inst = await request('POST', '/api/skills/review', { session: M, action: 'install', place: 'repo' });
+  const original = installedText('install', inst, rv.text);
   const after1 = await request('GET', `/api/sessions/${M}`);
   const deck2 = (await request('GET', `/api/skills?session=${S3.id}`)).json;
   const made = deck2.skills.find((s) => s.key === skillKey('npm-run'));
@@ -1131,18 +1232,23 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
 
   // a change from the GUILD: the first draft is wrong (one more turn by itself), a write outside is refused
   const fixR = await request('POST', '/api/skills/fix', { session: S3.id, key: skillKey('npm-run'), text: 'add --name (smith-bad smith-outside)' });
-  const F = (fixR.json && fixR.json.session) || 'none';
-  const df = (await metaUntil(F, (m) => m.skill && m.skill.state === 'review' && m.turns >= 2)) || {};
+  requireStep('start first fix', fixR, fixR.json?.session);
+  const F = fixR.json.session;
+  const reviewF = await metaUntil(F, (m) => m.skill && m.skill.state === 'review' && m.turns >= 2);
+  const df = reviewF.json || {};
+  requireStep('first fix review', reviewF, df.session?.skill?.state === 'review' && df.session.turns >= 2);
   if (!Array.isArray(df.turns)) df.turns = [];
   const fevs = df.turns.flatMap((t) => t.events || []);
   const fenced = fevs.find((e) => e.type === 'approval.auto' && e.reason === 'fence:skill');
   const rvF = (await request('GET', `/api/skills/review?session=${F}`)).json;
   const noReplace = await request('POST', '/api/skills/review', { session: F, action: 'install', place: 'repo' }, { 'X-Crunch-Lang': 'en' });
+  check(fs.readFileSync(repoFile, 'utf8') === original, 'refusing an install without replace keeps the original SKILL.md');
   // a failed install deletes nothing: the session still waits on "install?" with its draft
   const keptF = await request('GET', `/api/sessions/${F}`);
   const keptFSession = (keptF.json && keptF.json.session) || {};
   check(noReplace.status === 409 && keptF.status === 200 && keptFSession.skill && keptFSession.skill.state === 'review' && !keptFSession.archived && fs.existsSync(path.join(dataDir, 'scratch', F, 'draft', 'npm-run', 'SKILL.md')) && !told.some((e) => e.type === 'session.removed' && e.id === F), `a failed install (a skill of that name there, no "replace"): the session and its draft stay (${noReplace.status} · GET ${keptF.status} ${keptFSession.skill && keptFSession.skill.state})`);
   const withReplace = await request('POST', '/api/skills/review', { session: F, action: 'install', place: 'repo', replace: true });
+  const replaced = installedText('replace', withReplace, rvF.text);
   const goneF = await request('GET', `/api/sessions/${F}`);
   const card2 = (await request('GET', `/api/skills?session=${S3.id}`)).json.skills.find((s) => s.key === skillKey('npm-run'));
   // the session starts in FULL: the mock's command that writes into the work folder is refused by the fence (no BOSS),
@@ -1155,13 +1261,15 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
 
   // cancel: the draft goes, nothing is installed
   const fixC = await request('POST', '/api/skills/fix', { session: S3.id, key: skillKey('npm-run'), text: 'another change' });
-  const C = (fixC.json && fixC.json.session) || 'none';
-  await metaUntil(C, (m) => m.skill && m.skill.state === 'review');
-  const before3 = fs.readFileSync(path.join(repoSkill, 'SKILL.md'), 'utf8');
+  requireStep('start next fix', fixC, fixC.json?.session);
+  const C = fixC.json.session;
+  const reviewC = await metaUntil(C, (m) => m.skill && m.skill.state === 'review');
+  requireStep('next fix review', reviewC, reviewC.json?.session?.skill?.state === 'review');
+  check(fs.readFileSync(repoFile, 'utf8') === replaced, 'the next fix changes only its draft');
   const cancel = await request('POST', '/api/skills/review', { session: C, action: 'cancel' });
   const afterC = (await request('GET', `/api/sessions/${C}`)).json.session;
   const lateInstall = await request('POST', '/api/skills/review', { session: C, action: 'install' });
-  check(cancel.status === 200 && afterC && afterC.archived && afterC.skill.state === 'cancelled' && !fs.existsSync(path.join(dataDir, 'scratch', C, 'draft')) && fs.readFileSync(path.join(repoSkill, 'SKILL.md'), 'utf8') === before3 && lateInstall.status === 409, `"cancel": the draft goes, the skill stays as it was, nothing more can be installed (${fixC.status} ${cancel.status} ${lateInstall.status})`);
+  check(cancel.status === 200 && afterC && afterC.archived && afterC.skill.state === 'cancelled' && !fs.existsSync(path.join(dataDir, 'scratch', C, 'draft')) && fs.readFileSync(repoFile, 'utf8') === replaced && lateInstall.status === 409, `"cancel": the draft goes, the skill stays as it was, nothing more can be installed (${fixC.status} ${cancel.status} ${lateInstall.status})`);
   fs2.close();
   // M and F were deleted by their install; the cancelled one stays (archived) until the sweep's KEEP_DAYS
   await request('DELETE', `/api/sessions/${C}`);

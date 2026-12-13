@@ -260,6 +260,171 @@ export function askPrompt(text, draft) {
   return `${String(text).slice(0, LIMITS.request)}\n\n(Change the draft in ${draft.dir} and ${draft.tests} for this, try it again, then stop.)`;
 }
 
+function sameDirectory(dir, staged) {
+  const current = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  return staged.ino !== 0n && current?.isDirectory() && staged.ino === current.ino && staged.dev === current.dev;
+}
+
+// A filesystem error message can include both paths. Only report known codes.
+const fileCode = (err) => typeof err?.code === 'string' && Object.hasOwn(os.constants.errno, err.code) ? err.code : 'UNKNOWN';
+
+// A directory can keep its identity while someone edits a file inside it.
+// Keep anything we cannot fully account for, including links and ignored files.
+function cleanupEntries(dir) {
+  const entries = new Map();
+  const visit = (at) => {
+    for (const name of fs.readdirSync(at)) {
+      if (name.startsWith('.') || name === 'node_modules' || entries.size >= SKILL_LIMITS.files) return false;
+      const file = path.join(at, name);
+      const st = fs.lstatSync(file, { bigint: true });
+      if (!st.ino || (!st.isDirectory() && !st.isFile())) return false;
+      entries.set(path.relative(dir, file), st);
+      if (st.isDirectory() && !visit(file)) return false;
+    }
+    return true;
+  };
+  try {
+    return visit(dir) ? entries : null;
+  } catch {
+    return null;
+  }
+}
+
+function unchanged(before, now) {
+  return now && before.dev === now.dev && before.ino === now.ino && before.size === now.size &&
+    before.mtimeNs === now.mtimeNs && before.ctimeNs === now.ctimeNs && before.isFile() === now.isFile();
+}
+
+function cleanupCopy(dir, identity, entries, removeFile) {
+  try {
+    if (!entries || !sameDirectory(dir, identity)) return 'UNVERIFIED';
+    const now = cleanupEntries(dir);
+    if (!now || now.size !== entries.size) return 'UNVERIFIED';
+    for (const [rel, st] of entries) if (!unchanged(st, now.get(rel))) return 'UNVERIFIED';
+    // Work from the leaves up. A file added after the scan must survive.
+    for (const [rel, st] of [...entries].reverse()) {
+      if (!sameDirectory(dir, identity)) return 'UNVERIFIED';
+      for (let p = path.dirname(rel); p !== '.'; p = path.dirname(p)) {
+        if (!sameDirectory(path.join(dir, p), entries.get(p))) return 'UNVERIFIED';
+      }
+      const file = path.join(dir, rel);
+      if (st.isDirectory()) {
+        if (!sameDirectory(file, st)) return 'UNVERIFIED';
+        fs.rmdirSync(file);
+      } else {
+        if (!unchanged(st, fs.lstatSync(file, { bigint: true }))) return 'UNVERIFIED';
+        removeFile(file);
+      }
+    }
+    if (!sameDirectory(dir, identity)) return 'UNVERIFIED';
+    fs.rmdirSync(dir);
+    return null;
+  } catch (err) {
+    return fileCode(err);
+  }
+}
+
+// A Windows directory rename can give EPERM for a few ms after a file
+// was written. Do not yield while the old skill is out of place.
+function moveSkillDir(from, to, rename) {
+  // A rename can otherwise replace an existing empty directory on POSIX.
+  if (fs.lstatSync(to, { throwIfNoEntry: false })) throw Object.assign(new Error('Destination occupied'), { code: 'EEXIST' });
+  const source = process.platform === 'win32' && fs.lstatSync(from, { bigint: true });
+  try {
+    rename(from, to);
+  } catch (err) {
+    if (!source || !source.isDirectory() || err.code !== 'EPERM' || fs.existsSync(to)) throw err;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    if (!sameDirectory(from, source) || fs.lstatSync(to, { throwIfNoEntry: false })) throw err;
+    rename(from, to);
+  }
+}
+
+// An open file on Windows can block renaming the backup but allow reading it.
+// In that case publish a complete copy and keep the original backup.
+function restoreSkill(old, dir, saved, rename) {
+  try {
+    if (!sameDirectory(old, saved)) return { detail: ', backup unverified' };
+    rename(old, dir);
+    return { restored: true, detail: '' };
+  } catch (err) {
+    const reason = `, restore: ${fileCode(err)}`;
+    if (process.platform !== 'win32' || err.code !== 'EPERM' || fs.existsSync(dir)) return { detail: reason };
+    try {
+      if (!sameDirectory(old, saved)) return { detail: `${reason}, backup unverified` };
+      const copy = fs.mkdtempSync(`${old}.restore-`);
+      fs.cpSync(old, copy, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, force: false, errorOnExist: true });
+      rename(copy, dir);
+      return { restored: true, detail: `${reason}, restored copy` };
+    } catch (e) {
+      return { detail: `${reason}, restore copy: ${fileCode(e)}` };
+    }
+  }
+}
+
+// Keep the swap synchronous. Only discard the previous directory after the
+// published skill can be read and matches the draft that passed the checks.
+export function installSkillFiles(checked, dir, where, renameSync = fs.renameSync, removeFile = fs.unlinkSync) {
+  const rename = (from, to) => moveSkillDir(from, to, renameSync);
+  const parent = path.dirname(dir);
+  const tag = `${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+  const fresh = path.join(parent, `.${checked.name}.new-${tag}`);
+  const old = path.join(parent, `.${checked.name}.old-${tag}`);
+  let saved, staged, originalEntries, freshEntries;
+  let phase = 'copy';
+  let installed;
+  try {
+    fs.mkdirSync(parent, { recursive: true });
+    const original = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+    if (original) {
+      if (!original.isDirectory() || !fs.lstatSync(path.join(dir, 'SKILL.md')).isFile()) throw new Error('Not a skill directory');
+      originalEntries = cleanupEntries(dir);
+    }
+    fs.mkdirSync(fresh);
+    staged = fs.lstatSync(fresh, { bigint: true });
+    fs.cpSync(checked.dir, fresh, { recursive: true });
+    freshEntries = cleanupEntries(fresh);
+    if (original) {
+      phase = 'backup';
+      if (!sameDirectory(dir, original)) throw new Error('Original directory changed');
+      rename(dir, old);
+      saved = original;
+    }
+    phase = 'publish';
+    rename(fresh, dir);
+    phase = 'verify';
+    if (!sameDirectory(dir, staged)) throw new Error('Unexpected destination');
+    installed = readSkill(dir, where);
+    if (installed.problems.length || installed.hash !== checked.hash) {
+      // Never displace a different directory created by another writer.
+      if (sameDirectory(dir, staged) && !fs.lstatSync(fresh, { throwIfNoEntry: false })) rename(dir, fresh);
+      throw new Error('SKILL.md or skill files differ from the checked draft');
+    }
+  } catch (err) {
+    let detail = `${phase}: ${fileCode(err)}`;
+    if (phase === 'verify' || phase === 'publish') {
+      try {
+        const present = () => fs.lstatSync(dir, { throwIfNoEntry: false });
+        const recovery = saved && !present() ? restoreSkill(old, dir, saved, rename) : null;
+        detail += recovery?.detail || '';
+        if (!recovery?.restored) detail += present() ? ', destination unverified' : ', destination missing';
+        if (saved && sameDirectory(old, saved)) detail += ', backup retained';
+      } catch (e) {
+        detail += `, destination unverified: ${fileCode(e)}`;
+      }
+    }
+    // A mismatch after publication may include a concurrent edit.
+    if (staged && phase !== 'verify') {
+      const cleanup = cleanupCopy(fresh, staged, freshEntries, removeFile);
+      if (cleanup) detail += `, cleanup: ${cleanup}`;
+    }
+    throw keyed(500, 'err.skills.installFailed', { error: short(detail, 200) });
+  }
+  // The new skill is verified. A cleanup failure must not reopen the review.
+  const cleanup = saved && cleanupCopy(old, saved, originalEntries, removeFile);
+  return { installed, had: !!saved, cleanup };
+}
+
 // ── the smith ───────────────────────────────────────────────────────────
 // deps: { store (sessions), scout (suggest.js; for the candidates), settings (the model registry) }
 export class SkillSmith {
@@ -400,7 +565,7 @@ export class SkillSmith {
     return s;
   }
 
-  // where it would go: { repo: { rel, exists, prohibited }, home: { rel, exists } }
+  // where it would go: { root, repo: { rel, exists, prohibited }, home: { rel, exists } }
   places(s, files = []) {
     const root = listSkills(s.workspace, { cli: false }).root;
     const repoDir = path.join(root, REPO_DIR, 'skills', s.skill.name);
@@ -414,6 +579,7 @@ export class SkillSmith {
       prohibited = [];
     }
     return {
+      root,
       repo: { dir: repoDir, rel: slashes(path.relative(root, repoDir)), exists: fs.existsSync(path.join(repoDir, 'SKILL.md')), prohibited },
       home: { dir: homeDir, rel: slashes(homeDir), exists: fs.existsSync(path.join(homeDir, 'SKILL.md')) },
     };
@@ -544,25 +710,8 @@ export class SkillSmith {
     const dest = to === 'home' ? pl.home : pl.repo;
     if (dest.exists && !replace) throw keyed(409, 'err.skills.installExists', { name });
     if (to === 'repo' && pl.repo.prohibited.length && !confirm) return { needConfirm: true, prohibited: pl.repo.prohibited };
-    // copied next to its place first, then swapped in: a failure leaves the old one as it was
-    const parent = path.dirname(dest.dir);
-    fs.mkdirSync(parent, { recursive: true });
-    const tag = `${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
-    const fresh = path.join(parent, `.${name}.new-${tag}`);
-    const old = path.join(parent, `.${name}.old-${tag}`);
-    fs.cpSync(draft.dir, fresh, { recursive: true });
-    const had = fs.existsSync(dest.dir);
-    try {
-      if (had) fs.renameSync(dest.dir, old);
-      fs.renameSync(fresh, dest.dir);
-    } catch (err) {
-      if (had && !fs.existsSync(dest.dir) && fs.existsSync(old)) fs.renameSync(old, dest.dir);
-      fs.rmSync(fresh, { recursive: true, force: true });
-      throw keyed(500, 'err.skills.installFailed', { error: short(err && err.message, 200) });
-    }
-    if (had) fs.rmSync(old, { recursive: true, force: true });
-    const root = listSkills(s.workspace, { cli: false }).root;
-    const installed = readSkill(dest.dir, { place: to, base: to === 'home' ? SKILLS_DIR : root });
+    const { installed, had, cleanup } = installSkillFiles(check.skill, dest.dir, { place: to, base: to === 'home' ? SKILLS_DIR : pl.root });
+    if (cleanup) console.warn(`  ! skill install backup cleanup: ${cleanup}`);
     // a skill that was there (the one changed, or one replaced): its count stays with the name and place
     const fixed = s.skill.mode === 'fix' || had;
     if (s.skill.mode === 'fix' && s.skill.key && s.skill.key !== installed.key) usage.move(s.skill.key, installed.key);
