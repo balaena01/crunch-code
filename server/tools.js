@@ -9,8 +9,8 @@ import { isCrunchShAvailable, getSharedShClient } from './sh/client.js';
 import { buildPolicy, buildCommandEnv } from './sh/policy.js';
 import { formatRunOutput } from './sh/gate.js';
 import { keyShapeIn, holdsKeysIn, globReachesKeysIn, KEY_NAMES } from './keyfiles.js';
-import { READ_ONLY } from './write-cmds.js';
-import { parseCommand, placeWord } from './prohibit-match.js';
+import { PS_LOOK, READ_ONLY } from './write-cmds.js';
+import { inlinePaths, joinedPath, parseCommand, placeWord } from './prohibit-match.js';
 
 export { READ_ONLY };
 
@@ -50,6 +50,27 @@ const within = (dir, p) => {
   const rel = path.relative(dir, p);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
+// A shell may apply ".." to the physical directory, while path.resolve
+// removes it lexically. Keep both possibilities. Only start following
+// links inside scratch, and map a linked DATA_DIR back to its configured name.
+export function scratchParentTarget(word, cwd) {
+  if (!word?.includes('..')) return null;
+  const parts = word.split(/[\\/]/);
+  let start = 0, base = cwd;
+  for (const [i, part] of parts.entries()) {
+    if (part !== '..') continue;
+    const dir = placeWord(i === start ? '.' : parts.slice(start, i).join('/'), base);
+    if (!dir || (!start && !within(SCRATCH_ROOT, dir))) continue;
+    const real = realPathSync(dir);
+    if (!start && sameDir(dir, real)) continue;
+    base = path.dirname(real);
+    start = i + 1;
+  }
+  if (!start) return null;
+  const target = path.resolve(base, './' + parts.slice(start).join('/'));
+  const root = realPathSync(DATA_DIR);
+  return within(root, target) ? path.resolve(DATA_DIR, path.relative(root, target)) : target;
+}
 // is p (an absolute path) in the data folder, outside its exceptions?
 function offLimits(p) {
   return OFF_LIMITS.some((d) => within(d, p)) && !OFF_LIMITS_EXCEPT.some((d) => within(d, p));
@@ -92,7 +113,7 @@ const reachesKeys = (p) => !!keyShapeIn(OFF_LIMITS, p) || holdsKeysIn(OFF_LIMITS
 // folder that holds them (the data folder itself, equipments/; not as the folder a cd goes to), or a glob that could
 // match one; by the name, the data folder named where the place can't be read and a key file's name in the command.
 const HOME_VARS = /^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%|\$USERPROFILE)(?=[\\/]|$)/i;
-const CD_WORDS = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|sl)\s+(?:\/d\s+)?(?:"([^"]*)"|'([^']*)'|([^\s;&|()]+))/gi;
+const CD_WORDS = /(?:^|[\s;&|(])(?:cd|pushd|chdir|set-location|push-location|sl)\s+(?:(?:\/d|-L|-P|--|-Path|-LiteralPath)\s+)?(?:"([^"]*)"|'([^']*)'|([^\s;&|()]+))/gi;
 // a cd that names no folder (bash: the home folder)
 const CD_HOME = /(?:^|[\s;&|(])(?:cd|chdir|set-location|sl)\s*(?=$|[;&|)\r\n])/i;
 // the default data folder's name, also as a glob (.crunch*). ".crunch" followed by a separator, a space, a quote, a
@@ -167,8 +188,12 @@ function exceptOnly(word) {
 
 // a command line read for places (the rules above). rule: { place(abs, cdTarget) → bool, glob(globAbs) → bool,
 // named(src, part, names) → bool: is the name enough? } → the word that matched, or null
-function scanCommand(text, cwd, rule) {
+function scanCommand(text, cwd, rule, substitute = null) {
   const src = String(text || '');
+  // The name fallback must still see the expanded command, even when a
+  // token such as @<path> cannot be interpreted as a plain path.
+  const namedSrc = substitute ? substitute(src) : src;
+  const expand = substitute ? (word) => expandWord(substitute(word)) : expandWord;
   const names = OFF_LIMITS.map((d) => path.basename(d).toLowerCase());
   const bases = [];
   const cdWords = new Set(); // the folders a cd goes to, as written
@@ -177,16 +202,18 @@ function scanCommand(text, cwd, rule) {
   for (const m of src.matchAll(CD_WORDS)) {
     const raw = m[1] ?? m[2] ?? m[3] ?? '';
     cdWords.add(raw);
-    const w = expandWord(raw);
+    const w = expand(raw);
     if (!w || /[$%*?]/.test(w)) continue;
+    const linked = scratchParentTarget(w, cwd);
+    if (linked) bases.push(linked);
     if (isAbs(w)) bases.push(path.resolve(w));
     else if (cwd) bases.push(path.resolve(cwd, w));
   }
-  const nameSaid = NAME_WORD.test(src);
-  const homeSaid = HOME_WORDS.test(src) || HOME_WORDS_CASED.test(src);
+  const nameSaid = NAME_WORD.test(namedSrc);
+  const homeSaid = HOME_WORDS.test(namedSrc) || HOME_WORDS_CASED.test(namedSrc);
   // a word without spaces: the data folder named by a variable or by its name (the rules above)
   const byName = (part) => {
-    const w = expandWord(part);
+    const w = expand(part);
     if (/\$|%[^%\s]+%/.test(w) && names.some((n) => w.toLowerCase().includes(`/${n}`))) return !exceptOnly(w);
     if (!nameSaid || !NAME_WORD.test(w) || exceptOnly(w)) return false;
     if (!PLAIN_WORD.test(w)) return true;
@@ -195,9 +222,15 @@ function scanCommand(text, cwd, rule) {
     return homeSaid && !isAbs(bare);
   };
   const byPlace = (word) => {
-    const w = expandWord(word);
+    const w = expand(word);
     const cdTarget = cdWords.has(word);
     const places = isAbs(w) ? [w] : bases.map((b) => path.join(b, w));
+    if (w.includes('..')) {
+      for (const base of isAbs(w) ? [null] : bases) {
+        const linked = scratchParentTarget(w, base);
+        if (linked) places.push(linked);
+      }
+    }
     for (const p of places) {
       if (/[*?]/.test(p)) {
         if (rule.glob(p)) return true;
@@ -207,12 +240,39 @@ function scanCommand(text, cwd, rule) {
     }
     return false;
   };
+  const io = /\[(?:System\.)?IO\.(?:File|Directory)\]::/i.test(src);
+  if (io || bases.some((b) => within(SCRATCH_ROOT, b))) {
+    const inline = inlinePaths(src);
+    for (const p of inline) if (byPlace(p)) return p;
+    if ((io && src.includes('$')) || /\bJoin-Path\b/i.test(src) || (src.includes('..') && /[$%]/.test(src))) {
+      try {
+        const parsed = parseCommand(src, io || PS_LOOK.test(src) ? 'pwsh' : 'both', cwd, { followVars: true });
+        const { varMap } = assignedPaths(parsed);
+        for (const p of inline) if (p.startsWith('$') && powerShellPaths(p, parsed).some(byPlace)) return p;
+        const joins = new Map();
+        for (const u of parsed.units) {
+          const p = joinedPath(u, joins);
+          if (p && powerShellPaths(p, parsed).some(byPlace)) return p;
+          for (const { text } of [...u.args, ...u.redirects.map((r) => r.word)]) {
+            if (!text.includes('..')) continue;
+            for (const m of text.matchAll(KEY_VAR_RE)) {
+              for (const val of varMap.get((m[1] || m[2]).toLowerCase()) || []) {
+                if (byPlace(text.replace(m[0], () => val))) return text;
+              }
+            }
+          }
+        }
+      } catch {
+        return src;
+      }
+    }
+  }
   for (const word of commandWords(src)) {
     if (byPlace(word)) return word;
     // the words of a quoted command, and the paths inside code (readFileSync('C:/…/config.json'))
     const parts = /\s/.test(word) ? word.split(/\s+/).filter(Boolean) : [word];
     for (const part of parts) {
-      if (byName(part) && rule.named(src, part, names)) return part;
+      if (byName(part) && rule.named(namedSrc, part, names)) return part;
       if (part !== word && byPlace(part)) return part;
       if (PLAIN_WORD.test(part)) continue;
       for (const piece of part.split(/[\s"'`;&|()<>,+=[\]]+/)) if (piece && piece !== part && byPlace(piece)) return piece;
@@ -234,16 +294,63 @@ function dataName(_src, part, names) {
 export function touchesDataDir(text, cwd = null, scratch = null) {
   const rule = { place: reachesData, glob: globReaches, named: dataName };
   if (scanCommand(text, cwd, rule)) return true;
-  // Also check the session's known path through junctions and "..". Never
-  // substitute away an unrecognized path or a risk in the original command.
-  if (!scratch) return false;
-  const expanded = String(text || '').replace(/\$(?:\{(?:env:)?CRUNCH_SCRATCH\}|(?:env:)?CRUNCH_SCRATCH\b)|%CRUNCH_SCRATCH%/gi, () => scratch);
-  return expanded !== text && !!scanCommand(expanded, cwd, rule);
+  // Resolve roots as for op.vars. Expand after splitting the command, so
+  // spaces in the session path cannot split a linked target into two words.
+  if (!scratch || !/CRUNCH_SCRATCH/i.test(text)) return false;
+  const root = path.resolve(String(scratch));
+  const variable = /\$(?:\{(?:env:)?CRUNCH_SCRATCH\}|(?:env:)?CRUNCH_SCRATCH\b)|%CRUNCH_SCRATCH%/gi;
+  return !!scanCommand(text, cwd, rule, (word) => word.replace(variable, () => root));
 }
 // Does a parsed command (prohibit-match.js parseCommand, or future crunch-sh AST) reach a key file?
 // Exported so approvals.js keyHit can parse once and pass the parsed command directly.
 const KEY_CD_PROGS = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'sl']);
+// Include the physical cwd for commands following "cd link/..". Keep the
+// original units for shells which use the logical cwd (and for other checks).
+export function scratchParsed(parsed) {
+  const extra = [], code = [];
+  let logical, physical;
+  for (const u of parsed?.units || []) {
+    const alt = physical && u.cwd && sameDir(u.cwd, logical) ? physical : null;
+    if (alt) {
+      extra.push({ ...u, cwd: alt });
+      for (const o of parsed.opaque || []) {
+        if (o.code && o.cwd === u.cwd && u.args.some((a) => a.text === o.text)) code.push({ ...o, cwd: alt });
+      }
+    }
+    if (!KEY_CD_PROGS.has(u.prog) && u.prog !== 'push-location') continue;
+    const args = u.args.filter((a) => !/^(\/d|-L|-P|--|-Path|-LiteralPath)$/i.test(a.alt));
+    const target = args.length === 1 ? args[0].text : '';
+    logical = placeWord(target, u.cwd);
+    physical = logical && (scratchParentTarget(target, alt || u.cwd) || (alt && placeWord(target, alt)));
+  }
+  return extra.length ? { ...parsed, units: parsed.units.concat(extra), opaque: (parsed.opaque || []).concat(code) } : parsed;
+}
 const KEY_VAR_RE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g;
+// Consider all assigned values. They can add a possible target but cannot
+// discharge a warning for an unresolved command.
+function assignedPaths(parsed) {
+  const varMap = new Map(), dataVars = new Set();
+  for (const a of parsed?.assigns || []) {
+    a.names.forEach((n, k) => {
+      const low = n.toLowerCase();
+      const v = a.vals?.[k];
+      if (v?.text) varMap.set(low, [...(varMap.get(low) || []), v.text]);
+      if (NAME_WORD.test(a.src) && !exceptOnly(a.src)) dataVars.add(low);
+    });
+  }
+  return { varMap, dataVars };
+}
+// Add candidates for a single PowerShell path prefix. Use only values the
+// shell parser already collected, including its validated session folders.
+export function powerShellPaths(word, parsed) {
+  const paths = [word];
+  if (!word.startsWith('$')) return paths;
+  const head = word.split(/[\\/]/, 1)[0];
+  const name = head.slice(1).replace(/^\{([^{}]+)\}$/, '$1').toLowerCase();
+  const values = name === 'env:crunch_scratch' ? [parsed.vars?.get?.('CRUNCH_SCRATCH')] : assignedPaths(parsed).varMap.get(name);
+  for (const value of values || []) if (value) paths.push(value + word.slice(head.length));
+  return paths;
+}
 export function touchesKeysFromParsed(parsed, text, cwd = null) {
   const src = String(text || '');
   const names = OFF_LIMITS.map((d) => path.basename(d).toLowerCase());
@@ -276,6 +383,8 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
     }
     const placed = placeWord(s, baseCwd);
     if (placed && checkPlace(placed, allowHolder)) return true;
+    const linked = scratchParentTarget(w, baseCwd);
+    if (linked && (checkPlace(linked, allowHolder) || (/[*?]/.test(linked) && globReachesKeysIn(OFF_LIMITS, linked)))) return true;
     if (!/[*?]/.test(w) && isAbs(w) && checkPlace(path.resolve(w), allowHolder)) return true;
     // Variable / name reference to a data folder outside exceptions
     if (/\$|%[^%\s]+%/.test(w) && names.some((n) => w.toLowerCase().includes(`/${n}`) || w.toLowerCase().endsWith(n))) {
@@ -290,21 +399,16 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
   };
 
   // Track variables assigned a data-dir / key-path reference in this command (e.g. $dc = "$h\.crunch-code"; Get-Content "$dc\config.json")
-  const varMap = new Map();
-  const dataVars = new Set();
-  for (const a of (parsed && parsed.assigns) || []) {
-    a.names.forEach((n, k) => {
-      const low = n.toLowerCase();
-      const v = (a.vals || [])[k] || null;
-      if (v && v.text) varMap.set(low, [...(varMap.get(low) || []), v.text]);
-      if (NAME_WORD.test(a.src) && !exceptOnly(a.src)) dataVars.add(low);
-    });
-  }
+  parsed = scratchParsed(parsed);
+  const { varMap, dataVars } = assignedPaths(parsed);
+  const joins = new Map();
 
-  for (const u of (parsed && parsed.units) || []) {
+  for (const u of parsed?.units || []) {
     if (u.funcDecl) continue;
     const isCd = KEY_CD_PROGS.has(u.prog);
     const baseCwd = u.cwd || (cwd ? path.resolve(cwd) : null);
+    const joined = baseCwd && within(DATA_DIR, baseCwd) && joinedPath(u, joins);
+    if (joined && powerShellPaths(joined, parsed).some((p) => checkWord(p, baseCwd, true))) return { word: joined, holder };
     // For PowerShell `$x = <rhs>`, inspect rhs words (e.g. `$d = Get-Content config.json`).
     // A pure path assignment (`$dc = '<data>'`) does not itself read keys (allowHolder = false);
     // its variable is still tracked in varMap/dataVars for any command that uses it.
@@ -333,7 +437,7 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
             const vn = (m[1] || m[2] || '').toLowerCase();
             if (dataVars.has(vn) && (allowHolder || KEY_NAMES.test(form))) return { word: form, holder: true };
             for (const val of varMap.get(vn) || []) {
-              const expanded = form.replace(m[0], val);
+              const expanded = form.replace(m[0], () => val);
               if (checkWord(expanded, baseCwd, allowHolder)) return { word: form, holder };
             }
           }
@@ -346,6 +450,12 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
   const fallbackBase = cwd ? path.resolve(cwd) : null;
   for (const o of (parsed && parsed.opaque) || []) {
     const baseCwd = o.cwd || fallbackBase;
+    if (o.code && baseCwd && (o.prog === 'pwsh' || within(DATA_DIR, baseCwd))) {
+      for (const p of inlinePaths(o.text)) {
+        const paths = o.prog === 'pwsh' ? powerShellPaths(p, parsed) : [p];
+        if (paths.some((s) => checkWord(s, baseCwd, true))) return { word: p, holder };
+      }
+    }
     for (const word of commandWords(o.text)) {
       if (checkWord(word, baseCwd, true)) return { word, holder };
       const parts = /\s/.test(word) ? word.split(/\s+/).filter(Boolean) : [word];

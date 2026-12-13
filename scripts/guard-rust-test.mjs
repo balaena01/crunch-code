@@ -29,7 +29,7 @@ function check(cond, msg) {
 
 // Create isolated temporary world BEFORE importing any server/* modules so DATA_DIR,
 // SKILLS_DIR, LINKS_ROOT, and OFF_LIMITS all point at this test world.
-const base = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-guard-parity-'));
+const base = fs.realpathSync(fs.mkdtempSync(path.join(process.env.CRUNCH_SCRATCH || os.tmpdir(), 'crunch-guard-parity-')));
 const dataDir = path.join(base, '.crunch-code');
 const repoDir = path.join(base, 'repo');
 const tempDir = path.join(base, 'temp');
@@ -42,6 +42,8 @@ try {
   for (const d of [dataDir, repoDir, tempDir, otherRepoDir, scratchDir, path.join(dataDir, 'skills'), path.join(dataDir, 'skill-links')]) {
     fs.mkdirSync(d, { recursive: true });
   }
+  // Keep the default off-limits directory and "~" in the same fixture too.
+  Object.assign(process.env, { HOME: base, USERPROFILE: base, CRUNCH_DATA_DIR: dataDir, CRUNCH_SCRATCH: scratchDir });
   for (const r of [repoDir, otherRepoDir]) {
     try {
       execFileSync('git', ['init', '-q', r], { stdio: 'ignore', windowsHide: true });
@@ -49,8 +51,6 @@ try {
       /* git unavailable */
     }
   }
-
-  process.env.CRUNCH_DATA_DIR = dataDir;
 
   const pm = await import('../server/prohibit-match.js');
   const pr = await import('../server/prohibitions.js');
@@ -426,6 +426,12 @@ try {
 
   // Verify existing keyfiles export compatibility
   check(Array.isArray(keyMod.KEY_FILES) && keyMod.KEY_FILES.includes('config.json'), 'JS keyfiles.js exports remain intact');
+
+  // The command suite sets its own home before importing the server modules.
+  // A separate process keeps both sets of module-level paths isolated.
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'guard-command-test.mjs'), '--rust', client.binaryPath()], {
+    env: { ...process.env, CRUNCH_SCRATCH: tempDir }, stdio: 'inherit', windowsHide: true,
+  });
 
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exitCode = 1;
