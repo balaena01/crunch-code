@@ -652,6 +652,11 @@ const onLine = async (line) => {
   if (msg.type === 'user') {
     const content = msg.message.content;
     const prompt = typeof content === 'string' ? content : content.filter((b) => b.type === 'text').map((b) => b.text).join(' ');
+    // stdin accepted the write, but --resume failed before system/init.
+    if (resumeId && prompt.endsWith('[reject-resume]')) {
+      process.stderr.write('Rejected --resume: No conversation found\n', () => process.exit(1));
+      return;
+    }
     const images = Array.isArray(content) ? content.filter((b) => b.type === 'image').length : 0;
     out({ type: 'system', subtype: 'init', session_id: session, model, tools: ['Read', 'Bash', 'Edit'] });
     const withState = stateOn && !prompt.includes('[nostate]');

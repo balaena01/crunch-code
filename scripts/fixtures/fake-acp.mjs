@@ -587,6 +587,11 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       return reply({});
     case 'session/prompt': {
       const words = (msg.params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      if (words.endsWith('[reject-prompt]')) return fail(-32000, 'Rejected session/prompt');
+      if (words.endsWith('[echo-prompt]')) {
+        update(msg.params.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: words } });
+        return reply({ stopReason: 'end_turn' });
+      }
       if (words.includes('[spawn-tree')) {
         treeStuck = words.includes('[spawn-tree-stuck]');
         tree = startTree();

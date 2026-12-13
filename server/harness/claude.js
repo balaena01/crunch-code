@@ -641,6 +641,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     const reviewAsk = !jsonSchema && !noTools && !compactAsk ? reviewCommand(last && last.content) : null;
     const steerInbox = inbox && !jsonSchema && !noTools && !compactAsk ? inbox : null;
     let promptSent = false;
+    let confirmNotice;
     let steerQueued = false; // one was written while a model turn ran: Claude Code may answer it after the result
     let steerTurnWait = false; // one was written after a result: the turn that answers it is still to come
 
@@ -849,6 +850,9 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
         switch (msg.type) {
           case 'system':
             if (msg.subtype === 'init' && msg.session_id) {
+              // A missing --resume target can fail after the stdin write, before this session opens.
+              confirmNotice?.();
+              confirmNotice = null;
               own(msg.session_id);
               if (onSession) onSession(msg.session_id);
             } else if (msg.subtype === 'session_state_changed') {
@@ -1196,8 +1200,10 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       content = reviewAsk.target ? `/code-review ${reviewAsk.target}` : '/code-review';
     } else {
       const earlier = carryHistory?.(!!resume);
+      const reminder = notice?.text ?? notice;
+      confirmNotice = notice?.sent;
       const before = [
-        ...(notice ? [{ type: 'text', text: `<system-reminder>\n${notice}\n</system-reminder>` }] : []),
+        ...(reminder ? [{ type: 'text', text: `<system-reminder>\n${reminder}\n</system-reminder>` }] : []),
         ...(earlier ? [{ type: 'text', text: earlier }] : []),
       ];
       content = before.length ? [...before, ...(Array.isArray(first) ? first : [{ type: 'text', text: String(first || '') }])] : first;

@@ -1,5 +1,5 @@
 // GameMaster's folder (tools.js GM_ROOT: <data folder>/gamemaster) holds its notes and the user's standing rules for it
-// (instructions.md, given to it as rules every turn: host.js instructions). Only GameMaster writes there: a write, a
+// (instructions.md, read when preparing a turn in host.js). Only GameMaster writes there: a write, a
 // removal or a rename by any other session, with any AI and in any permission mode, is the built-in prohibition
 // builtin:gamemaster (approvals.js builtinHits: the warning in every mode, FULL too; an ALWAYS answer counts once and
 // is never kept; READ refuses it without the warning). GameMaster itself is never stopped by it (approvals.js leaves

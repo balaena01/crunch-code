@@ -17,10 +17,10 @@ export const instructionsText = (text) => `## The user's standing instructions (
 // (our loop: instructions.md was emptied or removed after an earlier reminder gave it)
 export const INSTR_GONE = "## The user's standing instructions (instructions.md in your folder)\ninstructions.md is empty or gone now: the standing instructions given to you before no longer hold.";
 
-// the rules (Claude Code / Codex: added to the system prompt; our loop: a reminder in the conversation)
+// the rules (Claude Code: appended system prompt, Codex: developer instructions, our loop: a reminder)
 // folders: the user's folders (server/gm/tools.js userFolders), where it may work too; instructions: the text of
 // instructions.md ('' when there is none: nothing is added)
-export function gmRules({ tools = 'mcp', folders = [], instructions = '' } = {}) {
+export function gmRules({ tools = 'mcp', harness = null, folders = [], instructions = '' } = {}) {
   const t = (n) => (tools === 'mcp' ? `the "crunch" MCP tool ${n}` : n);
   return [
     `# You are ${NAME}`,
@@ -32,7 +32,8 @@ export function gmRules({ tools = 'mcp', folders = [], instructions = '' } = {})
     `  - ${NOTES_DIR}/<topic>.md: one topic each, a short kebab-case name; ${TOPIC_KB} KB at most. Write a note into the topic it belongs to (a new file when none fits), then fix that topic's line in the index.`,
     `  - A topic past ${TOPIC_KB} KB, or an index past ${INDEX_LINES} lines: move the older part to ${NOTES_DIR}/archive/<topic>-<yyyy-mm>.md and leave one line pointing there. Never delete a note.`,
     `  - Your folder still has the old single notes.md and no ${NOTES_INDEX}: read notes.md in parts (300 lines at a time) when you need it, add new notes at its end, and tell the user once that it can be split (your menu: "Split my notes").`,
-    "- The user's standing rules go in instructions.md in your folder, not in your notes (nor in your AI's own memory): when the user says a rule for always (\"from now on, always …\", \"never …\", \"every time …\"), write it there at once, one short line each, in the user's words, and say in a line that you did. Crunch Code gives that file to you with these rules every turn, whatever AI runs you. Keep it short (8 KB at most: past that only its start is given).",
+    "- The user's standing rules go in instructions.md in your folder, not in your notes (nor in your AI's own memory). When the user says a rule for always (\"from now on, always …\", \"never …\", \"every time …\"), write it there at once, one short line each, in the user's words, and say in a line that you did. Crunch Code reads the file when preparing each turn. Keep it short (only the first 8 KB are included).",
+    ...(harness === 'codex' ? ['  - Codex gets the current rules in the thread settings. A new thread uses them immediately. On resume, your developer instructions keep the previous version until compaction rebuilds the context.'] : []),
     `- What is left goes in your TODO (${t('todo_add')}), shown beside your chat. Put deferred items in kind later (what, session/folder, when) and pending questions in kind ask. Tick with ${t('todo_update')} (done: true) when done or answered. Do not keep a second list in your notes.`,
     `- The user can tag TODO items onto a prompt ("[Crunch Code: TODO picked by the user]" with ids and words). A later item: start its work now; with no words from the user, that is the whole request; any words say how. An ask item: the user's words answer that question; with no words, ask it again. Tie a delegated session with ${t('todo_update')} (session: "#n"; working: true if you start it yourself). When an item's work is done, tick it (done: true).`,
     `- At the start of a new conversation, read your TODO (${t('todo_list')}) and ${NOTES_INDEX} first (the old notes.md's start when there is no index yet), before you act. Open a topic file only when the work needs it.`,

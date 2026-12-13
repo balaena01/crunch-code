@@ -126,7 +126,7 @@ const TITLE_MAX = 40; // (sessions.js patch: a title is cut to 40 characters)
 // the tools that go through without asking while GameMaster itself is in FULL ACCESS (permit): creating a session and
 // changing one's settings (FULL ACCESS included: the user chose to treat them alike)
 const FULL_PASS = new Set(['session_create', 'session_set']);
-// instructions.md (the user's standing rules, instructions()): how much of it goes with its rules each turn
+// instructions.md (the user's standing rules, instructions()): how much of the file to include
 const INSTR_MAX = 8 * 1024;
 // how long the harness waits for one of its tools (gmKit). Its tools that ask every time answer at once (deferred);
 // what may still wait is a prohibition's warning on a read (folder_read), answered on its own screen
@@ -1393,9 +1393,9 @@ export class GmHost {
 
   // the user's standing instructions: instructions.md in its folder (GameMaster writes it with its file tools when the
   // user says a rule; the user may edit it). Its folder is its own: no other session has it as its folder, and a
-  // session's file tools reach only their own folder unless it is in FULL ACCESS. Given with its rules every turn
-  // (a harness: its system text; our loop: a reminder when it changed, sessions.js). '' when there is none; past
-  // INSTR_MAX only its start, and a line saying so
+  // session's file tools reach only their own folder unless it is in FULL ACCESS. Read when preparing a turn.
+  // Our loop adds a reminder on change (sessions.js). For harnesses see turnSetup below.
+  // '' when there is none; past INSTR_MAX only its start, and a line saying so
   instructions() {
     let buf;
     try {
@@ -1430,8 +1430,10 @@ export class GmHost {
     const folders = userFolders(this.settings);
     if (harness) {
       const token = this.tokens.issue(run, { sid: s.id });
-      // (the harness gets its rules as system text every turn: instructions.md with them, as the file is now)
-      return { approve: wrapped, equipKit: gmKit({ url: this.mcpUrl, token, base: kit }), extraTools: null, system: gmRules({ tools: 'mcp', folders, instructions: this.instructions() }), rules: null, folders };
+      // Rebuild the settings each turn. Codex uses the supplied developer instructions in model input
+      // on a new thread or when compaction rebuilds the history. A plain resume keeps the old history.
+      const system = gmRules({ tools: 'mcp', harness: model.harness, folders, instructions: this.instructions() });
+      return { approve: wrapped, equipKit: gmKit({ url: this.mcpUrl, token, base: kit }), extraTools: null, system, rules: null, folders };
     }
     const extraTools = FUNCTION_DEFS.map((def) => ({ def, run: (args) => H[def.function.name](args || {}) }));
     return { approve: wrapped, equipKit: kit, extraTools, system: '', rules: gmRules({ tools: 'direct', folders }), folders };

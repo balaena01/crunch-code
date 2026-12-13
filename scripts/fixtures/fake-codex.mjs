@@ -667,6 +667,9 @@ rl.on('line', (line) => {
   if ((method === 'thread/start' || method === 'thread/resume') && expected !== undefined && params.developerInstructions !== (expected || undefined)) {
     return out({ id, error: { code: -32602, message: `Unexpected developerInstructions on ${method}` } });
   }
+  if ((method === 'thread/compact/start' || method === 'turn/start') && method === process.env.FAKE_CODEX_REJECT_METHOD) {
+    return out({ id, error: { code: -32600, message: `Rejected ${method}` } });
+  }
   if (method === 'thread/start') {
     const tid = `thr_${Math.random().toString(36).slice(2, 8)}`;
     threads.set(tid, { instructions: params.developerInstructions || '', model: params.model, resumed: false, sandbox: params.sandbox || null });
