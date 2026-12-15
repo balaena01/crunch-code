@@ -13,6 +13,10 @@ Groups (one run per group; files in a group are put back to HEAD together):
   --each-changed     one group per changed file (git diff --name-only HEAD, plus untracked files)
   --match <regex>    with --each-changed: only paths that match (for example "^server/")
 
+Layers (instead of groups, requires -- <argv...> and tar):
+  --layer <patch>    repeat in order: HEAD, HEAD + first patch, HEAD + first + second, ...
+                     Compare PASS/FAIL and HIT <rule-id> lines with the previous run.
+
 Check (default: the GameMaster checks of the run-tests skill in server mode, no restart):
   --gm <mode>        unit | server | all  (runs <copy>/.crunch-code/skills/run-tests/scripts/gm-run.mjs)
   --restart          with --gm server/all: keep the restart part (default adds --no-restart)
@@ -44,7 +48,8 @@ const bad = (m) => {
   console.log(`bisect: ${m}\n\n${HELP}`);
   process.exit(2);
 };
-const VALUED = new Set(['--file', '--match', '--gm', '--repo', '--work', '--timeout']);
+const layers = [];
+const VALUED = new Set(['--layer', '--file', '--match', '--gm', '--repo', '--work', '--timeout']);
 const FLAGS = new Set(['--each-changed', '--restart', '--reuse', '--no-baseline', '--dry-run']);
 const parsed = { files: [], flags: new Set(), vals: new Map() };
 for (let i = 0; i < own.length; i++) {
@@ -53,6 +58,7 @@ for (let i = 0; i < own.length; i++) {
     const v = own[++i];
     if (v === undefined || v.startsWith('--')) bad(`${a} needs a value`);
     if (a === '--file') parsed.files.push(v);
+    else if (a === '--layer') layers.push(path.resolve(v));
     else parsed.vals.set(a, v);
   } else if (FLAGS.has(a)) {
     parsed.flags.add(a);
@@ -64,7 +70,12 @@ const opt = (n) => parsed.vals.get(n);
 const all = (n) => (n === '--file' ? parsed.files : []);
 const has = (n) => parsed.flags.has(n);
 
-const realOrResolve = (p) => { try { return fs.realpathSync(path.resolve(p)); } catch { return path.resolve(p); } };
+function realOrResolve(p) {
+  const abs = path.resolve(p);
+  if (fs.existsSync(abs)) return fs.realpathSync(abs);
+  if (path.dirname(abs) === abs) bad('invalid work path');
+  return path.join(realOrResolve(path.dirname(abs)), path.basename(abs));
+}
 const normCmp = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
 const repo = path.resolve(opt('--repo') || process.cwd());
 const work = opt('--work');
@@ -97,6 +108,10 @@ const inHead = (p) => {
 };
 
 // groups
+if (layers.length && (!custom || parsed.files.length || has('--each-changed') || opt('--match') ||
+    has('--reuse') || has('--no-baseline') || opt('--gm') || has('--restart'))) {
+  bad('--layer requires a custom check and cannot be combined with group or GM options');
+}
 let groups = all('--file').map((g) => g.split('+').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean));
 if (has('--each-changed')) {
   const changed = gitText('diff', '--name-only', '-z', 'HEAD').split('\0');
@@ -105,23 +120,37 @@ if (has('--each-changed')) {
   const list = [...new Set([...changed, ...untracked].filter(Boolean))].filter((p) => !re || re.test(p));
   groups.push(...list.map((p) => [p]));
 }
-if (!groups.length) bad('give --file or --each-changed');
+if (!groups.length && !layers.length) bad('give --file, --each-changed or --layer');
 for (const g of groups) for (const p of g) {
   if (!fs.existsSync(path.join(repo, p)) && !inHead(p)) bad(`${p} is neither in the working tree nor in HEAD`);
 }
 
-const command = (outDir) => {
-  if (custom) return custom.map((a) => a.replaceAll('{copy}', copy).replaceAll('{out}', outDir));
+const layerLabels = ['HEAD'];
+for (const file of layers) layerLabels.push(layerLabels.at(-1) + ' + ' + path.basename(file));
+const command = (outDir, root = copy) => {
+  if (custom) return custom.map((a) => a.replaceAll('{copy}', root).replaceAll('{out}', outDir));
   const a = [process.execPath, path.join(copy, '.crunch-code', 'skills', 'run-tests', 'scripts', 'gm-run.mjs'), '--repo', copy, '--mode', gmMode, '--out', outDir];
   if (gmMode !== 'unit' && !has('--restart')) a.push('--no-restart');
   return a;
 };
 
 if (has('--dry-run')) {
+  if (layers.length) {
+    console.log('command:', command('<out>', '<out>/copy').join(' '));
+    layerLabels.forEach((label, i) => console.log(`run ${i}: ${label}`));
+    process.exit(0);
+  }
   console.log(`repo: ${repo}\ncopy: ${copy}${has('--reuse') ? ' (reuse)' : ''}`);
   console.log(`command: ${command(path.join(work, 'runs', '<run>')).join(' ')}`);
   if (!has('--no-baseline')) console.log('run 0: baseline (working tree as is)');
   groups.forEach((g, i) => console.log(`run ${i + 1}: HEAD for ${g.map((p) => (inHead(p) ? p : `${p} (new, removed)`)).join(' + ')}`));
+  process.exit(0);
+}
+
+const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+const runsDir = path.join(work, 'runs', stamp);
+if (layers.length) {
+  await compareLayers();
   process.exit(0);
 }
 
@@ -173,10 +202,11 @@ function killTree(pid) {
   } catch { /* already gone */ }
 }
 
-function spawnTimed(bin, args, cwd, timeoutMs) {
+function spawnTimed(bin, args, cwd, timeoutMs, env = process.env) {
   return new Promise((resolve) => {
     const child = spawn(bin, args, {
       cwd,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -202,8 +232,53 @@ function spawnTimed(bin, args, cwd, timeoutMs) {
   });
 }
 
-const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const runsDir = path.join(work, 'runs', stamp);
+async function compareLayers() {
+  const head = gitText('rev-parse', '--verify', 'HEAD').trim();
+  const patches = layers.map((file) => fs.readFileSync(file));
+  const archive = git('archive', '--format=tar', head);
+  const rows = [];
+  const table = [`HEAD ${head}`, '', '| layer | exit | PASS / FAIL | HIT | vs previous |', '|---|---|---|---|---|'];
+  const cell = (items) => items.map((s) => s.replaceAll('|', '\\|')).join('<br>') || '-';
+  for (const [i, label] of layerLabels.entries()) {
+    const out = path.join(runsDir, String(i));
+    const root = path.join(out, 'copy');
+    fs.mkdirSync(out, { recursive: true });
+    fs.mkdirSync(root);
+    const opts = { cwd: root, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true };
+    try {
+      execFileSync('tar', ['-xf', '-'], { ...opts, input: archive });
+      for (const input of patches.slice(0, i)) {
+        execFileSync('git', ['apply', '--whitespace=nowarn', '-'], { ...opts, input });
+      }
+    } catch {
+      console.error(`Setup failed for ${label}. Check tar and patch order. Comparison stopped.`);
+      process.exit(2);
+    }
+    const data = path.join(out, 'data');
+    fs.mkdirSync(data);
+    const [bin, ...args] = command(out, root);
+    const r = await spawnTimed(bin, args, root, timeout, {
+      ...process.env, CRUNCH_DATA_DIR: data, TEMP: out, TMP: out, TMPDIR: out,
+    });
+    fs.writeFileSync(path.join(out, 'output.txt'), r.out);
+    const exit = r.error?.code ?? r.status ?? 'error';
+    const lines = r.out.split(/\r?\n/).map((s) => s.trim());
+    const checks = lines.filter((s) => /^(PASS|FAIL)\b/.test(s));
+    const hits = lines.filter((s) => /^HIT\s+/.test(s)).map((s) => s.slice(4).trim());
+    const key = JSON.stringify([exit, checks, hits]);
+    const prev = rows.at(-1);
+    const valid = checks.length > 0 && (exit === 0 || (typeof exit === 'number' && checks.some((s) => /^FAIL\b/.test(s))));
+    const verdict = !valid ? 'ERROR' : !prev ? 'baseline' : !prev.valid ? 'unknown' :
+      key === JSON.stringify([prev.exit, prev.checks, prev.hits]) ? 'same' : 'CHANGED';
+    rows.push({ head, label, exit, checks, hits, valid, verdict });
+    table.push(`| ${cell([label])} | ${exit} | ${cell(checks)} | ${cell(hits)} | ${verdict} |`);
+  }
+  const report = path.join(work, `bisect-${stamp}`);
+  fs.writeFileSync(report + '.json', JSON.stringify(rows, null, 2));
+  fs.writeFileSync(report + '.md', table.join('\n'));
+  console.log(table.join('\n'), '\nreport:', report + '.md');
+}
+
 const runOne = async (label, idx) => {
   const outDir = path.join(runsDir, String(idx));
   fs.mkdirSync(outDir, { recursive: true });

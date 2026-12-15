@@ -3,10 +3,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { launchBrowser } from '../../../../scripts/lib/cdp.mjs';
+import { pathToFileURL } from 'node:url';
 
-const repo = fs.realpathSync(fileURLToPath(new URL('../../../../', import.meta.url)));
+const repo = fs.realpathSync(process.cwd());
 const assets = path.join(repo, 'site/assets/img');
 const fonts = path.join(repo, 'web/fonts');
 const references = ['crunch-logo.webp', 'cutin-win.png', 'og.png', 'trailer-poster.webp'];
@@ -61,8 +60,9 @@ function rejectPrivateCopy(value) {
   const text = value.normalize('NFKC').toLowerCase();
   const words = text.split(/[^\p{L}\p{N}\p{M}_-]+/u);
   const localPath = /(?:\b[a-z]:[\\/]|\\\\[^\s\\]+\\|\bfile:\/\/|(?:^|[\s(])(?:~\/|\/(?:home|users|mnt|tmp|private|var|root)\/))/i;
-  if (localPath.test(text) || (account && words.includes(account))) {
-    throw new Error('Release copy contains a local path or the local account name.');
+  const privateText = /@[\w.-]+|(?:\d[ ()-]*){10,13}|\b(?:sk-|ghp_|github_pat_|xox[baprs]-)[\w-]{8,}|(?:api[_ -]?key|token|password)\s*[:=]\s*\S+/i;
+  if (localPath.test(text) || privateText.test(text) || (account && words.includes(account))) {
+    throw new Error('Possible private information in release copy. Review the source locally.');
   }
 }
 
@@ -120,6 +120,7 @@ function readCopy(dir) {
     }
     for (const row of rows) rejectPrivateCopy(row);
   }
+  rejectPrivateCopy(copy.version);
   return copy;
 }
 
@@ -131,11 +132,12 @@ function renderHtml(template, css, { version, notes }, lang) {
   const label = `v${version}`;
   const fields = {
     LANG: lang,
+    LOGO: 'data:image/webp;base64,' + fs.readFileSync(path.join(assets, 'crunch-logo.webp')).toString('base64'),
     VERSION: label,
-    VERSION_SIZE: Math.max(32, Math.min(112, Math.floor(1200 / label.length))),
+    VERSION_SIZE: Math.max(32, Math.min(94, Math.floor(1200 / label.length))),
     WIDTH: width,
     HEIGHT: height,
-    NOTES: notes[lang].map((row) => `<li>${htmlText(row.trim())}</li>`).join('\n'),
+    NOTES: notes[lang].map((row) => `<text class="item" x="104">${htmlText(row.trim())}</text>`).join('\n'),
     SITE: publicSite,
     BG: cssColor(css, 'bg'),
     INK: cssColor(css, 'ink'),
@@ -148,14 +150,12 @@ function renderHtml(template, css, { version, notes }, lang) {
 async function serve(pages, art, artType) {
   const fontStyle = fs.readdirSync(fonts).find((file) => /^fonts\.[\da-f]+\.css$/i.test(file));
   if (!fontStyle) throw new Error('The vendored site font stylesheet is missing.');
-  const logo = fs.readFileSync(path.join(assets, 'crunch-logo.webp'));
   const server = http.createServer((req, res) => {
     const route = req.url;
     const fontFile = route === '/fonts/site.css' ? fontStyle :
       /^\/fonts\/(?:dotgothic16|mplus1code)\/[\w.-]+\.woff2$/.test(route) ? route.slice('/fonts/'.length) : null;
     if (pages.has(route)) res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(pages.get(route));
     else if (route === '/art') res.writeHead(200, { 'Content-Type': artType }).end(art);
-    else if (route === '/logo') res.writeHead(200, { 'Content-Type': imageTypes['.webp'] }).end(logo);
     else if (fontFile && fs.existsSync(path.join(fonts, fontFile))) {
       res.writeHead(200, { 'Content-Type': route.endsWith('.css') ? 'text/css' : 'font/woff2' });
       res.end(fs.readFileSync(path.join(fonts, fontFile)));
@@ -171,34 +171,54 @@ async function serve(pages, art, artType) {
 async function measure(page, lang) {
   const result = await page.eval(`(async () => {
     const drawing = document.querySelector('.card');
-    const area = document.querySelector('.copy');
-    const notes = [...document.querySelectorAll('li')];
-    const version = document.querySelector('h1');
+    const notes = [...document.querySelectorAll('.item')];
+    const version = document.querySelector('.version');
     const domain = document.querySelector('.domain');
     const text = [version, ...notes, domain].map((element) => element.textContent);
     const loaded = await Promise.all([
-      document.fonts.load(getComputedStyle(version).font, version.textContent),
+      document.fonts.load('400 94px "DotGothic16"', version.textContent),
       document.fonts.load('400 31px "M PLUS 1 Code"', text.slice(1).join(' ')),
       ...[...document.images].map((img) => img.decode()),
     ]);
     await document.fonts.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const bounds = area.getBoundingClientRect();
-    const elements = [document.querySelector('.logo'), version, ...notes, domain];
-    const overflow = elements.flatMap((element, index) => {
-      const next = elements[index + 1]?.getBoundingClientRect();
-      const box = element.getBoundingClientRect();
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      const ink = element.matches('img') ? box : range.getBoundingClientRect();
-      const tooTall = notes.includes(element) &&
-        element.clientHeight > parseFloat(getComputedStyle(element).lineHeight) * 2 + 1;
-      const spills = [box, ink].some(({ left, right, top, bottom }) =>
-        left < bounds.left || right > bounds.right || top < bounds.top || bottom > bounds.bottom);
-      return spills || tooTall || (next && ink.bottom > next.top)
-        ? [element.matches('li') ? 'item ' + (index - 1) : element.localName]
-        : [];
-    });
+    const overflow = [];
+    let y = 458;
+    for (const [i, note] of notes.entries()) {
+      const units = [...new Intl.Segmenter(document.documentElement.lang, { granularity: 'word' })
+        .segment(note.textContent)].map(part => part.segment);
+      note.replaceChildren();
+      const bullet = document.createElementNS(note.namespaceURI, 'rect');
+      bullet.setAttribute('x', 78);
+      bullet.setAttribute('y', y - 16);
+      bullet.setAttribute('width', 9);
+      bullet.setAttribute('height', 9);
+      bullet.style.fill = 'var(--accent)';
+      note.before(bullet);
+      let line;
+      for (const unit of units) {
+        const prior = line?.textContent || '';
+        if (line) line.textContent += unit;
+        if (!line || line.getComputedTextLength() > 650) {
+          if (line) line.textContent = prior.trimEnd();
+          line = document.createElementNS(note.namespaceURI, 'tspan');
+          line.setAttribute('x', 104);
+          line.setAttribute('y', y);
+          note.append(line);
+          line.textContent = unit.trimStart();
+          y += 42;
+        }
+      }
+      if (note.children.length > 2) overflow.push('item ' + (i + 1));
+      y += 12;
+    }
+    let bottom = 258;
+    for (const [i, node] of [...document.querySelectorAll('text')].entries()) {
+      const box = node.getBBox();
+      if (!box.width || box.x < 70 || box.x + box.width > 756 || box.y < bottom ||
+          box.y + box.height > (i === 0 ? 406 : 860)) overflow.push('text ' + (i + 1) + ' ' + [box.x, box.y, box.width, box.height].map(Math.round).join('/'));
+      bottom = box.y + box.height;
+    }
     return {
       width: drawing.clientWidth, height: drawing.clientHeight, overflow, text,
       fonts: loaded[0].length > 0 && loaded[1].length > 0,
@@ -216,7 +236,7 @@ async function measure(page, lang) {
   return result;
 }
 
-function inspectPng(file) {
+function inspectPng(file, width, height) {
   const bytes = fs.readFileSync(file);
   if (bytes.length < 24 || !bytes.subarray(0, 8).equals(pngSignature) || bytes.toString('ascii', 12, 16) !== 'IHDR') {
     throw new Error('Expected a PNG screenshot.');
@@ -227,7 +247,33 @@ function inspectPng(file) {
   return { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
-async function render(dir, artPath) {
+async function proofs(page, dir, name, file) {
+  const data = fs.readFileSync(file).toString('base64');
+  const images = await page.eval(`(async () => {
+    const img = new Image();
+    img.src = "data:image/png;base64,${data}";
+    await img.decode();
+    function sample(w, h, x, y, sw, sh) {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, x, y, sw, sh, 0, 0, w, h);
+      return canvas.toDataURL().split(',')[1];
+    }
+    return [sample(360, 203, 0, 0, img.width, img.height), sample(1080, 1080, 144, 720, 1080, 1080)];
+  })()`);
+  for (const [i, suffix] of ['360', 'crop1080'].entries()) {
+    const out = workFile(dir, name + '-' + suffix + '.png');
+    fs.writeFileSync(out, Buffer.from(images[i], 'base64'));
+    inspectPng(out, i ? 1080 : 360, i ? 1080 : 203);
+  }
+}
+
+async function render(dir, artPath, preview) {
+  const scale = preview ? 1 : 2;
+  const { launchBrowser } = await import(pathToFileURL(path.join(repo, 'scripts/lib/cdp.mjs')));
   if (!artPath || !path.isAbsolute(artPath)) throw new Error('Pass the absolute artwork path.');
   const artType = imageTypes[path.extname(artPath).toLowerCase()];
   if (!artType) throw new Error('Artwork must be PNG, JPEG or WebP.');
@@ -253,6 +299,7 @@ async function render(dir, artPath) {
       const name = stem(copy.version, lang);
       const page = await browser.page({ width, height });
       try {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false });
         await page.go(`http://127.0.0.1:${server.address().port}/${name}.html`);
         const ready = await page.eval(`new Promise((resolve) => {
           const until = Date.now() + 10000;
@@ -265,15 +312,17 @@ async function render(dir, artPath) {
         })`);
         if (!ready) throw new Error(`${lang}: card did not load.`);
         const layout = await measure(page, lang);
-        const file = workFile(dir, `${name}.png`);
+        const file = workFile(dir, `${name}${preview ? '-preview' : ''}.png`);
         await page.shot(file);
-        results[lang] = { ...layout, ...inspectPng(file) };
+        results[lang] = { ...layout, ...inspectPng(file, width * scale, height * scale) };
+        if (!preview) await proofs(page, dir, name, file);
+        console.log(`${lang}: ${width * scale}×${height * scale}, copy and layout OK`);
       } finally {
         await page.send('Page.close').catch(() => {});
         page.close();
       }
     }
-    writeJson(workFile(dir, 'qa.json'), { version: copy.version, results });
+    writeJson(workFile(dir, preview ? 'preview-qa.json' : 'qa.json'), { version: copy.version, scale, results });
   } finally {
     try {
       await browser?.close();
@@ -286,35 +335,37 @@ async function render(dir, artPath) {
 function check(dir) {
   const copy = readCopy(dir);
   const qa = readJson(workFile(dir, 'qa.json'));
-  if (qa.version !== copy.version) throw new Error('The render report is for another release.');
+  if (qa.scale !== 2 || qa.version !== copy.version) throw new Error('The render report is for another release.');
   for (const lang of languages) {
     const file = `${stem(copy.version, lang)}.png`;
     const result = qa.results?.[lang];
-    const png = inspectPng(workFile(dir, file));
+    const png = inspectPng(workFile(dir, file), width * 2, height * 2);
     const expectedText = [`v${copy.version}`, ...copy.notes[lang].map((row) => row.trim()), publicSite];
     if (result?.overflow?.length !== 0 || !result.fonts || result.width !== width || result.height !== height ||
         result.sha256 !== png.sha256 || JSON.stringify(result.text) !== JSON.stringify(expectedText)) {
       throw new Error(`${lang}: copy or PNG does not match the verified render. Run render again.`);
     }
-    console.log(`${file}: ${width}×${height}, ${png.bytes} bytes, copy and layout OK`);
+    console.log(`${file}: ${width * 2}×${height * 2}, ${png.bytes} bytes, copy and layout OK`);
   }
 }
 
 try {
   const argv = process.argv.slice(2);
   if (argv.includes('--help') || argv.includes('-h')) {
-    console.log('Usage: release-image.mjs prepare|check <work-dir> | render <work-dir> <artwork>');
+    console.log('Usage: release-image.mjs prepare|check <work-dir> | preview|final|render <work-dir> <artwork>');
+    console.log('preview: 1x | final (alias render): 2x + 360px preview + 1080px crop');
     process.exit(0);
   }
   const [command, out, art, ...extra] = argv;
-  if (extra.length || !out || !['prepare', 'render', 'check'].includes(command) || (command === 'render') !== Boolean(art)) {
-    throw new Error('Usage: release-image.mjs prepare|check <work-dir> | render <work-dir> <artwork>');
+  const draw = ['preview', 'final', 'render'].includes(command);
+  if (extra.length || !out || (!draw && !['prepare', 'check'].includes(command)) || draw !== Boolean(art)) {
+    throw new Error('Usage: release-image.mjs prepare|check <work-dir> | preview|final|render <work-dir> <artwork>');
   }
   const dir = outputDirectory(out, command === 'prepare');
   if (command === 'prepare') prepare(dir);
-  if (command === 'render') await render(dir, art);
+  if (draw) await render(dir, art, command === 'preview');
   if (command === 'check') check(dir);
 } catch (error) {
-  console.error(error.code ? `Release image failed (${error.code}). Check the inputs and work directory.` : error.message);
+  console.error(error instanceof SyntaxError ? 'Invalid JSON input.' : error.code ? `Release image failed (${error.code}). Check the inputs and work directory.` : error.message);
   process.exitCode = 1;
 }

@@ -1,6 +1,6 @@
 ---
 name: screen-check
-description: Crunch Code のアプリやサイトを変更したあと、ヘッドレスの Chrome / Edge で見た目や幅ごとのはみ出し、変更前後の画像と DOM を確かめる。ARENA の演出別・幅別の画像と FPS・CALM・待ち（30fps）の比較、演出の時系列撮影、キャラ工房、新版の帯、README の機能画像の確認にも使う。
+description: Crunch Code のアプリやサイトの変更後、ヘッドレスの Chrome / Edge で幅別のはみ出し、変更前後の画像と DOM、スマホの横ずれ、LOG の Markdown 図の16通りを調べる。アプリの撮影前の CSS・サーバー・Chrome の版・404・pageerror の検査、3D の酒場の WebGL、ARENA の演出別・幅別の FPS と CALM・待ち（30fps）の比較、時系列撮影、キャラ工房、新版の帯、README の機能画像の確認にも使う。
 metadata:
   crunch-icon: "📸"
   crunch-color: "#4fd8ff"
@@ -9,6 +9,34 @@ metadata:
 # 画面確認（screen-check）
 
 画面の見た目を確かめるときは `npm run shot` を使う。撮影用の環境変数は、このスキルの `scripts/isolated-shot.mjs` が設定する。撮影は偽の AI を使うテスト用サーバーで行う。
+
+## アプリの撮影前に読み込み先とサーバーを確認する
+
+1. ライトの計測など、アプリをヘッドレスで撮る前にリポジトリのルートで次を1回実行する。`CRUNCH_SCRATCH` を確認する。Windows の Playwright キャッシュと、Node 18 以降の `playwright-core` または Python 版 Playwright を使う。サイトだけの撮影は「サイト」の手順へ進む。
+
+```powershell
+node "<このスキル>/scripts/preflight.mjs" --port 3957 --timeout 60000 --shot
+```
+
+2. `web/index.html` の `rel=stylesheet` のローカル参照を調べる。`missing stylesheet` の一覧が出たら、参照先が `web/` 内のファイルになるよう確認して止める。`--css-only` はこの検査だけ行う。
+3. キャッシュ内で実行ファイルがある最新の `chromium_headless_shell` を選ぶ。`build`、起動上限の `launchTimeoutMs`、実際の `Chrome` の版を結果に残す。`--dry-run` は CSS と起動設定だけ確認する。
+4. 一時データと偽の CLI でサーバーを起動する。起動確認後に `GET /` を1回送り、HTTP 200 を確認する。`ECONNREFUSED` なら自分のサーバーだけを1回起動し直す。使用中なら別の空きポートを選ぶ。3939 は使わない。
+5. 読み込み前から 404 と `pageerror` を集める。フォント読み込み後に1.5秒待ち、1件でもあれば一覧を出して撮影せず終了する。`STOP` が出たら後続の撮影も止める。例外本文や URL のクエリは記録しない。
+6. `preflight OK` と終了コード 0 を確認する。`--shot` は検査したトップ画面を作業場所の `preflight-*.png` に保存する。検査だけなら外す。別の撮影スクリプトや操作後の画面には検査結果が引き継がれない。独自の計測では `scripts/preflight.mjs` のイベント登録後に対象画面を開き、操作と描画待ちを済ませてから各撮影の直前に同じ失敗判定を行う。
+
+## LOG の Markdown 図を16通りで比べる
+
+1. リポジトリのルートで、`CRUNCH_SCRATCH` が今回の作業場所を指すことを確認する。先に組を一覧にし、次の行で各組を1回ずつ検査する。
+
+```powershell
+node "<このスキル>/scripts/matrix.mjs" --dry-run
+node "<このスキル>/scripts/matrix.mjs"
+```
+
+2. 通常と GM のテストセッションで、2D と ULTIMATE、PC（1440×900）とスマホ（390×844）、ja と en を組み合わせる。LOG に同じフロー図を含む模擬の返答を表示する。3958 が使用中なら `--port 3959` を付ける。3939 は使わない。
+3. 作業場所の `output` に表示されたフォルダで、組名の PNG と `results.json` を照合する。`panel` と `graph` は幅×高さ（CSS ピクセル）、`bodyXY` と `graphXY` は本文と図のスクロール位置（横,縦）。未計測は `-`。
+4. `cases=16 failed=0` を確認する。パネルの画面外へのはみ出し、図の欠落や枠外へのはみ出し、本文の横ずれ、図のスクロール、撮影失敗は最後の表で組ごとに1行で報告する。LOG は最新の返答まで自動で動くため、本文の縦位置は記録だけに使う。数値だけ変えて再試行しない。
+5. 実行前後にこの検査専用の終了済みプロファイルを削除する。`after profiles left=0` でなければ、残った名前を報告する。使用中や終了を確認できないフォルダは消さない。
 
 ## 撮影用の環境で撮る
 
@@ -43,6 +71,34 @@ node "<このスキル>/scripts/isolated-shot.mjs" "<作業場所>" -- --phone -
 2. `scripts/isolated-shot.mjs` に `--phone --desk` を渡して撮る。英語の画面も見るなら `--lang en` と別の `--name` でもう一度撮る。
 3. PNG を読み、はみ出し・横スクロール・切れた文字・重なりを見る。
 4. 全部の画面を機械的に調べたいときは `npm run sweep`（時間がかかる）。
+
+## 3D の酒場で WebGL の描画速度を測る
+
+1. リポジトリのルートで実行する。`CRUNCH_SCRATCH` には今回の作業場所の絶対パスを使う。`--dry-run` を付けると起動せずに条件だけ表示する。
+
+```powershell
+node "<このスキル>/scripts/tavern-fps.mjs" --seconds 3
+```
+
+2. 既定は 5 秒。1〜60 秒の整数を指定できる。3956 が使用中なら `--port 3957` のように空きポートを選ぶ。3939 は使わない。
+3. スクリプトは一時データ・TEMP・プロファイルを分け、偽の CLI を使う。カーネル取得・使用量取得・更新確認を止める。ブラウザ起動時だけ `--disable-gpu` を `--enable-gpu` に替える。ブラウザは `CHROME_PATH` で指定できる。未指定なら Windows では導入済みの Playwright の Chrome Headless Shell を優先する。
+4. 1440×900 で `renderer=webgl2` と画面への描画を待ち、1秒後から測る。`flat` や描画不足は計測失敗。SwiftShader が true ならソフトウェア描画。unknown なら判定できない。比較はブラウザ・SwiftShader・秒数をそろえる。
+5. `fps` と、最初から最後の描画までの `elapsedMs`、フレーム間隔の中央値・95パーセンタイル・最大値（`p50Ms`・`p95Ms`・`maxMs`）を報告する。単位はミリ秒。画面用の描画開始を数え、中間処理は除く。
+6. 最後に `remaining children=0 ports=0` を確認する。対象は起動時に記録したサーバー・ブラウザ・監視プロセスと、サーバー・ブラウザの待ち受けポート。残ったら件数を報告する。名前やポートから探したプロセスは止めない。
+
+## スマホで Markdown プレビューの横ずれを測る
+
+1. リポジトリのルートで、`CRUNCH_SCRATCH` が今回の作業場所を指すことを確認する。次のコマンドで HEAD と作業中の版を比べる。現在の版だけなら末尾に `--only after` を付ける。
+
+```powershell
+node "<このスキル>/scripts/dom-compare.mjs" --mobile-size 370x800 --check "<このスキル>/scripts/md-drift.mjs"
+```
+
+2. テスト用の 3947・3948 を使う。競合時は `--port 3951` で空いた連続 2 ポートを指定する。3939 は使わない。`--size` は PC 設定なのでタッチの計測には使わない。
+3. `scripts/md-drift.mjs` は実際の DiffView に長い URL、インラインコード、幅広の表を含む合成文を渡す。実ファイルは不要。表の横スワイプ、本文の縦・横スワイプの順に、各行を初期値 `md` と比べる。
+4. 単位は px。`docX`（文書）・`bodyX`（表示枠内）・`excess`（幅の超過）は 0、本文の左端 `left` は一定が目安。縦操作で `y` が増え、表の中だけ動けば `tableX` の増加分だけ左列 `col` が左に動く。
+5. 原文から戻った `return` と Diff・HTML の後の `reopen` で、左列が初期位置に戻るか見る。原文・Diff・HTML でページが切り替わると `Swipe` 行が画面外になる。`Back` 行で復帰後を確認する。HTML は外枠を測る。
+6. 最後の `result` を変更前 → 後で報告する。`PASS` は横ずれなし、`DRIFT` は横ずれか位置の持ち越し、`INCONCLUSIVE` は表や本文のスクロールを確認できなかった場合。終了コードだけで合否を決めない。
 
 ## キャラ工房（GUILD → CHARACTERS）を撮る
 

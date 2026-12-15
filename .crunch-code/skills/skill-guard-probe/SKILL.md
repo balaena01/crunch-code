@@ -1,11 +1,29 @@
 ---
 name: skill-guard-probe
-description: ホームのスキルを守る判定（server/skills/guard.js の skillsHomeWrite）に、読むだけのコマンドの表と書くコマンドの表を通し、誤検知（読むだけなのに止める）と見逃し（書くのに通す）を件数で出す。セッションに実際に出た禁則の警告を集め、最後のコミットと作業ツリーで判定し直して「前 → 後」で比べることもできる。git commit・push・git add -A などの禁則の照合（prohibit-match.js の matchOperation）は、一時の git リポジトリ（本体・別のリポジトリ・worktree・同じ origin の clone）を作って、ケースごとの想定（hit / pass）と比べる。判定や prohibit-match.js の commandWrites・matchOperation を直す前と後、「読むだけなのに警告が出た」「別のリポジトリの git なのに止まった」と言われたときに使う。検査のスクリプトを毎回自分で書かずに scripts/guard-probe.mjs（表）、scripts/replay-warnings.mjs（実際の警告）、scripts/git-repo-probe.mjs（git の禁則）を使う。
+description: 禁則の誤検知や見逃しを調べるとき、通常名と Windows の 8.3 短縮名を組み合わせた合成パスで HEAD と作業ツリーの警告理由を比べ、高リスク確認を別に表示する。スキルへの読み書きの表、記録された警告、別リポジトリでの git の禁則も検査できる。
 metadata:
   crunch-icon: "🛡"
 ---
 
-# スキルの書き込み判定を表で検査する
+# 禁則の警告を比べる
+
+リポジトリのルートで実行する。`<このスキル>` はこのファイルのあるフォルダに置き換える。作業場所には `CRUNCH_SCRATCH` を使う。
+
+## 通常名と短縮名で HEAD と作業ツリーを比べる
+
+1. Windows で `server/approvals.js`、`server/tools.js`、`server/keyfiles.js`、`server/data-root.js`、スキルの判定を直す前後に実行する。
+
+   ```
+   node <このスキル>/scripts/compare.mjs
+   node <このスキル>/scripts/compare.mjs --diff
+   ```
+
+2. `8.3 root: verified` を確認する。スクリプトは HEAD の判定と依存ファイルを scratch に取り出す。空のフォルダの通常名と短縮名を交互にデータルートに設定し、各回で両版に同じ文字列を渡す。`unavailable` の場合、短縮形は別フォルダとして試す。同じフォルダの別名の検査は未確認と報告する。
+3. 行は「設定したルート / 指定先 / ファイル / 操作」の順。`outside` は別の場所、`normal` は保護対象の通常名、`short` は短縮形、`plain` は無関係な名前、`skill` はスキル内の例。ファイルは作らない。合成コマンドは判定だけに渡し、実行しない。本物の鍵やパスを入力しない。
+4. `CHANGES` で警告の有無と理由が変わった行を見る。`--diff` は全件表を省く。`pass` は警告なし、`builtin:keys` と `builtin:skills` は該当した禁則、`unplaced` は書き込み先が不明な判定。警告が消えた `LOST` と想定外の `WRONG` は個別に調べる。理由だけ変わった行も確認する。
+5. `RISK` は全件を別に残す。`high` が残っても禁則の警告が消えた分は別に報告する。`FAILED` は想定外の警告有無と高リスクからの低下の合計。`LOST` または `FAILED` があれば終了コード 1、実行エラーは 2。比較用のコピーは終了時に消える。
+
+## スキルの書き込み判定を表で検査する
 
 `scripts/guard-probe.mjs` は、一時フォルダ（名前は `.crunch-code`）を作って `CRUNCH_DATA_DIR` をそこに向けてから `server/skills/guard.js` を読み込む。本物のデータフォルダは読まない。終わると一時フォルダを消す。
 
@@ -17,7 +35,7 @@ metadata:
 
 リポジトリの代わりに、データフォルダの隣の `{BASE}/repo` を `cwd` にしたケースがある。そこにも `.crunch-code/skills` がある形で、ホームのフォルダとは別のフォルダ。
 
-## 手順
+### 手順
 
 1. 直す前の結果を保存する。保存先は作業場所（scratch）にする。リポジトリの中に置かない。
 
@@ -50,11 +68,11 @@ metadata:
 
    `before: FALSE HITS … MISSES …` と、判定の変わったケース（`[read] write -> read: …`）が出る。直したケース以外が変わっていたら、ほかの判定を変えてしまっている。
 
-4. 外れが 0 になったら、表に足したケースのうち大事なものを、リポジトリのテスト（`scripts/lib/skills-checks.mjs` や、記録された警告のコーパス `scripts/lib/warnings-corpus.json` / `warnings-run.mjs`）に移すか、ユーザーに聞く。最後に run-tests スキルの手順で、サーバーのテストを流して確かめる。
+4. 外れが 0 になったら、大事なケースをリポジトリのテストに移すか、ユーザーに聞く。リポジトリの `scripts` フォルダの `lib` に、スキルの検査用の `skills-checks.mjs` と警告の記録用の `warnings-corpus.json` がある。最後に run-tests スキルの手順でサーバーのテストを流す。
 
 ## 実際の警告で確かめる
 
-ユーザーが「読むだけなのに警告が出た」と言ったときや、判定を直したあとに使う。実セッションの警告を集めるのは `scripts/replay-warnings.mjs collect`、回帰の判定はリポジトリ公式のコーパス検査（`scripts/lib/warnings-corpus.json` / `scripts/lib/warnings-checks.mjs`）に一本化している。
+「読むだけなのに警告が出た」と言われたときや、判定を直したあとに使う。警告は `scripts/replay-warnings.mjs collect` で集める。以下の `warnings-corpus.json` と `warnings-checks.mjs` はリポジトリの `scripts` フォルダの `lib` にある。
 
 作業場所（scratch）を `$S` とする。リポジトリの中に何も作らない。
 
@@ -68,9 +86,9 @@ metadata:
    - 既定ではホームのスキルの禁則（`builtin:skills`）の警告だけ。ほかの禁則も見るときは `--item all`。
    - `op.dialect` はハーネスとコマンドの形（`pwsh`・`posix`・`both`・`cmd`）で決まる。
 
-2. 新しい誤検知・見逃しを見つけたら、本物のパスを `<repo>`・`<home>`・`<data>`・`<temp>` に置き換えて `scripts/lib/warnings-corpus.json` に足す（手順は `docs/rules.md` の「Recorded warnings」）。
+2. 新しい誤検知・見逃しを見つけたら、本物のパスを `<repo>`・`<home>`・`<data>`・`<temp>` に置き換えて `warnings-corpus.json` に足す（手順は `docs/rules.md` の「Recorded warnings」）。
 
-3. 公式のコーパス検査を流す（`scripts/lib/warnings-checks.mjs` の `runCorpus` を呼ぶ）。
+3. 公式のコーパス検査を流す（`warnings-checks.mjs` の `runCorpus` を呼ぶ）。
 
    ```
    node <このスキル>/scripts/replay-warnings.mjs judge --repo . --which all

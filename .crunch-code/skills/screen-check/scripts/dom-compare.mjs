@@ -29,6 +29,7 @@ Runs the same DOM check before (the last commit) and after (the working folder),
   --before <dir>     use this copy as "before" instead of making one (kept)
   --port <n>         the before server's port; after uses n+1 (default 3947; 3939 is refused)
   --desk | --phone | --size WxH   the page size (default --desk 1440x900; --phone 390x844, touch)
+  --mobile-size WxH  custom phone size with touch, e.g. 370x800
   --query <q>        the page's query string without "?"
   --hash <h>         the page's hash without "#"
   --prompt <text>    make a session and send this prompt first (the mock model); the page opens it
@@ -76,10 +77,10 @@ export function parseArgs(argv) {
     else if (a === '--port') o.port = Number(take(i++, a));
     else if (a === '--desk') o.size = { label: 'desk', width: 1440, height: 900, mobile: false };
     else if (a === '--phone') o.size = { label: 'phone', width: 390, height: 844, mobile: true };
-    else if (a === '--size') {
+    else if (a === '--size' || a === '--mobile-size') {
       const m = /^(\d+)x(\d+)$/.exec(take(i++, a));
       if (!m) throw new Error('--size wants <width>x<height>, e.g. 1280x800');
-      o.size = { label: m[0], width: Number(m[1]), height: Number(m[2]), mobile: false };
+      o.size = { label: m[0], width: Number(m[1]), height: Number(m[2]), mobile: a === '--mobile-size' };
     } else if (a === '--query') o.query = take(i++, a).replace(/^\?/, '');
     else if (a === '--hash') o.hash = take(i++, a).replace(/^#/, '');
     else if (a === '--prompt') o.prompt = take(i++, a);
@@ -207,6 +208,7 @@ async function runSide({ o, side, root, port, check, lib }) {
         if (css && (await waitFor(css, 8000))) await E(`document.querySelector(${JSON.stringify(css)}).focus(); true`);
       };
       const h = {
+        touch: (type, touchPoints) => page.send('Input.dispatchTouchEvent', { type, touchPoints }),
         E,
         sleep,
         waitFor,
@@ -282,6 +284,16 @@ async function main() {
   ];
   steps.forEach((s, i) => console.error(`${i + 1}. ${s}`));
   if (o.dry) return void console.log('(dry run: nothing started)');
+
+  // cdp.mjs ignores profile paths inside the OS temp folder. Keep them siblings.
+  if (o.size.mobile && process.env.CRUNCH_SCRATCH) {
+    const scratch = path.resolve(process.env.CRUNCH_SCRATCH);
+    const tmp = path.join(scratch, 'dom-temp');
+    fs.mkdirSync(tmp, { recursive: true });
+    Object.assign(process.env, { TEMP: tmp, TMP: tmp, TMPDIR: tmp,
+      CRUNCH_BROWSER_PROFILES: path.join(scratch, 'dom-profiles'),
+      CRUNCH_KERNEL_FETCH: 'off', CRUNCH_USAGE_AUTO: 'off', CRUNCH_UPDATE_CHECK: 'off' });
+  }
 
   const lib = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'testserver.mjs')).href);
   const { launchBrowser } = await import(pathToFileURL(path.join(o.root, 'scripts', 'lib', 'cdp.mjs')).href);
