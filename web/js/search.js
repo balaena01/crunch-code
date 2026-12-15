@@ -1,9 +1,40 @@
 // Local-only viewer. Never use the chat renderer, chat draft or a remote link preview for a search result.
 import { api } from './api.js';
-import { focusId } from './app-state.js';
-import { lang, t } from './i18n.js';
+import { busy, focusId } from './app-state.js';
+import { hasKey, lang, t } from './i18n.js';
 
-const tr = (key, args) => t(`ext.search.${key}`, args);
+const tr = (key, args) => {
+  const name = `ext.search.${key}`;
+  return hasKey(name) ? t(name, args) : t('ext.search.unavailable');
+};
+// An HTTP error from the local app is separate from a site's response to a page GET.
+export function searchStatusKey({ status, diagnostic }) {
+  return status === 'not_public' && diagnostic === 'page_http_403' ? 'page_http_403' : status;
+}
+export function searchAuditStatus(entry) {
+  const status = tr(searchStatusKey(entry) || 'running');
+  if (entry.type === 'page' && entry.tool === 'read' && !entry.diagnostic) {
+    if (entry.status === 'not_public' && entry.publicCheck === 'headers') return tr('publicCheck.headers');
+    if (entry.status === 'ok' && entry.publicCheck === 'body') return tr('publicCheck.body');
+  }
+  if (entry.status !== 'ok') return status;
+  if (entry.type === 'page' && entry.tool === 'read') {
+    const reasons = ['no_store', 'vary', 'response_policy', 'site_rule', 'source_changed', 'redirect_denied', 'no_passage', 'declined'];
+    return reasons.includes(entry.shareReason) ? status + ' · ' + tr('readShare.' + entry.shareReason) : status;
+  }
+  if (entry.type !== 'web' || entry.tool !== 'search' || !Array.isArray(entry.excerptRules)) return status;
+  const rules = ['no_store', 'vary', 'robots_tag'].filter((key) => entry.excerptRules.includes(key));
+  if (!rules.length) return status;
+  const labels = rules.map((key) => {
+    if (key === 'robots_tag' && Array.isArray(entry.excerptTagRules)) {
+      const details = ['snippet', 'index', 'ai_use', 'archive', 'limit', 'other']
+        .filter((name) => entry.excerptTagRules.includes(name)).map((name) => tr('tagRule.' + name));
+      if (details.length) return tr('tagCheck', { details: details.join(' / ') });
+    }
+    return tr('excerptRule.' + key);
+  });
+  return status + ' · ' + tr('excerptExcluded', { rules: labels.join(' / ') });
+}
 const date = (ms) => new Date(ms).toLocaleString(lang);
 // Tickets last 90 seconds. An inactive visible tab still checks for approvals from other tabs.
 const checkDelay = (active) => active ? 2000 : 30000;
@@ -47,111 +78,353 @@ function group(...nodes) {
   row.append(...nodes);
   return row;
 }
-function disclosure(notice, decide) {
-  const card = el('section', null, 'cs-confirm');
-  if (notice.local) {
-    card.append(el('strong', tr('agentRequest') + ' · ' + tr(notice.tool)), el('p', tr('localRequest')),
-      group(button('decline', () => decide(notice.ticket, false, false)),
-        button('allowLocal', () => decide(notice.ticket, false, false, false, true), 'cs-primary')));
-    return card;
-  }
-  card.append(el('strong', tr(notice.actor === 'page' ? 'pending' : 'agentRequest')),
-    el('p', tr(notice.tool === 'search' ? (notice.query ? 'crossref' : 'refresh') : notice.tool) + ' · ' + tr('seconds', { n: notice.seconds })),
-    el('b', tr('destination') + ' · ' + notice.host));
-  for (const url of notice.urls) card.append(el('code', url));
-  if (notice.pages) {
-    card.append(el('code', notice.path), el('p', tr('bounds', { n: notice.pages, d: notice.depth })));
-    if (notice.full) card.append(el('small', tr('includesFull')));
-  }
-  if (notice.unregistered) card.append(el('p', tr('unregistered')));
-  if (notice.query) card.append(el('p', tr('query')), el('pre', notice.query), el('small', tr('paperTerms')));
-  else card.append(el('p', tr('noQuery')));
-  const storage = check('saveApproval');
-  const allow = button('accept', () => decide(notice.ticket, true, notice.save && storage.input.checked), 'cs-primary');
-  if (notice.save) {
-    card.append(storage.label);
-    allow.disabled = true;
-    storage.input.onchange = () => { allow.disabled = !storage.input.checked; };
-  } else card.append(el('small', tr('temporary')));
-  const actions = group(button('decline', () => decide(notice.ticket, false, false)));
-  if (notice.save) actions.append(button('once', () => decide(notice.ticket, true, false, true)));
-  actions.append(allow);
-  card.append(actions);
-  return card;
+function destination(web) {
+  const name = hasKey(`ext.search.via.${web.provider}`) ? tr('via.' + web.provider) : '';
+  return [name, web.endpoint, web.engine].filter(Boolean).join(' · ');
+}
+function webSettings(perform) {
+  const node = el('section', null, 'cs-web');
+  const current = el('b'), own = el('details');
+  current.setAttribute('aria-live', 'polite');
+  const origin = textField('webOrigin', 262), engine = textField('webEngine', 40);
+  const permitted = check('webPermission');
+  const configure = (provider, extra = {}) => perform({ action: 'webProvider', provider, ...extra });
+  const standard = button('useDefault', () => configure('auto'));
+  const wiby = button('useWiby', () => configure('wiby'));
+  const disable = button('disableWeb', () => configure('off'));
+  const save = button('useIndex', () => configure('searxng', {
+    origin: origin.value.trim(), engine: engine.value.trim(), permitted: permitted.input.checked,
+  }));
+  let offline = true;
+  const validate = () => {
+    save.disabled = offline || !origin.value.trim() || !engine.value.trim() || !permitted.input.checked;
+  };
+  origin.oninput = engine.oninput = () => { permitted.input.checked = false; validate(); };
+  permitted.input.onchange = validate;
+  own.append(el('summary', tr('webOwn')), el('small', tr('webSetup')), group(origin, engine), permitted.label, save);
+  const advanced = el('details');
+  advanced.append(el('summary', tr('advanced')), el('small', tr('webSession')),
+    group(standard, disable, wiby), el('small', tr('wibyScope')), own);
+  node.append(current, advanced);
+  node.hidden = true;
+  return {
+    node,
+    update({ webProvider: web, readOnly }) {
+      current.textContent = web ? destination(web) : tr('webChoose');
+      standard.disabled = readOnly;
+      if (!web && !readOnly) advanced.open = true;
+      wiby.disabled = readOnly || web?.provider === 'wiby';
+      disable.hidden = !web;
+      offline = readOnly;
+      validate();
+    },
+    reset() {
+      origin.value = engine.value = '';
+      permitted.input.checked = false;
+      own.open = false;
+      advanced.open = false;
+      validate();
+    },
+  };
+}
+function sourceLabel(item) {
+  if (item.via === 'catalog') return tr('catalogCandidate');
+  if (item.excerpt) return tr(item.verified_body ? 'bodyExcerpt' : 'searchExcerpt');
+  return tr(item.verified_body ? 'verified' : 'unverified');
 }
 
-export function mountSearch(input) {
-  const bar = input?.closest?.('.composer')?.querySelector('.input-tools');
-  if (!bar || document.getElementById('btn-crunch-search')) return;
-  function makeLauncher(id) {
-    const node = button('button', () => {
-      if (!focusId) { node.title = tr('session_unavailable'); return; }
-      const session = focusId;
-      pause();
-      openSearch(session, node, (forbidden) => {
-        blocked = forbidden && session === focusId;
-        if (blocked) show(0, !gm.hidden);
-        else void poll();
-      });
-    }, 'tool-btn');
-    node.id = id;
-    node.title = tr('title');
-    node.setAttribute('aria-haspopup', 'dialog');
-    node.setAttribute('aria-live', 'polite');
-    return node;
+function canPreview(items) {
+  return Array.isArray(items) && items.length > 0 && items.every((item) =>
+    typeof item?.title === 'string' && typeof item.url === 'string' && item.url &&
+    typeof item.verified_body === 'boolean' && (item.excerpt === undefined || typeof item.excerpt === 'string'));
+}
+
+function preview(items) {
+  const list = el('div', null, 'cs-preview');
+  for (const item of items) {
+    const row = el('article');
+    row.append(el('strong', item.title), el('code', item.url),
+      el('small', sourceLabel(item)));
+    if (item.excerpt) row.append(el('pre', item.excerpt));
+    list.append(row);
   }
-  const launcher = makeLauncher('btn-crunch-search');
-  bar.querySelector('#btn-voice')?.after(launcher);
-  if (!launcher.isConnected) bar.prepend(launcher);
-  const gm = makeLauncher('btn-crunch-search-gm');
-  gm.hidden = true;
-  document.getElementById('qtabs')?.after(gm);
+  return list;
+}
+
+function shareOutcome(body, result) {
+  if (body.allowShare === true && result.status === 'ok' && result.shared === true) return 'shared';
+  if (body.allowShare === false && result.status === 'local_only') return 'notShared';
+  return ['ok', 'shared', 'local_only'].includes(result.status) ? 'connectionFailed' : result.status;
+}
+
+function disclosure(notice, decide, readOnly) {
+  const card = el('section', null, 'cs-confirm');
+  const body = el('div', null, 'cs-body');
+  const finish = (actions) => {
+    card.append(body, actions);
+    return card;
+  };
+  const send = (choice) => {
+    if (!card.isConnected || document.hidden || card.inert) return;
+    if (!(notice.expires > Date.now())) {
+      card.replaceChildren(el('p', tr('confirmation_expired')));
+      return;
+    }
+    card.inert = true;
+    decide({ action: 'decide', ticket: notice.ticket, ...choice });
+  };
+  if (notice.share === true) {
+    const items = notice.items;
+    const valid = canPreview(items);
+    if (valid) body.append(el('strong', tr('shareTitle', { n: items.length })), el('small', tr('shareHelp')), preview(items));
+    else body.append(el('p', tr('unavailable')));
+    if (readOnly) body.append(el('small', tr('read_mode_denied')));
+    const actions = group(button('keepLocal', () => send({ allowShare: false })));
+    if (valid && !readOnly) actions.append(button('shareOnce', (event) => {
+      if (event.detail <= 1) send({ allowShare: true });
+    }, 'cs-primary'));
+    return finish(actions);
+  }
+  const decline = button('decline', () => send({ allowNetwork: false }));
+  if (notice.local) {
+    body.append(el('strong', tr('agentRequest') + ' · ' + tr(notice.tool)), el('p', tr('localRequest')));
+    return finish(group(decline, button('allowLocal', () => send({ allowLocal: true }), 'cs-primary')));
+  }
+  if (readOnly || !notice.host || (!notice.query && !notice.urls?.length) || (notice.web && !notice.web.endpoint)) {
+    body.append(el('p', tr(readOnly ? 'read_mode_denied' : 'unavailable')));
+    return finish(group(decline));
+  }
+  const operation = notice.web ? 'web' : notice.tool === 'search' ? (notice.query ? 'crossref' : 'refresh') : notice.tool;
+  body.append(el('strong', tr(notice.actor === 'page' ? 'pending' : 'agentRequest') + ' · ' + tr(operation)),
+    el('small', tr('destination') + (notice.web?.provider === 'freeserp' ? ' · ' + tr('via.freeserp') : '')),
+    el('code', notice.web?.endpoint || notice.host));
+  if (notice.query) body.append(el('small', tr('query')), el('pre', notice.query));
+  if (notice.web?.config) body.append(el('code', notice.web.config));
+  if (notice.web?.engine) body.append(el('code', notice.web.engine));
+  if (notice.web && notice.urls?.length) {
+    const request = el('details');
+    request.append(el('summary', tr('requestUrl')), ...notice.urls.map((url) => el('code', url)));
+    body.append(request);
+  } else for (const url of notice.urls || []) body.append(el('code', url));
+  if (notice.pages) {
+    body.append(el('code', notice.path), el('p', tr('bounds', { n: notice.pages, d: notice.depth })));
+    if (notice.full) body.append(el('small', tr('includesFull')));
+  }
+  if (notice.unregistered) body.append(el('small', tr('unregistered')));
+  if (notice.query) {
+    const terms = !notice.web ? 'paperTerms' : notice.web.config ? 'indexTerms'
+      : notice.web.provider === 'wiby' ? 'wibyTerms' : 'webTerms';
+    body.append(el('small', tr(terms)));
+  } else body.append(el('small', tr('noQuery')));
+  if (notice.actor !== 'page') body.append(el('small', tr('separate')));
+  const storage = check('saveApproval');
+  const allow = button('accept', () => send({ allowNetwork: true, allowSave: !!notice.save && storage.input.checked }), 'cs-primary');
+  if (notice.save) {
+    body.append(storage.label);
+    allow.disabled = true;
+    storage.input.onchange = () => { allow.disabled = !storage.input.checked; };
+  }
+  const actions = group(decline);
+  if (notice.save) actions.append(button('once', () => send({ allowNetwork: true, allowSave: false, transient: true })));
+  actions.append(allow);
+  if (notice.seconds) body.append(el('small', tr('seconds', { n: notice.seconds })));
+  return finish(actions);
+}
+
+let syncInbox = () => {};
+
+// Permissions are enforced by the host. Never infer an approval from the selected mode.
+function modeHelp({ mode, readOnly, enabled }) {
+  if (!enabled) return tr('agentOff');
+  if (readOnly) mode = 'read';
+  if (!['read', 'ask', 'edit', 'full'].includes(mode)) return tr('settingsHint');
+  const help = mode === 'read' ? 'modeRead' : mode === 'ask' ? 'modeAsk' : 'modeAuto';
+  return t(`common.perm.${mode}`) + ' · ' + tr(help);
+}
+
+export function searchSettings(parent) {
+  const hint = el('small', tr('settingsHint'));
+  const modes = el('details', null, 'cs-modes');
+  modes.append(el('summary', tr('modes')), el('small', tr('routing')),
+    el('small', t('common.perm.edit') + ' / ' + t('common.perm.full') + ' · ' + tr('modeAuto')),
+    el('small', t('common.perm.ask') + ' · ' + tr('modeAsk')),
+    el('small', t('common.perm.read') + ' · ' + tr('modeRead')),
+    el('small', tr('privacy')));
+  const open = button('manual', () => {
+    if (!focusId) { hint.textContent = tr('session_unavailable'); return; }
+    const session = focusId;
+    openSearch(session, open, (blocked) => { if (session === focusId) syncInbox(blocked); });
+    syncInbox();
+  }, 'chip');
+  open.setAttribute('aria-haspopup', 'dialog');
+  const label = el('div', null, 'opt-label');
+  label.append(el('b', tr('title')), hint, modes);
+  const row = el('div', null, 'opt-row');
+  row.append(label, open);
+  parent.append(row);
+}
+
+export function mountSearch() {
+  const transcript = document.getElementById('transcript');
+  if (!transcript || document.querySelector('.cs-inbox')) return;
   const css = el('link');
   css.rel = 'stylesheet';
   css.href = new URL('../search.css', import.meta.url).href;
   document.head.append(css);
-  let current = null, timer, version = 0, blocked = false;
-  function pause() {
+
+  // This sibling is transient UI, never part of the transcript or composer.
+  const inbox = el('aside', null, 'cs-inbox');
+  const title = el('b'), cards = el('div', null, 'cs-queue'), results = el('div');
+  const next = button('nextRequest', () => {
+    if (cards.childElementCount < 2) return;
+    cards.append(cards.firstElementChild);
+    update();
+  });
+  title.setAttribute('role', 'status');
+  inbox.setAttribute('aria-label', tr('title'));
+  inbox.hidden = true;
+  inbox.append(group(title, next), cards, results);
+  transcript.after(inbox);
+  const pending = new Map();
+  let current, version = 0, timer, blocked = false, working = busy;
+  let shown = null, lastChange = -Infinity, unlock;
+
+  function update() {
+    const text = pending.size ? tr('pendingN', { n: pending.size }) : tr('title');
+    if (title.textContent !== text) title.textContent = text;
+    next.hidden = pending.size < 2;
+    results.hidden = pending.size > 0;
+    const first = cards.firstElementChild;
+    if (first !== shown) {
+      // A second tap must not approve the ticket replacing the previous one.
+      clearTimeout(unlock);
+      if (shown) lastChange = performance.now();
+      shown = first;
+      inbox.scrollTop = 0;
+      if (first) {
+        first.querySelector('.cs-body')?.scrollTo(0, 0);
+        first.inert = performance.now() - lastChange < 500;
+        if (first.inert) unlock = setTimeout(() => { first.inert = false; }, 500);
+      }
+    }
+    inbox.hidden = !pending.size && !results.childElementCount;
+  }
+  function message(key, content) {
+    const note = el('div', null, 'cs-message');
+    const close = () => { note.remove(); update(); };
+    note.append(group(el('span', tr(key)), button('close', close)));
+    if (content) note.append(content);
+    else setTimeout(close, 8000);
+    results.append(note);
+    update();
+  }
+  function clear() {
+    cards.replaceChildren();
+    pending.clear();
+    results.replaceChildren();
+    update();
+  }
+  async function answer(notice, body) {
+    const session = current;
+    if (session !== focusId || pending.get(notice.ticket) !== shown || document.hidden) return;
+    pending.get(notice.ticket).remove();
+    pending.delete(notice.ticket);
+    const progress = el('small', tr('running'));
+    results.append(progress);
+    update();
     clearTimeout(timer);
     version++;
-  }
-  function show(count, master) {
-    gm.hidden = !master;
-    for (const node of [launcher, gm]) {
-      if (node.dataset.pending === String(count)) continue;
-      node.dataset.pending = String(count);
-      node.textContent = count ? tr('pendingN', { n: count }) : tr('button');
-      node.title = count ? node.textContent : tr('title');
+    timer = setTimeout(poll, checkDelay(true));
+    try {
+      const result = await post(session, body);
+      if (session !== focusId || !progress.isConnected) return;
+      if (notice.share) {
+        const outcome = shareOutcome(body, result);
+        message(outcome, outcome === 'notShared' && canPreview(notice.items) ? preview(notice.items) : null);
+      } else if (result.match === 'no_match_in_scope') {
+        message('no_match_in_scope');
+      } else if (notice.local && result.hits?.length) {
+        const text = el('div');
+        for (const hit of result.hits) text.append(el('code', hit.url), el('pre', hit.text));
+        message('local', text);
+      } else if (!result.notice && !['ok', 'confirmation_required', 'share_required'].includes(result.status)) {
+        message(searchStatusKey(result));
+      }
+    } catch (error) {
+      if (progress.isConnected) message(error.status === 403 ? 'local_only' : 'connectionFailed');
+    } finally {
+      if (progress.isConnected) {
+        progress.remove();
+        update();
+        void poll();
+      }
     }
   }
-  // A new tab has no record of which session enabled AI. Poll counts only, never queries or tickets.
+  function reconcile(notices, readOnly) {
+    const live = new Set();
+    for (const notice of notices) {
+      if (notice.actor === 'page' || !notice.ticket || !(notice.expires > Date.now())) continue;
+      live.add(notice.ticket);
+      const old = pending.get(notice.ticket);
+      if (old && old.readOnly === readOnly) continue;
+      const card = disclosure(notice, (body) => answer(notice, body), readOnly);
+      card.readOnly = readOnly;
+      if (old) old.replaceWith(card);
+      else cards.append(card);
+      pending.set(notice.ticket, card);
+    }
+    for (const [ticket, card] of pending) {
+      if (live.has(ticket)) continue;
+      card.remove();
+      pending.delete(ticket);
+      message('confirmation_expired');
+    }
+    update();
+  }
+  // Idle tabs only need a count. Fetch ticket contents for the focused session on demand.
   async function poll() {
-    pause();
-    const session = focusId;
+    clearTimeout(timer);
+    const check = ++version, session = focusId;
     if (current !== session) {
       current = session;
       blocked = false;
-      show(0, false);
+      clear();
       document.querySelector('dialog.cs-panel')?.close();
     }
-    if (!session || blocked || document.hidden || document.querySelector('dialog.cs-panel')) return;
-    const check = version;
+    if (!session || blocked || document.hidden || document.querySelector('dialog.cs-panel')) {
+      clear();
+      return;
+    }
+    const valid = () => check === version && session === focusId && !document.hidden;
     let active = false;
     try {
-      const result = await post(session, { action: 'pending' });
-      if (session !== focusId || check !== version) return;
-      show(result.count || 0, result.gm);
-      active = result.enabled || result.count;
+      if (!pending.size) {
+        const summary = await post(session, { action: 'pending' });
+        if (!valid()) return;
+        active = busy && summary.enabled;
+        if (!summary.count) return;
+      }
+      const info = await post(session, { action: 'status' });
+      if (!valid()) return;
+      if (info.status !== 'ok') { clear(); message(info.status); return; }
+      reconcile(info.pending, info.readOnly);
+      active = pending.size > 0 || (busy && info.enabled);
     } catch (error) {
-      if (session !== focusId || check !== version) return;
+      if (!valid()) return;
       blocked = error.status === 403;
-      if (blocked) show(0, !gm.hidden);
+      if (pending.size || active) {
+        clear();
+        message(blocked ? 'local_only' : 'connectionFailed');
+      }
     } finally {
-      if (check === version && !blocked && !document.hidden) timer = setTimeout(poll, checkDelay(active));
+      if (valid() && !blocked) timer = setTimeout(poll, checkDelay(active));
     }
   }
-  // applySessionIdentity updates this label on focus changes. Only read focusId, never the label.
-  const observer = new MutationObserver(() => { if (current !== focusId) void poll(); });
+  syncInbox = (forbidden = false) => { blocked = forbidden; void poll(); };
+  const observer = new MutationObserver(() => {
+    if (current !== focusId || working !== busy) { working = busy; void poll(); }
+  });
+  observer.observe(document.body, { attributeFilter: ['class'] });
   for (const id of ['log-session', 'sessions']) {
     const node = document.getElementById(id);
     if (node) observer.observe(node, { childList: true, attributeFilter: ['hidden'] });
@@ -172,28 +445,40 @@ function openSearch(session, launcher, onClose) {
   library.setAttribute('aria-label', tr('library'));
   for (const key of ['auto', 'docs', 'python', 'http', 'crossref', 'web']) source.add(new Option(tr(key), key));
   const keep = check('keep'), notes = check('notes'), related = check('related'), enabled = check('agent');
+  source.value = 'web';
   const heading = el('small'), status = el('p'), output = el('div'), network = el('div'), waiting = el('div');
   status.setAttribute('role', 'status');
-  const audit = el('details'), log = el('div');
-  audit.append(el('summary', tr('audit')), log);
+  const audit = el('details', null, 'cs-audit'), log = el('div');
+  audit.append(el('summary', tr('audit')), el('small', tr('auditHint')), log);
   const controller = new AbortController();
   let work, info, timer, pendingIds = '', activeTicket = '', lastState = 0, blocked = false;
+  let previousWeb = null;
   const available = () => dialog.open && session === focusId;
   const stop = button('stop', () => work?.abort());
   const search = (refresh) => invoke('search', { q: q.value, source: source.value, ...(refresh ? { refresh } : {}),
     related: related.input.checked && !related.input.disabled, lang });
   const docArgs = () => ({
     ...(within.value.trim() ? { q: within.value.trim() } : {}), mode: notes.input.checked ? 'notes' : 'passages',
-    save: keep.input.checked ? 'session' : 'none', related: related.input.checked,
+    save: keep.input.checked ? 'session' : 'none', related: related.input.checked && !related.input.disabled,
   });
   const read = button('read', () => invoke('read', { url: url.value.trim(), ...docArgs() }));
   const crawl = button('crawl', () => invoke('crawl', { url: url.value.trim(), ...docArgs() }));
   const update = button('refresh', () => search(true));
+  const submit = button('button', () => search(false), 'cs-primary');
+  const web = webSettings(perform);
+  const localOptions = el('div');
+  localOptions.append(el('small', tr('hint')), group(update, related.label));
   function limitSource() {
     const head = q.value.trim().split(/\s+/, 1)[0].toLowerCase();
     const paper = source.value === 'crossref' || (source.value === 'auto' && info?.paperPrefixes?.includes(head));
-    update.disabled = !!info?.readOnly || paper || source.value === 'web';
-    related.input.disabled = paper;
+    const external = source.value === 'web';
+    web.node.hidden = !external;
+    localOptions.hidden = external;
+    submit.disabled = (info?.readOnly && (external || paper)) || (external && !info?.webProvider);
+    submit.textContent = tr(external ? 'webReview' : 'button');
+    q.placeholder = tr(external ? 'webExample' : 'example');
+    update.disabled = !!info?.readOnly || paper || external;
+    related.input.disabled = paper || external;
   }
   source.onchange = q.oninput = limitSource;
   const find = button('find', () => {
@@ -204,17 +489,18 @@ function openSearch(session, launcher, onClose) {
     if (window.confirm(tr('confirmClear'))) perform({ action: 'clear' });
   });
   const fields = el('fieldset');
-  const tools = group(source, q, button('button', () => search(false), 'cs-primary'));
+  const mode = el('small', null, 'cs-mode'), intro = el('p');
+  const tools = group(source, q, submit);
   stop.hidden = true;
-  fields.append(el('p', tr('intro')), tools, el('small', tr('hint')), group(update, related.label), group(url, read, crawl),
+  fields.append(enabled.label, mode, intro, tools, web.node, localOptions, group(url, read, crawl),
     el('small', tr('range')), group(within, notes.label), el('small', tr('syntax')), keep.label,
-    group(library, find, clear), enabled.label, el('small', tr('privacy')));
+    group(library, find, clear));
   dialog.append(group(el('h2', tr('title')), heading, button('close', () => dialog.close())), waiting,
     fields, group(status, stop), network, output, audit);
   dialog.addEventListener('keydown', (event) => {
     event.stopPropagation();
     if (event.key !== 'Enter' || event.isComposing || work) return;
-    if (event.target === q) search(false);
+    if (event.target === q) submit.click();
     if (event.target === url) read.click();
     if (event.target === within) {
       if (library.value) find.click();
@@ -223,10 +509,13 @@ function openSearch(session, launcher, onClose) {
   });
   enabled.input.onchange = () => perform({ action: 'tools', enabled: enabled.input.checked });
   function invoke(tool, args) { return perform({ action: 'invoke', tool, args }); }
-  function decide(ticket, allowNetwork, allowSave, transient = false, allowLocal = false) {
-    if (work || !available()) return;
-    if (ticket === activeTicket) activeTicket = '';
-    return perform({ action: 'decide', ticket, allowNetwork, allowSave, transient, allowLocal });
+  function decide(body) {
+    if (work || !available() || blocked) return;
+    const notice = info.pending.find((p) => p.ticket === body.ticket);
+    if (body.ticket === activeTicket) activeTicket = '';
+    waiting.replaceChildren();
+    pendingIds = '';
+    return perform(body, notice);
   }
 
   function forbidden() {
@@ -238,6 +527,10 @@ function openSearch(session, launcher, onClose) {
     library.replaceChildren();
     output.replaceChildren();
     log.replaceChildren();
+    web.reset();
+    web.node.hidden = true;
+    mode.textContent = '';
+    previousWeb = null;
     activeTicket = '';
     status.textContent = tr('local_only') + ' ' + tr('pollStopped');
   }
@@ -248,24 +541,40 @@ function openSearch(session, launcher, onClose) {
     try {
       const r = await post(session, { action: 'status' }, controller.signal);
       if (!available() || version !== lastState) return;
-      if (r.status !== 'ok') { fields.disabled = true; status.textContent = tr(r.status); return; }
-      active = r.enabled || r.pending.length;
+      if (r.status !== 'ok') {
+        fields.disabled = true;
+        mode.textContent = '';
+        waiting.replaceChildren();
+        network.replaceChildren();
+        activeTicket = pendingIds = '';
+        status.textContent = tr(r.status);
+        return;
+      }
+      active = r.pending.length || (r.enabled && busy);
+      if (!info && r.readOnly) source.value = 'auto';
       info = r;
       fields.disabled = !!work;
       enabled.input.checked = r.enabled;
       enabled.input.disabled = r.readOnly && !r.enabled;
+      mode.textContent = modeHelp(r);
+      intro.textContent = tr(r.readOnly ? 'privacy' : 'intro');
+      web.update(r);
+      if (previousWeb && (!r.webProvider || destination(previousWeb.web) !== destination(r.webProvider))) {
+        previousWeb = null;
+        output.querySelector('[data-action=backWeb]')?.remove();
+      }
       heading.textContent = tr('index', { n: r.count, date: r.version }) + (r.readOnly ? ' · ' + tr('offline') : '');
       for (const node of [read, crawl, keep.input]) node.disabled = r.readOnly;
       limitSource();
-      if (activeTicket && !r.pending.some((p) => p.ticket === activeTicket)) {
+      if (activeTicket && !r.pending.some((p) => p.ticket === activeTicket && p.expires > Date.now() && !r.readOnly)) {
         activeTicket = '';
         network.replaceChildren();
         status.textContent = tr('confirmation_expired');
       }
-      const other = r.pending.filter((p) => p.ticket !== activeTicket);
-      const keys = other.map((p) => p.ticket).join(',');
+      const other = r.pending.filter((p) => p.ticket !== activeTicket && p.expires > Date.now());
+      const keys = [r.readOnly, ...other.map((p) => p.ticket)].join(',');
       if (keys !== pendingIds) {
-        waiting.replaceChildren(...other.map((p) => disclosure(p, decide)));
+        waiting.replaceChildren(...other.map((p) => disclosure(p, decide, r.readOnly)));
         pendingIds = keys;
       }
       const current = library.value;
@@ -274,26 +583,63 @@ function openSearch(session, launcher, onClose) {
       else if (r.library.some((item) => item.collection === current)) library.value = current;
       library.disabled = find.disabled = clear.disabled = !r.library.length;
       log.replaceChildren(...r.audit.map((entry) => el('code', [date(entry.at), tr(entry.type), entry.host || tr('otherHost'),
-        tr(entry.status || 'running'), entry.ms != null ? entry.ms + ' ms' : '', entry.bytes != null ? entry.bytes + ' B' : ''].filter(Boolean).join(' · '))));
+        searchAuditStatus(entry), entry.ms != null ? entry.ms + '\u00a0ms' : '', entry.bytes != null ? entry.bytes + '\u00a0B' : ''].filter(Boolean).join(' · '))));
     } catch (error) {
       if (!available() || version !== lastState) return;
       if (error.status === 403) forbidden();
-      else status.textContent = tr('unavailable');
+      else {
+        mode.textContent = '';
+        waiting.replaceChildren();
+        network.replaceChildren();
+        pendingIds = activeTicket = '';
+        status.textContent = tr('connectionFailed');
+      }
     } finally {
       if (available() && version === lastState && !blocked && !document.hidden) timer = setTimeout(updateStatus, checkDelay(active));
     }
   }
 
   function render(result) {
-    status.textContent = tr(result.status) + (result.match === 'no_match_in_scope' ? ' · ' + tr(result.match) : '');
+    status.textContent = tr(searchStatusKey(result)) + (result.match === 'no_match_in_scope' ? ' · ' + tr(result.match) : '');
+    if (result.notice?.share) { status.textContent = tr('share_required'); return; }
     if (result.notice) {
       activeTicket = result.notice.ticket;
-      network.append(disclosure(result.notice, decide));
-      network.scrollIntoView({ block: 'nearest' });
+      network.append(disclosure(result.notice, decide, info?.readOnly));
       return;
+    }
+    if (previousWeb && !result.web) {
+      output.append(button('backWeb', () => {
+        if (!previousWeb || work || !available()) return;
+        const prior = previousWeb;
+        previousWeb = null;
+        output.replaceChildren();
+        render({ ...prior, requests: undefined, network: false });
+        output.scrollIntoView({ block: 'start' });
+      }));
     }
     if (result.requests != null) output.append(el('small', tr('network', { n: result.requests })));
     else if (result.network === false) output.append(el('small', tr('local')));
+    if (result.status === 'web_configured' || result.status === 'web_disabled') web.reset();
+    if (!info?.readOnly && result.status === 'no_match_in_scope' && result.scope && result.network === false) {
+      output.append(button('tryWeb', () => {
+        source.value = 'web';
+        limitSource();
+        q.focus();
+        web.node.scrollIntoView({ block: 'nearest' });
+      }));
+    }
+    if (result.web) {
+      const credit = group(el('b', tr('from')), el('code', destination(result.web)), el('small', date(result.checked)));
+      if (result.web.provider === 'wiby') {
+        // Attribution required by Wiby. Never put a query, a returned URL or other remote data into a link.
+        const link = el('a', tr('wibyCredit'));
+        link.href = 'https://wiby.me/';
+        link.rel = 'noopener noreferrer nofollow';
+        link.target = '_blank';
+        credit.append(link);
+      }
+      output.append(credit, el('small', tr(result.web_status === 'no_match_in_scope' ? 'catalogOnly' : 'webResults')));
+    }
     if (result.suggested) output.append(el('p', tr('suggested')));
     if (result.updated != null) output.append(el('p', tr('updated', { n: result.updated }) + ' · ' + date(result.checked)));
     if (result.reasons?.length) output.append(el('p', result.reasons.map((reason) => tr(reason)).join(' · ')));
@@ -302,11 +648,23 @@ function openSearch(session, launcher, onClose) {
     if (result.untrusted || result.hits?.some((hit) => hit.untrusted)) output.append(el('small', tr('untrusted')));
     for (const item of result.items || []) {
       const row = el('article');
-      const use = button('read', () => { url.value = item.url; read.click(); });
+      const pick = () => {
+        url.value = item.url;
+        if (result.web) {
+          // Preserve the visible list only while inspecting a candidate in this dialog.
+          previousWeb = result;
+          keep.input.checked = false;
+        }
+      };
+      const use = button('read', () => { pick(); read.click(); });
       use.disabled = !!info?.readOnly;
-      const choose = button('select', () => { url.value = item.url; within.focus(); });
-      row.append(group(el('strong', item.name), el('small', [item.lang, tr('via.' + item.via)].filter(Boolean).join(' · ')), choose, use),
-        el('code', item.url), el('small', tr('unknown')), el('code', tr('from') + ' · ' + item.source));
+      const choose = button('select', () => { pick(); within.focus(); });
+      if (item.homepage_hint) row.append(el('b', tr('webCandidate'), 'cs-candidate'));
+      const origin = item.via === 'catalog' ? tr('via.index') : result.web ? destination(result.web) : tr('via.' + item.via);
+      row.append(group(el('strong', item.name), el('small', [item.lang, origin].filter(Boolean).join(' · ')), choose, use),
+        el('code', item.url), el('small', sourceLabel(item)));
+      if (item.excerpt) row.append(el('pre', item.excerpt));
+      if (!result.web || item.via === 'catalog') row.append(el('code', tr('from') + ' · ' + item.source));
       if (item.sourceRights) {
         const credit = el('details');
         credit.append(el('summary', [tr('indexRights'), item.sourceRights.license, item.indexDate].filter(Boolean).join(' · ')),
@@ -350,8 +708,9 @@ function openSearch(session, launcher, onClose) {
     if (result.next) output.append(button('next', () => show(result.next)));
   }
 
-  async function perform(body) {
+  async function perform(body, notice) {
     if (work || !available() || blocked) return;
+    if (body.action !== 'decide' && body.tool !== 'read') previousWeb = null;
     clearTimeout(timer);
     if (activeTicket && body.action !== 'decide') {
       void post(session, { action: 'decide', ticket: activeTicket, allowNetwork: false }).catch(() => {});
@@ -364,12 +723,17 @@ function openSearch(session, launcher, onClose) {
     network.replaceChildren();
     output.replaceChildren();
     status.textContent = tr('running');
-    let collection;
+    let collection, configured;
     try {
       const result = await post(session, body, work.signal);
       if (!available()) return;
-      render(result);
+      if (notice?.share) {
+        const outcome = shareOutcome(body, result);
+        status.textContent = tr(outcome);
+        if (outcome === 'notShared' && canPreview(notice.items)) output.append(preview(notice.items));
+      } else render(result);
       collection = result.collection;
+      configured = result.status === 'web_configured';
     } catch (error) {
       if (available() && error.status === 403) forbidden();
       else if (available()) status.textContent = tr(work.signal.aborted ? 'cancelled' : error.body?.status || 'unavailable');
@@ -380,7 +744,9 @@ function openSearch(session, launcher, onClose) {
       if (available() && !blocked) {
         await refreshStatus();
         if (collection && available()) library.value = collection;
-        status.scrollIntoView({ block: 'nearest' });
+        if (activeTicket) network.scrollIntoView({ block: 'nearest' });
+        else if (configured && !blocked && info?.webProvider && !web.node.hidden) q.focus();
+        else status.scrollIntoView({ block: 'nearest' });
       }
     }
   }
@@ -393,15 +759,15 @@ function openSearch(session, launcher, onClose) {
   dialog.addEventListener('close', () => {
     clearTimeout(timer);
     document.removeEventListener('visibilitychange', updateStatus);
-    if (activeTicket) void post(session, { action: 'decide', ticket: activeTicket, allowNetwork: false }).catch(() => {});
+    if (activeTicket && session === focusId) void post(session, { action: 'decide', ticket: activeTicket, allowNetwork: false }).catch(() => {});
     controller.abort();
     work?.abort();
     dialog.remove();
-    launcher.focus();
+    if (launcher.isConnected && session === focusId) launcher.focus();
     onClose(blocked);
   }, { once: true });
   fields.disabled = true;
   document.body.append(dialog);
   dialog.showModal();
-  refreshStatus().then(() => { if (available()) q.focus(); });
+  void refreshStatus();
 }

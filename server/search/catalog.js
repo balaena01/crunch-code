@@ -84,6 +84,25 @@ const index = postings(entries);
 export const catalogUrl = (id) => entries.find((x) => x.id === id)?.url;
 export const catalogSize = entries.length;
 
+// Only the shipped, attributed snapshot can supplement a Web search. Match a
+// whole identifier or a complete authored term, never a substring or an OR arm.
+export function webReferences({ q, lang }) {
+  const scope = scopeFor({ q, lang });
+  const topic = fold(scope.terms);
+  const sources = contents[scope.kind];
+  if (!topic || scope.kind === 'crossref') return [];
+  const code = scope.kind === 'http' && /^[1-5]\d{2}$/.test(topic);
+  const japanese = /^[ぁ-ヿ一-鿿]{4,}$/u.test(topic);
+  const matches = entries.filter(row => {
+    if (row.via !== 'index' || !row.sourceRights?.license || row.lang !== scope.lang ||
+        (sources && !sources.includes(row.source))) return false;
+    if (row.heading === topic) return !!sources || (topic.length >= 5 && /[.-]/.test(topic));
+    return (code || japanese) && row.folded.split(' ').includes(topic);
+  });
+  if (!code && matches.length !== 1) return [];
+  return matches.slice(0, 2).map(({ heading, folded, ...row }) => ({ ...row, via: 'catalog' }));
+}
+
 export const paperPrefixes = ['paper', '論文'];
 export function scopeFor({ q, source = 'auto', lang }) {
   const head = q.split(/\s+/, 1)[0].toLowerCase();

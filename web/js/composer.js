@@ -75,7 +75,7 @@ export class Composer {
 
     el.addEventListener('keydown', (e) => this.onKeyDown(e));
     el.addEventListener('paste', (e) => this.onPaste(e));
-    mountSearch(el);
+    mountSearch();
     this.render();
   }
 

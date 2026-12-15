@@ -61,6 +61,7 @@ import { createComputerUseClient } from './computer-use.js';
 import { ComputerUseHost, computerUseKit } from './computer-use-mcp.js';
 import { ExtensionsManager } from './extensions.js';
 import { extensionsRoute } from './routes/extensions.js';
+import { configureSearch } from './search/mcp.js';
 import { NEXT } from './routes/next.js';
 import { Storage } from './storage.js';
 import { SCRATCH_ROOT } from './tools.js';
@@ -1269,6 +1270,8 @@ const handleRequest = async (req, res) => {
   });
 };
 const server = http.createServer(handleRequest);
+// Bind Search to the actual listener before any page request or unattended GM turn.
+server.on('listening', () => configureSearch(store, server.address()));
 // on-demand Tailnet door (server/tailnet-door.js): opens HTTPS `tailscale serve` or a secondary Tailnet-IP listener
 const tailnetStub = process.env.CRUNCH_TEST_HOOKS === '1' && process.env.CRUNCH_TEST_TAILNET_STUB ? createStubTailscaleRunner(process.env.CRUNCH_TEST_TAILNET_STUB, PORT) : null;
 const tailnetDoor = new TailnetDoor({

@@ -4,10 +4,13 @@ import { codeOf, fail, linked, MiB, sourceOf } from './policy.js';
 import { discover, papers, refreshed } from './catalog.js';
 import { parsePage } from './parser.js';
 import { textPolicy } from './robots.js';
+import { selectReadQuotes } from './share.js';
+import { searchWeb } from './web.js';
 
 const stopped = new Set(['cancelled', 'timeout', 'limit', 'rate_limited', 'read_mode_denied', 'confirmation_expired', 'quota_exceeded']);
 
 export async function searchNetwork(plan, request) {
+  if (plan.web) return searchWeb(plan, request);
   if (plan.query) {
     const data = await request.bibliography(plan.query);
     const result = papers(data, plan.args.limit || 5);
@@ -46,7 +49,7 @@ async function single(plan, request, library) {
   const old = save && library.previous(plan.url);
   let page;
   try {
-    page = await request.page(plan.url, 'page', old, plan.args.latest);
+    page = await request.page(plan.url, 'page', old, plan.args.latest, { oneOff: !save });
   } catch (err) {
     if (['not_found', 'not_public', 'robots_denied', 'use_denied'].includes(codeOf(err))) library.revoke(plan.url);
     throw err;
@@ -57,16 +60,20 @@ async function single(plan, request, library) {
       library.revoke(plan.url);
       fail('storage_denied');
     }
-    const doc = { ...page.doc, checked: page.checked };
+    const doc = { ...page.doc, checked: page.checked, shareLimit: Math.min(page.doc.shareLimit || 0, policy.shareLimit) };
     return { docs: [doc], cache: cacheEntry(page, doc), cacheState: page.cached ? 'fresh' : 'validated' };
   }
   let doc;
   try { doc = await parsePage(page, request.signal); }
   catch (err) {
-    if (['use_denied', 'not_public'].includes(codeOf(err))) library.revoke(plan.url);
+    const code = codeOf(err);
+    if (!save && page.status === 200 && request.readAudit && code === 'not_public') request.readAudit.publicCheck = 'body';
+    if (['use_denied', 'not_public'].includes(code)) library.revoke(plan.url);
     throw err;
   }
-  doc.links = [];
+  // A zero limit after the response passed its checks comes from tag or document rules.
+  if (request.readAudit && page.excerptAllowed && doc.shareLimit === 0) request.readAudit.rule = 'site_rule';
+  if (!request.interactive || save) doc.links = [];
   if (!doc.storable) library.revoke(plan.url);
   return { docs: [doc], cache: save && doc.storable ? cacheEntry(page, doc) : null, cacheState: 'fetched' };
 }
@@ -180,6 +187,12 @@ export async function readNetwork(plan, request, library) {
   const anchor = !full && plan.fragment ? decodeURIComponent(plan.fragment.slice(1)) : '';
   const section = anchor ? first.sections.find((h) => h.anchor === anchor) : null;
   const search = args.q || args.mode === 'notes' ? findIn(c, args, keep) : { hits: [citeFirst(first, keep, section?.start)] };
+  // Reused collections keep their original text. A new 304 may further limit what can be shared.
+  const limits = new Map(docs.map((doc) => [doc.url, doc.shareLimit]));
+  for (const hit of search.hits) hit.shareLimit = limits.get(hit.url) || 0;
+  if (request.interactive && plan.name === 'read' && !keep && args.mode !== 'notes') {
+    selectReadQuotes(plan, first, docs[0].links, search.hits);
+  }
   const { status: match, ...passages } = search;
   const denied = args.save === 'session' && !keep;
   request.check();

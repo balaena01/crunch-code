@@ -1484,6 +1484,7 @@ export class GmHost {
     const wrapped = (opts) => (gmToolOf(opts && opts.tool) ? Promise.resolve('allow') : approve(opts));
     if (approve.check) wrapped.check = (opts) => (gmToolOf(opts && opts.tool) ? Promise.resolve(null) : approve.check(opts));
     if (approve.full) wrapped.full = approve.full;
+    if (approve.mode) wrapped.mode = approve.mode;
     // the user's folders: it reads and writes them like its own folder, each write asked as its permission mode says
     // (Claude Code: --add-dir; our loop: more folders for its file tools)
     const folders = userFolders(this.settings);

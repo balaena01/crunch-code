@@ -25,14 +25,44 @@ export function resolveTarget(records) {
   return records.find((r) => r.family === 4) || records[0];
 }
 
-export function pinnedGet(u, { signal, limit, type, validators, check }) {
+export function pinnedGet(u, { signal, limit, type, validators, check, interactive = false }) {
   return new Promise((resolve, reject) => {
-    let pinned = null, connectTimer;
+    let pinned, socket, response, connectTimer, idleTimer, done = false;
     if (u.protocol !== 'https:' || u.port || u.username || u.password) fail('url_denied');
+    if (signal.aborted) fail('cancelled');
+    const finish = (err, value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(connectTimer);
+      clearTimeout(idleTimer);
+      socket?.removeListener('secureConnect', ready);
+      signal.removeEventListener('abort', cancel);
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const stop = (err, value) => {
+      if (done) return;
+      finish(err, value);
+      if (!req.destroyed) req.destroy();
+      if (response && !response.destroyed) response.destroy();
+    };
+    const cancel = () => stop(new SearchFault('cancelled'));
+    const timeout = () => stop(new SearchFault('timeout'));
+    const closed = () => stop(new SearchFault('unavailable'));
+    const ready = () => {
+      clearTimeout(connectTimer);
+      // Do not release the path, validators or query before TLS, address and live permission checks.
+      try {
+        check();
+        if (done || signal.aborted || req.destroyed) return cancel();
+        if (!socket.authorized || !pinned || socket.remoteAddress !== pinned.address) fail('url_denied');
+        req.end();
+      } catch (e) { stop(e); }
+    };
     const lookup = (host, options, cb) => {
       if (host !== u.hostname) return cb(new SearchFault('url_denied'));
       dns.lookup(host, { all: true, verbatim: true }, (err, addresses) => {
-        if (err || signal.aborted) return cb(new SearchFault('unavailable'));
+        if (err || done || signal.aborted) return cb(new SearchFault('unavailable'));
         try {
           check();
           pinned = resolveTarget(addresses);
@@ -50,34 +80,44 @@ export function pinnedGet(u, { signal, limit, type, validators, check }) {
         ...validators,
       },
     }, (res) => {
-      if (!pinned || res.socket.remoteAddress !== pinned.address) {
-        res.destroy();
-        return reject(new SearchFault('url_denied'));
+      if (done) return res.destroy();
+      response = res;
+      res.on('error', (err) => stop(err));
+      res.once('close', closed);
+      if (!pinned || res.socket?.remoteAddress !== pinned.address) return stop(new SearchFault('url_denied'));
+      // These statuses cannot yield a document. Preserve the policy and cooldown headers only.
+      if ([401, 403, 407, 429, 503].includes(res.statusCode)) {
+        return stop(null, { status: res.statusCode, headers: res.headers, raw: Buffer.alloc(0) });
       }
       const chunks = [];
       let size = 0;
       res.on('data', (chunk) => {
+        if (done || !chunk.length) return;
         size += chunk.length;
-        if (size > limit) return res.destroy(new SearchFault('too_large'));
+        if (size > limit) return stop(new SearchFault('too_large'));
+        // Allow a slow first byte. Only a gap within an unfinished body starts the idle timeout.
+        if (interactive) {
+          if (idleTimer) idleTimer.refresh();
+          else idleTimer = setTimeout(timeout, 15000);
+        }
         chunks.push(chunk);
       });
-      res.on('error', reject);
-      res.on('aborted', () => reject(new SearchFault(size > limit ? 'too_large' : 'unavailable')));
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: Buffer.concat(chunks) }));
+      res.once('aborted', closed);
+      res.once('end', () => {
+        if (res.complete === false) return closed();
+        if (!done) finish(null, { status: res.statusCode, headers: res.headers, raw: Buffer.concat(chunks) });
+      });
     });
-    connectTimer = setTimeout(() => req.destroy(new SearchFault('timeout')), 5000);
-    req.on('socket', (socket) => socket.once('secureConnect', () => {
-      clearTimeout(connectTimer);
-      // Do not release the path, validators or query before TLS, address and live permission checks.
-      try {
-        check();
-        if (signal.aborted) fail('cancelled');
-        if (!socket.authorized || !pinned || socket.remoteAddress !== pinned.address) fail('url_denied');
-        req.end();
-      } catch (e) { req.destroy(e); }
-    }));
-    req.on('close', () => clearTimeout(connectTimer));
-    req.on('error', reject);
+    // DNS, TCP and TLS share this timer and remain inside the overall request deadline.
+    connectTimer = setTimeout(timeout, interactive ? 10000 : 5000);
+    req.once('socket', (s) => {
+      socket = s;
+      if (!done) socket.once('secureConnect', ready);
+    });
+    req.once('close', closed);
+    req.on('error', (err) => stop(err));
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
   });
 }
 

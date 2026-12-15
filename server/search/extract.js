@@ -37,11 +37,45 @@ function trimMarkdown(text) {
   return text.replace(/(?<![ \t])[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// A discarded private destination must not turn its label into ordinary article text.
+function privateLink(href, base) {
+  if (href.length > 2048 || sensitive(href)) return true;
+  try {
+    const url = new URL(href, base);
+    return !!(url.username || url.password) || sensitive(decodeURIComponent(url.pathname));
+  } catch { return true; }
+}
+
+// Check access prompts before selecting the main article. Forms and overlays may otherwise be
+// discarded as page furniture while the article behind them is still present in the HTML.
+const gateMarker = /(?:^|[\s_./-])(?:age[-_]?(?:check|gate|verify|verification|confirm(?:ation)?|auth)|verify[-_]?age|(?:cookie|consent|privacy|login|auth)[-_]?(?:wall|gate|required)|paywall|cf-challenge|cf-turnstile|g-recaptcha|h-captcha)(?:$|[\s_./?#-])/i;
+function accessControl(tag, a) {
+  if (tag === 'input' && (/^password\/?$/i.test(a.type) || /\b(?:current-password|one-time-code)\b/i.test(a.autocomplete))) return true;
+  if (tag === 'form' && /(?:^|\/)(?:login|signin|sign-in|auth|consent)(?:$|[./?#_-])/i.test(a.action)) return true;
+  if (gateMarker.test(a.id) || gateMarker.test(a.class)) return true;
+  if (tag === 'script' || tag === 'iframe') return gateMarker.test(a.src);
+  return (tag === 'dialog' || a.role === 'dialog' || a['aria-modal'] === 'true') &&
+    /consent|cookie[-_ ]?(?:accept|confirm)|age[-_ ]?(?:check|verif)|同意|年齢確認/i.test([a.id, a.class, a['aria-label']].join(' '));
+}
+
+function accessPrompt(text) {
+  const s = text.normalize('NFKC').replace(/\s+/gu, ' ');
+  // "Verify your agent(s)" is not an age check. Keep matching age before joined markup or non-English text.
+  if (/\b(?:sign in|log in|login|authentication|consent|age verification) (?:is )?required\b/i.test(s) ||
+      /(?:sign in|log in|accept (?:all )?cookies|enable cookies|confirm your age) to (?:continue|view|access|proceed)/i.test(s) ||
+      /cookies (?:are required|required|must be enabled)|verify (?:your age(?!nts?\b)|you are human)|enter your (?:date of birth|birth date)/i.test(s) ||
+      /(?:are you|you must be) (?:at least )?(?:18|20|21|of legal drinking age)\b/i.test(s)) return true;
+  const compact = s.replace(/ /g, '');
+  return /年齢(?:を確認して|認証が必要|確認が必要)|(?:18|20|21)(?:歳|才)以上(?:ですか|でしょうか)|生年月日を入力して/.test(compact) ||
+    /(?:ログイン|サインイン|認証|同意)(?:が必要|してください)|同意して(?:進む|続行|入場)|(?:cookie|クッキー)(?:が必要|を有効にして)/i.test(compact);
+}
+
 export function extractHtml(html, url, allowExamples = false) {
   const stack = [], parts = [], links = [], ranges = [], headings = [];
   const examples = [];
   const screen = threadPage(url) ? sensitiveLocal : sensitive;
   let title = '', lang = '', pre = 0, hidden = 0, textSize = 0, count = 0, scripts = 0, robot = '';
+  let promptTail = '', noSnippet = false;
   function push(s) {
     if (!hidden && s) parts.push(s);
   }
@@ -75,8 +109,16 @@ export function extractHtml(html, url, allowExamples = false) {
       const end = html.indexOf('<', i + 1);
       let raw = html.slice(i, end < 0 ? undefined : end);
       i = end < 0 ? html.length : end;
-      if (hidden) continue;
       raw = decode(raw);
+      if (!pre && raw.trim()) {
+        // Include prompts split by inline markup, even inside a discarded form or dialog.
+        const probe = promptTail + raw;
+        if (accessPrompt(probe)) fail('not_public');
+        if (/^(?:年齢確認|年齢認証|同意確認|age verification|verify age)$/i.test(raw.trim()) &&
+            stack.some((f) => /^(?:h[1-3]|dialog|form)$/.test(f.tag) || f.modal)) fail('not_public');
+        promptTail = probe.slice(-96);
+      }
+      if (hidden) continue;
       if (!pre) raw = raw.replace(/\s+/gu, ' ');
       textSize += raw.trim().length;
       push(raw);
@@ -103,7 +145,9 @@ export function extractHtml(html, url, allowExamples = false) {
     if (tag === 'html' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}$/i.test(a.lang || '')) lang = a.lang;
     if (tag === 'meta' && /^(robots|crunchsearch)$/i.test(a.name)) robot += ', ' + (a.content || '');
     if (tag === 'meta' && /^refresh$/i.test(a['http-equiv'])) fail('redirect_denied');
-    if (tag === 'input' && /^password$/i.test(a.type)) fail('not_public');
+    // Markdown no longer has DOM offsets. Withhold all quotes if a range may be protected.
+    if ('data-nosnippet' in a) noSnippet = true;
+    if (accessControl(tag, a)) fail('not_public');
     if (/^(style|script|title|textarea|iframe)$/.test(tag)) {
       const tail = new RegExp('</' + tag + '\\s*>', 'ig');
       tail.lastIndex = i;
@@ -117,6 +161,7 @@ export function extractHtml(html, url, allowExamples = false) {
       /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(a.style || '') || a.role === 'navigation';
     const anchor = /^[a-z0-9_.:-]{1,128}$/i.test(a.id || '') && !screen(a.id) ? a.id : '';
     const f = { tag, hidden: skip, anchor };
+    if (a.role === 'dialog' || a['aria-modal'] === 'true') f.modal = true;
     stack.push(f);
     if (skip) hidden++;
     else {
@@ -144,6 +189,11 @@ export function extractHtml(html, url, allowExamples = false) {
         f.link = linked(a.href, url);
         f.nofollow = /\b(?:nofollow|ugc|sponsored)\b/i.test(a.rel || '');
         if (f.link) { push('['); f.start = parts.length; }
+        else if (privateLink(a.href, url)) {
+          push('[redacted]');
+          f.hidden = true;
+          hidden++;
+        }
       }
       if (/^(main|article|section|div|body)$/.test(tag) || a.role === 'main') {
         f.size = textSize;
@@ -170,14 +220,14 @@ export function extractHtml(html, url, allowExamples = false) {
   }
   chunks.push(parts.slice(start, end).join(''));
   const markdown = trimMarkdown(chunks.join(''));
-  if (/(?:just a moment|captcha|sign in required|access denied|ログインが必要|認証が必要)/iu.test(title)) fail('not_public');
+  if (accessPrompt(title) || /(?:just a moment|captcha|access denied|age verification|consent required|年齢確認|年齢認証|同意確認|^(?:ログイン|サインイン|sign in|log in|login)(?:$|[\s|｜-]))/iu.test(title)) fail('not_public');
   if (scripts && size < 80 && (!size || /(?:javascript|enable js|loading|読み込み中)/i.test(markdown) || /id=["'](?:app|root|__next)["']\s*>\s*<\//i.test(html))) fail('needs_render');
   const anchors = new Map();
   for (const h of headings) {
     if (chosen && (h.start < chosen.start || h.start >= chosen.end)) continue;
     if (!screen(h.line)) anchors.set(h.line, anchors.has(h.line) ? null : h.anchor);
   }
-  return { title, lang, markdown, anchors, links: links.slice(0, 5000), picked: chosen === dense && dense ? 'text' : chosen?.tag || 'body', robot,
+  return { title, lang, markdown, anchors, links: links.slice(0, 5000), picked: chosen === dense && dense ? 'text' : chosen?.tag || 'body', robot, noSnippet,
     ...(chunks.length > 1 ? { exampleParts: chunks } : {}) };
 }
 
@@ -205,6 +255,7 @@ export function documentOf(page, via = 'http') {
     /^https:\/\/docs\.python\.org\/(?:ja\/)?3\/library\/pathlib\.html$/.test(url);
   const screen = threadPage(url) ? sensitiveLocal : sensitive;
   const out = html ? extractHtml(text, url, examples) : { title: '', markdown: text, links: [], picked: null, robot: '' };
+  if (!html && accessPrompt(text.slice(0, 2048))) fail('not_public');
   const policy = textPolicy((headers['x-robots-tag'] || '') + ', ' + out.robot);
   if (policy.denied) fail('use_denied');
   if (out.markdown.length > 3000000 || out.markdown.split(/\r\n?|\n/, 120001).length > 120000) fail('too_large');
@@ -218,6 +269,7 @@ export function documentOf(page, via = 'http') {
     requested: page.requested || url, redirects: page.redirects || [], lang: out.lang || '', anchors: out.anchors,
     extractor: 'static-1',
     fetched: page.fetched, checked: page.checked, markdown, license, untrusted: true,
+    shareLimit: page.excerptAllowed && !out.noSnippet ? policy.shareLimit : 0,
     storable: !!license && !policy.noarchive && page.storable,
     links: policy.nofollow ? [] : out.links,
   };
