@@ -106,8 +106,27 @@ async function scenario(lang, phone) {
   result.fallback = fallback.length === invalid.length && fallback.every((b, i) => !b.querySelector('svg') && visible(b.querySelector('pre')) && b.querySelector('code').textContent === invalid[i]);
   root.replaceChildren();
   const branch = 'graph TD;A-->B;A-->C;B-->D;C-->D;D-->|再確認|B;D-.->|再入力|A;E-->F;F-->E';
+  // A second input skips two differently sized boxes and joins a longer chain.
+  const merge = [
+    'flowchart LR',
+    'P["海辺の撮影会\\n港から灯台までの写真を集める"] --> Q["日付で整理\\n(朝・昼・夜)"]',
+    'Q --> R["見開きの構図を決める\\n写真に説明を付けて\\nページごとに並べる\\n見本を確認"]',
+    'S["別冊の地図\\n(散歩コース)"] --> T["一冊にまとめる\\n全ページを確認"]',
+    'R --> T', 'T --> U["表紙を追加\\n写真集 2026"]', 'U --> V["印刷所に送る"]',
+  ].join('\n');
+  const merges = directions.map((d) => merge.replace('LR', d));
+  const busy = 'graph TD;A-->B-->C-->D;X-.->|地図|C;Y-->C;C-->C';
+  // Three parallel rows, two merges and two inputs approaching from below.
+  const parallel = [
+    'flowchart LR', 'Map[地図] --> Proof[校正]', 'Proof --> Book[製本]',
+    'Art[挿絵] --> Color[彩色]', 'Color --> Book', 'Card[付録] --> Print[印刷]',
+    'Book --> Box[梱包]', 'Print --> Box', 'Note[手紙] --> Box', 'Box --> Post[発送]',
+  ].join('\n');
+  const rowsByDirection = directions.map((d) => parallel.replace('LR', d));
+  const labelled = parallel.replace('--> Color', '-->|確認| Color');
   const samples = [...directions.map((d) => cycle.replace('LR', d)), 'graph TD;A<-->B', other, branch,
-    'graph BT;A-->|自分に戻る長いラベルを折り返して表示|A', 'graph LR;' + chain + '-->N0', sequence];
+    'graph BT;A-->|自分に戻る長いラベルを折り返して表示|A', 'graph LR;' + chain + '-->N0', ...merges, busy,
+    ...rowsByDirection, labelled, sequence];
   const history = tr.startAssistant('Mock');
   history.drawStored([text(samples.map((s) => fence('mermaid', s)).join('\n')), ...events('usage', 'step.end', 'turn.end')], apply);
   history.finish(stats);
@@ -140,6 +159,72 @@ async function scenario(lang, phone) {
     && !!graphs[7].querySelector('polyline[stroke-dasharray="4 3"]');
   result.self = graphs[8].querySelectorAll('polyline').length === 1 && graphs[8].textContent.includes('折り返して表示');
   result.maxCycle = graphs[9].querySelectorAll('g rect').length === 64 && graphs[9].querySelectorAll('polyline').length === 1;
+  directions.forEach((d, i) => {
+    const g = graphs[10 + i];
+    const horizontal = d === 'LR' || d === 'RL';
+    const u = horizontal ? 'x' : 'y', v = horizontal ? 'y' : 'x';
+    const sign = d === 'RL' || d === 'BT' ? -1 : 1;
+    const boxes = [...g.querySelectorAll('g rect')].map((r) => {
+      const m = r.parentElement.transform.baseVal[0].matrix;
+      return { x: m.e, y: m.f, w: r.width.baseVal.value, h: r.height.baseVal.value };
+    });
+    const half = (b, axis) => (axis === 'x' ? b.w : b.h) / 2;
+    const [first, source, next, last, join, ...rest] = boxes;
+    const bypass = g.querySelector('polyline')?.points;
+    const tips = [...g.querySelectorAll(':scope > polygon')].map((p) => p.points[0]);
+    result['main line ' + d] = [next, last, join, ...rest].every((b) => b[v] === first[v])
+      && [...g.querySelectorAll('path')].every((p) => p.getBBox()[horizontal ? 'height' : 'width'] === 0);
+    result['bypass ' + d] = bypass?.length === 3 && bypass[0][v] === source[v] && bypass[1][v] === source[v]
+      && bypass[0][u] === source[u] + sign * half(source, u) && bypass[1][u] === join[u]
+      && [next, last].every((b) => source[v] - b[v] - half(b, v) >= 12)
+      && bypass[2][u] === join[u] && bypass[2][v] === join[v] + half(join, v);
+    result['merge tips ' + d] = tips.length === 6 && tips[2][u] === join[u] && tips[2][v] === join[v] + half(join, v)
+      && tips[3][u] === join[u] - sign * half(join, u) && tips[3][v] === join[v];
+  });
+  const shared = graphs[samples.indexOf(busy)];
+  const tips = [...shared.querySelectorAll(':scope > polygon')].map(({ points: p }) => p[0].x + ',' + p[0].y);
+  result.busyMerge = tips.length === 6 && new Set(tips).size === 6 && shared.textContent.includes('地図')
+    && !!shared.querySelector('polyline[stroke-dasharray="4 3"]');
+  directions.forEach((d, i) => {
+    const g = graphs[samples.indexOf(rowsByDirection[i])];
+    const horizontal = d === 'LR' || d === 'RL';
+    const u = horizontal ? 'x' : 'y', v = horizontal ? 'y' : 'x';
+    const sign = d === 'RL' || d === 'BT' ? -1 : 1;
+    const paths = [...g.querySelectorAll(':scope > path, :scope > polyline')];
+    const heads = [...g.querySelectorAll(':scope > polygon')];
+    const boxes = [...g.querySelectorAll('g rect')].map((r) => {
+      const m = r.parentElement.transform.baseVal[0].matrix;
+      return { x: m.e, y: m.f, w: r.width.baseVal.value, h: r.height.baseVal.value };
+    });
+    const straight = (p) => p.getBBox()[horizontal ? 'height' : 'width'] === 0;
+    result['straight rows ' + d] = paths.length === 9 && [0, 2, 3, 4, 5, 8].every((j) => straight(paths[j]));
+    // Sample actual rendered curves, including the parts hidden behind boxes.
+    result['no penetration ' + d] = paths.every((p) => {
+      const length = p.getTotalLength();
+      for (let s = 1; s < length; s += 2) {
+        const { x, y } = p.getPointAtLength(s);
+        if (boxes.some((b) => Math.abs(x - b.x) < b.w / 2 - 0.1 && Math.abs(y - b.y) < b.h / 2 - 0.1)) return false;
+      }
+      return true;
+    });
+    const separate = (a, b) => a.x + a.width < b.x || b.x + b.width < a.x || a.y + a.height < b.y || b.y + b.height < a.y;
+    result['distinct arrows ' + d] = heads.length === 9 && heads.every((h, j) => {
+      const end = paths[j].getPointAtLength(paths[j].getTotalLength());
+      return Math.hypot(end.x - h.points[0].x, end.y - h.points[0].y) < 0.1 &&
+        heads.slice(j + 1).every((other) => separate(h.getBBox(), other.getBBox()));
+    });
+    const lanes = [...g.querySelectorAll('polyline')].map((p) => p.points);
+    result['ordered turns ' + d] = lanes.length === 2 && lanes.every((p) => p.length === 3
+      && p[0][v] === p[1][v] && p[1][u] === p[2][u] && p[1][v] > p[2][v])
+      && lanes[0][0][v] < lanes[1][0][v] && sign * (lanes[1][2][u] - lanes[0][2][u]) > 0;
+  });
+  const marked = graphs[samples.indexOf(labelled)];
+  // Both halves of each connection lie before the second node column.
+  // Label padding and font metrics can vary across browsers.
+  const secondColumn = marked.querySelectorAll('g rect')[4].parentElement.transform.baseVal[0].matrix.e;
+  const rowSegments = [...marked.querySelectorAll('path')].filter((p) => p.getBBox().x < secondColumn);
+  result.labelledRows = marked.textContent.includes('確認') && rowSegments.length === 6 &&
+    rowSegments.every((p) => p.getBBox().height === 0);
   const seq = graphs.at(-1);
   const messages = [...seq.querySelectorAll('.md-sequence-message')];
   result.order = messages.map((m) => m.textContent).join('/') === '送信/入力を検証/完了/修正を依頼/履歴を取得'
