@@ -106,10 +106,16 @@
         <!-- narrower computers (mobile.js is-narrow): くじら and COMBO are moved in here -->
         <div class="side-row" id="side-row"></div>
         <section class="panel quest-panel">
-          <!-- GameMaster's page: TODO | LOG tabs instead of the title (web/js/gm-todo.js) -->
-          <div class="panel-title"><span id="quest-title">QUEST LOG</span><span class="qtabs" id="qtabs" role="tablist" hidden><button type="button" role="tab" class="qtab" data-tab="todo">TODO<b class="qtab-n" hidden></b></button><button type="button" role="tab" class="qtab" data-tab="log">LOG</button></span></div>
-          <ol id="quest" class="quest"></ol>
-          <div id="todo" class="todo" hidden></div>
+          <!-- Keep the tab keys and panel ids shared by the 2D and tavern layouts. -->
+          <div class="panel-title">
+            <span id="quest-title" data-i18n="html.monitor"></span>
+            <span class="qtabs" id="qtabs" role="tablist" data-i18n-aria-label="html.progress" hidden>
+              <button type="button" role="tab" class="qtab" data-tab="todo" id="todo-tab" aria-controls="todo">TODO<b class="qtab-n" hidden></b></button>
+              <button type="button" role="tab" class="qtab" data-tab="log" id="monitor-tab" aria-controls="quest" data-i18n="html.monitor"></button>
+            </span>
+          </div>
+          <div id="quest" class="monitor" role="tabpanel" aria-labelledby="monitor-tab"></div>
+          <div id="todo" class="todo" role="tabpanel" aria-labelledby="todo-tab" hidden></div>
         </section>
       </aside>
     </main>
@@ -186,7 +192,7 @@
           <!-- the Cr, also on the LOG page (the HUD with it is on the MENU page; celebrate.js hudFrame) -->
           <span class="m-cr" id="m-cr"><i class="gem">◆</i><span class="m-cr-val"></span></span>
           <span class="m-dots" id="m-dots" aria-hidden="true"><i></i><i class="on"></i><i></i></span>
-          <button class="m-btn" id="m-open-side" aria-label="Open the status page (arena, Kujira, combo, quest log)" data-i18n-aria-label="html.m.openSide">▦</button>
+          <button class="m-btn" id="m-open-side" data-i18n-aria-label="html.m.openSide">▦</button>
           <button class="m-btn d-open-top-r" id="d-open-menu-top-r" type="button" aria-label="Open the menu (sessions, options)" data-i18n-aria-label="html.m.openMenu">☰</button>
         </div>
         <button class="m-scrim" id="m-scrim" tabindex="-1" aria-label="Close the menu" data-i18n-aria-label="html.m.closeMenu"></button>

@@ -37,7 +37,7 @@ const names = {
 export default {
   ja: {
     ...names,
-    'ult.help': '廃墟を改装した酒場をドラッグで見回す。夜汐くじらをタップしてCrを獲得。「話しかける」でGMと会話。スマホはログを左にスワイプしてTODOへ。もう一度左で受付へ。「2D」で元の表示に戻る。端末や2Dの演出設定にかかわらず、カメラやキャラクターが動きます。',
+    'ult.help': '廃墟を改装した酒場をドラッグで見回す。受付キャラをタップしてCrを獲得。「話しかける」でGMと会話。スマホはログを左にスワイプしてTODOとモニターへ。もう一度左で受付へ。「2D」で元の表示に戻る。端末や2Dの演出設定にかかわらず、カメラやキャラクターが動きます。',
     'ult.sound': '音',
     'ult.hostTap': '夜汐くじらをタップしてCrを獲得',
     'ult.turnLeft': '左を向く',
@@ -75,7 +75,6 @@ export default {
     'ult.received': '報告書を受け取りました',
     'ult.more': 'その他のメニュー',
     'ult.status': '進行状況',
-    'ult.emptyLog': '作業が始まると、ここに履歴が表示されます。',
     'ult.gmMenu': 'GMメニュー',
     'ult.unavailable': 'この画面ではゲームを開けません。',
     'ult.noGames': '3D描画が使えないため、ゲームは「2D」に戻って遊べます。',
@@ -146,7 +145,7 @@ export default {
   },
   en: {
     ...names,
-    'ult.help': 'Drag to look around the ruined tavern. Tap Yaseki Kujira to earn Cr. Select Talk to chat with the GM. On phones, swipe left from chat to open TODO. Swipe left again to return to the bar. Select 2D to switch back. Camera and character motion stay on regardless of device or 2D effects settings.',
+    'ult.help': 'Drag to look around the ruined tavern. Tap the host to earn Cr. Select Talk to chat with the GM. On phones, swipe left from chat for TODO and Monitor. Swipe left again to return to the bar. Select 2D to switch back. Camera and character motion stay on regardless of device or 2D effects settings.',
     'ult.sound': 'SOUND',
     'ult.hostTap': 'Tap Yaseki Kujira to earn Cr',
     'ult.turnLeft': 'Turn left',
@@ -184,7 +183,6 @@ export default {
     'ult.received': 'Report received',
     'ult.more': 'More actions',
     'ult.status': 'Status',
-    'ult.emptyLog': 'When work starts, its history will appear here.',
     'ult.gmMenu': 'GM menu',
     'ult.unavailable': 'Games are unavailable in this view.',
     'ult.noGames': '3D rendering is unavailable. Select 2D to play games.',

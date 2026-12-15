@@ -10,12 +10,15 @@ import { HttpError, httpError } from '../sessions.js';
 import { reqLang } from '../i18n.js';
 import { isLocalRequest } from '../security.js';
 import { usageList, usageItem, usageHistory } from '../usage.js';
-import { listDirs } from '../settings.js';
+import { DATA_DIR, listDirs } from '../settings.js';
+import { createHostSampler } from '../host-metrics.js';
 import { GLOBAL_INSTRUCTIONS, INSTRUCTION_BUDGET } from '../prompt.js';
 import { ProgressError } from '../progress.js';
 import { CasinoError } from '../casino.js';
 import { musicRoute } from '../music.js';
 import { NEXT } from './next.js';
+
+const hostMetrics = createHostSampler(DATA_DIR);
 
 // "Fetch available models": ask an OpenAI-compatible endpoint for GET /models
 function fetchModelIds(baseURL, apiKey) {
@@ -237,6 +240,7 @@ export async function appRoute(req, res, url, p, m, { store, settings, harnesses
 
 export async function pageRoute(req, res, url, p, m, { store, battle, progress, casino, readJson, sendJson, diagnostics }) {
   if (p === '/api/events' && m === 'GET') return store.feed(res);
+  if (p === '/api/monitor' && m === 'GET') return sendJson(res, 200, await hostMetrics());
   // OPTIONS → DATA: the diagnostics text a person reads and copies by hand (nothing is sent anywhere)
   if (p === '/api/diagnostics' && m === 'GET') return sendJson(res, 200, await diagnostics());
   // the shared battle (server/battle.js): its view, and the taps and loot of a page's arena

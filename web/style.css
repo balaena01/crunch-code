@@ -1006,25 +1006,6 @@ html:is(.is-mobile, .is-duo) .kb-only { display: none; }
 html:not(.is-mobile):not(.is-duo) .touch-only { display: none; }
 
 .quest-panel { display: flex; flex-direction: column; }
-.quest {
-  list-style: none;
-  margin: 0;
-  padding: 20px 12px 10px;
-  overflow-y: auto;
-  flex: 1;
-  font-family: var(--mono);
-  font-size: 11.5px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
-}
-.quest li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; padding: 3px 4px; border-radius: 5px; animation: q-in 0.3s ease-out; }
-.quest li:last-child { background: rgba(255, 255, 255, 0.04); }
-@keyframes q-in { from { opacity: 0; transform: translateX(-8px); } }
-/* a line that came while the QUEST LOG was off screen (a phone's other page; quest-log.js quest): no slide in, no one saw it */
-.quest li.quiet { animation: none; }
-.qi { text-align: center; }
-.qt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
-.qtime { color: var(--dim); font-size: 10px; }
 
 /* ── approval encounter (DOM part: readable details + the decision) ── */
 .encounter {
@@ -1572,7 +1553,7 @@ body.calm .brand-mark { animation: none; }
 /* Every width is either the phone layout (mobile.js html.is-mobile: under 700px wide, or under 500px tall on a
    touch screen) or this computer layout; the computer layout never stacks its panels. */
 /* narrower computers and open foldables (mobile.js html.is-narrow: 700–1100px wide): the same layout, tighter.
-   くじら and COMBO sit in the side column between ARENA and QUEST LOG (#side-row); the input row keeps its width */
+   Kujira and COMBO sit in the side column between ARENA and the progress panel (#side-row). the input row keeps its width */
 .side-row { display: none; }
 html.is-narrow #app { gap: 8px; padding: 10px 12px 12px; }
 html.is-narrow .hud { gap: 8px; flex-wrap: wrap; row-gap: 6px; }
@@ -1613,7 +1594,7 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 @media (max-height: 760px) {
   html.is-narrow .side-row .kj-face { width: 48px; height: 48px; }
   html.is-narrow .side-row .stage-row { display: none; }
-  /* a BOSS on a short narrower computer (an open foldable): the QUEST LOG steps aside while it waits, so the arena
+  /* a BOSS on a short narrower computer (an open foldable): the progress panel steps aside while it waits, so the arena
      has room to show what the BOSS asks without scrolling a sliver of it (a phone: the arena grows to 58%, above) */
   html.is-narrow .side:has(.encounter:not([hidden])) { grid-template-rows: minmax(150px, 1fr) auto; }
   html.is-narrow .side:has(.encounter:not([hidden])) .quest-panel { display: none; }
@@ -1644,8 +1625,6 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 .ctx-btn + .ws-btn { margin-left: 0; }
 .ctx-btn.has { color: var(--lemon); border-color: color-mix(in srgb, var(--lemon) 40%, var(--line)); }
 .ctx-btn small { color: var(--orange); font-family: var(--mono); font-size: 9px; }
-.quest li.link { cursor: pointer; }
-.quest li.link:hover .qt { color: var(--lemon); text-decoration: underline dotted; text-underline-offset: 3px; }
 
 .ctx-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; width: 100%; text-align: left; font: 11px var(--body); color: var(--dim); background: linear-gradient(90deg, color-mix(in srgb, var(--gold) 9%, transparent), transparent 70%); border: 1px dashed color-mix(in srgb, var(--gold) 45%, var(--line)); border-left: 3px solid var(--gold); border-radius: 6px; padding: 5px 9px; cursor: pointer; transition: background 0.15s, border-color 0.15s; }
 .ctx-line:hover { background: linear-gradient(90deg, color-mix(in srgb, var(--gold) 16%, transparent), transparent 80%); border-color: var(--gold); }
@@ -1833,7 +1812,7 @@ html.is-mobile #app > :is(.hud, .grid) { display: none; }
 html.is-mobile .m-pager { display: block; position: relative; height: 100%; overflow: hidden; overflow: clip; overscroll-behavior: none; }
 html.is-mobile, html.is-mobile body { overscroll-behavior-x: none; }
 /* in the pages a sideways swipe is never the browser's (it is mobile.js's: the pages turn), up and down and pinch
-   are. A touch only follows the touch-action of the boxes up to the first one that scrolls (the LOG, the quest log),
+   are. A touch only follows the touch-action of the boxes up to the first one that scrolls (the LOG, the progress panel),
    so every box says it. What scrolls sideways itself (a code block, a tool's output, a table, a field) keeps it:
    the box that scrolls and everything in it (a touch on a table's cell asks the cell, the row and the table too) */
 html.is-mobile .m-pager, html.is-mobile .m-pager * { touch-action: pan-y pinch-zoom; }
@@ -1912,11 +1891,11 @@ html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .input-wrap { grid
 html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .actions { grid-column: 1 / -1; grid-row: 2; flex-direction: row; }
 html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .input-tools { grid-row: 3; }
 html:is(.is-mobile, .is-duo) body.busy .composer:not(.rest) > .actions > :is(.send, .steer, .stop) { flex: 1 1 0; min-width: 0; min-height: 44px; font-size: 15px; }
-/* STATUS page, top to bottom: くじら + COMBO, QUEST LOG, the ticker, ARENA (at the bottom, where the thumb
+/* STATUS page, top to bottom: Kujira + COMBO, the progress panel, the ticker, ARENA (at the bottom, where the thumb
    reaches; the page's bottom padding keeps it above the home bar) */
 html.is-mobile .arena-panel { flex: 0 0 40%; margin-top: 10px; }
 .m-row { display: flex; gap: 10px; flex: none; }
-/* a phone held sideways: ARENA on the left at the full height, くじら + COMBO, QUEST LOG and the ticker on the right */
+/* a phone held sideways: ARENA on the left at the full height, Kujira + COMBO, the progress panel and the ticker on the right */
 @media (orientation: landscape) {
   html.is-mobile .m-side { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 8px 12px; }
   html.is-mobile .m-side > .arena-panel { grid-column: 1; grid-row: 1 / -1; min-height: 0; }
@@ -1930,10 +1909,6 @@ html.is-mobile :is(.combo-main, .combo-side) { min-width: 0; }
 html.is-mobile #combo { font-size: 32px; }
 html.is-mobile #mult { font-size: 16px; }
 html.is-mobile .quest-panel { flex: 1; min-height: 0; margin-top: 10px; }
-/* the QUEST LOG on a phone: the newest lines that fit, at the bottom of the box; older ones are cut off at its top.
-   It does not scroll (quest-log.js keeps the newest QUEST_PHONE lines on the page) */
-html.is-mobile .quest { overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
-html.is-mobile .quest > li { flex: none; }
 /* MENU page / drawer */
 html:is(.is-mobile, .is-duo) .m-menu :is(.hud-dopa, .hud-level) { width: auto; min-width: 0; }
 html:is(.is-mobile, .is-duo) .m-menu .hud-level { display: block; }
@@ -2556,7 +2531,7 @@ html.is-mobile .us-foot { padding: 6px 14px 10px; }
 .gd-held { margin-top: 6px; font-size: 11px; color: var(--red); line-height: 1.4; }
 .log-conn:not([hidden]) ~ .log-newest { bottom: 76px; }
 
-/* ── ARENA OFF (prefs.arenaOff: hide ARENA & stop rendering; widen LOG while keeping QUEST LOG, TODO, DIFF/FILE and BOSS intact) ── */
+/* ── ARENA OFF (prefs.arenaOff: hide ARENA & stop rendering; widen LOG while keeping the progress panel, DIFF/FILE and BOSS intact) ── */
 html.arena-off .arena-panel { display: none; }
 html.arena-off #arena,
 html.arena-off .arena-screen,
@@ -2599,7 +2574,7 @@ html.arena-off:not(.is-mobile):not(.is-narrow):not(.is-duo) .side {
 html.arena-off:not(.is-mobile):not(.is-narrow):not(.is-duo) .side:has(.encounter:not([hidden])) {
   grid-template-rows: minmax(0, max-content) minmax(120px, 1fr);
 }
-/* Desktop narrow (700-1100px): side-row (Kujira+COMBO) on top + full-height QUEST LOG / TODO below */
+/* Desktop narrow (700-1100px): side-row (Kujira+COMBO) on top + full-height TODO and the monitor below */
 html.arena-off.is-narrow .grid:not(.side-sized) {
   grid-template-columns: minmax(0, 1fr) minmax(240px, 28%);
 }
@@ -2620,7 +2595,7 @@ html.arena-off.is-narrow .side:has(.encounter:not([hidden])) {
     display: none;
   }
 }
-/* Phone (STATUS page): QUEST LOG / TODO takes full height; BOSS card fits cleanly when open */
+/* Phone (STATUS page): TODO and the monitor take full height; BOSS card fits cleanly when open */
 html.arena-off.is-mobile .arena-panel:has(.encounter:not([hidden])) {
   flex: 0 1 auto;
   max-height: 72%;
@@ -2732,14 +2707,14 @@ html.is-duo .side-row .stage-row { display: none; }
 html.is-duo .side:has(.quest-panel.with-todo) {
   grid-template-rows: auto minmax(130px, 0.42fr) auto minmax(150px, 0.58fr);
 }
-/* BOSS approval on short duo landscape: step QUEST LOG aside so the BOSS card keeps full height */
+/* BOSS approval on short duo landscape: step the progress panel aside so the BOSS card keeps full height */
 @media (max-height: 700px) {
   html.is-duo .side:has(.encounter:not([hidden])) {
     grid-template-rows: auto minmax(150px, 1fr) auto;
   }
   html.is-duo .side:has(.encounter:not([hidden])) .quest-panel { display: none; }
 }
-/* ARENA OFF in duo mode: keep compact status + full-height QUEST LOG / TODO */
+/* ARENA OFF in duo mode: keep compact status + full-height TODO and the monitor */
 html.arena-off.is-duo .side {
   grid-template-rows: auto auto minmax(0, 1fr);
 }

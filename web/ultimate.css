@@ -464,7 +464,7 @@ html[data-tavern] #app :is(.diff-panel,.quest-panel,.arena-panel) {
 }
 html[data-tavern] #app .diff-panel { z-index: 7; background: #071521fa; }
 html[data-tavern] .diff-head { padding-top: 8px; }
-/* Status contains the task phase and the quest log. The playable ARENA
+/* Status contains the task phase, TODO and the monitor. The playable ARENA
    controls and TAP surface live at the bar. Keep approval controls intact. */
 html[data-tavern] #app .arena-panel { bottom: auto; min-height: 0; height: auto; }
 html[data-tavern] #app .quest-panel { top: calc(var(--u-top) + 56px); }
