@@ -62,6 +62,8 @@
 .tj-item-act { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .tj-viewer { padding: 10px; border: 1px solid var(--gold); background: var(--panel); display: grid; gap: 8px; min-width: 0; }
+.tj-detail-dialog { width: min(680px, 92vw); max-height: 85dvh; padding: 0; border: 0; margin: auto; color: var(--ink); background: var(--panel); font: 12px/1.5 var(--body); overflow-wrap: anywhere; }
+.tj-detail-dialog::backdrop { background: rgb(0 0 0 / 60%); }
 .tj-pre { margin: 0; padding: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: 11px/1.45 var(--mono); max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
 
 .tj-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -69,12 +71,29 @@
 .tj-status.warn { color: var(--gold); }
 .tj-status.bad { color: var(--red); }
 .tj-review { padding: 10px; border: 1px solid var(--line); background: var(--panel); display: grid; gap: 8px; min-width: 0; }
-.tj-warn-list { margin: 0; padding-left: 18px; color: var(--gold); font-size: 11px; }
-.tj-warn-list.bad { color: var(--red); }
+.tj-review[hidden] { display: none; }
+.tj-worker-review { display: grid; gap: 6px; min-width: 0; padding: 10px; background: var(--bg2); border-inline-start: 3px solid var(--gold); overflow-wrap: anywhere; }
+.tj-worker-review.ready { border-inline-start-color: var(--mint); }
+.tj-worker-review .tj-help { color: var(--ink2); }
+.tj-train-controls > .tj-actions .chip:disabled { cursor: not-allowed; opacity: .5; }
+.tj-worker-review .chip { max-width: 100%; min-height: 32px; white-space: normal; overflow-wrap: anywhere; }
+.tj-worker-review .tj-actions { margin-top: 2px; }
+.tj-worker-review.ready .tj-actions { justify-content: space-between; }
+.tj-worker-review.ready .primary { color: var(--mint); border-color: var(--mint); font-weight: 700; }
+.tj-warn-list { margin: 0; padding-left: 18px; color: var(--gold); font-size: 11px; overflow-wrap: anywhere; }
+.tj-warn-list.bad { color: var(--red); padding-left: 0; max-height: 30em; overflow-y: auto; }
+.tj-warn-list.bad li { display: flex; align-items: center; gap: 6px; justify-content: space-between; padding: 1px 0; }
+.tj-finding { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; line-height: 1.35; }
+.tj-finding-label { display: block; color: var(--ink); font-size: 12px; }
+.tj-warn-list.bad .chip { flex: none; }
+html.is-mobile :is(.tj-warn-list.bad, .tj-detail-dialog) .chip { min-height: 30px; font-size: 12px; }
 .tj-off-box { padding: 8px 10px; border: 1px dashed var(--line); background: var(--panel); color: var(--dim); font-size: 11px; }
-.tj-train-controls { display: grid; gap: 10px; }
+.tj-train-controls { display: grid; gap: 10px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 
 html.is-mobile .tj-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html.is-mobile .tj-targets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 html.is-mobile .tj-form-grid { grid-template-columns: minmax(0, 1fr); }
 html.is-mobile .tj-actions .chip { min-height: 40px; }
+@media (max-width: 480px) {
+  .tj-worker-review .tj-actions .chip { width: 100%; min-height: 40px; }
+}

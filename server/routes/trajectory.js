@@ -3,6 +3,9 @@
 // server/index.js calls trajectoryRoute with deps ({ trajectory, readJson, sendJson }); never imports server/index.js.
 import { NEXT } from './next.js';
 
+// Worker policy is server-owned, including the initial check before a retry.
+const clientWorkerPolicy = body => body?.format === 'worker_only' && Object.hasOwn(body, 'overrides');
+
 export async function trajectoryRoute(req, res, url, p, m, { trajectory, readJson, sendJson }) {
   if (!trajectory) return NEXT;
   if (p !== '/api/trajectory' && !p.startsWith('/api/trajectory/')) return NEXT;
@@ -66,10 +69,19 @@ export async function trajectoryRoute(req, res, url, p, m, { trajectory, readJso
     }
   }
 
+  // The ticket is in the body, never in a URL. A late cancel cannot revoke a newer check.
+  if (p === '/api/trajectory/export/review' && m === 'DELETE') {
+    const body = await readJson(req, 1024);
+    trajectory.cancelWorkerReview(body?.workerPathTicket);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // POST /api/trajectory/export/review (Pre-export policy & audit check)
   if (p === '/api/trajectory/export/review' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
+    if (clientWorkerPolicy(body)) return sendJson(res, 400, { error: 'Invalid Worker export options' });
     const rev = trajectory.reviewExport(body || {});
+    if (rev.workerPathReview) res.setHeader('Cache-Control', 'no-store');
     if (rev.blocked && rev.code === 'TRAINING_EXPORT_DISABLED') {
       return sendJson(res, 403, { error: rev.error, code: rev.code, review: rev });
     }
@@ -79,12 +91,15 @@ export async function trajectoryRoute(req, res, url, p, m, { trajectory, readJso
   // POST /api/trajectory/export (JSONL download; enforces trainingExportEnabled, Training Policy Gate & mandatory audit)
   if (p === '/api/trajectory/export' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
+    if (clientWorkerPolicy(body)) return sendJson(res, 400, { error: 'Invalid Worker export options' });
     const out = trajectory.exportJsonl(body || {});
     if (out.blocked) {
+      if (out.workerPathReview) res.setHeader('Cache-Control', 'no-store');
       const status = out.code === 'TRAINING_EXPORT_DISABLED' ? 403 : 422;
       return sendJson(res, status, {
         error: out.error,
         code: out.code,
+        ...(out.workerPathReview && { workerPathReview: out.workerPathReview }),
         criticalWarnings: out.criticalWarnings || [],
       });
     }
@@ -94,6 +109,7 @@ export async function trajectoryRoute(req, res, url, p, m, { trajectory, readJso
       'Cache-Control': 'no-store',
       'X-Trajectory-Count': String(out.trajectoryCount),
       'X-Trajectory-Lines': String(out.lineCount),
+      ...(out.excludedByPathCount && { 'X-Worker-Path-Excluded': String(out.excludedByPathCount) }),
       'X-Export-Mode': out.exportMode,
       'X-Policy-Version': out.policyVersion,
     });

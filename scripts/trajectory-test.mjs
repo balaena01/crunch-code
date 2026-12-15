@@ -1357,6 +1357,1110 @@ await test('21. Handles 0-1 slash WSL & file:/ URIs, escaped \\n/\\r/\\t POSIX p
   assert.equal(auditTrajectory({ text: 'Example placeholder: /Users/... (ellipsis only)' }).hasCritical, false, 'literal /Users/... ellipsis placeholder must not false-positive');
 });
 
+await test('21a. Legacy WSL home paths and escaped UNC paths share aliases and survive repeated masking', async () => {
+  const tail = 'SampleOS/home/exampleperson/sampleapp/src/file.js';
+  const legacy = '////////wsl/' + tail;
+  const inputs = [
+    legacy, '/wsl/' + tail, '//wsl/' + tail, 'file:////wsl/' + tail,
+    'file://wsl.localhost/' + tail, '//wsl$/' + tail, '/home/exampleperson/sampleapp/src/file.js',
+    '//wsl/SampleOS/mnt/c/Users/exampleperson/sampleapp/src/file.js',
+    '//wsl/SampleOS/home\\exampleperson\\sampleapp\\src\\file.js',
+    '//wsl.localhost/SampleOS\\home/exampleperson\\work\\sampleapp\\src\\file.js',
+    'file://wsl$/SampleOS/home/exampleperson/work/sampleapp/src/file.js',
+    '/cygdrive/c/Users/exampleperson/sampleapp/src/file.js', '/private/Users/exampleperson/sampleapp/src/file.js',
+    legacy.replaceAll('/', '\\/'),
+  ];
+  for (const width of [1, 2, 4, 8]) {
+    const sep = '\\'.repeat(width);
+    const unc = sep.repeat(2) + 'wsl.localhost' + sep + tail.replaceAll('/', sep);
+    const verbatim = [sep.repeat(2) + '?', 'UNC', 'wsl$', ...tail.split('/')].join(sep);
+    inputs.push(unc, verbatim, ['C:', 'Users', 'exampleperson', 'sampleapp', 'src', 'file.js'].join(sep));
+    const masked = new TrajectoryMasker({ noHostContext: true, mode: 'normalized' }).maskText(unc);
+    assert.equal(masked, [sep.repeat(2) + 'wsl.localhost', 'distro', 'home', 'user', 'project', 'src', 'file.js'].join(sep));
+    const shortName = ['C:', 'Users', 'n', 'work', 'sampleapp', 'new_dir', 'file.js'].join(sep);
+    assert.equal(remaskTrajectoryPaths({ path: shortName }, { mode: 'normalized' }).path,
+      ['C:', 'Users', 'user', 'work', 'project', 'new_dir', 'file.js'].join(sep));
+  }
+  for (const text of inputs) {
+    assert.ok(auditTrajectory({ text }).criticalWarnings.some(w => w.kind === 'raw_user_path'));
+  }
+  const ordinary = 'wsl --list | wsl.exe -d SampleOS | wsl/docs/install | /wsl/guide | /docs/wsl/example | exampleperson';
+  const original = {
+    inputs, ordinary,
+    text: 'first\\n' + legacy + '\\r\\n' + legacy + '\\t/Users/exampleperson/sampleapp/src/file.js',
+    json: JSON.stringify({ args: JSON.stringify({ cwd: legacy }) }),
+  };
+  const once = remaskTrajectoryPaths(original);
+  assert.equal(once.ordinary, ordinary);
+  const match = once.inputs[0].match(/^\/{8}wsl\/(wsl_[a-f0-9]+)\/home\/(user_[a-f0-9]+)\/(proj_[a-f0-9]+)\/src\/file\.js$/);
+  assert.ok(match);
+  for (const text of once.inputs) {
+    assert.doesNotMatch(text, /SampleOS|exampleperson|sampleapp/i);
+    assert.ok(text.includes(match[2]) && text.includes(match[3]) && text.endsWith('file.js'));
+    if (/wsl/i.test(text)) assert.ok(text.includes(match[1]));
+  }
+  assert.equal(once.text, 'first\\n' + once.inputs[0] + '\\r\\n' + once.inputs[0] + '\\t/Users/' + match[2] + '/' + match[3] + '/src/file.js');
+  assert.equal(JSON.parse(JSON.parse(once.json).args).cwd, once.inputs[0]);
+  assert.deepEqual(remaskTrajectoryPaths(once), once);
+  assert.equal(auditTrajectory(once).hasCritical, false);
+  const partial = '//wsl/wsl_abc123/home/exampleperson/work/proj_123abc/file.js';
+  const repaired = remaskTrajectoryPaths({ text: partial });
+  assert.match(repaired.text, /^\/\/wsl\/wsl_abc123\/home\/user_[a-f0-9]+\/work\/proj_123abc\/file\.js$/);
+  assert.deepEqual(remaskTrajectoryPaths(repaired), repaired);
+
+  const win = 'C:\\Users\\exampleperson\\work\\sampleapp\\src\\file.js';
+  const adjacent = legacy + '\\r\\nnext line\\n' + win + '\\t' + win;
+  const normalized = remaskTrajectoryPaths({ text: adjacent }, { mode: 'normalized' });
+  const winAlias = 'C:\\Users\\user\\work\\project\\src\\file.js';
+  assert.equal(normalized.text, '////////wsl/distro/home/user/project/src/file.js\\r\\nnext line\\n' + winAlias + '\\t' + winAlias);
+  for (const mode of ['normalized', 'relative']) {
+    const masked = remaskTrajectoryPaths({
+      text: adjacent,
+      posix: '/home/exampleperson/work/sampleapp/src/file.js',
+      mixed: '//wsl.localhost/SampleOS/home\\exampleperson/work/sampleapp/src/file.js',
+      uri: 'file://wsl$/' + tail + '\\n' + win,
+    }, { mode });
+    assert.doesNotMatch(JSON.stringify(masked), /SampleOS|exampleperson|sampleapp/i);
+    assert.ok(masked.uri.includes('file://wsl$/distro/home/user/project/src/file.js\\n'));
+    assert.equal(auditTrajectory(masked).hasCritical, false);
+    assert.deepEqual(remaskTrajectoryPaths(masked, { mode }), masked);
+    const capture = new TrajectoryMasker({ mode, homeDir: '/home/exampleperson', noHostContext: true });
+    assert.doesNotMatch(capture.maskText(legacy), /SampleOS|exampleperson|sampleapp/i);
+  }
+});
+
+await test('21b. Review and all six export formats repair legacy WSL paths in memory and still block leaks', async () => {
+  const overrides = [{
+    match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+    training_allowed: true, policy_basis: 'Synthetic export test', custom_agreement: makeValidAgreement(),
+  }];
+  const legacy = '//////wsl/SampleOS/home/exampleperson/work/sampleapp/src/file.js';
+  for (const format of ['debug_trace', ...TRAINING_EXPORT_FORMATS]) {
+    const options = { format, overrides, trainingExportEnabled: true };
+    const trace = normalizeTrajectory({
+      sessionId: 's-legacy-wsl', agent_role: format === 'gm_only' ? 'gm' : 'worker', overrides,
+      model: { provider: 'ollama', model: 'qwen2.5-coder' },
+      inputMessages: [{ role: 'user', content: 'Check ' + legacy + ' and ' + legacy }],
+      events: [{ type: 'text.delta', text: 'Done.' }],
+    });
+    const before = JSON.stringify(trace);
+    const review = reviewExport([trace], options);
+    const result = exportJsonl([trace], options);
+    assert.equal(review.criticalCount, 0, format);
+    assert.equal(review.matchedCount, 1, format);
+    assert.equal(result.ok, true, format);
+    assert.equal(result.lineCount, 1, format);
+    assert.equal(validateExportLine(result.jsonl, format).ok, true, format);
+    for (const record of [review.samples[0], JSON.parse(result.jsonl)]) {
+      assert.equal(auditTrajectory(record).hasCritical, false);
+      assert.doesNotMatch(JSON.stringify(record), /SampleOS|exampleperson|sampleapp/i);
+      const content = (record.messages || record.context_messages)[0].content;
+      assert.match(content, /^Check (\/{6}wsl\/wsl_[a-f0-9]+\/home\/user_[a-f0-9]+\/work\/proj_[a-f0-9]+\/src\/file\.js) and \1$/);
+    }
+    assert.equal(JSON.stringify(trace), before);
+    for (const [content, remaskPaths, kind] of [
+      [legacy, false, 'raw_user_path'],
+      ['\\\\wsl$\\wsl_abc123\\home\\exampleperson\\sampleapp', false, 'raw_user_path'],
+      ['//wsl/SampleOS/home/user_abc123/proj_abcdef', false, 'raw_user_path'],
+      ['prefix/home/exampleperson/sampleapp', true, 'raw_user_path'],
+      [legacy.replace('sampleapp', FAKE_ANTHROPIC), true, 'anthropic_key'],
+    ]) {
+      const unsafe = { ...trace, messages: [{ role: 'user', content }, ...trace.messages.slice(1)] };
+      const opts = { ...options, remaskPaths };
+      const blocked = exportJsonl([unsafe], opts);
+      const refused = reviewExport([unsafe], opts);
+      assert.equal(refused.blocked, true, format);
+      assert.equal(refused.samples.length, 0, 'blocked previews must not expose unmasked content');
+      assert.equal(blocked.code, 'AUDIT_FAILED', format);
+      assert.equal(blocked.jsonl, '');
+      assert.ok(blocked.criticalWarnings.some(w => w.kind === kind && w.severity === 'critical'));
+    }
+  }
+});
+
+await test('21c. A forward WSL path preserves following text escapes, color codes and relative paths', async () => {
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const masker = new TrajectoryMasker({ noHostContext: true, mode });
+    for (const prefix of ['//wsl.localhost/', 'file://wsl$/', '/////wsl/']) {
+      const path = prefix + 'SampleOS/home/exampleperson/work/sampleapp/src/run.js';
+      const alias = masker.maskPath(path);
+      assert.doesNotMatch(alias, /SampleOS|exampleperson|sampleapp/i);
+      for (const suffix of [
+        '\\nlib/a.js', '\\tsrc/file', '\\rdocs/guide', '\\r\\nlib/app', '\\u0026arg=1', '\\n./rel', '\\t../app', '\\bnotes/txt', '\\"',
+        '\\x1b[0mnext', '\\033[31mnext', '\\e[0mnext', '\\x1B[1;32mnext\\e[0m', '\\\\x1b[0mnext/lib.js',
+      ]) {
+        const text = 'before ' + path + suffix + ' after';
+        const expected = 'before ' + alias + suffix + ' after';
+        assert.equal(masker.maskText(text), expected);
+        assert.equal(remaskTrajectoryPaths({ text: expected }, { mode }).text, expected);
+      }
+      const home = prefix + 'SampleOS/home/exampleperson';
+      for (const folder of ['env', 'e', '0', '033data', 'x1bfiles', 'e[0folder']) {
+        const mixed = home + '\\' + folder + '\\src\\file.js';
+        const masked = masker.maskText(mixed);
+        assert.equal(masked, masker.maskPath(mixed));
+        assert.ok(!masked.split(/[\\/]/).includes(folder));
+      }
+      for (const color of ['\\x1b[0m', '\\033[31m', '\\e[0m']) {
+        const mixed = home + '/work\\repo';
+        assert.equal(masker.maskText(mixed + color + 'next'), masker.maskPath(mixed) + color + 'next');
+        for (const next of [
+          '/home/otherperson/work/otherapp/a.js', 'D:\\Users\\otherperson\\work\\otherapp\\a.js',
+          'file:///home/otherperson/work/otherapp/a.js', '/////wsl/OtherOS/home/otherperson/work/otherapp/a.js',
+        ]) {
+          const text = alias + color + next;
+          assert.ok(auditTrajectory({ text }).criticalWarnings.some(w => w.kind === 'raw_user_path'));
+          const masked = masker.maskText(text);
+          assert.equal(masked, alias + color + masker.maskPath(next));
+          assert.doesNotMatch(masked, /OtherOS|otherperson|otherapp/i);
+          assert.equal(remaskTrajectoryPaths({ text: masked }, { mode }).text, masked);
+        }
+      }
+      for (const suffix of ['\\nplain\\tmore', '\\r\\nnext', '\\n.\\doc', '\\t..\\lib', '\\titem\\u0026more']) {
+        assert.equal(masker.maskText(home + suffix), masker.maskPath(home) + suffix);
+      }
+      for (const tail of ['\\repo\\src', '/work\\repo\\src\\file.js', '\\\\newapp\\\\src', '\\work\\taskapp\\src', '\\work\\repo']) {
+        const mixed = home + tail;
+        const masked = masker.maskPath(mixed);
+        assert.doesNotMatch(masked, /SampleOS|exampleperson|repo|newapp|taskapp/i);
+        for (const suffix of ['', '\\nlib/a.js', '\\tsrc/file', '\\rdocs/guide', '\\r\\nlib/app', '\\u0026arg=1']) {
+          const text = 'before ' + mixed + suffix + ' after';
+          assert.equal(masker.maskText(text), 'before ' + masked + suffix + ' after');
+          const repaired = remaskTrajectoryPaths({ text }, { mode });
+          assert.doesNotMatch(repaired.text, /SampleOS|exampleperson|repo|newapp|taskapp/i);
+          assert.ok(repaired.text.endsWith(suffix + ' after'));
+          assert.deepEqual(remaskTrajectoryPaths(repaired, { mode }), repaired);
+        }
+      }
+    }
+  }
+});
+
+await test('21d. Capture a complete known WSL root with whitespace and quotes before matching generic paths', async () => {
+  const workspace = "//wsl.localhost/SampleOS/home/exampleperson/work/Example's Archive";
+  const unc = workspace.replaceAll('/', '\\');
+  const service = createTrajectoryService({ dataDir: makeTempDataDir('wsl-capture') });
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const masker = new TrajectoryMasker({ noHostContext: true, mode, workspace, username: 'exampleperson' });
+    for (const root of [workspace, unc, unc.replaceAll('\\', '\\\\'), 'file:' + workspace, workspace.replace('wsl.localhost', 'wsl$')]) {
+      const file = root + (root.startsWith('\\\\\\\\') ? '\\\\' : root.startsWith('\\') ? '\\' : '/') + 'file.js';
+      for (const quote of ['"', "'", '\\"', '']) {
+        const text = 'run ' + quote + file + quote + ' now';
+        const input = { environment: { workspace }, text };
+        const captured = masker.maskTrajectory(input);
+        assert.equal(captured.ok, true);
+        assert.doesNotMatch(JSON.stringify(captured.masked), /SampleOS|exampleperson|Example's|Archive/i);
+        assert.equal(captured.masked.text, 'run ' + quote + masker.maskPath(file) + quote + ' now');
+        assert.deepEqual(remaskTrajectoryPaths(captured.masked, { mode }), captured.masked);
+        const repaired = remaskTrajectoryPaths(input, { mode });
+        assert.doesNotMatch(JSON.stringify(repaired), /SampleOS|exampleperson|Example's|Archive/i);
+        assert.ok(repaired.text.startsWith('run ' + quote) && repaired.text.endsWith('file.js' + quote + ' now'));
+        assert.deepEqual(remaskTrajectoryPaths(repaired, { mode }), repaired);
+        assert.equal(input.text, text);
+      }
+    }
+
+    const quotedRoot = workspace.replace("Example's Archive", 'Example "Demo" Archive');
+    const quoted = new TrajectoryMasker({ noHostContext: true, mode, workspace: quotedRoot });
+    for (const suffix of ['.', '!', '/file.js\\nlib/a.js']) {
+      const input = { environment: { workspace: quotedRoot }, text: 'see ' + quotedRoot.replaceAll('"', '\\"') + suffix };
+      const captured = quoted.maskTrajectory(input);
+      assert.equal(captured.ok, true);
+      assert.equal(captured.masked.text, 'see ' + quoted.maskPath(quotedRoot) + suffix);
+      const repaired = remaskTrajectoryPaths(input, { mode });
+      assert.doesNotMatch(repaired.text, /Example|Demo|Archive|SampleOS/i);
+      assert.ok(repaired.text.endsWith(suffix));
+      assert.deepEqual(remaskTrajectoryPaths(repaired, { mode }), repaired);
+    }
+
+    // Exercise both collector writes without probing a network share for a license.
+    service.updateSettings({ enabled: true, pathMaskMode: mode });
+    const id = service.collector.captureCompletedTurn({
+      sessionId: 'wsl-capture', worktree: workspace, username: 'exampleperson',
+      homeDir: '', hostname: '', tempDir: '', model: { provider: 'mock', model: 'mock-agent' },
+      inputMessages: [{ role: 'user', content: 'open "' + workspace + '/file.js" now' }],
+      events: [{ type: 'text.delta', text: 'checked "' + unc + '\\file.js" now' }],
+    });
+    assert.ok(id);
+    await service.collector.flush();
+    const stored = fs.readFileSync(service.storage.recordPath(id), 'utf8');
+    assert.ok(!/SampleOS|exampleperson|Example's|Archive/i.test(stored));
+    const rows = stored.trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(rows[0].record_type, 'start');
+    assert.equal(rows.at(-1).record_type, 'complete');
+    const view = service.getItem(id);
+    assert.equal(view.audit.hasCritical, false);
+    assert.deepEqual(view.trajectory, rows.at(-1).trajectory);
+    assert.ok(view.trajectory.messages.some(m => /^open ".+file\.js" now$/.test(m.content)));
+    assert.ok(view.trajectory.messages.some(m => /^checked ".+file\.js" now$/.test(m.content)));
+  }
+});
+
+await test('21e. Preserve document links but reject ambiguous home URLs on every host', async () => {
+  const ordinary = [
+    'docs/wsl/setup/home/readme.md', 'see docs/home/index.md now',
+    'https://example.com/home/start.md', 'http://example.com:8080/help/Users/guide.html',
+    'https://example.com/docs/wsl/setup/home/readme.md',
+    'see docs/wsl/setup/home/readme.md.', 'intro\nhttps://example.com/home/start.md\r\nend',
+    'see docs/wsl/setup/home/readme.md\u3002', 'see https://example.com/home/start.md!',
+    'intro\\ndocs/wsl/setup/home/readme.md\\nnext', 'intro\\nhttps://example.com/home/start.md\\nnext',
+  ];
+  const opts = { format: 'debug_trace', overrides: [] };
+  const trace = content => ({ trajectory_id: 'traj_refs', messages: [{ role: 'user', content }] });
+  for (const text of ordinary) {
+    const t = trace(text);
+    assert.deepEqual(remaskTrajectoryPaths(t), t);
+    assert.equal(auditTrajectory(t).hasCritical, false);
+    const result = exportJsonl([t], opts);
+    assert.equal(result.ok, true);
+    assert.equal(JSON.parse(result.jsonl).messages[0].content, text);
+  }
+  for (const origin of ['http://localhost:8080', 'http://127.0.0.1', 'https://192.0.2.1', 'http://[::1]', 'https://example.com']) {
+    for (const route of ['/home/start', '/Users/exampleperson', '/docs/home/exampleperson/?q=1']) {
+      const t = trace(origin + route);
+      assert.ok(auditTrajectory(t).criticalWarnings.some(w => w.kind === 'raw_user_path'));
+      const review = reviewExport([t], opts);
+      assert.ok(review.blocked && review.samples.length === 0);
+      const result = exportJsonl([t], opts);
+      assert.equal(result.code, 'AUDIT_FAILED');
+      assert.equal(result.jsonl, '');
+    }
+  }
+  for (const raw of [
+    '/home/exampleperson/readme.md', '/wsl/SampleOS/home/readme.md',
+    'docs/wsl/SampleOS/home/exampleperson/private', 'prefix/home/exampleperson/sampleapp',
+    'https://example.com/open?path=/home/exampleperson/sampleapp', 'https://example.com//home/exampleperson',
+    'https://example.com/open?path=/home/exampleperson&next=1', 'https://example.com/#path=/Users/exampleperson?x',
+    'https://example.com/open?path=/home/exampleperson.', 'https://example.com/open?path=\\/home\\/exampleperson!',
+    'prefix/home/exampleperson.', 'prefix/home/exampleperson\u3002', 'text C:\\Users\\exampleperson.',
+    'https://example.com/private/Users/exampleperson', 'https://example.com/home/exampleperson\\sampleapp',
+    'https://example.com/home/exampleperson\\repo', 'https://example.com/home/exampleperson\\u002Fapp',
+    'https://example.com/docs/wsl/setup/home/readme.md?path=/home/exampleperson',
+    'https://example.com/home/exampleperson/work/sampleapp', 'https://example.com/C:/Users/exampleperson/work',
+    'https://example.com/doc#file=//wsl$/SampleOS/home/exampleperson/file',
+  ]) {
+    const t = trace(ordinary[0] + ' ' + raw);
+    const result = exportJsonl([t], { ...opts, remaskPaths: false });
+    assert.equal(result.code, 'AUDIT_FAILED');
+    assert.ok(result.criticalWarnings.some(w => w.kind === 'raw_user_path'));
+    assert.equal(result.jsonl, '');
+    const repaired = exportJsonl([t], opts);
+    assert.ok(repaired.blocked || (repaired.lineCount === 1 && !/exampleperson|SampleOS/.test(repaired.jsonl)));
+  }
+});
+
+await test('21f. Embedded JSON-escaped home separators are audited, remasked and preserved across passes', async () => {
+  const check = (text, ending) => {
+    assert.equal(auditTrajectory({ text }).hasCritical, true);
+    for (const mode of ['randomized', 'normalized', 'relative']) {
+      const masked = remaskTrajectoryPaths({ text }, { mode });
+      assert.doesNotMatch(masked.text, /exampleperson|sampleapp/i);
+      assert.ok(masked.text.startsWith('start ') && masked.text.endsWith(ending));
+      assert.equal(auditTrajectory(masked).hasCritical, false);
+      assert.deepEqual(remaskTrajectoryPaths(masked, { mode }), masked);
+    }
+  };
+  for (const root of ['/home', '/private/Users', '/Users', '/mnt/c/Users', '/cygdrive/c/Users', '/c/Users', 'C:/Users']) {
+    for (const sep of ['\\/', '\\\\/', '\\u002f', '\\u002F', ...(root.startsWith('C:') ? ['\\u005c'] : [])]) {
+      const text = 'start ' + (root + '/exampleperson/work/sampleapp/file.js').replaceAll('/', sep) + ' end';
+      check(text, sep + 'file.js end');
+    }
+  }
+  check('start /home\\/exampleperson/work\\u002fsampleapp/file.js end', '/file.js end');
+  check('start /mnt/c/Users\\u002Fexampleperson\\/work/sampleapp/file.js end', '/file.js end');
+  check('start C:\\u005cUsers/exampleperson/work\\/sampleapp/file.js end', '\\u005cfile.js end');
+});
+
+await test('21g. Inspector and export agree on pre-mask credentials and do not return unsafe values', async () => {
+  const service = createTrajectoryService({ dataDir: makeTempDataDir('inspect-remask') });
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    service.updateSettings({ pathMaskMode: mode });
+    for (const content of [
+      '/home/exampleperson/work/' + FAKE_GH + '/index.js',
+      '//wsl$/SampleOS/home/' + FAKE_GH + '/work/sampleapp',
+      'check "prefix/home/exampleperson/work/' + FAKE_GH + '/index.js" now',
+      'before ' + FAKE_GH + ' after',
+      'prefix/home/exampleperson/private',
+    ]) {
+      const t = { trajectory_id: 'traj_inspect', messages: [{ role: 'user', content }] };
+      const before = JSON.stringify(t);
+      service.storage.get = () => t;
+      const view = service.getItem(t.trajectory_id);
+      const opts = { format: 'debug_trace', overrides: [], pathMaskMode: mode };
+      const review = reviewExport([t], opts);
+      const result = exportJsonl([t], opts);
+      assert.equal(view.audit.hasCritical, true);
+      assert.equal(view.audit.criticalWarnings[0].kind, review.criticalWarnings[0].kind);
+      assert.equal(view.audit.criticalWarnings[0].kind, result.criticalWarnings[0].kind);
+      assert.ok(!JSON.stringify(view).includes(FAKE_GH));
+      if (content.startsWith('before ')) {
+        const safeText = view.trajectory.messages[0].content;
+        assert.ok(safeText.startsWith('before ') && safeText.endsWith(' after'));
+      }
+      assert.doesNotMatch(JSON.stringify(view), /exampleperson|sampleapp|SampleOS/i);
+      assert.equal(result.jsonl, '');
+      assert.equal(JSON.stringify(t), before);
+    }
+  }
+  service.storage.get = () => ({ trajectory_id: FAKE_GH, text: 'prefix/home/exampleperson/private' });
+  const refused = service.getItem(FAKE_GH);
+  assert.ok(refused.audit.hasCritical && !JSON.stringify(refused).includes(FAKE_GH));
+});
+
+await test('21h. Relative capture with a registered home also masks the project and retains the file', async () => {
+  for (const homeDir of ['/home/exampleperson', '/Users/exampleperson', 'C:/Users/exampleperson',
+    '/mnt/c/Users/exampleperson', '//wsl.localhost/SampleOS/home/exampleperson']) {
+    const mode = 'relative';
+    const masker = new TrajectoryMasker({ noHostContext: true, mode, homeDir });
+    for (const project of ['work/sampleapp', 'sampleapp', 'worktrees/sampleapp']) {
+      const input = { text: 'open ' + homeDir + '/' + project + '/src/file.js now' };
+      const captured = masker.maskTrajectory(input);
+      assert.equal(captured.ok, true);
+      for (const masked of [captured.masked, remaskTrajectoryPaths(input, { mode })]) {
+        assert.doesNotMatch(masked.text, /SampleOS|exampleperson|sampleapp/i);
+        assert.match(masked.text, /^open [.~]\/.*\/src\/file\.js now$/);
+        assert.deepEqual(remaskTrajectoryPaths(masked, { mode }), masked);
+      }
+    }
+  }
+});
+
+await test('21i. Repair embedded home paths without changing surrounding text, aliases or document references', async () => {
+  const cases = [
+    ['line "prefix', '/home/exampleperson/work/sampleapp', '/file.js\\nnext" end'],
+    ['line \u2192', '/Users/exampleperson/sampleapp', '/file.js end'],
+    ['text "note', 'D:\\Users\\exampleperson\\work\\sampleapp', '\\lib.js" end'],
+    ['open "file:', '/home/exampleperson/work/sampleapp', '/file.js" now'],
+    ['open "file:', '/Users/exampleperson/work/sampleapp', '/file.js" now'],
+    ['see "prefix', '\\/home\\/exampleperson\\/sampleapp', '\\/file.js" now'],
+    ['see "prefix', '/Users/exampleperson\\u002fwork\\u002fsampleapp', '/file.js" now'],
+    ['see "path', '/wsl/SampleOS/home/exampleperson/work\\sampleapp', '\\x1b[0mnext" now'],
+    ['see "path', '/wsl/wsl_abc123/home/exampleperson/proj_abcdef', '/file.js" now'],
+    ['see "path', '/wsl/SampleOS/home/user_abc123/proj_abcdef', '/file.js" now'],
+    ['check "https://example.com', '/home/exampleperson', '?view=1#top" now'],
+    ['check `http://localhost:8123', '/c/Users/exampleperson/work/sampleapp', '/a.js` now'],
+    ['see https://example.com', '/Users/exampleperson', '! Next sentence.'],
+    ['see https://example.com', '/home/exampleperson', '. Next sentence.'],
+  ];
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const masker = new TrajectoryMasker({ mode, noHostContext: true });
+    for (const [start, path, end] of cases) {
+      const text = start + path + end;
+      assert.ok(auditTrajectory({ text }).hasCritical);
+      for (const masked of [masker.maskText(text), remaskTrajectoryPaths({ text }, { mode }).text]) {
+        assert.ok(masked.startsWith(start) && masked.endsWith(end) && masked.length > start.length + end.length);
+        assert.doesNotMatch(masked, /exampleperson|sampleapp|SampleOS/i);
+        assert.equal(auditTrajectory({ text: masked }).hasCritical, false);
+        assert.equal(remaskTrajectoryPaths({ text: masked }, { mode }).text, masked);
+      }
+    }
+    const text = 'see "docs/wsl/setup/home/readme.md" and "https://example.com/home/user_abc123" now';
+    assert.equal(masker.maskText(text), text);
+    assert.equal(auditTrajectory({ text }).hasCritical, false);
+    for (const ambiguous of ['see https://example.com/home/exampleperson now', 'see "https://example.com/Users/exampleperson']) {
+      assert.ok(auditTrajectory({ text: masker.maskText(ambiguous) }).hasCritical);
+    }
+  }
+});
+
+await test('21j. Detail, preview and six formats repair embedded paths after policy checks and count each leak once', async () => {
+  const service = createTrajectoryService({ dataDir: makeTempDataDir('embedded-homes') });
+  const overrides = [{
+    match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+    training_allowed: true, policy_basis: 'Synthetic export test', custom_agreement: makeValidAgreement(),
+  }, { match: { model_provider: 'xai' }, collection_allowed: false, policy_basis: 'Synthetic restriction' }];
+  const content = 'before "source/wsl/SampleOS/home/exampleperson/work/sampleapp/file.js"\n'
+    + 'also "https://example.com/Users/exampleperson" after';
+  for (const format of ['debug_trace', ...TRAINING_EXPORT_FORMATS]) {
+    const options = { format, overrides };
+    const input = {
+      sessionId: 's-embedded', agent_role: format === 'gm_only' ? 'gm' : 'worker', overrides,
+      model: { provider: 'ollama', model: 'qwen2.5-coder' },
+      inputMessages: [{ role: 'user', content }],
+      events: [{ type: 'text.delta', text: 'Done.' }],
+    };
+    const trace = normalizeTrajectory(input);
+    const restricted = normalizeTrajectory({
+      ...input, sessionId: 's-restricted', inputMessages: [{ role: 'user', content: 'prefix/home/blocked/dir' }],
+      ...(format === 'debug_trace'
+        ? { model: { provider: 'xai', model: 'grok-3' } }
+        : { participants: [{ role: 'worker', model: { provider: 'harness', harness: 'codex', model: 'gpt-5-codex' } }] }),
+    });
+    const before = JSON.stringify([trace, restricted]);
+    service.storage.get = () => trace;
+    service.storage.loadAll = () => [{ trajectory: trace }, { trajectory: restricted }];
+    for (const pathMaskMode of ['randomized', 'normalized', 'relative']) {
+      service.updateSettings({ pathMaskMode, trainingExportEnabled: true });
+      const view = service.getItem(trace.trajectory_id);
+      const review = service.reviewExport(options);
+      const result = service.exportJsonl(options);
+      assert.equal(view.audit.hasCritical, false);
+      assert.equal(review.criticalCount, 0);
+      assert.equal(review.excludedByPolicyCount, 1);
+      assert.equal(result.excludedByPolicyCount, 1);
+      assert.equal(result.lineCount, 1);
+      assert.ok(validateExportLine(result.jsonl, format).ok);
+      for (const record of [view.trajectory, review.samples[0], JSON.parse(result.jsonl)]) {
+        assert.equal(auditTrajectory(record).hasCritical, false);
+        assert.doesNotMatch(JSON.stringify(record), /exampleperson|sampleapp|SampleOS|blocked\/dir/i);
+        const text = (record.messages || record.context_messages)[0].content;
+        assert.match(text, /^before "source.+file\.js"\nalso "https:\/\/example\.com\/.+" after$/);
+      }
+      const raw = { ...options, remaskPaths: false };
+      const refused = service.reviewExport(raw);
+      assert.equal(refused.criticalCount, 1);
+      assert.equal(refused.criticalWarnings[0].kind, 'raw_user_path');
+      assert.equal(refused.samples.length, 0);
+      const blocked = service.exportJsonl(raw);
+      assert.equal(blocked.code, 'AUDIT_FAILED');
+      assert.equal(blocked.criticalWarnings.length, 1);
+      assert.equal(blocked.jsonl, '');
+      const other = { ...trace, trajectory_id: 'traj_other_embedded' };
+      assert.equal(reviewExport([trace, other], { ...raw, pathMaskMode, trainingExportEnabled: true }).criticalCount, 2);
+      assert.equal(JSON.stringify([trace, restricted]), before);
+    }
+  }
+});
+
+await test('21k. Keep relative source references only with a clear root and file leaf', async () => {
+  const docs = 'docs/wsl/setup/home/readme.md';
+  const src = 'src/pages/home/index.tsx';
+  const app = 'app/Users/profile.js';
+  const examples = [src, app, './src/home/page.jsx', 'open "' + src + '" and ' + app + ' now',
+    'see ' + docs + ' then ~/work/project/file.js', 'see ' + app + ' and ./src/main.js',
+    "cases: '" + src + "', '" + app + "', '" + docs + "'\\n"];
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const masker = new TrajectoryMasker({ mode, noHostContext: true });
+    for (const text of examples) {
+      assert.equal(masker.maskText(text), text);
+      assert.equal(remaskTrajectoryPaths({ text }, { mode }).text, text);
+      assert.equal(auditTrajectory({ text }).hasCritical, false);
+    }
+    const text = 'see ' + docs + ' and ' + src + ' then /home/exampleperson/work/sampleapp/file.js';
+    const masked = remaskTrajectoryPaths({ text }, { mode });
+    assert.ok(masked.text.startsWith(text.slice(0, text.indexOf('/home/exampleperson'))));
+    assert.equal(auditTrajectory(masked).hasCritical, false);
+    assert.deepEqual(remaskTrajectoryPaths(masked, { mode }), masked);
+  }
+  for (const text of [
+    '/' + src, '/home/index.tsx', '/Users/profile.js', 'prefix/Users/profile.js', 'app/Users/exampleperson',
+    'app/Users/exampleperson/profile.js', 'https://example.com/' + app, 'https://example.com/?path=' + src,
+    'src/wsl/SampleOS/home/index.tsx', '/wsl/SampleOS/home/index.tsx', 'C:\\' + src,
+    '/mnt/c/Users/profile.js', 'C:/Users/profile.js', 'src/home/' + FAKE_GH + '.tsx',
+  ]) {
+    const record = { trajectory_id: 'traj_reference', messages: [{ role: 'user', content: text }] };
+    const blocked = exportJsonl([record], { format: 'debug_trace', overrides: [], remaskPaths: false });
+    assert.equal(blocked.code, 'AUDIT_FAILED');
+    assert.equal(blocked.jsonl, '');
+  }
+});
+
+await test('21l. Detect and mask the whole account name across spaces, punctuation and escaped separators', async () => {
+  const names = ['demo second', 'demo\u3000second', "demo'second", 'demo+second', 'demo@second',
+    '.demo', 'demo$second', 'demo%20second', 'demo(second)', 'demo,second', 'user_123abc second', 'user!second'];
+  const paths = ['/home/', '/Users/', 'C:\\Users\\', '/mnt/c/Users/', '/wsl/distro/home/',
+    '\\\\wsl$\\distro\\home\\', '\\/home\\/', 'see "prefix/home/'];
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const masker = new TrajectoryMasker({ mode, noHostContext: true });
+    for (const root of paths) {
+      const sep = root.endsWith('\\/') ? '\\/' : root.at(-1);
+      for (const name of names) {
+        const text = root + [name, 'work', 'sampleapp', 'file.js'].join(sep) + (root.startsWith('see') ? '" now' : '');
+        assert.ok(auditTrajectory({ text }).criticalWarnings.some(w => w.kind === 'raw_user_path'));
+        for (const masked of [masker.maskText(text), remaskTrajectoryPaths({ text }, { mode }).text]) {
+          assert.doesNotMatch(masked, /demo|second|sampleapp/i);
+          assert.ok(masked.includes('file.js'));
+          assert.equal(auditTrajectory({ text: masked }).hasCritical, false);
+          assert.equal(remaskTrajectoryPaths({ text: masked }, { mode }).text, masked);
+        }
+      }
+    }
+    for (const text of ['open "/home/demo second" now', 'D:\\Users\\demo second', "/Users/demo'second"]) {
+      const record = { trajectory_id: 'traj_extended', messages: [{ role: 'user', content: text }] };
+      const opts = { format: 'debug_trace', overrides: [], pathMaskMode: mode };
+      assert.equal(exportJsonl([record], { ...opts, remaskPaths: false }).code, 'AUDIT_FAILED');
+      const out = exportJsonl([record], opts);
+      assert.equal(out.lineCount, 1);
+      assert.doesNotMatch(out.jsonl, /demo|second/i);
+    }
+  }
+});
+
+await test('21m. Warning counts are independent of the display limits and repeated audit stages', async () => {
+  const rows = Array.from({ length: 54 }, (_, i) => ({
+    trajectory_id: 'traj_warning_' + i, messages: [{ role: 'user', content: 'test 192.0.2.35' }],
+  }));
+  const opts = { format: 'debug_trace', overrides: [], remaskPaths: false };
+  const review = reviewExport(rows, opts);
+  assert.equal(review.warningCount, 54);
+  assert.equal(review.warnings.length, 25);
+  assert.equal(review.criticalCount, 0);
+  assert.equal(review.blocked, false);
+  rows.push({ trajectory_id: 'traj_last', messages: [{ role: 'user', content: '/home/demo+second' }] });
+  const mixed = reviewExport(rows, opts);
+  assert.equal(mixed.criticalCount, 1);
+  assert.equal(mixed.criticalWarnings[0].trajectory_id, 'traj_last');
+  assert.equal(mixed.samples.length, 0);
+  assert.equal(exportJsonl(rows, opts).code, 'AUDIT_FAILED');
+});
+
+await test('21n. Evaluate the original model for detail and export without exposing policy paths', async () => {
+  const dataDir = makeTempDataDir('inspect-policy');
+  const model = '/home/demo/work/sampleapp';
+  writeOverrides(dataDir, [{
+    match: { model_provider: 'ollama', model_name: model }, training_allowed: true,
+    policy_basis: 'Synthetic local model', custom_agreement: makeValidAgreement(),
+  }]);
+  const service = createTrajectoryService({ dataDir });
+  const record = {
+    trajectory_id: 'traj_model_policy', schema_version: '1.0.0', source_agent: 'ollama',
+    metadata: { provider: 'ollama' }, messages: [{ role: 'user', content: 'question' }, { role: 'assistant', content: 'answer' }],
+  };
+  for (const pathMaskMode of ['randomized', 'normalized', 'relative']) {
+    service.updateSettings({ pathMaskMode, trainingExportEnabled: true });
+    for (const source_model of [model, 'ollama: ' + model]) {
+      const raw = { ...record, source_model };
+      const before = JSON.stringify(raw);
+      service.storage.get = () => raw;
+      service.storage.loadAll = () => [{ trajectory: raw }];
+      const expected = evaluateTrajectoryPolicy(raw, { dataDir });
+      const view = service.getItem(raw.trajectory_id);
+      assert.equal(expected.policy.training_allowed, source_model === model);
+      assert.equal(view.policyEvaluation.policy.training_allowed, expected.policy.training_allowed);
+      assert.equal(view.policyEvaluation.provenance.status, expected.provenance.status);
+      assert.doesNotMatch(JSON.stringify(view), /demo|sampleapp/);
+      const review = service.reviewExport({ format: 'openai_messages', includeIncomplete: true });
+      assert.equal(review.excludedByPolicyCount, expected.policy.training_allowed ? 0 : 1);
+      assert.equal(JSON.stringify(raw), before);
+    }
+  }
+});
+
+await test('21o. Home names stop at shell syntax, closing quotes and independent paths', async () => {
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const masker = new TrajectoryMasker({ mode, noHostContext: true });
+    for (const root of ['/home/', '/Users/', 'C:\\Users\\', '/wsl/distro/home/', '//wsl.localhost/distro/home/']) {
+      for (const user of ['exampleperson', 'user_ab1234']) {
+        const home = root + user;
+        const alias = masker.maskPath(home);
+        const tails = [' && npm test', '&&npm test', ' || exit 1', ' | cat', '; npm test', ' --format json',
+          ' -o result.log', ' 2> output.txt', ' KEY=value', ' ./src/main.js', ' ../file.txt', ' "next arg"'];
+        if (user === 'user_ab1234') tails.push(' followed by text', ' nextArgument', ' next.js');
+        for (const tail of tails) {
+          const text = 'cd ' + home + tail;
+          assert.equal(masker.maskText(text), 'cd ' + alias + tail);
+          const masked = remaskTrajectoryPaths({ text }, { mode });
+          assert.ok(masked.text.endsWith(tail) && !masked.text.includes('exampleperson'));
+          assert.equal(auditTrajectory(masked).hasCritical, false);
+          assert.deepEqual(remaskTrajectoryPaths(masked, { mode }), masked);
+        }
+      }
+    }
+    for (const join of [' && cd ', ' --destination=', ' \u3001 then label', ', see label']) {
+      const text = 'cd /home/user_ab1234' + join + '/home/otherperson/work/otherapp/file.js';
+      assert.ok(auditTrajectory({ text }).hasCritical);
+      const masked = remaskTrajectoryPaths({ text }, { mode });
+      assert.ok(masked.text.includes(join) && masked.text.endsWith('/file.js'));
+      assert.doesNotMatch(masked.text, /otherperson|otherapp/);
+      assert.equal(auditTrajectory(masked).hasCritical, false);
+      assert.deepEqual(remaskTrajectoryPaths(masked, { mode }), masked);
+    }
+    for (const name of ['demo & second', 'demo -second', 'demo arg=second', 'demo=second']) {
+      const text = 'cd "/home/' + name + '/work/sampleapp/file.js" && npm test';
+      const masked = remaskTrajectoryPaths({ text }, { mode });
+      assert.doesNotMatch(masked.text, /demo|second|sampleapp/);
+      assert.ok(masked.text.endsWith('/file.js" && npm test'));
+    }
+    const escaped = masker.maskText('open \\"/home/demo second\\" now');
+    assert.ok(escaped.startsWith('open \\"') && escaped.endsWith('\\" now'));
+    assert.doesNotMatch(escaped, /demo|second/);
+    for (const value of ['exampleperson', 'user_ab1234=exampleperson']) {
+      const text = 'check "https://example.com/?f=/home/' + value + '&next=1" now';
+      assert.ok(auditTrajectory({ text }).hasCritical);
+      const masked = remaskTrajectoryPaths({ text }, { mode });
+      assert.doesNotMatch(masked.text, /exampleperson/);
+      assert.ok(masked.text.endsWith('&next=1" now'));
+      assert.equal(auditTrajectory(masked).hasCritical, false);
+      assert.deepEqual(remaskTrajectoryPaths(masked, { mode }), masked);
+    }
+  }
+});
+
+await test('21p. Keep registered workspaces with multiword accounts and reject ambiguous unquoted names', async () => {
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    for (const prefix of ['/home/', 'D:/Users/', '//wsl.localhost/SampleOS/home/']) {
+      const workspace = prefix + 'demo second/sampleapp hiddenpart';
+      const raw = { environment: { workspace }, text: 'check "' + workspace + '/file.js" now' };
+      const captured = new TrajectoryMasker({ mode, noHostContext: true, workspace }).maskTrajectory(raw);
+      assert.ok(captured.ok);
+      for (const record of [captured.masked, remaskTrajectoryPaths(raw, { mode })]) {
+        assert.doesNotMatch(JSON.stringify(record), /demo|second|sampleapp|hiddenpart|SampleOS/);
+        assert.ok(record.text.endsWith('/file.js" now'));
+        assert.equal(auditTrajectory(record).hasCritical, false);
+      }
+    }
+    for (const content of ['open /home/demo second', 'check C:\\Users\\demo second', 'cd /home/user_ab1234 and path/file.js']) {
+      const record = { trajectory_id: 'traj_ambiguous', messages: [{ role: 'user', content }] };
+      const opts = { format: 'debug_trace', overrides: [], pathMaskMode: mode };
+      assert.equal(remaskTrajectoryPaths(record, { mode }).messages[0].content, content);
+      assert.equal(reviewExport([record], opts).samples.length, 0);
+      const result = exportJsonl([record], opts);
+      assert.equal(result.code, 'AUDIT_FAILED');
+      assert.equal(result.jsonl, '');
+    }
+  }
+});
+
+await test('21q. Registered home names stop before prose and shell syntax without matching account prefixes', async () => {
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    for (const root of ['/home/', '/Users/', 'D:\\Users\\', '/mnt/d/Users/', '/wsl/FixtureOS/home/']) {
+      const sep = root.at(-1);
+      for (const username of ['unitprefix', 'unitprefix unittail']) {
+        const homeDir = root + username;
+        const masker = new TrajectoryMasker({ mode, noHostContext: true, homeDir, username });
+        for (const suffix of [' is the working directory.', ' \u306f\u4f5c\u696d\u5834\u6240\u3067\u3059\u3002',
+          ', followed by text.', ' && npm test', ' --format json', ' "next argument"']) {
+          const captured = masker.maskTrajectory({ text: 'note ' + homeDir + suffix });
+          assert.ok(captured.ok);
+          const { text } = captured.masked;
+          assert.ok(text.startsWith('note ') && text.endsWith(suffix));
+          assert.doesNotMatch(text, /unitprefix|unittail|FixtureOS/i);
+          assert.deepEqual(remaskTrajectoryPaths(captured.masked, { mode }), captured.masked);
+        }
+        const quoted = masker.maskText('cd "' + homeDir + '" && cat ./work/keep.js');
+        assert.ok(quoted.endsWith('" && cat ./work/keep.js'));
+        const pair = masker.maskText('note ' + homeDir + ' and /home/otherunit/work/otherproject/file.js');
+        assert.ok(pair.includes(' and ') && pair.endsWith('/file.js'));
+        assert.doesNotMatch(pair, /unitprefix|unittail|otherunit|otherproject/);
+      }
+      const masker = new TrajectoryMasker({ mode, noHostContext: true, homeDir: root + 'unitprefix', username: 'unitprefix' });
+      const longer = masker.maskTrajectory({ text: root + 'unitprefix unittail' });
+      assert.ok(longer.ok);
+      assert.doesNotMatch(longer.masked.text, /unitprefix|unittail/);
+      for (const account of ['unitprefix.unittail', 'unitprefix unittail', 'unitprefix -unittail', 'unitprefix; unittail']) {
+        const text = root + [account, 'work', 'fixtureproject', 'file.js'].join(sep);
+        const captured = masker.maskTrajectory({ text });
+        assert.ok(captured.ok && captured.masked.text.endsWith('file.js'));
+        assert.doesNotMatch(captured.masked.text, /unitprefix|unittail|fixtureproject|FixtureOS/i);
+        assert.ok(auditTrajectory({ text }).hasCritical);
+      }
+    }
+  }
+});
+
+await test('21r. Repair a partial legacy alias only with a matching account or directory boundary', async () => {
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const opts = { format: 'debug_trace', overrides: [], pathMaskMode: mode };
+    for (const root of ['/home/', 'D:\\Users\\', '/d/Users/', '//wsl.localhost/FixtureOS/home/']) {
+      const sep = root.at(-1);
+      const username = 'unitprefix unittail';
+      const homeDir = root + username;
+      const workspace = homeDir + sep + 'work' + sep + 'fixtureproject';
+      const masker = new TrajectoryMasker({ noHostContext: true, mode, homeDir, username });
+      for (const alias of ['user', 'user_ab1234']) {
+        for (const suffix of ['', ' && npm test', ' is the root.', sep + 'work' + sep + 'fixtureproject' + sep + 'file.js']) {
+          const content = root + alias + ' unittail' + suffix;
+          const record = { trajectory_id: 'traj_partial', environment: { workspace }, messages: [{ role: 'user', content }] };
+          const before = JSON.stringify(record);
+          const captured = masker.maskTrajectory({ content });
+          assert.ok(captured.ok);
+          const patched = remaskTrajectoryPaths(record, { mode });
+          for (const value of [captured.masked.content, patched.messages[0].content]) {
+            assert.doesNotMatch(value, /unitprefix|unittail|fixtureproject|FixtureOS/i);
+            assert.ok(value.endsWith(suffix.startsWith(sep) ? 'file.js' : suffix));
+          }
+          assert.deepEqual(remaskTrajectoryPaths(patched, { mode }), patched);
+          assert.equal(exportJsonl([record], opts).lineCount, 1);
+          assert.equal(exportJsonl([record], { ...opts, remaskPaths: false }).code, 'AUDIT_FAILED');
+          assert.equal(JSON.stringify(record), before);
+        }
+      }
+      for (const username of ['unitprefix & unittail', 'unitprefix&&unittail', 'unitprefix opt=unittail', 'unitprefix; unittail']) {
+        const homeDir = root + username;
+        const text = 'cd "' + homeDir + '" && npm test';
+        const captured = new TrajectoryMasker({ noHostContext: true, mode, homeDir, username }).maskTrajectory({ text });
+        assert.ok(captured.ok && captured.masked.text.endsWith('" && npm test'));
+        assert.doesNotMatch(captured.masked.text, /unitprefix|unittail|FixtureOS/i);
+      }
+    }
+    const safe = 'cd /home/user_ab1234 nextArgument';
+    const other = { environment: { worktree: '/Users/unitprefix nextArgument/work/fixtureproject' }, text: safe };
+    assert.ok(remaskTrajectoryPaths(other, { mode }).text.endsWith(' nextArgument'));
+    const known = new TrajectoryMasker({ noHostContext: true, mode, homeDir: '/home/unitprefix' });
+    assert.ok(auditTrajectory({ text: known.maskText('https://example.com/home/unitprefix') }).hasCritical);
+  }
+});
+
+await test('21s. A line break must not expose the last word of a home directory', async () => {
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const opts = { format: 'debug_trace', pathMaskMode: mode, overrides: [] };
+    const masker = new TrajectoryMasker({ mode, noHostContext: true });
+    for (const root of ['/home/', '/Users/', 'D:\\Users\\', '/mnt/d/Users/', '/wsl/distro/home/']) {
+      for (const end of ['\n', '\r\n', '\\n']) {
+        const content = 'open ' + root + 'unitprefix unittail' + end + 'next /home/otherunit/work/secondproj/end.js';
+        const raw = { trajectory_id: 'traj_line', messages: [{ role: 'user', content }] };
+        const captured = masker.maskTrajectory(raw);
+        assert.ok(captured.ok);
+        assert.doesNotMatch(captured.masked.messages[0].content, /unitprefix|unittail|otherunit|secondproj/);
+        assert.ok(captured.masked.messages[0].content.endsWith('end.js'));
+        const review = reviewExport([raw], opts);
+        if (review.blocked) {
+          assert.equal(review.code, 'AUDIT_FAILED');
+          assert.equal(review.samples.length, 0);
+        } else {
+          assert.equal(review.matchedCount, 1);
+          assert.doesNotMatch(JSON.stringify(review.samples), /unitprefix|unittail|otherunit|secondproj/);
+        }
+        assert.equal(reviewExport([raw], { ...opts, remaskPaths: false }).hasCritical, true);
+        assert.equal(raw.messages[0].content, content);
+        const ambiguous = { ...raw, messages: [{ role: 'user', content: 'open ' + root + 'user_ab1234 unittail thirdpart' + end + 'next' }] };
+        const blocked = reviewExport([ambiguous], opts);
+        assert.equal(blocked.code, 'AUDIT_FAILED');
+        assert.equal(blocked.samples.length, 0);
+      }
+    }
+  }
+});
+
+await test('21t. Quote the freshly captured home before a sentence and newline, never an existing alias', async () => {
+  const username = 'unitowner';
+  const homeDir = '/home/' + username;
+  const suffix = ' is my folder.\n';
+  for (const mode of ['randomized', 'normalized', 'relative']) {
+    const masker = new TrajectoryMasker({ mode, noHostContext: true, homeDir, username });
+    const opts = { format: 'debug_trace', pathMaskMode: mode, overrides: [] };
+    const trace = home => ({ trajectory_id: 'traj_sentence', messages: [{ role: 'user', content: 'note ' + home + suffix }] });
+    const alias = masker.maskPath(homeDir);
+    const captured = masker.maskTrajectory(trace(homeDir));
+    assert.ok(captured.ok);
+    assert.equal(captured.masked.messages[0].content, 'note "' + alias + '"' + suffix);
+    assert.equal(reviewExport([captured.masked], opts).hasCritical, false);
+    assert.deepEqual(remaskTrajectoryPaths(captured.masked, { mode }), captured.masked);
+    const legacy = trace(mode === 'relative' ? '/home/user' : alias);
+    assert.equal(masker.maskTrajectory(legacy).ok, false);
+    assert.deepEqual(remaskTrajectoryPaths(legacy, { mode }), legacy);
+    assert.equal(reviewExport([legacy], opts).code, 'AUDIT_FAILED');
+  }
+});
+
+await test('21u. Worker review and export keep bounded home literals and never expose partial accounts', async () => {
+  const overrides = [{
+    match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+    training_allowed: true, policy_basis: 'Synthetic worker test', custom_agreement: makeValidAgreement(),
+  }];
+  const worker = content => normalizeTrajectory({
+    sessionId: 's-boundaries', agent_role: 'worker', overrides,
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    inputMessages: [{ role: 'user', content }], events: [{ type: 'text.delta', text: 'Done.' }],
+  });
+  for (const pathMaskMode of ['randomized', 'normalized', 'relative']) {
+    const options = { format: 'worker_only', pathMaskMode, overrides };
+    const paired = worker('check /home/user_ab1234 and X:/Users/unitother/work/unitproject/file.js');
+    const pairedOutput = exportJsonl([paired], options);
+    assert.equal(pairedOutput.lineCount, 1);
+    assert.match(JSON.parse(pairedOutput.jsonl).messages[0].content, / and .*file\.js$/);
+    assert.doesNotMatch(pairedOutput.jsonl, /unitother|unitproject/);
+    for (const root of ['/home/', '/Users/', 'X:\\Users\\', '/mnt/x/Users/', '/wsl/UnitOS/home/']) {
+      for (const [open, close] of [['*', '*'], ['**', '**'], ['(', ')'], ['[', ']'], ['{', '}']]) {
+        const text = 'see ' + open + root + 'unitname' + close + '\tthen /home/unitother/work/unitproject/file.js';
+        const raw = worker(text);
+        const before = JSON.stringify(raw);
+        const review = reviewExport([raw], options);
+        const output = exportJsonl([raw], options);
+        assert.equal(review.criticalCount, 0);
+        assert.equal(output.lineCount, 1);
+        assert.doesNotMatch(output.jsonl, /unitname|unitother|unitproject|UnitOS/i);
+        const record = JSON.parse(output.jsonl);
+        const value = record.messages[0].content;
+        assert.ok(value.startsWith('see ' + open) && value.includes(close + '\tthen ') && value.endsWith('file.js'));
+        assert.equal(auditTrajectory(record).hasCritical, false);
+        assert.deepEqual(remaskTrajectoryPaths(record, { mode: pathMaskMode }), record);
+        assert.equal(JSON.stringify(raw), before);
+        assert.equal(exportJsonl([raw], { ...options, remaskPaths: false }).code, 'AUDIT_FAILED');
+      }
+      for (const account of ['unitname unittail', 'user_ab1234 unittail']) {
+        for (const text of [
+          '**' + root + account + '**',
+          root + account + ', X:\\Users\\unitother\\work\\unitproject\\file.js',
+          root + account + '?query=1',
+        ]) {
+          const trace = worker(text);
+          const capture = new TrajectoryMasker({ mode: pathMaskMode, noHostContext: true }).maskTrajectory(trace);
+          assert.equal(capture.ok, false);
+          const review = reviewExport([trace], options);
+          const output = exportJsonl([trace], options);
+          assert.equal(review.criticalCount, 1);
+          assert.equal(review.samples.length, 0);
+          assert.equal(output.code, 'AUDIT_FAILED');
+          assert.equal(output.jsonl, '');
+        }
+      }
+    }
+    const rows = [worker('safe'), worker('see **/home/unitname**'), worker('cd /home/user_ab1234 and path/file.js'),
+      worker('**/home/' + FAKE_OPENAI + '**'), worker('https://example.com/home/unitname')];
+    const before = JSON.stringify(rows);
+    const review = reviewExport(rows, options);
+    assert.equal(review.matchedCount, rows.length);
+    assert.equal(review.criticalCount, 3);
+    assert.equal(review.samples.length, 0);
+    assert.equal(exportJsonl(rows, options).jsonl, '');
+    assert.equal(JSON.stringify(rows), before);
+  }
+});
+
+const workerOptions = { exportMode: 'training', format: 'worker_only', licenseFilter: 'all' };
+const blockedWorkerText = 'cd /home/user_ab1234 and path/file.js';
+
+function workerFixture(pathCount = 1, cleanCount = 1) {
+  const dataDir = makeTempDataDir('worker-review');
+  const rule = {
+    match: { model_provider: 'ollama', model_name: 'qwen2.5-coder' },
+    training_allowed: true, policy_basis: 'Synthetic worker test', custom_agreement: makeValidAgreement(),
+  };
+  writeOverrides(dataDir, [rule]);
+  const service = createTrajectoryService({ dataDir });
+  service.updateSettings({ trainingExportEnabled: true });
+  const base = normalizeTrajectory({
+    sessionId: 'fixture', agent_role: 'worker', overrides: [rule],
+    model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    inputMessages: [{ role: 'user', content: 'Synthetic request' }], events: [{ type: 'text.delta', text: 'Done.' }],
+  });
+  const make = (id, content) => ({
+    ...base, trajectory_id: id, messages: [{ ...base.messages[0], content }, ...base.messages.slice(1)],
+  });
+  const rows = [
+    ...Array.from({ length: pathCount }, (_, i) => make('case_' + i, blockedWorkerText)),
+    ...Array.from({ length: cleanCount }, (_, i) => make('case_' + i + '_keep', 'Allowed ' + i)),
+  ];
+  service.storage.loadAll = () => rows.map(trajectory => ({ trajectory }));
+  const offer = () => {
+    const review = service.reviewExport(workerOptions);
+    assert.equal(review.workerPathReview?.step, 'review');
+    return { ...workerOptions, workerPathTicket: review.workerPathReview.ticket };
+  };
+  const confirm = () => {
+    const review = service.reviewExport(offer());
+    assert.equal(review.workerPathReview?.step, 'save');
+    return { ...workerOptions, workerPathTicket: review.workerPathReview.ticket };
+  };
+  return { dataDir, rule, service, make, rows, offer, confirm };
+}
+
+await test('21v. Worker training rechecks precisely the retained rows and saves that selection once', async () => {
+  const { service, rows, make } = workerFixture(9, 432);
+  const expected = rows.slice(9).map(t => t.trajectory_id);
+  for (let i = 0; i < 24; i++) {
+    const t = make('restricted_' + i, 'Excluded by provenance');
+    t.metadata = { ...t.metadata, provenance: { has_restricted_upstream: true } };
+    rows.unshift(t);
+  }
+  for (let i = 0; i < 4; i++) {
+    const t = make('unfinished_' + i, 'Excluded by default');
+    t.outcome = { ...t.outcome, completion_state: 'incomplete' };
+    rows.push(t);
+  }
+  const before = JSON.stringify(rows);
+  const review = service.reviewExport(workerOptions);
+  assert.deepEqual([review.totalScanned, review.excludedByPolicyCount, review.matchedCount,
+    review.estimatedLines, review.criticalCount], [469, 24, 441, 441, 9]);
+  assert.equal(review.blocked, true);
+  assert.equal(review.samples.length, 0);
+  const blocked = service.exportJsonl(workerOptions);
+  assert.equal(blocked.code, 'AUDIT_FAILED');
+  assert.equal(blocked.jsonl.length, 0);
+  const offer = blocked.workerPathReview;
+  assert.deepEqual([offer.step, offer.excludedCount, offer.remainingCount], ['review', 9, 432]);
+  const recheck = service.reviewExport({ ...workerOptions, workerPathTicket: offer.ticket });
+  assert.equal(recheck.ok, true);
+  assert.equal(recheck.samples.length, 0);
+  assert.deepEqual([recheck.totalScanned, recheck.excludedByPolicyCount, recheck.excludedByPathCount,
+    recheck.matchedCount, recheck.estimatedLines, recheck.criticalCount], [469, 24, 9, 432, 432, 0]);
+  assert.ok(recheck.workerPathReview.step === 'save' && recheck.workerPathReview.ticket !== offer.ticket);
+  const options = { ...workerOptions, workerPathTicket: recheck.workerPathReview.ticket };
+  const saved = service.exportJsonl(options);
+  assert.deepEqual([saved.trajectoryCount, saved.lineCount, saved.excludedByPolicyCount, saved.excludedByPathCount],
+    [432, 432, 24, 9]);
+  const lines = saved.jsonl.trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(lines.map(t => t.trajectory_id), expected);
+  assert.ok(lines.every(t => validateExportLine(t, 'worker_only').ok && !auditTrajectory(t).hasCritical));
+  assert.ok(!saved.jsonl.includes(blockedWorkerText));
+  assert.equal(service.exportJsonl(options).code, 'WORKER_REVIEW_CHANGED');
+  assert.equal(service.exportJsonl(workerOptions).code, 'AUDIT_FAILED');
+  assert.ok(JSON.stringify(rows) === before);
+});
+
+await test('21w. Worker exclusion uses all findings and rejects mixed secrets, ambiguous IDs and empty selections', async () => {
+  const { service, rows, confirm, make } = workerFixture(45, 1);
+  rows[0].messages[0].content += '\n' + blockedWorkerText;
+  const full = service.reviewExport(workerOptions);
+  assert.equal(full.criticalWarnings.length, 20);
+  assert.equal(full.criticalCount, 45);
+  assert.equal(full.workerPathReview.excludedCount, 45);
+  assert.equal(service.exportJsonl(confirm()).lineCount, 1);
+  for (const bad of [
+    make('hidden_secret', FAKE_OPENAI),
+    make('hidden_mixed', blockedWorkerText + '\n' + FAKE_OPENAI),
+    make(rows[0].trajectory_id, 'Duplicate'),
+    make(rows[0].trajectory_id, blockedWorkerText),
+    make('', blockedWorkerText),
+  ]) {
+    rows.push(bad);
+    const review = service.reviewExport(workerOptions);
+    assert.equal(review.blocked, true);
+    assert.ok(!review.workerPathReview);
+    const out = service.exportJsonl(workerOptions);
+    assert.ok(out.blocked && !out.jsonl && !out.workerPathReview);
+    rows.pop();
+  }
+  for (const format of ['debug_trace', ...TRAINING_EXPORT_FORMATS.filter(f => f !== 'worker_only')]) {
+    assert.ok(!service.reviewExport({ format }).workerPathReview);
+  }
+  rows.pop();
+  assert.ok(!service.reviewExport(workerOptions).workerPathReview);
+  assert.equal(service.exportJsonl(workerOptions).code, 'AUDIT_FAILED');
+});
+
+await test('21x. Worker confirmations fail closed on stale, forged, changed, cancelled or out-of-order requests', async () => {
+  const { service, rows, offer, confirm, make, dataDir, rule } = workerFixture();
+  const refuse = options => {
+    const out = service.exportJsonl(options);
+    assert.ok(out.blocked && !out.jsonl && !out.lineCount && !out.workerPathReview);
+  };
+  refuse(offer());
+  refuse({ ...workerOptions, workerPathTicket: null });
+  refuse({ ...workerOptions, workerPathTicket: ['case_0'] });
+  const previous = confirm();
+  const newer = offer();
+  refuse(previous);
+  service.cancelWorkerReview(previous.workerPathTicket);
+  assert.ok(service.reviewExport(newer).ok);
+  const cancelled = confirm();
+  service.cancelWorkerReview(cancelled.workerPathTicket);
+  refuse(cancelled);
+  for (const change of [
+    { format: 'full' }, { exportMode: 'debug' }, { model: 'qwen' }, { verifiedOnly: true },
+    { licenseFilter: 'with_agreement' }, { filters: {} }, { includeIncomplete: true },
+    { workerPathTicket: 'forged' }, { overrides: [rule] }, { ignoredIds: ['case_0'] },
+  ]) refuse({ ...confirm(), ...change });
+  for (const change of [
+    () => rows.push(make('new_safe', 'Safe')), () => rows.push(make('new_path', blockedWorkerText)),
+    () => rows.pop(), () => rows.reverse(),
+    () => { rows[1] = make(rows[1].trajectory_id, 'Different safe content'); },
+    () => { rows[1] = make(rows[1].trajectory_id, blockedWorkerText); },
+    () => { rows[1] = make(rows[1].trajectory_id, FAKE_OPENAI); },
+    () => { rows[0] = make(rows[0].trajectory_id, blockedWorkerText + '\n' + FAKE_OPENAI); },
+    () => { rows[0] = make(rows[0].trajectory_id, 'Resolved'); },
+    () => { rows[1] = make(rows[1].trajectory_id, 'https://synthetic.invalid'); },
+  ]) {
+    const original = rows.slice();
+    const approved = confirm();
+    change();
+    refuse(approved);
+    rows.splice(0, rows.length, ...original);
+  }
+  const changed = offer();
+  rows.push(make('added_before_review', 'New'));
+  const stale = service.reviewExport(changed);
+  assert.ok(stale.blocked && !stale.workerPathReview && !stale.samples.length);
+  const policyChange = confirm();
+  writeOverrides(dataDir, [{ ...rule, policy_basis: 'Updated synthetic terms' }]);
+  refuse(policyChange);
+  const disabled = confirm();
+  service.updateSettings({ trainingExportEnabled: false });
+  assert.equal(service.exportJsonl(disabled).code, 'TRAINING_EXPORT_DISABLED');
+  service.updateSettings({ trainingExportEnabled: true });
+  refuse(disabled);
+  const changedMask = confirm();
+  service.updateSettings({ pathMaskMode: 'relative' });
+  refuse(changedMask);
+  const expired = confirm();
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 60 * 60 * 1000;
+    refuse(expired);
+  } finally {
+    Date.now = now;
+  }
+});
+
+await test('21y. Worker API requires a separate recheck, a current ticket and the server policy', async () => {
+  const { service, rule } = workerFixture();
+  const request = async (method, review, body) => {
+    const endpoint = '/api/trajectory/export' + (review ? '/review' : '');
+    const res = {
+      setHeader(name, value) { if (name === 'Cache-Control') this.cache = value; },
+      writeHead(status, headers) { Object.assign(this, { status, headers }); },
+      end(payload) { this.payload = payload; },
+    };
+    await trajectoryRoute({}, res, null, endpoint, method, {
+      trajectory: service, readJson: async () => body,
+      sendJson(response, status, result) { Object.assign(response, { status, result }); },
+    });
+    return res;
+  };
+  for (const review of [true, false]) {
+    const spoof = await request('POST', review, { ...workerOptions, overrides: [rule] });
+    assert.equal(spoof.status, 400);
+    assert.ok(!spoof.payload && !spoof.result.workerPathReview);
+  }
+  const blocked = await request('POST', false, workerOptions);
+  assert.equal(blocked.status, 422);
+  assert.equal(blocked.cache, 'no-store');
+  assert.ok(!blocked.payload && !JSON.stringify(blocked.result).includes(blockedWorkerText));
+  const retry = { ...workerOptions, workerPathTicket: blocked.result.workerPathReview.ticket };
+  const recheck = await request('POST', true, retry);
+  assert.equal(recheck.status, 200);
+  assert.equal(recheck.cache, 'no-store');
+  const save = { ...workerOptions, workerPathTicket: recheck.result.workerPathReview.ticket };
+  assert.equal((await request('POST', false, retry)).status, 422);
+  const out = await request('POST', false, save);
+  assert.equal(out.status, 200);
+  assert.equal(out.headers['X-Worker-Path-Excluded'], '1');
+  assert.equal(out.headers['X-Trajectory-Count'], '1');
+  assert.equal(out.headers['X-Trajectory-Lines'], '1');
+  assert.equal(JSON.parse(out.payload).trajectory_id, 'case_0_keep');
+  const replay = await request('POST', false, save);
+  assert.ok(replay.status === 422 && !replay.payload);
+  const next = await request('POST', true, workerOptions);
+  const cancel = { workerPathTicket: next.result.workerPathReview.ticket };
+  assert.equal((await request('DELETE', true, cancel)).status, 200);
+  const afterCancel = await request('POST', true, { ...workerOptions, ...cancel });
+  assert.ok(afterCancel.result.blocked && !afterCancel.result.workerPathReview);
+});
+
+await test('21z. Worker credentials following a control character block both review and the detail view', async () => {
+  const { service, rows, make } = workerFixture();
+  for (const separator of ['\n', '\t', '\r', '\u0001']) {
+    const t = make('guarded_worker', 'prefix' + separator + FAKE_OPENAI);
+    service.storage.get = () => t;
+    const detail = service.getItem(t.trajectory_id);
+    assert.ok(detail.audit.hasCritical && !JSON.stringify(detail).includes(FAKE_OPENAI));
+    rows[1] = t;
+    const review = service.reviewExport(workerOptions);
+    assert.ok(review.blocked && !review.workerPathReview && !review.samples.length);
+    assert.ok(review.criticalWarnings.some(w => w.kind === 'openai_key'));
+    const blocked = service.exportJsonl(workerOptions);
+    assert.ok(blocked.blocked && !blocked.workerPathReview && !blocked.jsonl);
+  }
+});
+
+await test('21aa. Worker review excludes a whole record even for a metadata-only path and preserves other warnings', async () => {
+  const { service, rows, make, offer } = workerFixture(0, 0);
+  const hidden = make('hidden_metadata', 'Not for export');
+  hidden.metadata = { ...hidden.metadata, note: blockedWorkerText };
+  rows.push(hidden);
+  for (let i = 0; i < 41; i++) rows.push(make('warning_' + i, 'https://synthetic.invalid'));
+  for (const pathMaskMode of ['randomized', 'normalized', 'relative']) {
+    service.updateSettings({ pathMaskMode });
+    const checked = service.reviewExport(offer());
+    assert.deepEqual([checked.excludedByPathCount, checked.matchedCount, checked.criticalCount, checked.warningCount],
+      [1, 41, 0, 41]);
+    assert.ok(!checked.clean && checked.warnings.length === 25 && checked.warnings.every(w => w.kind === 'external_url'));
+    const saved = service.exportJsonl({ ...workerOptions, workerPathTicket: checked.workerPathReview.ticket });
+    assert.ok(saved.ok && saved.lineCount === 41 && !saved.jsonl.includes('hidden_metadata') && !saved.jsonl.includes('Not for export'));
+  }
+});
+
 // ── Test 22: maskValue() fail-closed past MAX_MASK_DEPTH (33+ levels) ───
 await test('22. maskValue() fails closed past MAX_MASK_DEPTH: never leaks nested secrets or raw paths', async () => {
   const m = new TrajectoryMasker({
