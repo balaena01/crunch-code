@@ -1,0 +1,11 @@
+[
+  {"id":"relative","entry":"writesHome","input":"../.crunch-code/skills/demo/note.txt"},
+  {"id":"local","entry":"writesHome","input":"./skills/demo/note.txt"},
+  {"id":"case","entry":"writesHome","input":"{data}/SKILLS/demo/note.txt"},
+  {"id":"unicode","entry":"writesHome","input":"{data}/skills/検査/例.txt"},
+  {"id":"plain","entry":"boundScriptCall","input":"$runner=\"node\"; & $runner \"{data}/skills/demo/scripts/test.mjs\""},
+  {"id":"prefix","entry":"boundScriptCall","input":"$env:TEMP=$env:CRUNCH_SCRATCH; $runner=\"node\"; & $runner \"{data}/skills/demo/scripts/test.mjs\""},
+  {"id":"suffix","entry":"boundScriptCall","input":"$runner=\"node\"; & $runner \"{data}/skills/demo/scripts/検査.mjs\""},
+  {"id":"named","entry":"touchesDataDir","input":"Get-Item \"{data}/example.txt\""},
+  {"id":"ordinary","entry":"touchesDataDir","input":"Get-Item ./example.txt"}
+]
