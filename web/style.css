@@ -727,6 +727,12 @@ body.split-dragging, body.split-dragging * { cursor: col-resize !important; user
    code blocks and tables scroll inside themselves */
 .transcript { overflow-x: hidden; overflow-wrap: anywhere; }
 .transcript > * { min-width: 0; max-width: 100%; }
+.history-opening {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  color: var(--dim); font: 13px/1.5 var(--body); padding: 8px;
+}
+.history-opening button { margin-left: auto; min-height: 44px; }
+.history-opening button[hidden] { display: none; }
 .msg {
   padding: 2px 4px 4px 12px;
   border-left: 2px solid var(--line);

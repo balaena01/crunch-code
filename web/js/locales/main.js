@@ -88,6 +88,12 @@ export default {
     'main.stage.6': 'RAINBOW MAX',
     'main.history.more': '▲ これより前のログ（あと {n} ターン）',
     'main.history.loading': '▲ 読み込み中…',
+    'main.history.opening': '会話を読み込み中…',
+    'main.history.reload': '再読み込み',
+    'main.history.retrying': '会話を再取得します（{n}/{max}）',
+    'main.history.failed': '会話を開けませんでした',
+    'main.history.incomplete': '履歴を最後まで受信できませんでした。',
+    'main.history.drawFailed': '履歴の表示に失敗しました。',
     'main.streak.floor': '続いている間、COLOR は {stage} より下に冷めない（5連続で 4 COLORS、10連続で 16 COLORS、20連続で 256 COLORS）。',
     'main.bonus.waited': '待った {n} 秒',
     'main.goal.name.battle': 'BATTLE 倍率',
@@ -178,7 +184,6 @@ export default {
 
     // system lines in the log (HTML; vars are escaped by the caller)
     'main.sys.sendFailed': '<b>✗</b> 送信できませんでした: {error}',
-    'main.sys.openFailed': '<b>✗</b> セッションを開けません: {error}',
     'main.sys.noServer': '<b>✗</b> サーバーに接続できません',
     // the turn's connection (attachRun): lost, reconnecting, given up
     'main.link.lost': '接続が切れました。つなぎ直しています',
@@ -487,6 +492,12 @@ export default {
     'main.stage.6': 'RAINBOW MAX',
     'main.history.more': '▲ earlier log ({n} more turns)',
     'main.history.loading': '▲ loading…',
+    'main.history.opening': 'Loading conversation…',
+    'main.history.reload': 'Reload',
+    'main.history.retrying': 'Retrying conversation ({n}/{max})',
+    'main.history.failed': 'Could not open the conversation',
+    'main.history.incomplete': 'The conversation history was incomplete.',
+    'main.history.drawFailed': 'Could not display the conversation history.',
     'main.streak.floor': 'While it lasts, COLOR never cools below {stage} (5 in a row: 4 COLORS, 10: 16 COLORS, 20: 256 COLORS).',
     'main.bonus.waited': 'waited {n}s',
     'main.goal.name.battle': 'BATTLE multiplier',
@@ -577,7 +588,6 @@ export default {
 
     // system lines in the log (HTML; vars are escaped by the caller)
     'main.sys.sendFailed': '<b>✗</b> Could not send: {error}',
-    'main.sys.openFailed': "<b>✗</b> Can't open the session: {error}",
     'main.sys.noServer': "<b>✗</b> Can't connect to the server",
     'main.link.lost': 'Connection lost. Reconnecting',
     'main.link.retrying': 'Try {n}. A lost connection does not stop the turn on the server.',

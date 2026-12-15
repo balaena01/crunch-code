@@ -330,10 +330,40 @@ export class Transcript {
   }
 
   clear() {
+    this.pendingHistory?.remove();
     this.el.innerHTML = '';
     this.follow = true;
     this.clearTouchScroll();
     this.hideNew();
+  }
+
+  opening(retry) {
+    const root = this.el;
+    const row = document.createElement('div');
+    row.className = 'history-opening';
+    row.setAttribute('role', 'status');
+    row.textContent = t('main.history.opening');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'chip mini';
+    button.textContent = t('main.history.reload');
+    button.hidden = true;
+    button.addEventListener('click', retry, { once: true });
+    row.append(button);
+    root.setAttribute('aria-busy', 'true');
+    root.append(row);
+    const timer = setTimeout(() => { button.hidden = false; }, 2500);
+    const pending = {
+      remove: () => {
+        if (this.pendingHistory !== pending) return;
+        clearTimeout(timer);
+        row.remove();
+        root.removeAttribute('aria-busy');
+        this.pendingHistory = null;
+      },
+    };
+    this.pendingHistory = pending;
+    return pending;
   }
 
   nowMs() {

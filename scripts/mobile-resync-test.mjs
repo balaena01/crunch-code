@@ -4,6 +4,7 @@
 //   Part 2 (E2E):  headless Chrome (390x844 mobile) against an isolated mock server verifying:
 //                  - Cache-Control: no-store on /api/sessions and /api/events
 //                  - Silent dead SSE + background turn completion -> auto resync to latest turn on resume
+//                  - One shared refresh per snapshot, quiet reconnects and live individual changes
 //                  - Failed/timed-out focusSession -> #log-conn retry banner -> automatic recovery
 //                  - Transient /api/config failure on boot -> automatic recovery to live session
 // Uses only temporary folders (CRUNCH_SCRATCH or os.tmpdir) and mock models; never touches port 3939.
@@ -238,6 +239,72 @@ async function pickFreePort(from = 4500, span = 200) {
   throw new Error('no free port');
 }
 
+// Runs inside the disposable page after recovery. Exercise the real subscribers without timing thresholds.
+async function checkSnapshots(id) {
+  const { SessionHub, SessionBar, Switcher } = await import('/js/sessions.js');
+  const { CrossBoss } = await import('/js/xboss.js');
+  const { GmCards } = await import('/js/gm-cards.js');
+  const { GmTodo } = await import('/js/gm-todo.js');
+  const check = (value, message) => { if (!value) throw new Error(message); };
+  let hub;
+  const reconnect = SessionHub.prototype.reconnect;
+  SessionHub.prototype.reconnect = function () { hub = this; };
+  window.dispatchEvent(new Event('online'));
+  SessionHub.prototype.reconnect = reconnect;
+  check(hub?.get(id), 'resumed session missing');
+  const gm = { ...hub.get(id), kind: 'gm', state: 'idle', modelLabel: 'Test model',
+    gm: { shown: true, held: 'usage', wakes: 1, notices: 2, noticePaused: true } };
+  const rows = Array.from({ length: 99 }, (_, i) => ({
+    id: 'case' + i, seq: i + 10, title: 'Session ' + i, state: 'idle', gmWatched: true,
+  }));
+  let counts, pings = 0, measures = 0;
+  for (const [type, method] of [[SessionBar, 'render'], [Switcher, 'refresh'], [CrossBoss, 'sync'], [GmCards, 'sync'], [GmTodo, 'sync']]) {
+    const original = type.prototype[method];
+    type.prototype[method] = function (...args) {
+      (counts[type.name] ??= []).push(args[0]?.quiet);
+      return original.apply(this, args);
+    };
+  }
+  SessionBar.prototype.ping = () => { pings++; };
+  function snapshot(sessions) {
+    counts = {};
+    hub.onEvent({ type: 'sessions', sessions });
+    check(Object.keys(counts).length === 5 && Object.values(counts).every(c => c.length === 1),
+      'expected one shared refresh for ' + sessions.length + ' rows: ' + Object.entries(counts).map(([k, c]) => k + '=' + c.length));
+    check(counts.CrossBoss[0] && counts.GmCards[0], 'snapshot must be quiet');
+  }
+  snapshot([gm, ...rows]);
+  const kids = document.getElementById('gmaster-kids');
+  const held = document.getElementById('gmaster-held');
+  check(!kids.hidden && kids.textContent.includes('99') && kids.classList.contains('has-notice'), 'GM summary');
+  check(!held.hidden && !held.querySelector('.gmaster-held-on').hidden, 'GM hold');
+  check(document.getElementById('log-session').title.includes(gm.modelLabel), 'focused model');
+  const observer = new MutationObserver(() => {});
+  for (const el of [kids, held]) {
+    observer.observe(el, { subtree: true, attributes: true, childList: true, characterData: true });
+    const read = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight').get;
+    Object.defineProperty(el, 'offsetHeight', { get() { measures++; return read.call(this); } });
+  }
+  snapshot([gm, ...rows.map(s => ({ ...s }))]);
+  check(!observer.takeRecords().length && !measures, 'unchanged GM lines were rewritten or measured');
+  observer.disconnect();
+  const running = { ...rows[0], state: 'working' };
+  snapshot([gm, running, ...rows.slice(1)]);
+  check(measures > 0 && !pings, 'changed GM summary was not measured quietly');
+  hub.onEvent({ type: 'session', session: { ...running, state: 'done' } });
+  check(pings === 1 && counts.SessionBar.length === 2 && document.title.includes('✓1'), 'immediate completion alert and badge');
+  snapshot([gm, running]);
+  snapshot([gm, { ...running, state: 'done' }]);
+  check(pings === 1 && !kids.textContent.includes('99'), 'quiet completion and removal');
+  hub.onEvent({ type: 'session', session: { ...gm, gm: { shown: true } } });
+  check(held.hidden && !kids.classList.contains('has-notice'), 'cleared hold and notices');
+  hub.onEvent({ type: 'session.removed', id: running.id });
+  check(kids.hidden && !document.title.includes('✓1'), 'individual removal');
+  snapshot([]);
+  snapshot([]);
+  check(!hub.all().length && !document.querySelector('.stabs .stab'), 'empty snapshot');
+}
+
 async function runE2EChecks() {
   const browser = await launchBrowser();
   if (!browser) {
@@ -405,6 +472,8 @@ async function runE2EChecks() {
       const opens = await p1.eval('window.__eventsOpens');
       assert.ok(opens >= 2, `expected /api/events reconnect, opens=${opens}`);
       ok('e2e: mobile resumes after pagehide + background turn and catches up to latest LOG');
+      await p1.eval(`(${checkSnapshots.toString()})(${JSON.stringify(sA.id)})`);
+      ok('e2e: shared refresh counts, stable GM lines, live alerts, removals and empty snapshots');
     } finally {
       p1.close();
       await ctx1.dispose();
