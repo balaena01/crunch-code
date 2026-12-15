@@ -121,8 +121,32 @@ function measure(wrap, n) {
   if (n.shape === '((') n.w = n.h = Math.ceil(Math.hypot(w, n.h - 22)) + 26;
 }
 
-// Alternate layers of nodes and connections. Reserve space for a long edge in
-// every layer it skips, so it never runs through the nodes on a shorter branch.
+// Distance from the node center to its outline at an offset from the axis.
+function boundary(n, along, across, shift) {
+  const half = n[along] / 2;
+  let inset = 0;
+  if (n.shape === '{') inset = half * Math.abs(shift) / (n[across] / 2);
+  else if (n.shape?.startsWith('(')) {
+    const rx = Math.min(n.w, n.h) / 2, ry = n.h / 2;
+    const r = along === 'w' ? rx : ry, s = along === 'w' ? ry : rx;
+    const k = Math.max(0, Math.abs(shift) - n[across] / 2 + s) / s;
+    inset = r * (1 - Math.sqrt(1 - k * k));
+  }
+  return half - inset;
+}
+
+// Keep a straight approach on center if that leaves room for the other tips.
+function spread(edges, size, aligned, place) {
+  if (!edges.length) return;
+  const room = size / 2 - 9;
+  const last = edges.length - 1;
+  const center = aligned >= 0 && Math.max(aligned, last - aligned) * 12 <= room ? aligned : last / 2;
+  const pitch = Math.min(18, room / Math.max(1, center, last - center));
+  edges.forEach((edge, i) => place(edge, (i - center) * pitch));
+}
+
+// Adjacent edges use the gap between their ranks. Edges skipping ranks and
+// returns use a single straight lane outside all nodes and in-line labels.
 function draw(source) {
   const { nodes, edges, direction } = parse(source);
   const lr = direction === 'LR' || direction === 'RL';
@@ -130,8 +154,14 @@ function draw(source) {
   const wrap = measurer();
   const along = lr ? 'w' : 'h';
   const across = lr ? 'h' : 'w';
-  const distance = (e) => e.a.rank - e.b.rank;
-  const returns = edges.filter((e) => e.back).sort((x, y) => distance(x) - distance(y));
+  const distance = (e) => Math.abs(e.b.rank - e.a.rank);
+  const outer = edges.filter((e) => e.back || distance(e) > 1);
+  const targets = new Set(edges.map((e) => e.b));
+  // A source feeding only a distant rank can sit directly on its lane.
+  // Keep it out of the centering calculation for the main chain.
+  const detached = new Set(outer.filter((e) => e.a.out.length === 1 && !targets.has(e.a)).map((e) => e.a));
+  // Turns from the first rank must finish before the lanes containing boxes.
+  outer.sort((x, y) => Number(detached.has(x.a)) - Number(detached.has(y.a)) || distance(x) - distance(y));
   const layers = Array.from({ length: 1 + 2 * Math.max(...nodes.map((n) => n.rank)) }, () => []);
   for (const n of nodes) {
     measure(wrap, n);
@@ -139,53 +169,55 @@ function draw(source) {
   }
   let slots = 0;
   for (const edge of edges) {
-    const { a, b, label } = edge;
-    if (edge.back) {
+    const { a, label } = edge;
+    // Retain the limit on the total number of layers crossed.
+    if (!edge.back) slots += 2 * distance(edge) - 1;
+    requireValid(slots <= 1024);
+    if (edge.back || distance(edge) > 1) {
       edge.caption = label ? wrap(label) : null;
       continue;
     }
-    edge.route = [a];
-    for (let i = 2 * a.rank + 1; i < 2 * b.rank; i++) {
-      requireValid(++slots <= 1024);
-      const slot = { w: 0, h: 0 };
-      if (label && i === 2 * a.rank + 1) {
-        slot.label = label;
-        measure(wrap, slot);
-        slot.w -= 16;
-        slot.h -= 14;
-      }
-      layers[i].push(slot);
-      edge.route.push(slot);
+    const slot = { w: 0, h: 0 };
+    if (label) {
+      slot.label = label;
+      measure(wrap, slot);
+      slot.w -= 16;
+      slot.h -= 14;
     }
-    edge.route.push(b);
+    layers[2 * a.rank + 1].push(slot);
+    edge.slot = slot;
   }
-  // Each return has a separate outer lane and turns in the gaps before
-  // and after node layers, clear of nodes and forward edge labels.
-  // Prefer the exposed side of a node for returns. Reserve it once so
-  // a self-loop cannot hide another arrowhead on the same node.
+  // Forward lanes can share an exposed side with distinct, ordered tips.
+  // Keep returns and exits exclusive so they cannot cover an arrowhead.
   const occupied = new Set();
+  const shared = new Set();
   const reserve = (n) => {
     if (occupied.has(n) || layers[2 * n.rank].at(-1) !== n) return false;
     occupied.add(n);
     return true;
   };
-  for (const e of returns) {
-    e.sideIn = reserve(e.b);
-    e.sideOut = e.a !== e.b && reserve(e.a);
+  for (const e of outer) {
+    e.sideIn = (!e.back && shared.has(e.b)) || reserve(e.b);
+    if (e.sideIn && !e.back) shared.add(e.b);
+    e.sideOut = !detached.has(e.a) && e.a !== e.b && reserve(e.a);
   }
-  const span = (layer) => layer.reduce((s, n) => s + n[across] + 22, -22);
+  const span = (layer) => layer.reduce((s, n) => detached.has(n) ? s : s + n[across] + 22, -22);
   let breadth = Math.max(...layers.map(span)) + 30;
   let length = 0;
   for (const [i, layer] of layers.entries()) {
-    const enter = returns.filter((e) => !e.sideIn && 2 * e.b.rank === i);
-    const outgoing = returns.filter((e) => 2 * e.a.rank === i);
-    const leave = outgoing.filter((e) => !e.sideOut);
-    const size = Math.max(...layer.map((n) => n[along]), ...outgoing.map((e) => e.caption?.[lr ? 'width' : 'height'] || 0));
+    const enter = outer.filter((e) => !e.sideIn && 2 * e.b.rank === i);
+    const outgoing = outer.filter((e) => 2 * e.a.rank === i);
+    const leave = outgoing.filter((e) => !e.sideOut && !detached.has(e.a));
+    // Center a bypass label in a skipped rank, away from both endpoints.
+    const labels = outer.filter((e) => e.caption && 2 * (e.a.rank + (e.back ? 0 : 1)) === i);
+    const size = Math.max(...layer.map((n) => n[along]), ...labels.map((e) => lr ? e.caption.width : e.caption.height));
     let offset = (breadth - span(layer)) / 2;
-    length += 18 + enter.length * 10;
+    length += (i ? 18 : 12) + enter.length * 10;
+    for (const e of labels) e.labelU = length + size / 2;
     enter.forEach((e, j) => { e.end = length - 14 - j * 10; });
     for (const n of layer) {
       n.u = length + size / 2;
+      if (detached.has(n)) continue;
       n.v = offset + n[across] / 2;
       offset += n[across] + 22;
     }
@@ -193,12 +225,54 @@ function draw(source) {
     leave.forEach((e, j) => { e.start = length + 14 + j * 10; });
     length += leave.length * 10;
   }
-  length += 18;
-  for (const e of returns) {
-    e.lane = breadth + 6;
-    breadth += 22 + (e.caption?.[lr ? 'height' : 'width'] || 0);
+  length += 12;
+  // An empty gap is not a waypoint. Only labels or parallel edges between
+  // the same pair need separate tracks. Order those tracks by their endpoints.
+  for (let i = 1; i < layers.length; i += 2) {
+    const group = edges.filter((e) => e.slot && 2 * e.a.rank + 1 === i);
+    const middle = (e) => (e.a.v + e.b.v) / 2;
+    group.sort((a, b) => middle(a) - middle(b));
+    const tracks = group.some((e) => e.label || group.some((f) => e !== f && e.a === f.a && e.b === f.b));
+    let low = 15, free = breadth - 30 - span(layers[i]);
+    for (const e of group) {
+      const half = e.slot[across] / 2;
+      const shift = Math.max(0, Math.min(free, middle(e) - low - half));
+      e.slot.v = low + shift + half;
+      e.direct = !tracks;
+      low = e.slot.v + half + 22;
+      free -= shift;
+    }
+  }
+  for (const e of outer) {
+    // A bottom-row exit can continue straight to the turn if it clears
+    // every intervening box, label and the receiving side.
+    const { a, b } = e;
+    const clear = (n) => n.v + n[across] / 2 + 12 <= a.v;
+    if (!e.back && e.sideIn && e.sideOut && !e.label && a.out.length === 1 && clear(b)
+        && layers.slice(2 * a.rank + 1, 2 * b.rank).every((layer) => layer.every(clear))) {
+      e.flat = true;
+      e.lane = a.v;
+      continue;
+    }
+    const half = detached.has(e.a) ? e.a[across] / 2 : 0;
+    e.flat = detached.has(a);
+    e.lane = breadth + Math.max(6, half);
+    if (half) e.a.v = e.lane;
+    breadth = e.lane + Math.max(half, e.caption?.[lr ? 'height' : 'width'] || 0) + 16;
   }
   requireValid(length <= 9000 && breadth <= 5000);
+  for (const n of nodes) {
+    const incoming = edges.filter((e) => e.b === n && !e.sideIn);
+    const approach = (e) => e.direct ? e.a.v : e.lane ?? e.slot.v;
+    incoming.sort((x, y) => approach(x) - approach(y));
+    spread(incoming, n[across], incoming.findIndex((e) => approach(e) === n.v), (e, shift) => {
+      e.tip = { u: n.u - boundary(n, along, across, shift), v: n.v + shift, w: 0, h: 0 };
+    });
+    const side = outer.filter((e) => e.b === n && e.sideIn).sort((x, y) => x.lane - y.lane);
+    spread(side, n[along], -1, (e, shift) => {
+      e.tip = { u: n.u + shift, v: n.v + boundary(n, across, along, shift) };
+    });
+  }
   const width = lr ? length : breadth;
   const height = lr ? breadth : length;
   const chart = svg('svg', { viewBox: '0 0 ' + width + ' ' + height, width, height, role: 'img', 'aria-label': t('tr.flow.title') });
@@ -211,32 +285,42 @@ function draw(source) {
     const base = (side) => [x - 9 * dx + side * dy, y - 9 * dy - side * dx];
     chart.append(svg('polygon', { fill: color, points: [[x, y], base(-5), base(5)].join(' ') }));
   };
-  for (const { route, arrow, a, b, back, start, end, sideIn, sideOut, lane, caption: label } of edges) {
+  for (const { slot, direct, flat, arrow, a, b, back, start, end, sideIn, sideOut, lane, caption: label, labelU, tip } of edges) {
     const color = back ? 'var(--mint)' : 'currentColor';
     const style = { fill: 'none', stroke: color, 'stroke-width': arrow === '==>' ? 3 : 1.6, 'stroke-dasharray': arrow === '-.->' ? '4 3' : 'none' };
-    if (back) {
-      const exit = sideOut ? [point(a.u, a.v + a[across] / 2)] : [point(a.u + a[along] / 2, a.v), point(start, a.v)];
-      const entry = sideIn ? [point(b.u, b.v + b[across] / 2)] : [point(end, b.v), point(b.u - b[along] / 2, b.v)];
-      const u = start ?? a.u, v = end ?? b.u;
-      const points = [...exit, point(u, lane), point(v, lane), ...entry];
+    if (lane != null) {
+      const exit = sideOut && !flat ? [point(a.u, a.v + a[across] / 2)] : [point(a.u + a[along] / 2, a.v)];
+      if (start != null) exit.push(point(start, a.v));
+      const entry = sideIn ? [point(tip.u, tip.v)] : [point(end, tip.v), point(tip.u, tip.v)];
+      const u = start ?? a.u, v = end ?? tip.u;
+      if (!flat) exit.push(point(u, lane));
+      const points = [...exit, point(v, lane), ...entry];
       chart.append(svg('polyline', { ...style, points: points.join(' ') }));
       if (arrow !== '---') head(points.at(-1), points.at(-2), color);
       if (arrow === '<-->') head(points[0], points[1], color);
       if (label) {
         const offset = 6 + (lr ? label.height : label.width) / 2;
-        caption(chart, label.lines, ...point(a === b ? a.u : (u + v) / 2, lane + offset));
+        caption(chart, label.lines, ...point(back && a !== b ? (u + v) / 2 : labelU, lane + offset));
       }
       continue;
     }
+    const route = direct ? [a, tip] : [a, slot, tip];
     for (let i = 1; i < route.length; i++) {
       const left = route[i - 1], right = route[i];
       const x = left.u + left[along] / 2, y = right.u - right[along] / 2;
-      const mid = (x + y) / 2;
-      const d = 'M' + point(x, left.v) + ' C' + point(mid, left.v) + ' ' + point(mid, right.v) + ' ' + point(y, right.v);
+      const mid = direct ? slot.u : (x + y) / 2;
+      let d = 'M' + point(x, left.v);
+      if (left.v !== right.v) {
+        // Bend only inside the gap, leaving the last stretch for the arrow.
+        const startBend = direct ? mid - 10 : x;
+        const endBend = direct ? mid + 8 : y;
+        d += ' L' + point(startBend, left.v) + ' C' + point(mid, left.v) + ' ' + point(mid, right.v) + ' ' + point(endBend, right.v);
+      }
+      d += ' L' + point(y, right.v);
       chart.append(svg('path', { d, ...style }));
     }
-    if (arrow !== '---') head(point(b.u - b[along] / 2, b.v), point(route.at(-2).u, b.v), color);
-    if (arrow === '<-->') head(point(a.u + a[along] / 2, a.v), point(route[1].u, a.v), color);
+    if (arrow !== '---') head(point(tip.u, tip.v), point(slot.u, tip.v), color);
+    if (arrow === '<-->') head(point(a.u + a[along] / 2, a.v), point(slot.u, a.v), color);
   }
   for (const layer of layers) for (const n of layer) {
     if (!n.lines) continue;
