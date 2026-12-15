@@ -2,7 +2,7 @@
 
 # Sessions and AI settings
 
-New sessions, models and providers (OPTIONS → MODELS), the linked harnesses (Claude Code, Codex, Grok Build, Gemini CLI), what the AI reads, moving between sessions and their states, OPTIONS, the screen language, input, making characters, images and videos in the LOG, links in the LOG, code blocks in the LOG, quotes in the LOG, and maths in the LOG. Contents: [README.md](README.md).
+New sessions, models and providers (OPTIONS → MODELS), the linked harnesses (Claude Code, Codex, Grok Build, Gemini CLI), what the AI reads, moving between sessions and their states, OPTIONS, ULTIMATE CRUNCH UI MODE and record player, the screen language, input, making characters, images and videos in the LOG, links in the LOG, code blocks in the LOG, quotes in the LOG, and maths in the LOG. Contents: [README.md](README.md).
 
 ## New sessions: pick a working folder and a model
 
@@ -65,6 +65,7 @@ Run the **Claude Code**, **Codex**, **Grok Build** and **Gemini CLI** installed 
   - GameMaster, RAID workers and Swarm agents: "Change files with the editing tools (Codex's `apply_patch` and so on). Do not change files with commands such as `node -e`, `sed -i` or `cat >>`." The editing tools follow the permission mode (in "Auto edit" they pass without asking), but changing a file with a command asks every time.
   - Modes that allow everything (`--dangerously-skip-permissions`, `--yolo`, `--always-approve` and so on) are not used.
 - **STOP (stopping the process tree)**: pressing STOP (`Ctrl+Shift+.`) snapshots the descendant processes under the turn's CLI process by PID and start time (never by command line), asks the CLI to stop politely, and after the CLI exits (or a short grace period) stops any recorded descendants whose start time still matches. An unresponsive ACP cancel is also marked as aborted.
+  - Using STOP on GameMaster itself also [pauses automatic notices](gamemaster.md#automatic-notices-after-stop).
 - **Continuing the conversation**: each harness keeps its own conversation. Crunch Code remembers the harness's session ID (Claude Code's session_id, Codex's thread id) and resumes it in the next turn (`--resume` / `thread/resume`).
 - **Background work (Claude Code)**: work the AI started (a long test, training a model and so on) can go on in the background after the AI answers.
   - Time does not stop it (the first setting). Claude Code is also told "no limit". Even work that takes 10 hours keeps the turn open until it ends.
@@ -84,7 +85,7 @@ Run the **Claude Code**, **Codex**, **Grok Build** and **Gemini CLI** installed 
   - Other providers: there is no official API, so it shows the limit information that came with the last answer this app got (`x-ratelimit-*` headers), if any. Anything running inside this PC (`localhost`) is "no limit".
   - E-mail addresses, organizations and account IDs are not shown. Values read are remembered for 60 seconds, and "Read again" asks the same place at most once every 15 seconds.
   - **The number on the button**: the USAGE button shows the % of the most-used window of all (it changes colour at 70% or more, and gets "!" at 90% or more). It is read again 5 seconds after the page opens, then every 15 minutes while it is on screen. On a phone, the list fits the screen, and scrolls up and down when there are more agents.
-  - **Notices during a turn**: when Claude Code (`rate_limit_event`) or Codex (`account/rateLimits/updated`) says in the middle of a turn that a window is nearly used up or used up, it shows at once in the ARENA, the QUEST LOG, a toast and the LOG (once per turn for the same window). Press the toast to open USAGE.
+  - **Notices during a turn**: when Claude Code (`rate_limit_event`) or Codex (`account/rateLimits/updated`) says in the middle of a turn that a window is nearly used up or used up, it shows at once in the ARENA, a toast and the LOG (once per turn for the same window). Press the toast to open USAGE.
     - Grok Build does not tell by itself, so `_x.ai/billing` is read once at the start of each turn, and a window at 90% or more shows the same way ("used up" at 100%). When Grok refuses a prompt for a reason such as "weekly limit reached", that window counts as used up, and a RAID does not pick it automatically until it resets.
     - Gemini CLI's usage cannot be read, so "used up" shows only when it refuses a prompt because the quota is used up ("exhausted your daily quota" and the like). The reset time is not known, so the RAID's automatic choice does not change.
   - **After a reset**: 30 seconds after a window's reset time, only that one is read again (while a page is open). Old values of a window past its reset time are not used for RAID decisions either.
@@ -145,7 +146,7 @@ Eleven AIs that can be run from outside over ACP (Agent Client Protocol) are add
 
 ## What the AI reads: system prompt, AGENTS.md, environment
 
-Besides the conversation, four things go to the AI. You can see them at any time in **📜 GRIMOIRE**. Open it with `📜 AGENTS ×N` under the input box, `Alt`+`I`, the 📜 line in the log, or the PREFILL line in the QUEST LOG. The row of blocks at the top has the same colours and order as the prefill wall.
+Besides the conversation, four things go to the AI. You can see them at any time in **📜 GRIMOIRE**. Open it with `📜 AGENTS ×N` under the input box, `Alt`+`I` or the 📜 line in the LOG. In [Monitor](#monitor), select "System prompt" or "AGENTS.md" to open that section directly. The row of blocks at the top has the same colours and order as the prefill wall.
 
 | What | How it is sent |
 |---|---|
@@ -154,7 +155,7 @@ Besides the conversation, four things go to the AI. You can see them at any time
 | **AGENTS.md** | Reads the global `~/.crunch-code/AGENTS.md` (edited in OPTIONS → AGENTS.md), then the `AGENTS.md` (or `CLAUDE.md` if there is none) of each folder from the repository root down to the working folder. The later one wins. The limit is 64KB each for the global one and the project ones; the rest is cut off, with a note of what was cut |
 | **ENV** | The date, the time zone, the git branch |
 
-- **Effects**: in a turn that reads them, the log shows `📜 Instructions equipped ×3`, a line shows in the QUEST LOG, and a scroll sound plays. A yellow **CONTEXT** block is added to the prefill wall.
+- **Effects**: in a turn that reads them, the log shows `📜 Instructions equipped ×3` and a scroll sound plays. A yellow **CONTEXT** block is added to the prefill wall.
 
 ## When a conversation gets long: CRUNCH
 
@@ -249,14 +250,25 @@ Sessions run on the server. Switch tabs or close the browser, and the sessions i
 - A long session shows only its newest 3 turns when opened. Scroll up and the earlier log loads 3 turns at a time (the place you were reading does not move).
 - **One-line turn work folding**: each turn's work (thinking, tool calls, commands, edits, approvals) is folded under one expandable line by default (`▸ WORK · 4 tools · 2 thinking · show`; while running: `▸ WORKING · … · now: … · show`). By default the LOG shows the user prompt, one work line, and the final answer (choice cards — including answered ones and the explanation right before them — pending approvals and errors stay visible while folded). Click the line to show or hide the work (the line stays in place on screen). WORKER LOG stays unfolded.
 - Inside an expanded turn too, only the newest 40 items (tools, text, thinking, approvals and so on) show. Earlier ones are folded into "+ Show the work so far (116 more, 40 at a time)" above the turn. Press it, or scroll up to it, and 40 more show at a time. A running turn works the same (while you read above, what you read is not folded; back at the bottom, it folds).
-- A tool line that changed a file (Edit, Write, MultiEdit, edit_file, a Codex patch and so on) gets "± DIFF". Press it to open the DIFF, which shows the changed lines with "−" (removed lines, a dotted line on the left) and "+" (added lines, a solid line on the left). On a computer it comes in from the side, in the place of the right column (the ARENA and the QUEST LOG); on a phone it moves to the STATUS page and shows there. ✕, Esc or the phone's "back" closes it (on a phone you go back to the page you opened it from). While it is open, the ARENA is not drawn. It closes when a BOSS shows and when you switch to another session. Edit shows only the replaced part, with no line numbers of the file; Write keeps no earlier content, so it shows all the new content as "+". It shows 400 lines at a time.
+- A tool line that changed a file (Edit, Write, MultiEdit, edit_file, a Codex patch and so on) gets "± DIFF". Press it to open the DIFF, which shows the changed lines with "−" (removed lines, a dotted line on the left) and "+" (added lines, a solid line on the left). On a computer it comes in from the side, in the place of the right column (the ARENA and the panel with the TODO and Monitor tabs); on a phone it moves to the STATUS page and shows there. ✕, Esc or the phone's "back" closes it (on a phone you go back to the page you opened it from). While it is open, the ARENA is not drawn. It closes when a BOSS shows and when you switch to another session. Edit shows only the replaced part, with no line numbers of the file; Write keeps no earlier content, so it shows all the new content as "+". It shows 400 lines at a time.
 - The format of the AI's text: headings, bold and italic, code, tables, lists, quotes (a `>` at the start of a line; [Quotes in the LOG](#quotes-in-the-log-copy)). Lists nest by indent, and numbers start from the number written (with small items or blank lines between, `2.` stays 2). `- [ ]` and `- [x]` become square boxes, and the `[x]` box gets a check mark.
 - While you are at the bottom, the LOG follows new lines. When you scroll up yourself, it stops following. If new lines come after that, "▼ NEWEST" shows under the LOG (press it to go back to the bottom and follow again). Scrolling back down to the bottom yourself also makes it follow again.
-- **Width of the LOG and the right column** (a computer only): drag the thin line between the LOG and the right column (ARENA, QUEST LOG) to change the right column's width. While you drag, only the line moves; the width changes when you let go (Esc cancels). A double-click brings back the default width. With the keyboard, `Tab` to the line: `←` makes the right column wider and `→` narrower (24 px a press, 96 px with `Shift`), `Enter` brings back the default. The right column is never narrower than 300 px, nor the LOG than 360 px. The right column can take up to 60 % of the row. The width is kept per browser; when the window gets narrower, it shrinks to keep both minimums.
-- The QUEST LOG keeps up to 2000 lines on the page (beyond that, the oldest lines go). It shows the newest 120 lines; scroll up to add 120 older lines at a time. While you scroll up yourself, new lines do not move it to the bottom.
+- **Width of the LOG and the right column** (a computer only): drag the thin line between the LOG and the right column to change the right column's width. While you drag, only the line moves; the width changes when you let go (Esc cancels). A double-click brings back the default width. With the keyboard, `Tab` to the line: `←` makes the right column wider and `→` narrower (24 px a press, 96 px with `Shift`), `Enter` brings back the default. The right column is never narrower than 300 px, nor the LOG than 360 px. The right column can take up to 60 % of the row. The width is kept per browser; when the window gets narrower, it shrinks to keep both minimums.
 - **When the connection drops**: putting the app in the background on a phone, hiding the page, or losing the network cuts the turn's stream. The server does not stop the turn, so it is not a TURN FAILED. The ARENA and the LOG show "Connection lost. Reconnecting", and it reconnects from what it already got (at once, when you come back to the screen, when the network comes back, and otherwise after 0.5 / 1 / 2 / 4 / 8 / 15 seconds). A connection that gets nothing for 15 seconds or more (the server sends a signal every 15 seconds) is reconnected too. After 6 failures it shows "The connection is not back" and a "Reconnect" button. What happened while it reconnected goes into the LOG and the ARENA without sounds or banners. TURN FAILED shows only when the server says the turn ended in failure. If the turn had already ended when it reconnects, the result screen shows from the saved result of the turn (clear, failed, interrupted), and the whole LOG is drawn again.
 - When you join a running session in the middle, what happened so far is written into the log quietly. The ARENA takes over a RAID in progress, tools and approvals that wait.
 - If the server stops in the middle, the session comes back as an "interrupted" error (the log so far stays; the turn is not resumed).
+
+### Monitor
+
+Select Monitor in the right column in 2D (on a phone, open STATUS) or under Status in ULTIMATE. The TODO tab opens GameMaster’s shared list.
+
+- **Session output** estimates tokens per second (`tok/s`) from the character count of replies your browser receives for the current session. It excludes input, thinking and tool calls.
+- Output speed updates about once a second. The graph and peak cover the last 30 seconds. "Sampling" and "Unavailable" show `—`. "Idle" and "No output" show `0`. Hiding Monitor or switching sessions resets the graph.
+- **Server machine** shows "CPU usage", "GPU usage" and "RAM used" for the computer running the Crunch Code server. RAM is shown as used / total in GiB.
+- If several GPUs report usage, "Busiest GPU" shows the one with the highest utilization. "VRAM used" shows values in GiB only when both used and total GPU memory are available for that same GPU.
+- On Windows and Linux, Crunch Code looks for NVIDIA’s `nvidia-smi` in fixed locations. On Linux it also reads `gpu_busy_percent` from drivers such as `amdgpu`. "Unsupported", "Access denied" and "Unavailable" mean there is no reading. `0%` is a measured value.
+- While Monitor is visible, it checks CPU and RAM about every 4 seconds. Each GPU data source has its own wait time. After a successful reading or the first temporary failure, Monitor waits at least 7 seconds before checking again. Repeated temporary failures increase the wait in steps up to 60 seconds. For "Unsupported" or "Access denied", the wait is 60 seconds.
+- "Data drive free" is an extra row. It shows free space / total capacity in GiB when the panel is tall enough and the data is available.
 
 ## OPTIONS (⚙ / `Ctrl`+`,`)
 
@@ -266,7 +278,7 @@ All settings are in one place, like a game's pause menu. Changes to sound and lo
 |---|---|
 | LANGUAGE | The screen language: Auto (the browser's language) / 日本語 / English. Changing it reloads the page (running turns go on on the server). **AI reply language**: Same as the UI (the default) / Match what I write / pick one of 20 major languages. It is written into the system prompt |
 | SOUND | Volume, Mute, RAID BGM, Typing sound. **Sound state** (Playing / Interrupted / Stopped / Not started yet) and the "Play a test sound" button (see "When an iPhone plays no sound" below) |
-| VISUAL | Effect strength (FULL / LITE / CALM), Screen shake, Reduce strong flashes (for people sensitive to light), Fix COLOR (AUTO follows the battle's stage; pick MONO to RAINBOW MAX and the screen always has that stage's colours), COLOR stages on screen (checks for 4 COLORS to RAINBOW MAX: when the battle reaches a stage without a check, the screen keeps the colours of the checked stage below it. For example, without RAINBOW and RAINBOW MAX it goes up to FULL COLOR. MONO always shows). Fix COLOR and the stage checks change only the looks: the battle's stage, the words in the COMBO box (RAINBOW MAX +2 and so on) and the score do not change |
+| VISUAL | **ULTIMATE CRUNCH UI MODE** (switch between the 3D tavern and 2D; see "[ULTIMATE CRUNCH UI MODE (tavern) and record player](#ultimate-crunch-ui-mode-tavern-and-record-player)" below), Effect strength (FULL / LITE / CALM), Hide ARENA, Screen shake, Reduce strong flashes (for people sensitive to light), Cut-ins and banners, Lock COLOR (AUTO follows the battle's stage; pick MONO to RAINBOW MAX and the screen always has that stage's colours), COLOR stages to show (checks for 4 COLORS to RAINBOW MAX: when the battle reaches a stage without a check, the screen keeps the colours of the checked stage below it. For example, without RAINBOW and RAINBOW MAX it goes up to FULL COLOR. MONO always shows), Show Yaseki Kujira, Phone: go to the arena after sending. Lock COLOR and the stage checks change only the looks: the battle's stage, the words in the COMBO box (RAINBOW MAX +2 and so on) and the score do not change |
 | ALERTS | How you are told about sessions in the background: Toast, Alert sound (with a test), Other sessions' approval cards (ON / OFF), OS notifications, Count in the tab title |
 | MODELS | Providers and models (above), the default model, Max steps, Background work limit, CrunchServer (autonomous agents) |
 | AGENTS.md | Write the instructions shared by every session (`~/.crunch-code/AGENTS.md`). Up to 64KB. `Ctrl`+`S` saves; saving it empty deletes the file |
@@ -286,6 +298,43 @@ All settings are in one place, like a game's pause menu. Changes to sound and lo
 
 To save battery, when no sound plays for 10 seconds, the app pauses its sound system (the AudioContext). The next sound brings it back by itself and plays from its start (the wait to come back is tens of milliseconds on a computer). It pauses only while no AI is working. While it is paused, "Sound state" still says "Playing".
 5. When Mute is ON, or the master volume is 0%, it says so too.
+
+## ULTIMATE CRUNCH UI MODE (tavern) and record player
+
+Use **ULTIMATE CRUNCH UI MODE** in OPTIONS → VISUAL to switch between the standard 2D interface and the 3D tavern interface.
+
+- **Switching and storage**: OFF (2D) by default. Turning it ON closes OPTIONS and loads the tavern. In the tavern, press "2D" to return to the 2D interface. The ON / OFF choice is stored per browser (`localStorage`) and is not sent to the server. While you stay in 2D, Three.js (bundled under `web/vendor/three/`) and the tavern assets are not loaded.
+- **Motion and fallback**: In the tavern, camera and character motion stay on regardless of the device's reduced-motion setting or 2D effects settings (FX: CALM / LITE, "Hide ARENA"). "Reduce strong flashes" lowers flash intensity and coin counts. Switching back to 2D restores the 2D settings. When WebGL 2 is unavailable, the tavern switches to a static lightweight view; if loading fails, it returns to 2D.
+- **Main controls**: Drag to look around the bar and tap Yaseki Kujira to earn Cr via TAP. Press "Talk" to chat with GameMaster, use the board on the left to pick groups and sessions, and use the cards or the slot machine on the right to play games. The radio opens OPTIONS and the back door opens GUILD. Full controls and rendering details: [docs/ultimate.md](../../ultimate.md) (Japanese).
+
+### Record player (music folder setting and path storage)
+
+1. In 2D, press "MUSIC" (the record icon) at the top of the screen. On a phone, open ☰ → "MUSIC". In the tavern, press the turntable on the right of the counter or "VINYL". In chat, use "…" → "VINYL".
+2. Press "Choose folder", open the music folder on the server PC and press "Choose this folder". Each server has one music folder. The list includes tracks in subfolders. **Other devices with access to the same server can play any listed track and retrieve its original file.**
+3. Press a track title to play it. Playback continues when you close the player or switch between 2D and the tavern. Each device controls its own playback and volume.
+
+| Task | How to do it |
+|---|---|
+| Use the mini player | Pause, play or skip to the next track at the top of the LOG or at the tavern counter. Press the title to open the player. × only hides the mini player. |
+| Listen in another tab | When tabs can communicate, starting playback in another tab on the same site in the same browser pauses the first tab. If browser storage is available, the tabs also share favorites and your playlists for the same registered folder. |
+| Resume playback | If the browser saved your position in a registered track, the mini player shows "Resume" when you reopen the page in that browser. Playback does not start automatically. Press the play button beside the title. Drag the position slider to jump within a track. |
+| Find a track | In "Tracks", search all file and folder names. Title, artist and album searches cover the tags loaded so far. Press "Load more" to read more tags. |
+| Browse albums and favorites | "Albums" groups tracks by folder if the album name is missing. Cover art must be an embedded JPEG or PNG up to 4 MiB and 4,096 pixels on each side. Press the star to add a track to "Favorites". Press it again to remove it. |
+| Queue and reorder tracks | Press + to add a track at the end or … → "Play next" to put it first. In "Queue", use the arrows to reorder tracks and × to remove one. |
+| Change playback order | Use "Shuffle" to randomise the order. Press the repeat button to cycle through "Repeat off" → "Repeat all" → "Repeat one". Queued tracks take priority. |
+| When tracks are skipped | When advancing automatically, the player skips up to 5 consecutive tracks with unsupported formats or decoding errors. If the next track also fails, playback stops. This does not apply to manual selections or "Repeat one". |
+| Create a playlist | On a track, press … → "Add to playlist" and choose an existing playlist or "Create playlist with this track". You can also use "Lists" → "New playlist" or "Save queue as playlist". In your own playlists, use the arrows to reorder tracks and × to remove one. |
+| Use M3U files | Open `.m3u` and `.m3u8` files from the registered folder in "Lists". Only tracks in the library play. The player skips URLs. Press "Copy to my playlists" to edit a copy and keep the original file intact. |
+
+When 2D is idle, pixel characters from the studio and the built-in cast dance in [ARENA LIVE](game.md#arena-effects-for-each-phase-of-the-agent). The usual effects return while the AI works. In the 3D tavern, the lights respond to bass. If the player is muted or the browser cannot analyse the audio, the live show does not start and the lights do not respond to bass.
+
+**To reduce motion**, set "Effect strength" to CALM in OPTIONS → VISUAL or enable reduced motion on your device. This hides the live stage and the thin bar shown while the AI works. The tavern lights also stop reacting to bass. "Reduce strong flashes" dims the effects.
+
+- The server saves the **music folder** separately from working folders, as an absolute path in `musicFolder` in `config.json`. After adding tracks, press "Reload tracks".
+- **To stop sharing**, press "Forget folder" and confirm. The server stops serving the folder to all devices. Tracks, M3U files and [playlists saved in the browser](privacy.md#what-stays-on-this-pc) remain.
+- **Temporary playback on this device** is available on older servers without the music feature (`/api/music`). Choose a folder on this device. The browser never uploads the tracks. Search covers file and folder names. Selections and playlists last until you close the page.
+- The **scan limits** are 8 subfolder levels, 20,000 tracks and 100,000 files and folders combined. The server skips names starting with `.`, links and folders such as `node_modules`. Each page shows up to 80 tracks. The server reads up to 256 M3U files of up to 2 MiB each, with a combined limit of 8 MiB and 100,000 entries.
+- **Supported formats** are MP3, M4A, AAC, WAV, FLAC, OGG, OGA, Opus, WebA, AIFF and AIF. The player also displays track details and embedded cover art it can read from `.m4a` files in the registered folder. It skips `.mp4` files. Playback support depends on the browser.
 
 ## Screen language (日本語 / English)
 
@@ -311,7 +360,10 @@ To save battery, when no sound plays for 10 seconds, the app pauses its sound sy
 
 You can pick the character (mascot) that shows in cut-ins, as the face next to the input box, and as heroes in the arena. 夜汐くじら (Kujira) and エレナ (Elena) are there from the start. You can add your own characters too, drawn by an AI (Codex, Grok Build, Antigravity, Gemini CLI).
 
-- "New character" makes a session just for making a character. In the studio above the LOG you go SETTINGS → TRIAL → FULL → REVIEW → DONE. The pictures drawn flow in the LOG, and in the arena it goes on as a RAID where one picture is one member.
+- "New character" opens a dedicated session. The studio appears above the LOG. You can use your own images without an AI.
+- "2D sprites" groups 13 parts into up to six sheets. Trial drawings and drawing parts separately are optional. If you stop, the next run fills only the gaps.
+- "ULTIMATE host" makes a single sheet with three full-body poses. For your own sheet, use three equal columns on a transparent or solid background. From left to right, show the character standing, taking a ticket and giving a report. "Set as host" leaves the 2D mascot unchanged.
+- Add correction notes and redraw the selected parts together. In "Fix one frame", choose an animation frame or expression to redraw, replace with your own image or restore from a previous revision.
 - You pick the drawing AI in the studio's "Drawing AI". The order is Codex → Grok Build → Antigravity → Gemini CLI. An AI that is not installed or not signed in cannot be picked (the reason shows next to it).
   - Antigravity (trial): it draws with its own image generation (`generate_image`). Antigravity hands the job to a drawing helper (a subagent) and saves a JPEG in `~/.gemini/antigravity-cli/brain/<conversation id>/`. Crunch Code turns it into a PNG in the character's folder. The reference images go both attached and as file paths (given to `generate_image`; 3 at most). It is used only when you pick it. Checked with the real agy 1.5.24 (2026-12-04).
   - Gemini CLI: needs the nanobanana extension and a Gemini API key.
@@ -320,7 +372,7 @@ You can pick the character (mascot) that shows in cut-ins, as the face next to t
 - Draw-off: when two AIs can draw, each draws one trial picture side by side, and the one you like draws the full set.
 - The AI is allowed only to draw and to read (it writes only inside that character's folder).
 - Who fights as which character: RAID heroes can be drawn as different characters per company or per model (for example Claude Code as Kujira, Codex as your own character).
-- Pass it on in one file: "Export" makes the character a `.crunch-character.json`, and others add it with "Import from a file" (two kinds: "To use", and "To use and redraw").
+- Use "Export" to save a `.crunch-character.json` file and "Import from a file" to add it. Open a "Light" copy in the studio to edit the finished pixel art and three host poses without generating them again. "Art and references" includes the latest originals for all parts and the reference images.
 - How it works, how to make one with commands, and the rules are in [docs/character-sprites.md](../../character-sprites.md) (Japanese).
 
 ## Images in the LOG

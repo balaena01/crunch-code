@@ -187,7 +187,7 @@ Why it is a tool: it works the same in any folder and with any AI (Claude Code, 
 - `server_restart`: used only when you ask (its rules text). It asks you every time (a pending approval), with no ALWAYS. `CRUNCH_AUTO_APPROVE` does not pass it either. When you allow it on the card, the restart is set as the card says. `when` is `idle` (the default: after every running turn has ended, GameMaster's included) or `now` (right after GameMaster's turn, if one runs; other running turns stop and stay as "interrupted"). While it waits, "Restart waiting (GameMaster asked)" shows at the top of the screen, and you can take it back. When the new code cannot start, the server running now goes on ("Restarting the server" in [start.md](start.md#restarting-the-server-options--data)).
 
 - The BOSS of a dangerous tool offers no ALWAYS. `CRUNCH_AUTO_APPROVE` does not pass it either. Cards for other sessions and the BOSS QUEUE offer only "Open". The BOSS of a delete shows, in one line, the number of turns, when it last ran, its folder, and that it cannot be undone (for example `12 turns · last 2026-12-03 14:05 · C:\work\app. Its LOG and conversation cannot come back.`).
-- **The BOSS's name and words**: the BOSS of GameMaster's tools is "OVERLORD". The tool shows by its name in the page's language (for example "OVERLORD · Delete sessions"), with the tool's own name (`gm:session_delete`) small beside it. The same on the BOSS screen, GameMaster's chat cards, the cards for other sessions, the BOSS QUEUE, the QUEST LOG and the LOG.
+- **The BOSS's name and words**: the BOSS of GameMaster's tools is "OVERLORD". The tool shows by its name in the page's language (for example "OVERLORD · Delete sessions"), with the tool's own name (`gm:session_delete`) small beside it. The same on the BOSS screen, GameMaster's chat cards, the cards for other sessions, the BOSS QUEUE and the LOG.
   - The tools' names (Japanese / English): セッションを作成する / Create a session, 指示を送る / Send a task, 実行中のターンに伝える / Tell a running turn, ターンを停止する / Stop a turn, セッションの名前を変更する / Rename a session, セッションをアーカイブ・復元する / Archive or restore a session, セッションを削除する / Delete sessions, セッションの設定を変更する / Change a session's settings, セッションを監視する / Watch a session, ALWAYS を取り消す / Revoke an ALWAYS, カードに所見を書く / Write a note on a card, サーバーを再起動する / Restart the server, フォルダを登録する / Add a folder, RAID・SWARM の進捗を読む / Read a RAID's or SWARM's progress, CI を監視する / Watch CI, RAID のタスクを停止する / Stop a RAID task, スマホに送る / Send to your phone, TODO を読む / Read the TODO, TODO に追加する / Add to the TODO, TODO を更新する / Update the TODO, キャラを作成する / Create a character, キャラの設定を変更する / Change a character's settings, キャラ工房を動かす / Run the character studio, ワークフローを保存する / Save a workflow, ワークフローを削除する / Delete a workflow.
   - The lines that explain it (a delete, the list, "Not deleted", Full access, the server's restart, a PARTY on AUTO or SWARM, drawing in the character studio) are written in the language of the page that started that GameMaster turn. Seen later on a page in the other language, they stay as written.
 - **Deleting several at once**: give `session_delete` `ids` (for example `["#14", "#15", "#16"]`, up to 50) and you are asked once (one pending-approval card). The card shows "3 sessions: #14 #15 #16" and every session to delete, one per line (number, title, kind, turns, when it last ran, the folder's name; for example `#14 old research · chat (archived) · 6 turns · last 2026-12-01 10:12 · app`. The folder is its name, not its path, so that a line can be read on a phone). Cards for other sessions and the BOSS QUEUE show the same list.
@@ -283,10 +283,12 @@ GameMaster can run the character studio too. For each character's session, it st
 | `character_image` | Read (not asked) | Looks at a picture as an image: a drawn picture (by name such as `cutin-go`, the newest), a reference image (`ref/…`), a comparison sheet (`compare/…`), `preview.png`. A picture longer than 1568 px on its long side is given smaller |
 | `character_create` | Act | Creates a character (a name, its romaji, up to 6 reference images, PNG or JPEG, from your folders). Its character session is made too, as a child of GameMaster |
 | `character_set` | Act | Changes the settings text (name, looks, the checklist of details, personality, moves, notes, drawing backend) |
-| `character_run` | Act. `full`, and an action that draws 5 pictures or more at once, are dangerous | Starts a studio action: `draft` (a draft of the settings from the reference images), `trial` (the idle animation and the "go" picture; pick two backends for a draw-off), `full` (every picture not drawn yet), `redraw` (the pictures you pick, again, with instructions), `import`, `locate`, `count` |
+| `character_run` | Run a studio action. See the confirmation rules below. | `draft` (settings from references), `trial` (idle and “go”), `quick` (missing 2D parts in up to six sheets), `repair` (group selected corrections), `ultimate` (tavern poses), `full` (missing 2D parts individually), `redraw` (individual corrections), `import`, `locate`, `count` |
 
-- The drawing actions (`trial`, `full`, `redraw`) show, in the BOSS and in the tool's answer, how many pictures will be drawn and which backend is used. One picture takes several minutes and costs that backend's usage or money.
-- `full` asks every time, in every permission mode (it draws every missing picture, the most of all; for example 11). So does a `redraw` of 5 pictures or more at once. `trial` (up to 4 pictures, even in a draw-off), a `redraw` of up to 4 pictures, and actions that draw nothing follow the permission mode.
+- For drawing actions, the BOSS prompt and tool reply show the number of images to generate and the drawing AI. Generation takes time and uses the AI’s quota or credits.
+- `quick` and `full` always ask. Drawing five or more images or selecting five or more parts also asks every time. Other actions follow the permission mode.
+- `ultimate` draws missing poses on one sheet. To redraw specific poses, set `assets` to a selection of `host-idle` (stand), `host-take` (take ticket) and `host-give` (give report).
+- `repair` can change a single animation frame or expression. Set `assets` to one existing sheet and `frame` to the frame number, counting from 1 across each row. For example, `["portrait"]` with frame `2` changes only the blink.
 - When an action ends or fails, a notice comes, as for any child. It has the names of the pictures drawn, the pictures not drawn, and how many differences the count-check found against the model sheet (the LOG shows `#2 "Mio" ended its turn (drew: arena-idle, cutin-go)`).
 - What its rules text says: after drawing, do not call it done from the self-check or the count-check alone. Look at the new picture and the reference images with `character_image`, compare the details one by one (stripes and their count, patches, buttons, rings, colours, left and right), and write down what was compared. If something differs, `redraw` only that picture. Write the instruction concretely ("3 white stripes on the left sleeve; now there are 2"). If the settings text is wrong, fix it first with `character_set`.
 - The answer of the tools that look at pictures: Claude Code gets it as an MCP image. Crunch Code's own loop gets it as an image after the tool result, only for a model that can read images (a model that cannot is told "the picture was not sent"). Either way, the picture shows in GameMaster's LOG.
@@ -294,30 +296,30 @@ GameMaster can run the character studio too. For each character's session, it st
 
 ## TODO: what waits, what runs, what is put off
 
-On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". TODO comes first; LOG is the QUEST LOG as before. Every other session's page keeps the QUEST LOG alone. On a phone the same tabs show on the STATUS page.
+In 2D, switch between TODO and [Monitor](sessions.md#monitor) in the right column (STATUS on a phone). GameMaster opens on TODO. Returning to a regular session selects Monitor. Switching between regular sessions keeps the selected tab. Only GameMaster’s TODO shows [Turn checks](#turn-checks).
 
 - **The TODO tab's count**: how many "Needs action" items there are (yellow). When there are none, how many "Later" items are open (outlined).
 - **The count on other pages too**: GameMaster's tab at the left end shows "N wait" (red). On a phone, while another page is on screen, the top bar's "GM" button shows with N in its corner. It counts what the sessions wait for, LOOT not opened, GameMaster's own BOSS and choice card, GameMaster's pending approvals, its questions, and the line that says starting is held (not the skill candidates: those are read when its chat opens).
 - **Three groups**:
-  - **Needs action** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card, GameMaster's pending approvals ("GameMaster (pending approval)"; pressing one goes to its card in the chat). Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done). While starting is held and notices wait, "Starting is held (reason: …). Notices waiting: N" with "Read now" comes first (see "Notices: starting GameMaster" below).
-  - **In progress** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones under "Needs action"): number, name, what it does now, how long (it counts every second). "What it does now" (the QUEST LOG's current line) has the height of one line: when its first mark changes, the row keeps its height. When the rows are drawn again, the item you are looking at stays where it is.
+  - **Needs action** (automatic): what the sessions GameMaster made or watches wait for you to answer (the same source as `boss_list`): a BOSS, a prohibition warning, a choice card, PARTY SELECT, the review of the prohibition candidates, a skill's "Install the skill?", a LOOT not opened yet, a skill candidate, GameMaster's own BOSS and choice card, GameMaster's pending approvals ("GameMaster (pending approval)"; pressing one goes to its card in the chat). Each with what it is (the BOSS's name and tool and so on), the session's number and name, and the target. Also the questions GameMaster wrote down (marked `?`; tick one to mark it done). When held notices are ready to read, "Read now" appears (see "Notices: starting GameMaster" below).
+  - **In progress** (automatic): the sessions GameMaster made or watches whose turn runs (not the ones under "Needs action"): number, name, what it does now, how long (it counts every second). The current activity stays on one line even when its icon changes. When the rows are drawn again, the item you are looking at stays where it is.
     - A RAID and a Swarm show a line of their progress instead of what they do now (a sword mark for a RAID, a bee for a Swarm). For example "RAID: 3/6 tasks done · 1 failed · waiting for MERGE", "SWARM: 4/7 tasks done · 3 AIs (1 resting) · 32 min left" ("12 min so far" with no time limit). One function counts it and `party_read`. It changes when a task ends, an AI rests or stops (not every second).
     - While the CI after a push is watched: a line "CI: test running · #3" (see "CI after a push" above).
   - **Later** (GameMaster writes these): what was put off (for example "tomorrow: the Japanese post on X", "next version: the supporters' names in the credits"). With the session it is about, if any. Tick one to mark it done (press again to undo). Done ones are dim, struck through, below the rest. Three days after being ticked they go.
 - **Remove an item**. Press × to see the item's text. Check it and choose **Remove**, or choose **Cancel** to keep the item.
 - **Time display**: planned times and working times show `14:05` for today, `12/04 14:05` for another day, and nothing when missing or unreadable (never `NaN:NaN`). Scheduled rows' times do not count up as elapsed timers.
 - **Press to go there** (Needs action, In progress): an item that waits goes to its card in GameMaster's chat (made full if it was one line, and marked with a yellow frame for a moment). With no card in the chat, to its session. A running one goes to that session. On a phone this moves to the LOG page.
-- **Press to put it on the input** (Later, questions): pressing an item's words puts a "TODO tag" on GameMaster's input box. Nothing goes into the text box.
+- **Select the text of a Later item or question** to attach a TODO tag to the current draft. The item is sent when you send the message. Regular sessions receive it as plain text.
   - The tag shows in the same row as the 📎 file tags: a mark, the item's words (cut with "…" after 14 characters; the whole text is its tooltip), "TODO" ("Question" for a question), and ×. × takes it off.
-  - Put on as many as you like (up to 20). The same item does not go on twice (pressing it again says "It is on the input already"). An item that is on the input shows in yellow in the TODO.
-  - **When sent**: GameMaster gets each tagged item's id and words, as data that "the user picked from the TODO", in front of the prompt. The server reads the words from the TODO (the page sends only the ids). A deleted item is not sent.
+  - Attach up to 20 items. Selected items turn yellow. Press an item again to remove its tag.
+  - **When you send to GameMaster**, the server looks up each tag’s ID in the TODO list and adds the text before your prompt. It skips deleted items.
   - Tags with no words mean "go on with this". Words you add come with them (for example a tag + "do it with Codex"). Words added to a question's tag answer that question.
   - The user's row in GameMaster's LOG shows the tags that came with it (tags alone when there were no words).
   - Sent while GameMaster runs, it is queued like any prompt (the items go when it starts). Sent with TELL NOW, they go into the running turn.
   - The rules tell it: a "Later" tag means start that work now (in the way the words say, if any). A question's tag: the words answer that question (no words: ask it again). When the work is done, tick it with `todo_update`.
-  - **On a phone**: the TODO is on the STATUS page. Pressing an item's words puts the tag on and moves to the LOG page, where the input is (the tag shows at once and can be sent as it is).
+  - **In 2D on a phone**: the TODO is on the STATUS page. Pressing an item's words puts the tag on and moves to the LOG page, where the input is (the tag shows at once and can be sent as it is).
 - **Open the session**. A "Later" item or question with a session has a **↗** on the right when it is outside the working state. Press it to open the session.
-- **Working**: a "Later" item you sent as a tag becomes "working" on the server by itself (with the time it was sent; a question's tag does not).
+- **Working**: a "Later" item you sent as a tag to GameMaster becomes "working" on the server by itself (with the time it was sent; a question's tag does not).
   - Its left line turns cyan. The right side shows only the "▶ Working" tag, with no ×. If a session is linked, press "▶ Working · #34" to open it. The tooltip says "Working since 14:05".
   - Ask GameMaster to clear the working state. The item keeps its linked session.
   - Ticked, it is struck through as before and no longer working.
@@ -330,6 +332,15 @@ On GameMaster's page, the right column's QUEST LOG gets the tabs "TODO | LOG". T
 - **Where it is kept**: one file, `gm-todo.json` in the data folder (beside `gm.json`). Not in GameMaster's own folder (so that its file tools cannot rewrite it directly: only its tools and your page change it). It stays after a server restart. Up to 100 items (past that, the oldest done ones go first).
 - **One list**: its rules say "what is put off and questions to you go in the TODO; its notes (`notes/`) are the history". When its conversation starts anew (the earlier one handed over), the TODO's open items go into the first text too.
 - The page uses `PATCH /api/gm/todo/:id` (`{ done }`, `{ at }`) and `DELETE /api/gm/todo/:id`. A change reaches every open page with GameMaster's session.
+
+### Turn checks
+
+1. In GameMaster’s TODO, select "Show when done" for a watched regular chat. You can select one running turn. The selection does not carry over to the next turn. Use "Switch to this turn" to change it. "Clear" or STOP on the selected chat clears it.
+2. The records appear when the turn ends normally or with an error. Select LOG to open that turn. If a check name is a button, select it to open the corresponding tool entry.
+
+This trial looks for two checks in the LOG, "Syntax" (`node scripts/check.js`) and "Search registration (simulated)" (`node scripts/search-gm-registration-test.mjs`). It runs no extra checks and starts no follow-up work.
+
+"Tool reported success" and "Tool reported failure" reflect the tool’s response. A call without a response shows "No result". Combined commands or repeated checks can show "Unknown". The records do not confirm that changes were saved or the work is complete. Live search is outside the trial.
 
 ## Scheduled (timers)
 
@@ -400,7 +411,7 @@ So that the LOG does not scroll away when cards keep coming, answered cards and 
 When a turn of a session GameMaster made or watches ends while nobody is looking (that session is "🎁 Done"), a LOOT card shows at the bottom of GameMaster's chat. You can collect it here, without moving to that session.
 
 - **What the card shows**: the session's number and name (press to go to that session), when the turn ended, **the Cr you get when you open it** (the same sum as collecting by opening that session), what it is made of (earned in the background = 6 tenths of watching it; with colour stages, "STAGE 2: +50% (Loot Link)"), and "Open".
-- **Open**: the server pays it the same way as when you open that session (`seen: true` in `PATCH /api/sessions/:id`). Once only, whatever device or screen asks first. The show (coins fly to the Cr counter, the chest sound, LOOT COLLECTED, a QUEST LOG line) plays on GameMaster's screen. The card becomes the line "✓ Opened +N Cr · #N name".
+- **Open**: the server pays it the same way as when you open that session (`seen: true` in `PATCH /api/sessions/:id`). Once only, whatever device or screen asks first. The show (coins fly to the Cr counter, the chest sound and LOOT COLLECTED) plays on GameMaster's screen. The card becomes the line "✓ Opened +N Cr · #N name".
 - **The session after you open it**: it goes from "🎁 Done" to "Idle" (the same as collecting by opening that session). "🎁" means "Cr not collected yet"; kept after collecting, it would mark a session where opening gives nothing. GameMaster's notice tells you the result.
 - **Open all**: with two or more LOOT cards waiting, "Open all (+N Cr in total · M)" shows under the cards. It opens them one by one and plays one show for the total.
 - **Collected somewhere else** (that session opened, another device): the card becomes the line "— Collected (opened somewhere else)".
@@ -422,7 +433,7 @@ A skill candidate found in a session GameMaster made or watches, and the "Instal
 - **"Install the skill?" card**: shows when the skill session has finished its draft.
   - What shows: a new skill or a changed one, its name, its description, the candidate it came from, the files it made (with their lines), the draft's problems (while there are any, "Install" cannot be pressed), the tests (not run yet: "N tests (not run yet)"; run: "Tests: M of N passed" and the commands that failed), where it goes (this repository / only you). When a skill of the same name is there: "⚠ A skill of the same name is there" and a "Replace" check. When the repository's place matches prohibitions: those prohibitions and an "Install, having read the prohibitions" check.
   - Buttons (the same as the skill session's own review): "Install", "Ask for changes" (write what should change and send it), "Cancel" (back to candidates / not needed; for a changed skill, just "Cancel it"), "Test" (when it has tests), "Open" (see everything).
-  - "Install": it goes in without moving to that session. The card becomes the line "✓ Installed · NAME (the session was deleted)", and the NEW CARD celebration and the QUEST LOG line show on GameMaster's screen. The skill session is deleted right after (as before).
+  - "Install": it goes in without moving to that session. The card becomes the line "✓ Installed · NAME (the session was deleted)", and the NEW CARD celebration appears on GameMaster's screen. The skill session is deleted right after (as before).
   - Before answering, the skill session's LOOT (the Cr of a turn that ended while nobody watched) is opened first if it is still there (as when you went to that session to answer: you get the Cr).
   - Answered on that session's screen or on another device: the card becomes "Settled".
 - Every answer goes from the browser to the server (as for BOSS cards). GameMaster's AI has no tool to answer them.
@@ -458,11 +469,11 @@ When one of the following happens in a session GameMaster made or watches, GameM
 
 For each notice, the server decides by a table whether it starts GameMaster now or is kept to be told together later (see "How it tells you, and the quiet time" below).
 
-Notices that come within 3 seconds are put together into one.
+Normally, notices that arrive within 3 seconds are grouped together. [Using STOP on GameMaster](#automatic-notices-after-stop) pauses automatic notices.
 
 - When GameMaster is not running: a notice that starts it starts a new turn. The LOG shows "Started by notices".
-- When GameMaster is running: it is told to the current turn. The LOG shows a "Notice: …" line. If the turn did not read it to the end, it is sent after that as the next turn.
-- While GameMaster's own choice card waits, notices wait too.
+- While GameMaster is running, notices go to the current turn. The LOG shows a "Notice: …" line.
+- Automatic notices wait if GameMaster is waiting for an approval or choice, has queued instructions or has automatic sending from the queue on hold.
 
 In these cases it is not started. The notices are kept and added before the next instruction you send (the LOG shows only your text).
 
@@ -473,23 +484,28 @@ In these cases it is not started. The notices are kept and added before the next
 
 The number of kept notices shows on the tab as "N notices". What the chat already shows (cards of what waits, skill candidate cards) is not counted. Why it is not started shows in the tab's tooltip. While it is hidden, it gets no notices.
 
-**Showing that starting is held**: while starting is held and notices that start it are kept, a one-line bar shows above the input box of GameMaster's chat.
+**Held notices** appear in a bar above GameMaster’s input if they would normally start a turn. The bar stays hidden while a turn is running or the queue takes priority.
 
 - For example: "Starting is held (reason: usage 91%). Notices waiting: 3 [Read now]"
-- The reason is one of "usage N%" ("usage near its limit" when the % is not known), "10 starts in a row", "two started turns failed in a row", "\"Start on each session's end\" is OFF". The count is every kept notice (skill candidates too).
+- The usual reasons are "usage N%" ("usage near its limit" when the % is not known), "10 starts in a row", "two started turns failed in a row", "\"Start on each session's end\" is OFF". The count is every kept notice (skill candidates too).
 - The same line shows at the top of the TODO's "Needs action". It also counts as 1 in GameMaster's tab "N wait" and in the phone's GM button.
 - When the reason is usage, **Turn on** shows left of "Read now". It turns on "Start whatever the usage limit", and the kept notices are read at once too (GameMaster settings turn it off again). The tab's tooltip shows the % as well: "Its model's plan is at 91%, near its limit: not started now".
-- **Read now**: starts a GameMaster turn with the kept notices now. You pressed it, so it starts this once even while a reason holds it. The counts do not change, so the next notice is held again for the same reason. While GameMaster runs, the bar does not show (notices go into its running turn).
-- When you send an instruction, the kept notices go in front of it as before, and the bar goes away.
+- **Read now** starts one GameMaster turn with the waiting notices.
+- When you start a GameMaster turn with a new message, the waiting notices go before your message.
 
 **The inbox (kept across a restart)**: the notices GameMaster has not read yet are kept in `gm-inbox.json` in the data folder.
 
 - A server restart loses none of them. 3 seconds after the restart they are read again, and GameMaster is started to read them unless something holds it. A BOSS that was answered meanwhile is dropped then.
 - The same notice never comes twice (the same turn's end of the same session, the same BOSS, the same CI watch's end, the same PARTY problem in the same turn, the same answer of the same pending approval). A notice read by GameMaster leaves the inbox; only a mark that tells it is the same notice stays for a day (so it comes once, before and after a restart too).
-- The start count, the failure count and the reason starting is held are kept in this file too (a restart does not start them again).
+- The file also keeps the start and failure counts, the reason for a hold and any pause from STOP.
 - Kept for 7 days at most, 200 notices at most. Past 200, the oldest turn ends and skill candidates go first (a BOSS is never dropped).
-- A file that cannot be read: the inbox starts empty and the file is kept as `gm-inbox.broken.json` (a line in the server's log).
-- The 3-second batch, the holds and telling a running turn work as before. GameMaster's tools and rules do not change.
+- If the inbox cannot be read, automatic notices pause. If its contents are corrupt, the server tries to move it to `gm-inbox.broken.json` and starts with an empty inbox.
+
+### Automatic notices after STOP
+
+- Using STOP on GameMaster’s own turn pauses automatic notices. Unread notices stay in the inbox. GameMaster shows the pause in its TODO and above the input box.
+- The pause ends when GameMaster accepts a new message from you. "Read now" and SEND NOW on a queued instruction leave it in effect.
+- Queued instructions take priority. To use "Read now", first handle queued instructions with SEND NOW or CANCEL.
 
 ### How it tells you, and the quiet time
 
