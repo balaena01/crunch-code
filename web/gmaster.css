@@ -165,6 +165,7 @@ html:is(.is-mobile, .is-duo) .gmaster-rate-btn { min-height: 32px; padding: 2px 
 .gmaster-kids { display: flex; align-items: center; gap: 6px; max-width: 100%; box-sizing: border-box; padding: 2px 8px; border: 1px dashed var(--line); background: none; color: var(--ink2); font: 11px/1.5 var(--mono); text-align: left; cursor: pointer; }
 .gmaster-kids[hidden] { display: none; }
 .gmaster-kids span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#gmaster-kids.has-notice span { white-space: normal; overflow-wrap: anywhere; }
 .gmaster-kids:hover { border-color: var(--ink2); color: var(--ink); }
 /* above its input while waking it is held and notices wait (main.js paintGmHeld): the reason, the count, "Read now".
    On a phone the words end in "…" and the button stays */
@@ -360,6 +361,25 @@ html:is(.is-mobile, .is-duo) .gmc-fold { min-height: 36px; }
 .todo-h.need { color: var(--lemon); }
 .todo-hn { font-weight: 700; color: inherit; }
 .todo-none { margin: 0 0 2px 4px; font-size: 11px; color: var(--dim); }
+.gm-notice-status { color: var(--lemon); overflow-wrap: anywhere; }
+.gm-observe { margin: 9px 0; padding: 6px 8px; border: 1px solid var(--line); border-left: 3px solid var(--cyan); color: var(--ink); }
+.gm-observe-top, .gm-observe-pick, .gm-observe-line { display: flex; align-items: center; gap: 4px 8px; min-width: 0; }
+.gm-observe-top { justify-content: space-between; color: var(--ink2); }
+.gm-observe-line { flex-wrap: wrap; margin: 4px 0; }
+.gm-observe button { max-width: 100%; min-height: 27px; padding: 2px 5px; font: inherit; text-align: left; border: 1px solid var(--line); background: var(--panel2); color: var(--cyan); cursor: pointer; overflow-wrap: anywhere; }
+.gm-observe button:hover, .gm-observe button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+/* Leave the pinned TODO tabs and search control clear when a button takes focus. */
+.gm-observe button, .todo-held .gmaster-held-now { scroll-margin-block: 24px 5px; }
+.gm-observe-pick { width: 100%; justify-content: space-between; margin-top: 4px; }
+.gm-observe-name { flex: 1 1 60px; min-width: 40px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: bold; color: var(--ink); }
+.gm-observe-state { font: 11px var(--mono); color: var(--ink2); }
+.gm-observe .gm-observe-clear { color: var(--ink2); }
+.gm-observe .gm-observe-link { text-decoration: underline; text-underline-offset: 2px; }
+.gm-observe-value, .gm-observe .gm-observe-link[data-result="missing"] { color: var(--lemon); }
+.gm-observe .gm-observe-link[data-result="failure"] { color: var(--red); }
+.gm-observe-note { display: block; margin: 3px 0 0; color: var(--ink2); font-size: 11px; overflow-wrap: anywhere; }
+.gm-observed-log { outline: 2px solid var(--lemon); outline-offset: -2px; }
+html:is(.is-mobile, .is-duo) .gm-observe button { min-height: 40px; }
 /* an item read from the sessions: one row, pressing it goes to its card or session */
 .todo-row { display: flex; align-items: flex-start; gap: 7px; width: 100%; min-width: 0; padding: 4px 6px; margin: 1px 0; background: none; border: 1px solid transparent; border-left: 3px solid var(--line); color: var(--ink); text-align: left; cursor: pointer; }
 .todo-row:hover { border-color: var(--line); border-left-color: var(--ink2); background: var(--panel2); }

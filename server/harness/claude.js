@@ -31,6 +31,7 @@
 // question becomes a BOSS ENCOUNTER, so nothing runs without the user's say.
 
 import fs from 'node:fs';
+import { beginSteer, isNotice, returnSteers, settleSteer } from '../gm/notice-steer.js';
 import { searchEvents, searchKitActive, searchMcpName, searchOriginMatches } from '../search/events.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -441,6 +442,32 @@ export const CLI_CANCEL = "The user doesn't want to take this action right now";
 // little longer (SETTLE_MS with state reports, SETTLE_NO_STATE_MS without), and the turn it starts is shown as a new
 // step. Written after the last result (Claude Code was done), it starts a new turn at once: stdin stays open until
 // that turn's result. The answers of all the turns are joined (texts).
+export function writeClaudeSteers({ inbox, ready, write, closeInput, emit }) {
+  const batch = inbox.take({ pending: true });
+  const got = [];
+  for (const [i, it] of batch.entries()) {
+    if (!ready()) {
+      returnSteers(inbox, batch.slice(i));
+      break;
+    }
+    if (!beginSteer(it)) continue;
+    const written = isNotice(it) ? (err) => {
+      if (settleSteer(it, !err) && !err) emit({ type: 'steer.read', ids: [it.id] });
+    } : undefined;
+    try {
+      write(it, written);
+      got.push(it);
+    } catch {
+      closeInput();
+      returnSteers(inbox, batch.slice(i));
+      break;
+    }
+  }
+  const ids = got.filter((it) => !isNotice(it)).map((it) => it.id);
+  if (ids.length) emit({ type: 'steer.read', ids });
+  return got;
+}
+
 // the processes still running, by Claude Code session id: a turn that resumes a session whose process runs stops it
 const live = new Map();
 
@@ -585,8 +612,8 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       live.set(id, { child, exited });
     };
     own(resume);
-    const send = (obj) => {
-      if (child.stdin.writable) child.stdin.write(`${JSON.stringify(obj)}\n`);
+    const send = (obj, written) => {
+      if (child.stdin.writable) child.stdin.write(`${JSON.stringify(obj)}\n`, written);
     };
     let step = 0;
     let prefillOpen = false;
@@ -647,6 +674,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     const compactAsk = !jsonSchema && !noTools ? compactCommand(last && last.content) : null;
     const reviewAsk = !jsonSchema && !noTools && !compactAsk ? reviewCommand(last && last.content) : null;
     const steerInbox = inbox && !jsonSchema && !noTools && !compactAsk ? inbox : null;
+    if (!steerInbox) inbox?.closeNotices?.();
     let promptSent = false;
     let confirmNotice;
     let steerQueued = false; // one was written while a model turn ran: Claude Code may answer it after the result
@@ -655,6 +683,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     const closeInput = () => {
       if (inputClosed) return;
       inputClosed = true;
+      steerInbox?.closeNotices?.();
       clearTimeout(settleTimer);
       clearTimeout(ceilingTimer);
       try {
@@ -776,10 +805,12 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
     // closed they stay in the inbox (sessions.js makes them the next turn)
     const writeSteer = () => {
       if (!steerInbox || !promptSent || inputClosed || !child.stdin.writable || !steerInbox.size) return;
-      const got = steerInbox.take();
+      const got = writeClaudeSteers({
+        inbox: steerInbox, emit, closeInput,
+        ready: () => !inputClosed && child.stdin.writable,
+        write: (it, written) => send({ type: 'user', message: { role: 'user', content: toClaudeContent(it.content) }, parent_tool_use_id: null, session_id: liveId || resume || '' }, written),
+      });
       if (!got.length) return;
-      for (const it of got) send({ type: 'user', message: { role: 'user', content: toClaudeContent(it.content) }, parent_tool_use_id: null, session_id: liveId || resume || '' });
-      emit({ type: 'steer.read', ids: got.map((it) => it.id) });
       if (!afterResult) {
         steerQueued = true;
         return;

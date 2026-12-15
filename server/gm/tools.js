@@ -709,9 +709,11 @@ export function handlers(deps) {
     session_stop: async (a = {}) => {
       const f = find(a.id, { forWork: true });
       if (f.err) return fail(f.err);
-      if (!store.runs.has(f.s.id)) return ok({ n: f.s.seq, stopped: false, why: 'no turn runs' }, 'not running');
+      const target = store.runs.get(f.s.id);
+      if (!target) return ok({ n: f.s.seq, stopped: false, why: 'no turn runs' }, 'not running');
       const d = await ask('normal', 'session_stop', { target: `#${f.s.seq} ${f.s.title}` });
       if (d === 'deny') return fail('The user refused to stop it.', 'refused');
+      if (store.runs.get(f.s.id) !== target) return ok({ n: f.s.seq, stopped: false, why: 'turn changed' }, 'turn changed');
       host.stoppedByMe(f.s.id);
       return ok({ n: f.s.seq, stopped: store.abort(f.s.id) }, `#${f.s.seq} stopped`);
     },

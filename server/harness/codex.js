@@ -28,6 +28,7 @@ import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, safeEnv, keyShapeOf } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
 import { turnGuard } from './turn-guard.js';
+import { sendOneByOne } from '../gm/notice-steer.js';
 import { noteWrite } from '../written.js';
 import { linkSkills } from '../skills/links.js';
 import { cleanQuestions, codexAnswers } from '../questions.js';
@@ -495,24 +496,21 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   // instructions during the turn → turn/steer, one at a time, once the turn has its id
   // Codex rejects turn/steer on review and compact turns (NonSteerableTurnKind = "review" | "compact")
   const steerInbox = inbox && !jsonSchema && !noTools && !compactAsk && !reviewAsk ? inbox : null;
+  if (!steerInbox) inbox?.closeNotices?.();
   let steerOff = false; // the turn is over, or Codex refused one: what comes now waits for the next turn
   let steering = Promise.resolve();
   const writeSteer = () => {
     if (!steerInbox || steerOff || !threadId || !turnId || !steerInbox.size) return;
     steering = steering.then(async () => {
       if (steerOff || !steerInbox.size) return;
-      const got = steerInbox.take();
-      for (let i = 0; i < got.length; i++) {
-        try {
-          await s.request('turn/steer', { threadId, expectedTurnId: turnId, input: toInput(got[i].content, tempFiles) }, 15000);
-          emit({ type: 'steer.read', ids: [got[i].id] });
-        } catch {
-          // the turn has ended, or it takes no steer: this one and the rest go back to the inbox
-          steerOff = true;
-          for (const it of got.slice(i)) steerInbox.push(it);
-          return;
-        }
-      }
+      const expectedTurnId = turnId;
+      await sendOneByOne(
+        steerInbox,
+        () => !steerOff && turnId === expectedTurnId && s.child.stdin.writable && !signal?.aborted,
+        (it) => s.request('turn/steer', { threadId, expectedTurnId, input: toInput(it.content, tempFiles) }, 15000),
+        (it) => emit({ type: 'steer.read', ids: [it.id] }),
+        () => { steerOff = true; steerInbox.closeNotices?.(); },
+      );
     });
   };
   const offPush = steerInbox ? steerInbox.onPush(writeSteer) : () => {};
@@ -721,6 +719,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         questions.abort();
         const turn = p.turn || {};
         steerOff = true;
+        steerInbox?.closeNotices?.();
         if (turn.status === 'failed') failed = failed || String((turn.error && turn.error.message) || 'Codex turn failed');
         // (the outcome guard's own interrupt is no failure: its LOG line says why, turn-guard.js)
         if (turn.status === 'interrupted' && !(signal && signal.aborted) && !(guard && guard.hit)) failed = failed || 'Codex stopped the turn';

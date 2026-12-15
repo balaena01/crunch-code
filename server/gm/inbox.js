@@ -16,8 +16,8 @@
 //   may give its own key.
 // Kept: 7 days at most (D11), 200 events at most (past that the oldest end, skill and check go first, then the oldest
 // held, party, ci, timer and disk; boss and deferred are never dropped for room). The file is written a second after a change (a
-// burst is one write), to a temporary file that is then renamed, asynchronously (flushLater: a rename that waits on
-// Windows does not stop the server); flush() writes at once, synchronously (host.js: when the process exits). A file
+// burst is one write). The delayed body is written asynchronously, the final fenced rename is synchronous so
+// an older write cannot replace a newer STOP. flush() writes immediately on STOP, resume and process exit. A file
 // that cannot be read is kept as gm-inbox.broken.json and the inbox starts empty (a line in the log).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,7 +66,13 @@ export class GmInbox {
     this.now = now;
     this.items = [];
     this.seen = new Map(); // key → when it was told
-    this.state = { wakes: 0, fails: 0, held: null, heldPct: null };
+    this.state = { wakes: 0, fails: 0, held: null, heldPct: null, usageRef: null, noticePaused: false, noticeEpoch: 0, noticeUnknown: 0 };
+    this.writeVersion = 0;
+    this.pauseUnsaved = false;
+    this.reserved = new Set();
+    this.sending = new Set();
+    this.order = new WeakMap();
+    this.nextOrder = 0;
     this.timer = null;
     this.load();
   }
@@ -75,17 +81,23 @@ export class GmInbox {
     let raw;
     try {
       raw = fs.readFileSync(this.file, 'utf8');
-    } catch {
+    } catch (err) {
+      if (err.code !== 'ENOENT') this.pauseUnsaved = this.state.noticePaused = true;
       return; // none yet
     }
     try {
       const d = JSON.parse(raw);
       if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('not an object');
       this.items = (Array.isArray(d.items) ? d.items : []).filter(valid);
+      for (const item of this.items) this.order.set(item, this.nextOrder++);
       const seen = d.seen && typeof d.seen === 'object' && !Array.isArray(d.seen) ? d.seen : {};
       this.seen = new Map(Object.entries(seen).filter(([, at]) => Number.isFinite(at)));
       const st = d.state && typeof d.state === 'object' ? d.state : {};
-      this.state = { wakes: count(st.wakes), fails: count(st.fails), held: HELD.has(st.held) ? st.held : null, heldPct: Number.isFinite(st.heldPct) ? st.heldPct : null };
+      this.state = {
+        wakes: count(st.wakes), fails: count(st.fails), held: HELD.has(st.held) ? st.held : null, heldPct: Number.isFinite(st.heldPct) ? st.heldPct : null,
+        noticePaused: st.noticePaused === true, noticeEpoch: count(st.noticeEpoch), noticeUnknown: count(st.noticeUnknown),
+        usageRef: typeof st.usageRef === 'string' ? st.usageRef : null,
+      };
     } catch (err) {
       const broken = path.join(path.dirname(this.file), 'gm-inbox.broken.json');
       try {
@@ -93,7 +105,8 @@ export class GmInbox {
       } catch {
         /* kept where it is: it is written over at the next change */
       }
-      console.warn(`  ! GameMaster's inbox could not be read (${head(err && err.message, 120)}): it starts empty; the file is kept as gm-inbox.broken.json`);
+      this.pauseUnsaved = this.state.noticePaused = true;
+      console.warn("  ! GameMaster's inbox could not be read. Automatic notices are paused.");
       this.items = [];
       this.seen = new Map();
     }
@@ -135,6 +148,7 @@ export class GmInbox {
     const item = { ...ev, at: Number.isFinite(ev.at) ? ev.at : this.now() };
     item.key = String(ev.key || keyOf(item));
     if (this.items.some((x) => x.key === item.key) || this.told(item.key)) return null;
+    this.order.set(item, this.nextOrder++);
     this.items.push(item);
     this.prune();
     this.changed();
@@ -165,18 +179,80 @@ export class GmInbox {
     return n;
   }
 
+  // Several reserved batches can come back in any order, even with equal
+  // timestamps. Persist their original order without adding fields to events.
+  ordered(items) {
+    return items.sort((a, b) => (this.order.get(a) ?? -1) - (this.order.get(b) ?? -1));
+  }
+
   // events taken but not told after all (GameMaster could not be woken): back in front, as not told
   putBack(items = []) {
     const back = items.filter((x) => valid(x) && !this.items.some((y) => y.key === x.key));
     for (const x of back) this.seen.delete(x.key);
-    this.items.unshift(...back);
-    if (back.length) this.changed();
+    if (back.length) {
+      this.items.unshift(...back);
+      this.ordered(this.items);
+      this.changed();
+    }
   }
 
-  // the counts that hold its waking: { wakes?, fails?, held?, heldPct? }
+  // Until the transport takes responsibility these are still unread on disk.
+  reserve() {
+    const items = this.take();
+    for (const item of items) this.reserved.add(item);
+    return items;
+  }
+
+  release(items, back) {
+    const held = items.filter((item) => this.reserved.delete(item));
+    if (back) this.putBack(held);
+    if (held.length) this.changed();
+  }
+
+  // Publish the keys before handing the packet to the transport. A restart
+  // before the reply is recorded must not turn it into an unread notification.
+  beginDelivery(items) {
+    if (!items.length || items.some((q) => !this.reserved.has(q))) return false;
+    this.release(items, false);
+    this.sending.add(items);
+    if (this.flush()) return true;
+    this.sending.delete(items);
+    for (const q of items) this.reserved.add(q);
+    this.pauseUnsaved = true;
+    this.setState({ noticePaused: true, noticeEpoch: this.state.noticeEpoch + 1 });
+    return false;
+  }
+
+  endDelivery(items, accepted) {
+    if (!this.sending.delete(items)) return;
+    if (!accepted) this.setState({ noticeUnknown: this.state.noticeUnknown + 1 });
+    this.changed();
+  }
+
+  // Acknowledging past uncertainty never reopens a key or acknowledges a
+  // request that is still in flight. A reset leaves STOP in force.
+  acknowledge({ resume = false } = {}) {
+    const unpause = resume && this.state.noticePaused;
+    if (!unpause && !this.state.noticeUnknown) return true;
+    return this.saveControl({ noticeUnknown: 0, ...(unpause ? { noticePaused: false } : {}) });
+  }
+
+  setPaused(paused) {
+    return this.saveControl({ noticePaused: paused });
+  }
+
+  // Publish the control change and any unread-key changes in the same write.
+  saveControl(patch) {
+    const { noticeEpoch, noticeUnknown } = this.state;
+    this.setState({ ...patch, ...(patch.noticePaused != null ? { noticeEpoch: noticeEpoch + 1 } : {}) });
+    this.pauseUnsaved = !this.flush();
+    if (this.pauseUnsaved) this.setState({ noticePaused: true, noticeEpoch: noticeEpoch + 1, noticeUnknown });
+    return !this.pauseUnsaved;
+  }
+
   setState(patch = {}) {
     let diff = false;
-    for (const k of ['wakes', 'fails', 'held', 'heldPct']) {
+    for (const k of ['wakes', 'fails', 'held', 'heldPct', 'usageRef', 'noticePaused', 'noticeEpoch', 'noticeUnknown']) {
       if (patch[k] === undefined || this.state[k] === patch[k]) continue;
       this.state[k] = patch[k];
       diff = true;
@@ -191,26 +267,31 @@ export class GmInbox {
   }
 
   text() {
-    return JSON.stringify({ version: 1, items: this.items, seen: Object.fromEntries(this.seen), state: this.state });
+    const seen = new Map(this.seen);
+    for (const item of this.reserved) seen.delete(item.key);
+    const state = { ...this.state, noticeUnknown: this.state.noticeUnknown + this.sending.size };
+    const items = this.reserved.size ? this.ordered([...this.reserved, ...this.items]) : this.items;
+    return JSON.stringify({ version: 1, items, seen: Object.fromEntries(seen), state });
   }
 
   // written now, synchronously (a temporary file, then renamed): when the process exits, and in the tests
   flush() {
     clearTimeout(this.timer);
     this.timer = null;
-    if (this.writing) this.again = true; // (the timer's write on its way may land after this one: it writes again)
+    this.writeVersion++;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, this.text());
       fs.renameSync(tmp, this.file);
+      return true;
     } catch (err) {
       console.warn(`  ! GameMaster's inbox could not be saved: ${head(err && err.message, 160)}`);
+      return false;
     }
   }
 
-  // the timer's write: asynchronous, so that a rename that waits (on Windows, while security software holds the file)
-  // does not stop the server. One at a time; what changed meanwhile is written next
+  // Only one delayed write at a time. Check the version and publish without yielding.
   flushLater() {
     clearTimeout(this.timer);
     this.timer = null;
@@ -219,6 +300,7 @@ export class GmInbox {
       return;
     }
     this.writing = true;
+    const version = this.writeVersion;
     const tmp = `${this.file}.${process.pid}.later.tmp`;
     const end = (err) => {
       if (err) console.warn(`  ! GameMaster's inbox could not be saved: ${head(err && err.message, 160)}`);
@@ -229,7 +311,16 @@ export class GmInbox {
       }
     };
     fs.mkdir(path.dirname(this.file), { recursive: true }, () => {
-      fs.writeFile(tmp, this.text(), (err) => (err ? end(err) : fs.rename(tmp, this.file, end)));
+      fs.writeFile(tmp, this.text(), (err) => {
+        if (err) return end(err);
+        try {
+          if (version === this.writeVersion) fs.renameSync(tmp, this.file);
+          else fs.unlinkSync(tmp);
+        } catch (error) {
+          return end(error);
+        }
+        end();
+      });
     });
   }
 }

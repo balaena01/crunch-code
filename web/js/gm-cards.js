@@ -97,7 +97,69 @@ export class GmCards {
     this.week = null;
     // a turn drawn to its end in the LOG (web/js/transcript.js finish): its "Useful" / "Noisy" buttons, if it is a turn
     // of GameMaster's woken by notices that told you something
-    if (this.transcript) this.transcript.onFinish = (view) => this.rateOne(view.root);
+    this.logViews = new WeakMap();
+    if (this.transcript) this.transcript.onFinish = (view) => {
+      this.logViews.set(view.root, view);
+      this.rateOne(view.root);
+    };
+  }
+
+  // Follow only the verified turn and tool. Stored LOG pages and older work
+  // blocks are lazy, so wait for the existing renderer rather than copying text.
+  async openObservation({ sessionId, turnId, toolId }, current) {
+    this.open(sessionId);
+    const tr = this.transcript;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const until = performance.now() + 8000;
+    let page = '';
+    while (performance.now() < until) {
+      await frame();
+      if (!current() || this.focused() !== sessionId) break;
+      if (!this.ready() || tr.sid !== sessionId) continue;
+      const row = [...tr.root.querySelectorAll('.msg.ai[data-turn]')].find((n) => n.dataset.turn === turnId);
+      if (!row) {
+        const more = tr.el.querySelector(':scope > .history-more');
+        if (!more) break;
+        if (page !== more.textContent) {
+          page = more.textContent;
+          more.click();
+        }
+        continue;
+      }
+      // The initial load follows the newest message for one more frame.
+      await frame();
+      if (!current() || this.focused() !== sessionId || !row.isConnected) break;
+      tr.follow = false;
+      let target = row;
+      if (toolId) {
+        const view = this.logViews.get(row);
+        const tool = view?.tools.get(toolId);
+        if (!tool) break;
+        const block = tool._bi ?? tool.index;
+        const exact = () => [...view.blocks.children].find((n) => n._bi === block && n.matches('details.tool'));
+        while (!exact() && view.folded.length && performance.now() < until) {
+          view.reveal();
+          await frame();
+          if (!current() || this.focused() !== sessionId || !row.isConnected) return false;
+        }
+        target = exact();
+        if (!target) break;
+        if (view.workRow && !view.workOpen) view.toggleWork();
+        if (!target.getClientRects().length) {
+          let prev = target.previousElementSibling;
+          while (prev && !prev.matches('.seg-work')) prev = prev.previousElementSibling;
+          prev?.click();
+        }
+        target.open = true;
+      }
+      await frame();
+      if (!current() || this.focused() !== sessionId || !target.getClientRects().length) break;
+      target.scrollIntoView({ block: 'center', inline: 'nearest' });
+      target.classList.add('gm-observed-log');
+      setTimeout(() => target.classList.remove('gm-observed-log'), 2500);
+      return true;
+    }
+    return false;
   }
 
   // a skill was installed from a card in this chat (lately): main.js celebrates it here
