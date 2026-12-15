@@ -54,6 +54,7 @@ jobs:
       - run: node scripts/harness-abort-test.mjs
       - run: node scripts/codex-sandbox-test.mjs
       - run: node scripts/guard-command-test.mjs
+      - run: node scripts/guard-key-context-test.mjs
       - run: node scripts/kernel-fetch-test.mjs
       - run: node scripts/desktop-test.mjs
       # Rust-backed crunch-sh / crunch-guard / crunch-fs / crunch-img checks: run whenever a matching binary is
@@ -107,6 +108,7 @@ jobs:
       - run: node scripts/harness-abort-test.mjs
       - run: node scripts/codex-sandbox-test.mjs
       - run: node scripts/guard-command-test.mjs
+      - run: node scripts/guard-key-context-test.mjs
       - run: node scripts/kernel-fetch-test.mjs
       - run: node scripts/desktop-test.mjs
       - run: node scripts/sh-test.mjs

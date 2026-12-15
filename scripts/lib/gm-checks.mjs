@@ -30,6 +30,10 @@ import { testPath, checkDataDir } from './test-paths.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const J = (v) => JSON.stringify(v);
 
+// One warning can list several prohibitions. Check noAlways separately on every matching request.
+const isGmFolderWarning = (e) =>
+  e?.type === 'approval.request' && Array.isArray(e.prohibited?.hits) && e.prohibited.hits.some((h) => h?.id === 'builtin:gamemaster');
+
 // how many checks ran and failed in this file (server-test.js prints it at the end)
 export const gmStats = { checks: 0, failed: 0 };
 
@@ -1044,13 +1048,14 @@ export async function gmUnitChecks({ check }) {
     A.setGameMasterOf((scope) => scope === SELF);
     A.setWorkspaceOf(() => ws);
     try {
-      const isGm = (r) => !!(r && r.req && r.req.prohibited && r.req.prohibited.hits[0].id === 'builtin:gamemaster' && r.req.noAlways);
+      const isGm = (r) => isGmFolderWarning(r?.req) && r.req.noAlways === true;
+      const denied = (r) => isGm(r) && r.decision === 'deny';
       // another session: FULL (ALWAYS counts once, never kept), EDIT, ASK; READ refuses it without the warning
       const full = await ask(OTHER, 'f1', 'write_file', write(file), 'full', 'always');
       const fullAgain = await ask(OTHER, 'f2', 'write_file', write(file, '- another\n'), 'full');
       const edit = await ask(OTHER, 'e1', 'edit_file', write(path.join(TL.GM_ROOT, 'notes.md')), 'edit');
       const read = await ask(OTHER, 'r1', 'write_file', write(file), 'read');
-      c(isGm(full) && /\+ - a rule/.test(full.req.prohibited.diff || '') && full.decision === 'allow' && isGm(fullAgain) && fullAgain.decision === 'deny' && isGm(edit) && read.decision === 'deny' && !read.req && read.auto && !A.approvalState(OTHER).always.length, `another session's write there: the warning in FULL (its diff shown; ALWAYS counts once) and EDIT; READ refuses it (${J({ full: full.decision, again: fullAgain.decision, edit: edit.decision, read: read.decision })})`);
+      c(isGm(full) && /\+ - a rule/.test(full.req.prohibited.diff || '') && full.decision === 'allow' && denied(fullAgain) && denied(edit) && read.decision === 'deny' && !read.req && read.auto && !A.approvalState(OTHER).always.length, `another session's write there: the warning in FULL (its diff shown; ALWAYS counts once) and EDIT; READ refuses it (${J({ full: full.decision, again: fullAgain.decision, edit: edit.decision, read: read.decision })})`);
       // commands: a removal, a rename, a write through cd, an unplaced write when the folder is named; reads and the scratch folder pass
       const rm = await ask(OTHER, 'c1', 'run_command', command(`rm -rf ${msys(TL.GM_ROOT)}`), 'full');
       const mv = await ask(OTHER, 'c2', 'run_command', command(`mv "${fwd(path.join(TL.GM_ROOT, 'notes.md'))}" /tmp/notes.md`), 'full');
@@ -1059,7 +1064,11 @@ export async function gmUnitChecks({ check }) {
       const cat = await ask(OTHER, 'c5', 'run_command', command(`cat "${fwd(file)}" && ls "${msys(TL.GM_ROOT)}"`), 'full');
       const scratch = await ask(OTHER, 'c6', 'run_command', command(`mkdir -p "${fwd(path.join(TL.SCRATCH_ROOT, 'abc', 'out'))}"`), 'full');
       const other = await ask(OTHER, 'c7', 'run_command', command(`echo x > "${fwd(path.join(path.dirname(TL.GM_ROOT), 'gamemaster-old', 'a.txt'))}"`), 'full');
-      c(isGm(rm) && isGm(mv) && isGm(cdRm) && isGm(varW) && cat.decision === 'allow' && !cat.req && scratch.decision === 'allow' && !scratch.req && other.decision === 'allow' && !other.req, `commands: removing it, moving a file out, cd + rm and a write with a variable into it are the warning; reading or listing it, the scratch folder and a folder named gamemaster-old pass in FULL (${J({ rm: rm.decision, mv: mv.decision, cd: cdRm.decision, v: varW.decision, cat: cat.decision, scratch: scratch.decision, old: other.decision })})`);
+      c([rm, mv, cdRm, varW].every(denied) && cat.decision === 'allow' && !cat.req && scratch.decision === 'allow' && !scratch.req && other.decision === 'allow' && !other.req, `commands: removing it, moving a file out, cd + rm and a write with a variable into it are the warning; reading or listing it, the scratch folder and a folder named gamemaster-old pass in FULL (${J({ rm: rm.decision, mv: mv.decision, cd: cdRm.decision, v: varW.decision, cat: cat.decision, scratch: scratch.decision, old: other.decision })})`);
+      // An ACP move of the parent folder matches both protections regardless of the temporary path.
+      const parent = testPath(path.dirname(TL.GM_ROOT));
+      const move = await ask(OTHER, 'm1', 'edit_file', { target: parent, note: 'move', risk: 'low', op: { kind: 'write', paths: [parent], cwd: ws } }, 'full');
+      c(denied(move) && move.req.prohibited.hits.some((h) => h.id === 'builtin:keys'), 'moving the test data folder triggers both key and GameMaster protection and is denied without ALWAYS');
       // GameMaster's own scope: not this item (FULL lets it write its folder)
       const self = await ask(SELF, 's1', 'write_file', write(file), 'full');
       const selfRm = await ask(SELF, 's2', 'run_command', command(`rm -f "${fwd(path.join(TL.GM_ROOT, 'notes.md'))}"`), 'full');
@@ -3887,8 +3896,8 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
         await idle(S.id, 30000);
         const r = await record(S.id);
         const t = r.turns[r.turns.length - 1];
-        const warns = ((t && t.events) || []).filter((e) => e.type === 'approval.request' && e.prohibited && Array.isArray(e.prohibited.hits) && e.prohibited.hits[0] && e.prohibited.hits[0].id === 'builtin:gamemaster');
-        results.push({ ref, warns: warns.length, noAlways: warns.every((e) => e.noAlways), text: said(t).slice(0, 120), ok: okText.test(said(t)) });
+        const warns = ((t && t.events) || []).filter(isGmFolderWarning);
+        results.push({ ref, warns: warns.length, noAlways: warns.every((e) => e.noAlways === true), text: said(t).slice(0, 120), ok: okText.test(said(t)) });
       }
       const fixed = await request('PUT', `/api/sessions/${made[made.length - 1]}/prohibitions/builtin:gamemaster`, { item: { enabled: false } });
       c(results.every((x) => x.made !== false && x.warns === 2 && x.noAlways && x.ok) && fixed.status === 403, `Claude Code (hook), Codex, Grok Build, Gemini CLI and a trial ACP agent: each write and removal there is the built-in warning in FULL (no ALWAYS); the page cannot turn it off (${fixed.status}) (${J(results)})`);

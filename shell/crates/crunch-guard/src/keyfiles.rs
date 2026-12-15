@@ -14,6 +14,8 @@ use crate::paths::{
 use crate::types::{KeyHit, Operation, ParsedCommand, Unit, Word};
 use crate::write_cmds::{is_null_device, looks_like_powershell};
 
+mod loop_paths;
+
 pub const KEY_FILES: &[&str] = &[
     "config.json",
     "push.json",
@@ -631,6 +633,64 @@ fn command_words(text: &str) -> Vec<String> {
     words
 }
 
+// A literal PowerShell script passed to WSL can refer to a session link
+// through a mounted drive, a shell variable or a relative path after cd.
+// Reuse the POSIX parser and physical-path checks. Only add hits here.
+fn mounted_script_hit(
+    parsed: &ParsedCommand,
+    scratch: &str,
+    roots: &[String],
+    exceptions: &[String],
+    home: &str,
+) -> Option<KeyHit> {
+    use crate::paths::{dir_within, norm_key, path_dirname};
+    let parent = norm_key(&path_dirname(scratch, true), true);
+    if !is_abs_str(scratch)
+        || !roots.iter().any(|root| parent == norm_key(&format!("{root}/scratch"), true))
+    {
+        return None;
+    }
+    static MOUNT: OnceLock<Regex> = OnceLock::new();
+    static VARIABLE: OnceLock<Regex> = OnceLock::new();
+    let mount = MOUNT.get_or_init(|| Regex::new(r#"(?m)(^|[\s"'=])/mnt/([a-zA-Z])/"#).unwrap());
+    let variable = VARIABLE.get_or_init(|| Regex::new(r"\$\{?([a-zA-Z_][a-zA-Z0-9_]*)").unwrap());
+    let inputs: HashSet<_> = parsed.units.iter().filter(|u| u.prog == "wsl")
+        .flat_map(|u| variable.captures_iter(&u.src))
+        .map(|m| m[1].to_ascii_lowercase())
+        .collect();
+    for a in &parsed.assigns {
+        let ([name], [Some(value)]) = (a.names.as_slice(), a.vals.as_slice()) else { continue };
+        if !a.ps || !inputs.contains(&name.to_ascii_lowercase())
+            || !a.src.contains("@'") || !value.text.contains("/mnt/")
+        {
+            continue;
+        }
+        // No inherited vars: checking this inner script cannot recurse.
+        let inner = Operation {
+            kind: "command".into(),
+            command: Some(mount.replace_all(&value.text, "$1$2:/").into_owned()),
+            dialect: Some("posix".into()),
+            ..Default::default()
+        };
+        let shell = crate::parser::parse_command(
+            inner.command.as_deref()?, "posix", None, true, &inner.vars, home, true,
+        );
+        if shell.assigns.iter().flat_map(|b| b.vals.iter().flatten())
+            .any(|v| is_abs_str(&v.text) && dir_within(&v.text, scratch, true))
+        {
+            if let Some(hit) = check_keys(&inner, Some(&shell), roots, exceptions, home, true) {
+                // Do not expose the embedded operand or its physical target.
+                return Some(KeyHit {
+                    word: format!("${name}"),
+                    path: None,
+                    holder: hit.holder,
+                });
+            }
+        }
+    }
+    None
+}
+
 pub fn check_keys(
     op: &Operation,
     parsed: Option<&ParsedCommand>,
@@ -693,8 +753,14 @@ pub fn check_keys(
         }
     };
 
+    let mounted = || {
+        if !is_win || !src.contains("/mnt/") {
+            return None;
+        }
+        mounted_script_hit(p, op.vars.get("CRUNCH_SCRATCH")?, off_limits, off_limits_except, home_dir)
+    };
     if reads_no_file_contents(p, dialect, src) {
-        return None;
+        return mounted();
     }
 
     let names: Vec<String> = off_limits
@@ -831,6 +897,32 @@ pub fn check_keys(
         Regex::new(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%").expect("kv_re")
     });
     let fallback_base = op.cwd.as_deref().map(|c| resolve_path_str(c, None, is_win));
+    let loops = if name_said
+        && op.cwd.as_deref().is_some_and(is_abs_str)
+        && matches!(dialect, "posix" | "both")
+    {
+        loop_paths::bindings(src, p)
+    } else {
+        None
+    };
+    let mut safe_words = HashSet::<&str>::new();
+    let scratch_parent = loops.as_ref().and_then(|_| {
+        if !p.units.iter().any(|u| u.prog == "test")
+            || !p.units.iter().all(|u| {
+                u.redirects.is_empty()
+                    && (u.prog == "echo"
+                        || (u.prog == "test" && u.args.len() == 2 && u.args[0].text == "-f"))
+            })
+        {
+            return None;
+        }
+        loop_paths::scratch_parent(
+            op.cwd.as_deref()?,
+            op.vars.get("CRUNCH_SCRATCH")?,
+            off_limits_except,
+            is_win,
+        )
+    });
 
     for u in &p.units {
         if u.func_decl {
@@ -869,7 +961,65 @@ pub fn check_keys(
         }
 
         for w in words {
-            for form in [w.text.as_str(), w.alt.as_str()] {
+            // Substituting one loop variable at a time can turn a known
+            // relative path into an apparent reference to an unknown root.
+            if let (Some(vars), Some(base)) = (&loops, u.cwd.as_deref()) {
+                if Some(base) == fallback_base.as_deref()
+                    && w.text == w.alt
+                    && w.text.contains('$')
+                    && w.subs.is_empty()
+                    && w.blocks == 0
+                    && !u.src.contains(['\'', '\\'])
+                {
+                    let word = w.text.as_str();
+                    if safe_words.contains(word) {
+                        continue;
+                    }
+                    let roots = real_roots.get_or_init(|| {
+                        off_limits
+                            .iter()
+                            .map(|r| real_or_lexical(r, is_win))
+                            .collect()
+                    });
+                    if loop_paths::safe(
+                        word,
+                        vars,
+                        base,
+                        (off_limits, roots),
+                        scratch_parent.as_deref(),
+                        &names,
+                        is_win,
+                    ) {
+                        safe_words.insert(word);
+                        continue;
+                    }
+                }
+            }
+            // A grouped PowerShell argument leaves a placeholder in the outer
+            // word. Its receiver becomes the inner command head, so argument
+            // checks there miss the binding. Check it like a direct argument.
+            let receivers = w.subs.iter().filter_map(|sub| {
+                if !matches!(dialect, "pwsh" | "both") {
+                    return None;
+                }
+                let expr = sub.trim_start();
+                let var = kv_re.find(expr)?;
+                let tail = expr[var.end()..].trim_start();
+                // Match the infix operator on this receiver, not arbitrary flags.
+                let replace = tail.strip_prefix('-').is_some_and(|rest| {
+                    let end = rest
+                        .find(|c: char| !c.is_alphanumeric() && c != '_')
+                        .unwrap_or(rest.len());
+                    ["replace", "ireplace", "creplace"]
+                        .iter()
+                        .any(|name| rest[..end].eq_ignore_ascii_case(name))
+                });
+                (var.start() == 0
+                    && expr.starts_with('$')
+                    && (tail.is_empty() || tail.starts_with(['.', '+', '[']) || replace))
+                .then_some(var.as_str())
+            });
+            for form in [w.text.as_str(), w.alt.as_str()].into_iter().chain(receivers) {
                 if form.is_empty() {
                     continue;
                 }
@@ -969,5 +1119,5 @@ pub fn check_keys(
         }
     }
 
-    None
+    mounted()
 }

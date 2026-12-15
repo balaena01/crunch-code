@@ -17,6 +17,8 @@ use crate::paths::{
 use crate::types::{Assign, AssignVal, Operation, ParsedCommand, SkillsHit};
 use crate::write_cmds::looks_like_powershell;
 
+mod scratch;
+
 #[derive(Clone)]
 pub struct SkillsConfig {
     pub data_dir: String,
@@ -1152,6 +1154,13 @@ fn unplaced(w: &CommandWrites, named: bool, ctx: &GuardCtx<'_>) -> Option<String
 
     if let Some(code) = w.codes.iter().find(|c| {
         if !code_writes(&c.text) {
+            return false;
+        }
+        // Only discharge the whole-code heuristic. Independent write paths,
+        // variable destinations and other opaque blocks still apply.
+        if !c.cwd.as_deref().is_some_and(|d| ctx.cfg.writes_home(d))
+            && scratch::only_directory_creation(&c.text, ctx)
+        {
             return false;
         }
         let text = inline_transfer_code(&c.text, true);

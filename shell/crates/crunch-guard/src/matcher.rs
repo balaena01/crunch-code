@@ -335,6 +335,72 @@ pub(crate) fn ps_file_call(text: &str) -> bool {
     ).unwrap()).is_match(text)
 }
 
+// Exists can be nested anywhere in an expression. Consume comments and
+// quoted strings first so examples in prose are not treated as operations.
+fn ps_exists_operands(text: &str) -> Vec<&str> {
+    if !text.contains("::") {
+        return Vec::new();
+    }
+    static EXISTS: OnceLock<Regex> = OnceLock::new();
+    let re = EXISTS.get_or_init(|| {
+        Regex::new(concat!(
+            r#"(?i)<#(?s:.*?)#>|\$[({]|[(){}#]|"#,
+            r#"'(?:''|[^'])*'|"(?:\x60.|""|[^"\x60])*"|\x60.|"#,
+            r#"\[(?:System\.)?IO\.(?:File|Directory)\]\s*::\s*Exists\s*\(\s*"#,
+            r#"(?:'([^']*)'|"([^"\x60]*)"|(\$(?:env:)?[a-z_][a-z0-9_]*))\s*\)"#
+        )).unwrap()
+    });
+    // A complete expression can be followed immediately by a comment.
+    // Quotes and substitutions embedded in a bare argument do not end it.
+    let mut paths = Vec::new();
+    let mut groups = Vec::new();
+    let mut boundary = 0;
+    let mut offset = 0;
+    while let Some(m) = re.captures_at(text, offset) {
+        let token = m.get(0).unwrap();
+        let before = &text[..token.start()];
+        offset = token.end();
+        // '=' in a command argument does not start an assignment expression.
+        let expression = (token.as_str() == "${" || before.ends_with('=')) && {
+            let stmt = before.rsplit([';', '\r', '\n', '(', '{']).next().unwrap_or("").trim();
+            stmt.is_empty() || stmt.eq_ignore_ascii_case("return")
+                || stmt.strip_suffix('=').and_then(|lhs| lhs.trim_end().strip_prefix('$'))
+                    .is_some_and(|name| !name.is_empty()
+                        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        };
+        let separate = expression || token.start() == boundary || before.chars().next_back().is_some_and(|c| {
+            (c.is_whitespace() || ";|&({".contains(c))
+                && !before[..before.len() - c.len_utf8()].ends_with('\x60')
+        });
+        match token.as_str() {
+            "#" if separate => {
+                let rest = &text[offset..];
+                offset += rest.find(['\r', '\n']).unwrap_or(rest.len());
+            }
+            "$(" => groups.push(separate),
+            "${" => groups.push(expression),
+            "(" | "{" => groups.push(true),
+            ")" | "}" => {
+                if groups.pop() == Some(true) {
+                    boundary = offset;
+                }
+            }
+            s if s.starts_with('[') => {
+                boundary = offset;
+                // Single quotes do not interpolate environment variables.
+                if let Some(value) = m.get(1).filter(|v| !v.as_str().contains('$'))
+                    .or_else(|| m.get(2)).or_else(|| m.get(3))
+                {
+                    paths.push(value.as_str());
+                }
+            }
+            s if separate && s.starts_with(['\'', '"']) => boundary = offset,
+            _ => {}
+        }
+    }
+    paths
+}
+
 pub fn code_writes(code: &str) -> bool {
     static STDOUT_W: OnceLock<Regex> = OnceLock::new();
     static WRITE_CALL: OnceLock<Regex> = OnceLock::new();
@@ -1320,20 +1386,31 @@ pub(crate) fn scratch_guard_paths(
     let mut operands = Vec::new();
     // keyfiles checks paths in opaque lines. Quote them as data and use
     // forward slashes because the word reader interprets backslash escapes.
-    let mut add_operand = |word: String, cwd: &str| {
+    let mut add_operand = |word: String, cwd: &str, expression: bool| {
         let linked = scratch_parent_target(&word, Some(cwd), data, home, win);
         for p in std::iter::once(word).chain(linked) {
             operands.push(Opaque {
                 text: format!("\"{}\"", p.replace('\\', "/")),
                 cwd: Some(cwd.to_string()),
-                line: true,
+                // A file predicate inside an expression can otherwise be
+                // discarded by the no-file command fast path.
+                line: !expression,
+                code: expression,
                 ..Default::default()
             });
         }
     };
     // Like the JS parser, retain .NET file calls in every cwd. Otherwise
     // a quoted path alone can look like a command that reads no files.
+    let mut existence = Vec::new();
     let mut check_ps = |text: &str, cwd: Option<&str>| {
+        if let Some(dir) = cwd {
+            for word in ps_exists_operands(text) {
+                for path in powershell_paths(word, parsed, &op.vars, win) {
+                    existence.push((path, dir.to_owned()));
+                }
+            }
+        }
         if ps_file_call(text) {
             code.push(Opaque {
                 text: text.to_owned(), cwd: cwd.map(str::to_owned), code: true,
@@ -1359,7 +1436,7 @@ pub(crate) fn scratch_guard_paths(
         if let Some(path) = joined_path(u, &mut joins) {
             for cwd in u.cwd.iter().chain(alt).filter(|c| dir_within(c, data, win)) {
                 for p in powershell_paths(&path, parsed, &op.vars, win) {
-                    add_operand(p, cwd);
+                    add_operand(p, cwd, false);
                 }
             }
         }
@@ -1380,7 +1457,7 @@ pub(crate) fn scratch_guard_paths(
                 if let Some(cwd) = base.filter(|_| !u.assign && !is_cd(&u.prog)) {
                     for value in parent_operands(w, &parsed.assigns) {
                         if let Some(target) = physical(&value) {
-                            add_operand(target, cwd);
+                            add_operand(target, cwd, false);
                         }
                     }
                 }
@@ -1403,6 +1480,9 @@ pub(crate) fn scratch_guard_paths(
             });
         }
     }
+    for (path, dir) in existence {
+        add_operand(path, &dir, true);
+    }
     code.extend(alternate_code);
     for o in parsed.opaque.iter().chain(&code).filter(|o| o.code) {
         let Some(cwd) = o.cwd.as_deref().filter(|c| o.prog.as_deref() == Some("pwsh") || dir_within(c, data, win)) else {
@@ -1411,10 +1491,10 @@ pub(crate) fn scratch_guard_paths(
         for word in inline_paths(&o.text, false) {
             if o.prog.as_deref() == Some("pwsh") && word.starts_with('$') {
                 for p in powershell_paths(&word, parsed, &op.vars, win) {
-                    add_operand(p, cwd);
+                    add_operand(p, cwd, false);
                 }
             } else {
-                add_operand(word, cwd);
+                add_operand(word, cwd, false);
             }
         }
     }

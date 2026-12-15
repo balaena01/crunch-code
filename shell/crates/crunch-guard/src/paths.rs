@@ -197,6 +197,18 @@ pub fn relative_fwd(from: &str, to: &str, is_win: bool) -> Option<String> {
     Some(out.join("/"))
 }
 
+pub(crate) fn linked(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
 pub fn norm_key(p: &str, is_win: bool) -> String {
     let s = resolve_path_str(p, None, is_win)
         .replace('\\', "/")

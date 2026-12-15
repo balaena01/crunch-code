@@ -8,10 +8,11 @@
 //   signin.json             the LAN sign-in token (server/signin.js)
 //   page-pass.json          the secret the page passes are made from (server/pass.js)
 //   crunch-server.json      CrunchServer's partners and the hashes of their tokens (server/crunch-server/registry.js)
-// Only node:path here: the grep worker (server/grep-worker.js) imports it too. The data folders come from the caller
+// No app settings here: the grep worker (server/grep-worker.js) imports it too. The data folders come from the caller
 // (tools.js OFF_LIMITS: this server's data folder, and ~/.crunch-code when the server keeps its data elsewhere).
 // Case never counts on Windows (its file system ignores it).
 import path from 'node:path';
+import { dataPath, isShortName } from './data-root.js';
 
 const WIN = process.platform === 'win32';
 // relative to a data folder, / separated; * = one folder name (not one that starts with a dot); a trailing / = the
@@ -19,23 +20,31 @@ const WIN = process.platform === 'win32';
 export const KEY_FILES = ['config.json', 'push.json', 'equipments/*/env.json', 'run/', 'browser-profiles/', 'signin.json', 'page-pass.json', 'crunch-server.json'];
 // folders that hold key files: a search, a copy or a removal of one reaches them
 const HOLDERS = ['', 'equipments', 'equipments/*'];
+// Check these directory aliases by identity. Match short file names by spelling only.
+const KEY_DIRS = ['equipments', 'browser-profiles'];
 
 const segsOf = (p) => String(p).split(/[\\/]+/).filter(Boolean);
 const same = (a, b) => (WIN ? a.toLowerCase() === b.toLowerCase() : a === b);
 const segEq = (pat, seg) => (pat === '*' ? !seg.startsWith('.') : same(pat, seg));
 // abs inside root → its segments below root ([] for root itself), else null
 function below(root, abs) {
-  const rel = path.relative(path.resolve(root), path.resolve(abs));
+  const rel = path.relative(path.resolve(root), path.resolve(dataPath(root, abs, KEY_DIRS)));
   if (rel === '') return [];
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
   return segsOf(rel);
 }
 
-// → the key shape (KEY_FILES) the absolute path falls under, or null
+// → the key shape the absolute path falls under, or null
 export function keyShapeIn(roots, abs) {
   for (const r of roots || []) {
     const s = below(r, abs);
     if (!s || !s.length) continue;
+    // Windows truncates .json to .JSO. The generated stem can vary, so
+    // protect possible aliases only at key-file locations, without opening them.
+    if (WIN && /\.jso$/i.test(s.at(-1)) && isShortName(s.at(-1))) {
+      if (s.length === 1) return '*.jso';
+      if (s.length === 3 && same(s[0], 'equipments') && segEq('*', s[1])) return 'equipments/*/*.jso';
+    }
     for (const shape of KEY_FILES) {
       const folder = shape.endsWith('/');
       const ps = segsOf(shape);
@@ -66,10 +75,14 @@ export function globReachesKeysIn(roots, globAbs) {
   const meet = (gs, ps) => ps === '*' || segRe(gs).test(ps);
   for (const r of roots || []) {
     const rs = segsOf(path.resolve(r));
+    const alt = dataPath(r, globAbs, KEY_DIRS);
+    const candidates = alt === globAbs ? [g] : [g, segsOf(alt)];
     const shapes = [...KEY_FILES.map((k) => ({ segs: [...rs, ...segsOf(k)], folder: k.endsWith('/') })), ...HOLDERS.map((h) => ({ segs: [...rs, ...segsOf(h)], folder: false }))];
     for (const { segs, folder } of shapes) {
-      if (g.length < segs.length || (g.length > segs.length && !folder)) continue;
-      if (segs.every((ps, i) => meet(g[i], ps))) return true;
+      for (const candidate of candidates) {
+        if (candidate.length < segs.length || (candidate.length > segs.length && !folder)) continue;
+        if (segs.every((ps, i) => meet(candidate[i], ps))) return true;
+      }
     }
   }
   return false;
