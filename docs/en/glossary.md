@@ -299,6 +299,37 @@ change it here and in the guide.
 | 下見 / 指示の例 | Preview / Example instruction | |
 | このワークフローで PARTY を始める | Start a PARTY with this workflow | |
 
+### ULTIMATE CRUNCH UI MODE and Crunch Search
+
+| 日本語 | English | Note |
+|---|---|---|
+| レコード / レコードプレーヤー | VINYL / Record player | tavern button / panel title |
+| フォルダを選ぶ / 曲を再読み込み / フォルダの登録を解除 | Choose folder / Reload tracks / Forget folder | record player |
+| 検索・設定を開く | Search and settings | OPTIONS → EXTENSIONS → Crunch Search |
+| AI の送信先と許可モード | Where AI sends requests by permission mode | automatic requests and confirmations by permission mode |
+| 検索 / 検索の確認 N 件 | Search / Search requests (N) | manual search / requests waiting in the conversation |
+| 次の依頼を見る | Next request | switch between pending cards in the conversation |
+| このセッションで AI の検索を使う（有効化は次のターンから） | Allow AI search in this session (starts next turn when enabled) | on by default for supported AI turns |
+| このセッションでは AI の検索をオフにしています。 | AI search is off for this session. | manual search remains available |
+| 開発資料 / 論文の書誌 / 一般のウェブ | Developer docs / Research papers / General web | search scope |
+| 検索先の設定 / 標準の検索先を使う / ウェブ検索をオフにする | Search provider settings / Use the default provider / Turn off web search | General web |
+| Wiby を設定 / 自分で管理する検索先を設定（SearXNG 互換） / この索引を設定 | Set up Wiby / Set up your own index (SearXNG compatible) / Set up this index | optional providers |
+| 送信内容を確認 / 送信する URL を確認 | Review request / View the request URL | manual web search / request details |
+| 送信先 / 送信する検索語 | Destination / Search text to send | outgoing request |
+| 今回だけ送信する / 今回は見送る | Send this request once / Skip this request | when a request needs approval |
+| 今回だけ読み、保持しない / この画面にだけ表示 | Read once without keeping / Show on this screen only | temporary read / offline lookup |
+| AI に渡す内容を確認 | Review what AI will receive | when sharing needs approval |
+| 今回だけ AI に渡す / 端末内だけで見る | Share with AI once / View only on this device | choices on the sharing card |
+| 候補・本文は未確認 / 検索結果の抜粋・本文未確認 | Candidate · page text not checked / Search snippet · page text not checked | unread candidates |
+| 本文を取得済み / 取得した本文の抜粋 | Page text retrieved / Excerpt from the retrieved page | retrieved text |
+| 日英の目次を更新して検索 / 関連語も探す | Search updated tables of contents / Include related terms | Crunch Search |
+| 候補に戻る（再送信なし） / この語で一般のウェブを選ぶ（まだ送信しません） | Back to candidates without resending / Switch to General web with these words (nothing sent yet) | Crunch Search general web |
+| このページを読む / 同じ範囲を巡回 | Read page / Crawl this section | Crunch Search |
+| 本文を検索 / 前後を表示 / 続き / 保持した資料をすべて消す | Find in text / Show context / Next lines / Clear retained documents | Crunch Search |
+| READ · 端末内の検索のみ | READ · Offline search only | Crunch Search in Read-only mode |
+| 中止 | Stop | manual request in progress |
+| 通信記録（このセッションのみ） / 未登録の公開ホスト | Request log (this session) / Unregistered public host | Crunch Search audit log |
+
 ## Words for prose (no screen label)
 
 | 日本語 | English |

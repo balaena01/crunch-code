@@ -2,7 +2,7 @@
 
 # Where it connects, and what stays on this PC
 
-Where Crunch Code connects to outside this PC, what stays on this PC (in the data folder), and how to stop and delete each. Everything here was checked in the code (2026-12-09). Contents: [README.md](README.md).
+Where Crunch Code connects to outside this PC, what stays on this PC (in the data folder), and how to stop and delete each. Everything here was checked in the code (2026-12-14). Contents: [README.md](README.md).
 
 ## Crunch Code itself collects nothing
 
@@ -32,6 +32,7 @@ This splits into two.
 | [Tailscale](#tailscale) | When started with `npm run tailnet` | Requests to this PC's Tailscale | Start with `npm start` |
 | [CrunchServer](#crunchserver) | When you added an autonomous agent and send a turn in its session, or a message of the agent's own starts one | The requests the agent comes for (the conversation, the tool list, tool results, attachments). Crunch Code does not send them out itself | Add no agent, remove it, or turn off "Use CrunchServer" in OPTIONS → MODELS |
 | [Equipment (MCP servers)](#equipment-mcp-servers) | When the AI uses an equipment tool, and "CHECK" | What the AI asked for, the values you entered | Do not wear it, or remove it |
+| [Crunch Search](#crunch-search) | In Auto edit and Full access, AI searches on the default provider and single public HTTPS page reads without saving run without confirmation. Ask checks sending and sharing separately. Read-only stays offline | Terms to the provider, paths to sites you read. Eligible sources and short excerpts to the AI | Turn off AI search or switch to Read-only before asking |
 | [Commands the AI runs](#commands-and-tools-the-ai-runs) | Commands and tools you allowed | Depends on the command | The permission mode, prohibitions |
 | [The screen (browser)](#outside-things-the-screen-browser-reads) | Voice input, signing up for notifications, pressing a link. Opening the page alone connects nowhere | Voice, the browser's ordinary requests | See below |
 
@@ -170,6 +171,47 @@ When an autonomous agent is one of your models ([CrunchServer](crunch-server.md)
 - When: when the AI uses an equipment tool (when you allowed it in a BOSS), and when you press "CHECK" or "Test".
 - How to stop it: do not wear it, or remove it.
 
+### Crunch Search
+
+**Web searches send terms to the provider. Reading a page sends its path to the site.** The AI can receive only eligible sources (titles and URLs) and short excerpts. Providers and sites may log IP addresses and URLs containing search terms. Keep personal details, keys, private names and private URLs out of your input.
+
+- **Auto edit and Full access** automatically send requests and share eligible results with the AI when the AI searches FreeSerp Global or reads one public HTTPS page without saving. No confirmation cards appear.
+- **Ask** lets you check the destination and terms or URL before sending and separately review what the AI will receive if there are eligible results. If you choose "Skip this request" or the request card expires, nothing is sent.
+- **Read-only** blocks external requests. The built-in index and retained documents are searchable offline.
+- **Manual searches** ask before connecting. No mode shares manual input or results with the AI.
+
+The stricter of the current session mode and any limit set for the turn applies. Searches on Wiby or a self-managed index, paper searches, index refreshes, reads with retention and crawls still need confirmation in Auto edit and Full access. Changing settings sends no search terms. A failed search never sends your terms to another provider automatically.
+
+| Destination | What Crunch Search sends |
+|---|---|
+| Default [FreeSerp Global](https://freeserp.ai/docs.php) (`https://freeserp.ai/api.php`) | Original search terms `q`, `index=web`, requested candidate count `size` and, when applicable, `lang` and `fresh=1`. Crunch Search discards responses that fall back to another index |
+| Optional Wiby (`https://wiby.me/json/`) | Only the search terms `q`. [Wiby retains access logs for up to 48 hours](https://wiby.me/about/pp.html) |
+| Your own SearXNG-compatible index (the public HTTPS origin you set) | First checks `/config` without the query. Only if the named index is the sole index listed and is enabled does it send the search terms `q`, `format=json` and index name `engines` to `/search` |
+| Crossref for paper records (`https://api.crossref.org/works`) | Search terms in `query.bibliographic`, `rows=5` and `select=DOI,title`. Crunch Search does not automatically follow DOI redirects |
+| Official indexes (`docs.python.org`, `developer.mozilla.org`) | A refresh requests `/robots.txt` and the Japanese and English index paths. No search terms are sent |
+| The public HTTPS host of the page | `/robots.txt` and the requested page path. In-page search terms stay local. A Python standard library crawl makes up to 100 requests including linked pages, `llms-full.txt`, `llms.txt` and sitemaps |
+
+**Options sent to FreeSerp Global**
+
+- **Language.** Crunch Search sends `lang` when specified. Manual searches specify the interface language. Kana or kanji take precedence and set `lang=ja`. If no language was specified and Crunch Search detects a single name, it omits `lang`.
+- **Freshness.** The terms 最新, 速報, 直近, 新着, 本日, 今週 or the words `latest`, `recent`, `today` set `fresh=1`. Crunch Search omits it when the query includes `YYYY年`, `YYYY-M` or `YYYY.M` (1 or 2 digits for the month).
+- **Candidate count.** The default is `size=10`. A detected name, model number, full date or freshness term raises it to `size=20`. An explicit `limit` (1–10) from the AI takes precedence. The screen shows up to 10 candidates.
+
+Crunch Search blocks suspected secrets it detects even in automatic requests. The server uses public HTTPS GET requests only. It sends no browser logins, cookies or API keys. If an anonymously accessible page sets a cookie during a temporary single-page read, Crunch Search discards the cookie and does not retain that page. Site rules can prevent reading a page or sharing an excerpt.
+
+Requests include `User-Agent: CrunchSearch/1.0`, `Accept` and `Accept-Encoding`. Rechecking a retained document may add `If-None-Match` or `If-Modified-Since`. Crunch Search rejects search API redirects and follows up to 5 page redirects within the same origin and approved scope.
+
+**The AI receives up to 3 sources per external search.** Each URL counts once. Excerpts total at most 240 characters. Crunch Search never shares whole pages or raw responses with the AI. If the AI gets no excerpt, check the [request log](extensions.md#reading-the-request-log).
+
+- **Web search** leaves candidate pages unread. FreeSerp Global snippets are limited to 140 characters each. The AI may get sources alone if snippets are missing or excluded by provider restrictions, safety checks or length limits. Wiby and self-managed indexes provide sources only. Even with visible candidates, the AI may receive a no-match status if details such as a model number or date do not match.
+- **Reading a page directly** gives the AI a source and up to 160 characters of page text only if Crunch Search can select a passage to share from the requested page. Otherwise the AI gets only a status.
+
+- **Retention and sharing are separate.** The AI can receive excerpts even if the document is not retained. When a sharing card appears, choose "Share with AI once" or "View only on this device". If you choose the latter or the 90-second window expires, the AI receives only a status. This does not undo an earlier request or a decision to retain a document.
+- When the AI searches the built-in index, it receives public entries without confirmation. Even if you allow a lookup in retained documents, the AI receives neither the content nor match counts.
+- LOG and TRACE hide the details of Crunch Search tool arguments and results. What you type in chat and the sources and excerpts shared with the AI, including those shared automatically, may go to your AI provider and appear in replies or conversation history.
+
+"Turn off web search" stops only general web search. To stop the AI from reading pages as well, uncheck "Allow AI search in this session (starts next turn when enabled)" before making a request. Choose "Read-only" to block all external requests by Crunch Search. See [Crunch Search](extensions.md#crunch-search) for instructions.
+
 ### Commands and tools the AI runs
 
 - Commands the AI runs (`run_command`, each harness's Bash, `crunch-sh`'s `run` and so on) can connect to outside places (for example `npm install`, `curl`). So can tools that read the web (Claude Code's WebFetch, WebSearch and so on). A skill's scripts are run by the AI as commands too.
@@ -187,6 +229,10 @@ Opening the page alone makes the browser request nothing from outside sites. Eve
 - **Videos in the LOG**: the same rules as pictures. Videos on the internet are not read. Only mp4 / webm / mov files inside the session's folders show; another session's scratch and a key file's place never do. A video over 500 MB does not play. Playing one only sends it from the Crunch Code server to this device, nothing goes out ([sessions.md](sessions.md#videos-in-the-log)).
 - **Saving and sharing a picture or a video**: SAVE · SHARE on a large picture or video opens the phone's share menu (Web Share) or downloads it on a computer. Both happen on this device; Crunch Code sends nothing out. Once you hand the file to an app in the share menu, that app's own rules apply.
 - **Maths in the LOG**: Temml, which draws the maths (`web/vendor/temml/`), and its CSS and font also come from the Crunch Code server. Commands in the maths that make pictures or links (`\includegraphics`, `\href` and so on) cannot be used, so the maths requests nothing from outside (2026-12-04).
+- **ULTIMATE CRUNCH UI MODE** loads the bundled Three.js (`web/vendor/three/`) and tavern assets (`web/assets/ultimate/`) from the Crunch Code server only when you turn it on.
+- The **[record player](sessions.md#record-player-music-folder-setting-and-path-storage)** reads the chosen folder without changing tracks or M3U files. The browser searches the library and analyses sound for the effects. The player sends no tracks or search terms to outside services. It never looks up cover art online or opens URLs in M3U files.
+- **Other devices with access to the same server** receive the absolute folder path, subfolder names for tracks, M3U names and matching tracks when they fetch the track list (`GET /api/music`). They can use track IDs to fetch tags, embedded cover art and the original files, even for tracks you have never played.
+- **Check subfolders before registering a folder.** Choose one containing only files you want to share. The server selects tracks by file extension. It includes `.m4a` files and skips `.mp4` files. Temporary playback on this device with an older server uploads no tracks.
 - **Links to outside**: links such as the instructions for installing a CLI open only when you press them.
 
 ## What stays on this PC
@@ -195,7 +241,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 
 | Where | What |
 |---|---|
-| `config.json` | Settings, providers, models, **API keys** (unencrypted JSON; on Mac and Linux it is written as 0600, readable by the owner only) |
+| `config.json` | Settings, providers, models, **API keys** (unencrypted JSON; on Mac and Linux it is written as 0600, readable by the owner only), and the record player music folder's absolute path (`musicFolder`, when set) |
 | `sessions/` | Each session's header file (`<id>.json`) and folder (`<id>/index.jsonl`, `messages.json`, `turns/`, `edits.jsonl`), storing what you sent, attachments and pictures, the AI's replies, tool results and turn records |
 | `sessions-v1/`, `sessions-trash/` | Pre-migration backups of the older single-JSON format (`sessions-v1/`) and deleted or orphaned session folders (`sessions-trash/`). Both can be removed from OPTIONS → DATA → STORAGE ("Clean now") |
 | `groups.json` | Session tab groups (names and membership) |
@@ -212,7 +258,7 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 | `updates/` | Verified Windows desktop installer (`.exe`) saved during an in-app update after SHA-256 verification (older files are replaced on the next update) |
 | `push.json` | The Web Push keys (including the private key) and the list of devices to notify (0600) |
 | `equipments/` | Equipment settings, the values you entered (`env.json`, 0600), pictures returned by tools (`.images/`, the newest 300) |
-| `run/` | The equipment config given to a Claude Code turn (with the values you entered, 0600), and the words added to its system prompt when they are long (GameMaster's rules and the like, 0600). Removed when the turn ends |
+| `run/` | Temporary MCP config for equipment and Crunch Search given to a Claude Code turn (with entered values or a per-turn token, 0600), and the words added to its system prompt when they are long (GameMaster's rules and the like, 0600). Removed when the turn ends |
 | `signin.json` | The LAN sign-in token (0600). Made the first time a sign-in is needed from the LAN, or when you look at it in OPTIONS → DATA. The AI cannot read it |
 | `page-pass.json` | The secret the page's pass is made from (0600). Made the first time a page asks for a pass. The AI cannot read it |
 | `crunch-server.json` | CrunchServer's autonomous agents and the hashes of their tokens (the tokens themselves are not kept; 0600). Made when you add an agent. The AI cannot read it |
@@ -234,7 +280,11 @@ The data folder is `~/.crunch-code` (`CRUNCH_DATA_DIR` changes it). The server's
 
 What stays in other places:
 
-- **The browser**: your choices for sound, effects, language and so on, the device id, a backup of the previous version's records, and the draft in the input box (per session, for the newest 30 sessions) (localStorage).
+- **The browser**: your choices for sound, effects, language, ULTIMATE CRUNCH UI MODE ON / OFF and so on, pinned session IDs in ULTIMATE (up to 3; recent navigation IDs stay in `sessionStorage`), the device id, a backup of the previous version's records, and the draft in the input box (per session, for the newest 30 sessions) (`localStorage`).
+- **Music** uses the browser's `localStorage` for volume. For each registered folder it stores the track ID and position, the current selection of tracks, favorites, the queue, playlist names and track order, shuffle and repeat settings, and the shuffled track order. An ID derived from the path identifies the folder. The player stores no audio files or cover art here. Selections and playlists for temporary playback last only until you close the page.
+- The server keeps the **music library index and loaded tags** in memory. For each playback request (`GET / HEAD /api/music/track/<id>`), it checks that the track ID belongs to the library and the file is inside the registered folder and outside protected areas.
+- **Crunch Search** keeps retained documents, the request log (up to 100 entries, without search terms) and any choice of Wiby or a self-managed provider in server memory only, separately for each session. Document retention is limited to 64 collections and 64 MiB per session (1,024 MiB overall) for up to 24 hours. Restarting the server, deleting the session or changing the working folder clears all three.
+- **Saved search preferences** record whether you turned off AI search or general web search for the session. Each stays off across restarts. If general web search is on, it returns to the default FreeSerp Global provider after a restart.
 - **Your repository**: `.crunch-code/` (rules, prohibitions, skills, workflows) is made only when you or the AI write there. Branches of failed RAID tasks that have commits (`crunch-code/<run>/<task>`) are kept.
 - **Each harness**: Claude Code, Codex and the others keep their own conversation records in their own folders (`~/.claude`, `~/.codex` and so on). Crunch Code does not remove them.
 
@@ -252,6 +302,9 @@ What stays in other places:
 - A key: remove that provider in OPTIONS → MODELS.
 - A device that gets notifications: remove it from the list in OPTIONS → ALERTS.
 - Equipment and skills: remove them in GUILD → EQUIPMENTS and GUILD → SKILLS.
+- **To stop sharing music**, press "Forget folder" in the player and confirm. The server removes `musicFolder` from `config.json` and stops serving the folder. The original files and each browser's playback data remain.
+- **To clear all local music data**, delete this site's data in each browser. This also removes other preferences and drafts.
+- **Crunch Search retained documents** can be deleted with "Search and settings" → "Clear retained documents". This leaves the request log, search preferences and conversation history intact.
 - A SAVE POINT: [Remove] in the list in OPTIONS → DATA. After that you can no longer go back to how the files were before the write-back (the files in the folder do not change).
 - Everything: stop the server, then delete the data folder (`~/.crunch-code`, or `CRUNCH_DATA_DIR`). For the browser's records, delete this site's data in the browser's settings.
 

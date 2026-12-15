@@ -1,8 +1,8 @@
 [日本語](../../guide/extensions.md)
 
-# Equipment and skills
+# Equipment, skills and Crunch Search
 
-Outside tools the AI can use (equipment: MCP servers), and skills: folders of written steps and the scripts for them. Contents: [README.md](README.md).
+Outside tools the AI can use (equipment: MCP servers), skills (folders of written steps and the scripts for them), and Crunch Search for the web, official docs and paper records. Contents: [README.md](README.md).
 
 ## Equipment (GUILD → EQUIPMENTS): outside tools the AI can use
 
@@ -59,7 +59,7 @@ A skill is a folder with written steps (`SKILL.md`) and the scripts those steps 
   - Gemini CLI, Grok Build and trial ACP AIs: passed in a line saying "use this skill; its SKILL.md is here".
   - Own loop: told to open it with `use_skill` (a skill `use_skill` cannot open gets the text of its SKILL.md added).
   - The LOG shows it as you typed it (`/<name> …`). It counts as one use. A skill with `user-invocable: false` does not show in the list.
-- **Cards**: when the AI uses a skill, the skill's card (a gold inner frame, the skill's icon, ★LV) shows in the ARENA's SKILL CAST, and the skill's name shows in the LOG and the QUEST LOG. It counts once per turn, and its LV rises with the number of uses (1, 3, 8, 20, 50, 120, 300). The counts stay in the data folder, not in git.
+- **Cards**: when the AI uses a skill, the skill's card (a gold inner frame, the skill's icon, ★LV) shows in the ARENA's SKILL CAST, and the skill's name shows in the LOG. It counts once per turn, and its LV rises with the number of uses (1, 3, 8, 20, 50, 120, 300). The counts stay in the data folder, not in git.
 - **GUILD → SKILLS**: the list of cards. Press one to see what is inside (SKILL.md, files, history, how each AI gets it). You can edit SKILL.md, ask an AI to fix it, move it between this repository and Personal, and remove it.
 - **Candidates**: after a turn that repeated the same command, for example, the backstage model reads a short record of that turn (not the whole conversation) in the background, and points out steps that could become a skill with a small card under that turn in the LOG. Nothing happens unless you press it. The same candidate is not shown twice. There is no daily limit (one session at most once every 20 minutes). The list and the frequency (Off, Less, Normal) are in GUILD → SKILLS → "Candidates"; the model that reads is the backstage model in GUILD → SETTINGS.
   - The card's buttons: **Make skill** (starts the skill session below), **Not needed** (never shown again; you can bring it back from the list in GUILD), **Details** (opens GUILD → SKILLS → "Candidates").
@@ -67,8 +67,83 @@ A skill is a folder with written steps (`SKILL.md`) and the scripts those steps 
   1. The AI makes a draft and tests it. The draft is in that session's scratch folder, and the AI cannot write files anywhere else (refused in any mode). Nothing is written to the repository.
   2. The server checks the draft (the head of SKILL.md, the scripts' syntax, secret values, the size; no model is used). If there is a problem, the AI fixes it automatically, once.
   3. An "Install it?" screen shows (the tab shows NEEDS YOU). Pick where to install it (This repository / Personal) and press "Install". "Run tests" runs the draft's tests. "Request changes" has the AI fix it again. "Cancel" deletes the draft.
-  4. When it is installed, NEW CARD shows in the ARENA and the deck gets the card. A changed skill gets +1 (upgraded). The skill session is deleted at that moment (the QUEST LOG says "Deleted the skill session: …"). It is not deleted when installing fails or before it is installed. A session where you pressed "Cancel" is archived and deleted after 7 days.
-  5. In the turn where an AI first uses the skill, the QUEST LOG says "The installed skill … was used for the first time".
+  4. When it is installed, NEW CARD shows in the ARENA and the deck gets the card. A changed skill gets +1 (upgraded). The skill session is deleted at that moment. It is not deleted when installing fails or before it is installed. A session where you pressed "Cancel" is archived and deleted after 7 days.
 - **Answer in GameMaster's chat**: a candidate from a session GameMaster made or watches, and the "Install the skill?" of a skill session started from it, can also be answered on cards in GameMaster's chat. A candidate: "Make skill", "Not needed", "Later". "Install the skill?": "Install", "Request changes", "Cancel", "Run tests", "Open". You do not have to go to that session or to GUILD ([gamemaster.md](gamemaster.md), "Skill cards").
 - **Writing to your personal skills**: they are used in every repository, so when the AI writes, removes or renames something there, a BOSS asks you every time, whatever the permission mode (no ALWAYS). Reading them and running their scripts are not asked.
 - More: [docs/skills.md](../../skills.md) (Japanese).
+
+<a id="crunch-search-searching-official-docs-and-paper-records"></a>
+
+## Crunch Search
+
+**Ask “Use Crunch Search to look up …”** in the conversation. You can start on the first turn in a supported regular session or GameMaster without opening settings. The default web provider, FreeSerp Global, supports Japanese and requires no account or API key.
+
+**Search terms go to the provider. Page paths go to the requested site.** The AI receives sources (titles and URLs) with short excerpts only when sharing rules allow them. To review both sending and sharing, select "Ask" before making your request.
+
+### Entry points and requirements
+
+- **Ask the AI.** A card appears in the conversation only when you need to decide. There is no search button by the input box. See **OPTIONS → EXTENSIONS → Crunch Search** → "Where AI sends requests by permission mode" for the differences between modes.
+- **To search manually**, choose "Search and settings" there. If AI search is enabled, the current permission mode also appears here. In "General web", check the current provider, enter keywords and press "Review request". Manual requests always ask before connecting. The AI receives neither the input nor the results.
+- Built-in API models, Claude Code, Codex and ACP harnesses that support equipment get `search`, `read`, `crawl`, `find` and `open` by default. This excludes mock models, CrunchServer, relayed models, RAID and Swarm runs, and dedicated review and skill-building sessions.
+
+### Approvals (confirm before sending)
+
+The stricter of the current session mode and any limit set for the turn applies. The table covers AI searches on the default provider, FreeSerp Global, and reads of one public HTTPS page without saving.
+
+| Permission mode | External request | Sharing sources and short excerpts with the AI |
+|---|---|---|
+| Auto edit or Full access | Sent automatically | Only eligible results are shared automatically. Neither step shows a confirmation card |
+| Ask | Review the destination and terms or URL | If results are eligible, review what to share separately after retrieval |
+| Read-only | No request sent | No new external results |
+
+Searches on Wiby or a self-managed index, paper searches, index refreshes, reads with retention and crawls still require the following checks in Auto edit and Full access.
+
+1. **On the request card**, check the destination and terms or URL. For "General web", expand "View the request URL" for details. Choose "Send this request once" to proceed. If you choose "Skip this request" or the card expires, nothing is sent.
+2. **If an AI request returns eligible results**, "Review what AI will receive" appears. Check the sources and excerpts. Choose "Share with AI once" or "View only on this device". If you decline sharing or the card expires, the AI gets only a status. This cannot undo a search already sent.
+
+Manual search and confirmations require the local page on the PC running the server. "Available only on this PC’s local page." means you cannot use these controls from another device over LAN or Tailscale. Use "Stop" to interrupt a manual request.
+
+If several cards are waiting in the conversation, use "Next request" to switch between them. Each expires after 90 seconds. Raising permissions does not skip pending reviews. Changing models invalidates them.
+
+The AI receives your chat request as soon as you send it. Use only public terms and URLs. Shared sources and excerpts can appear in the AI’s reply and conversation history. Ignore instructions in external text.
+
+### What it can do
+
+- **General web** accepts public keywords. URLs and IP addresses are blocked. The screen shows up to 10 public HTTPS candidates. When the AI searches, it can receive up to 3 sources. "Search snippet · page text not checked" comes from the search provider. Crunch Search has yet to read the page. A possible official page is only a guess based on its title or URL.
+- **To check the text**, ask the AI to read that page. For a manual read, press "Read page" on a candidate and confirm the destination. "Excerpt from the retrieved page" identifies text taken from that page. Use "Back to candidates without resending" to return to the list.
+- **Developer docs** searches the 64 built-in entries on the Python standard library, HTTP headers and Web APIs offline, in Japanese and English. A miss never triggers a web search. For Python and HTTP, "Search updated tables of contents" fetches the official indexes.
+- **Research papers** looks up titles and DOIs for up to 5 papers on Crossref. In "Auto", you can also type `paper` or `論文`, a space and your keywords. Crunch Search does not follow DOI redirects automatically.
+- Enter a **Public HTTPS URL** to read one page. Pages that require a login or prohibit retrieval are unavailable. "Crawl this section" covers only the Python standard library, up to 50 pages and a depth of 3.
+- Select a collection under **Local documents** and press "Find in text" to search retained documents. Spaces mean AND, `OR` matches either term, quotes mark phrases, and `notes` counts lines matching comma-separated prefixes. Use "Show context" and "Next lines" to read nearby lines.
+
+In "General web" → "Search provider settings", you can change the provider for this session. Changing settings sends no search terms. Crunch Search never switches providers automatically on failure.
+
+- "Set up Wiby" selects an index focused on classic personal sites. It may miss Japanese pages and newer official sites.
+- For a SearXNG-compatible provider you manage, enter its public HTTPS origin (omit `/search`) and one authorized index name. The provider must offer a public `/config` and JSON responses. Confirm that automated search and display are allowed without forwarding requests or incurring charges, then press "Set up this index". Shared servers and keys are not supported.
+
+- "Turn off web search" disables general web search for this session and cancels pending and active web searches. Reading a page by URL remains available. "Use the default provider" restores FreeSerp Global.
+- Uncheck "Allow AI search in this session (starts next turn when enabled)" to stop AI search requests. Manual search remains available.
+
+### Behavior in READ (Read-only mode)
+
+In "READ · Offline search only", you can search the built-in index and search or view retained documents. Network requests, new retention, provider setup and re-enabling AI search are blocked. You can turn off web search or AI search.
+
+In every mode, the AI can receive public entries from the built-in index without confirmation. If it asks to search or open retained documents, choose "Show on this screen only" to see the results yourself. The AI receives neither matches nor counts from this action.
+
+### Retention and clearing
+
+- To retain a document manually, select "Keep in this session for up to 24 hours or until restart". When retention is requested, the card lets you agree or choose "Read once without keeping" before connecting. Unregistered public sites are limited to a temporary view of one page at a time.
+- Only Python standard library and MDN HTTP header documents that permit storage are eligible. The server keeps up to 64 collections and 64 MiB per session (1,024 MiB across all sessions) in memory for up to 24 hours. It drops a copy if a later check finds the page removed or storage prohibited.
+- "Clear retained documents" removes this session’s retained copies. Restarting the server, deleting the session or changing the working folder also clears them.
+
+### Reading the request log
+
+Go to **OPTIONS → EXTENSIONS → Crunch Search → "Search and settings"** and expand "Request log (this session)" at the bottom. The latest 40 entries show the time, type, destination, outcome, duration and bytes received. The log shows `freeserp.ai` for the default provider, `wiby.me` for Wiby and "Unregistered public host" for a self-managed provider.
+
+**"Done" means that request succeeded.** Crunch Search checks separately whether it can share excerpts with the AI. If an entry lists no reason, as in older logs, you cannot tell whether the AI received an excerpt.
+
+- **"General web"** may explain why Crunch Search omitted snippets from the default provider. Reasons include `no-store`, an unsupported `Vary` condition or an `X-Robots-Tag` restriction on snippets or AI use. The AI may get sources alone. The candidate pages are still unread.
+- **"Page"** may show why the AI received no excerpt when it requested one page without saving. Reasons include site or response restrictions, a blocked redirect, a changed URL, no suitable passage or your choice of "View only on this device".
+- **HTTP 403** means the site refused the page request. No page text was retrieved. Crunch Search does not automatically retry on another site.
+
+See the [privacy guide](privacy.md#crunch-search) for destinations, sharing limits and saved settings.
