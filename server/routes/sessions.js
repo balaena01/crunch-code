@@ -77,7 +77,12 @@ function logScope(s, requested, media, { store, settings, gm, studio }) {
 // Keep scans bounded on long lines such as an embedded image. Never look up the user's stored keys.
 function viewerText(text) {
   return redactSecrets(text)
-    .replace(/\b([\w-]{0,64}(?:key|token|secret|password|passwd)[\w-]{0,32}["']?\s*:\s*)(["'`])[^"'`\n]+\2/gi, '$1$2[secret]$2')
+    .replace(/\b([\w-]{0,64}(?:key|token|secret|password|passwd)[\w-]{0,32}["']?\s*:\s*)(["'`])([^"'`\n]+)\2/gi, (match, field, quote, value) => {
+      // Markdown shortcut labels overlap with "key". Only exempt literal key names.
+      if (quote === '`' && /^(?:keyboard|hotkey)\s*:/i.test(field) &&
+          /^(?:(?:Ctrl|Alt|Shift|Cmd|Meta)\+)*(?:Enter|Esc(?:ape)?|Tab|Space|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2])|[A-Z0-9])$/i.test(value)) return match;
+      return field + quote + '[secret]' + quote;
+    })
     .replace(/(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '[email]');
 }
 
