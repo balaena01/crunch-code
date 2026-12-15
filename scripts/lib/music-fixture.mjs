@@ -24,12 +24,12 @@ export function tone(hz=330,seconds=5) {
   return b;
 }
 
-export function musicFixture(world) {
+export function musicFixture(world, { firstHz = 220 } = {}) {
   const home=path.join(world,'home');
   const folder=path.join(home,'Vinyl');
   const sub=path.join(folder,'Side B');
   fs.mkdirSync(sub,{recursive:true});
-  fs.writeFileSync(path.join(folder,'02 夜の港.wav'),tone(220,20));
+  fs.writeFileSync(path.join(folder,'02 夜の港.wav'),tone(firstHz,20));
   fs.writeFileSync(path.join(folder,'10 After Hours.WAV'),tone(330,18));
   fs.writeFileSync(path.join(sub,'01 Signal & Rain.wav'),tone(440,12));
   fs.writeFileSync(path.join(folder,'notes.txt'),'No songs here');
