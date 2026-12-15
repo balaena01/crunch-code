@@ -1,8 +1,7 @@
 # npm test on every push and pull request: syntax, secrets, i18n, the effect simulation, the kernel's tests, the
 # server tests, SHIP IT's balance (slot-sim.mjs --check), focused harness/desktop checks, crunch-sh tests (when a
 # pinned binary is available), the RAID and Swarm tests (server-test.js --orch), every screen at phone size and the
-# relative links in the Markdown files (links-check.mjs). Two jobs side by side: test (Linux) and test-windows (the
-# same tests on Windows; the links are checked once, on Linux).
+# relative links in the Markdown files (links-check.mjs). The feature suites run separately from the main jobs.
 # Fake Claude Code / Codex / Grok / Gemini, no real model and no API key. No dependencies to install.
 # kernel.yml builds and checks the Lean kernel on Linux and Windows. sh.yml builds and checks Rust crunch-sh and desktop.
 name: test
@@ -120,3 +119,76 @@ jobs:
       - run: |
           node -e "import('./scripts/lib/cdp.mjs').then((m) => { const b = m.findBrowser(); console.log('browser: ' + b); if (!b) process.exit(1); })"
       - run: npm run sweep
+
+  # Japanese word boundaries depend on the ICU version shipped with Node.
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['16.17.0', '22', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm run test:search
+
+  # Run independently of the feature suites. A missing browser or a failed UI check fails this job.
+  search-web-ui:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Search UI with a sandboxed browser
+        env:
+          CRUNCH_SCRATCH: ${{ runner.temp }}
+        run: npm run test:search-web-ui
+
+  features:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Set the parent folder for isolated test runs
+        shell: pwsh
+        run: |
+          "CRUNCH_SCRATCH=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      - run: npm run test:feature-routes
+      - run: node scripts/trajectory-test.mjs
+      # Use junctions in runner temp. Only the DOS alias cases skip when 8.3 names are unavailable.
+      - run: node scripts/guard-short-path-test.mjs
+        if: runner.os == 'Windows'
+      - run: npm run test:search-bridge
+      - run: npm run test:search-share
+      - run: npm run test:search-web
+      - run: npm run test:search-acp-permissions
+      - run: npm run test:search-gm-registration
+      - run: npm run test:file-view
+      - run: npm run test:gm-todo
+      - run: node scripts/gm-observation-test.mjs
+      - run: node scripts/gm-observation-flow-test.mjs
+      - run: node scripts/monitor-test.mjs
+      - run: node scripts/monitor-ui-test.mjs
+        if: runner.os == 'Windows'
+        env:
+          CI: '' # Keep the shared browser launcher's normal sandbox.
+      - run: npm run test:ultimate
+      - run: node scripts/character-host-prompt-test.mjs
+      - run: npm run test:music
+      - run: node scripts/music-player-test.mjs
+      - run: node scripts/arena-live-test.mjs
+      - run: node scripts/ultimate-music-light-test.mjs
+      # Exercise the player with synthetic WAV files even on runners without WebGL.
+      - run: npm run test:ultimate-music
