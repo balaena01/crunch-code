@@ -9,8 +9,9 @@ import { isCrunchShAvailable, getSharedShClient } from './sh/client.js';
 import { buildPolicy, buildCommandEnv } from './sh/policy.js';
 import { formatRunOutput } from './sh/gate.js';
 import { keyShapeIn, holdsKeysIn, globReachesKeysIn, KEY_NAMES } from './keyfiles.js';
+import { dataPath } from './data-root.js';
 import { PS_LOOK, READ_ONLY } from './write-cmds.js';
-import { inlinePaths, joinedPath, parseCommand, placeWord } from './prohibit-match.js';
+import { codeWrites, inlinePaths, joinedPath, parseCommand, placeWord, PS_FILE_CALL } from './prohibit-match.js';
 
 export { READ_ONLY };
 
@@ -44,12 +45,20 @@ export const GM_ROOT = path.join(DATA_DIR, 'gamemaster');
 // a CrunchServer partner's own session works in partners/<id> (server/crunch-server/home.js)
 export const PARTNERS_ROOT = path.join(DATA_DIR, 'partners');
 export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT, SKILLS_ROOT, SKILL_LINKS_ROOT, GM_ROOT, PARTNERS_ROOT];
+const EXCEPTION_NAMES = OFF_LIMITS_EXCEPT.map((p) => path.basename(p));
 export const scratchDirOf = (sessionId) => path.join(SCRATCH_ROOT, String(sessionId));
 
 const within = (dir, p) => {
   const rel = path.relative(dir, p);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 };
+// Sh checks lexical paths. A junction under a data-folder exception can
+// point back into a key folder. This hint does no filesystem work; only
+// checkPlace below decides which paths can be followed.
+const EXCEPTION_PATH = new RegExp(String.raw`(?:^|[\\/\s"'=])(?:${EXCEPTION_NAMES.join('|')})[\\/]`, 'i');
+export function mayUseDataLink(text, cwd) {
+  return /CRUNCH_SCRATCH/i.test(text) || EXCEPTION_PATH.test(text) || (cwd && within(DATA_DIR, cwd));
+}
 // A shell may apply ".." to the physical directory, while path.resolve
 // removes it lexically. Keep both possibilities. Only start following
 // links inside scratch, and map a linked DATA_DIR back to its configured name.
@@ -60,7 +69,7 @@ export function scratchParentTarget(word, cwd) {
   for (const [i, part] of parts.entries()) {
     if (part !== '..') continue;
     const dir = placeWord(i === start ? '.' : parts.slice(start, i).join('/'), base);
-    if (!dir || (!start && !within(SCRATCH_ROOT, dir))) continue;
+    if (!dir || (!start && !within(SCRATCH_ROOT, dataPath(DATA_DIR, dir)))) continue;
     const real = realPathSync(dir);
     if (!start && sameDir(dir, real)) continue;
     base = path.dirname(real);
@@ -326,32 +335,168 @@ export function scratchParsed(parsed) {
   return extra.length ? { ...parsed, units: parsed.units.concat(extra), opaque: (parsed.opaque || []).concat(code) } : parsed;
 }
 const KEY_VAR_RE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|%([A-Za-z_][A-Za-z0-9_]*)%/g;
+const literalScript = (a) => a.ps && /^\$\w+\s*=\s*@'[ \t]*\r?\n/.test(a.src) && /\n'@$/.test(a.src) && a.vals?.[0]?.text;
+const fromMount = (text) => text.replace(/(^|[\s"'=])\/mnt\/([a-zA-Z])\//g, '$1$2:/');
+
+// A Windows host and a WSL script can spell the same session path with
+// different drive prefixes. Check only local drive paths in literal
+// assignments. Never infer an exception from a folder name alone.
+function sessionKeyPaths(parsed, scratch) {
+  if (process.platform !== 'win32' || !scratch || !/^[a-z]:[\\/]/i.test(scratch)) return null;
+  const root = path.resolve(scratch);
+  if (!sameDir(path.dirname(root), SCRATCH_ROOT) || !parsed.assigns?.some(literalScript)) return null;
+  const safe = new Set();
+  // Only inspect existing entries below this session. An unresolved link
+  // or lookup error cannot establish that a new target stays here.
+  const verified = new Set();
+  const active = (p) => {
+    const abs = dataPath(DATA_DIR, p);
+    if (!within(root, abs)) return false;
+    try {
+      if (!verified.has(root)) {
+        if (!fsSync.lstatSync(SCRATCH_ROOT).isDirectory() || !fsSync.lstatSync(root).isDirectory()) return false;
+        verified.add(root);
+      }
+      let at = root;
+      for (const segment of path.relative(root, abs).split(path.sep).filter(Boolean)) {
+        at = path.join(at, segment);
+        if (verified.has(at)) continue;
+        const entry = fsSync.lstatSync(at, { throwIfNoEntry: false });
+        if (!entry) return true;
+        if (entry.isSymbolicLink()) return false;
+        verified.add(at);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (const a of parsed.assigns || []) {
+    const code = literalScript(a);
+    if (!code || !code.includes('/mnt/')) continue;
+    const mount = /^(?:export[ \t]+)?([a-zA-Z_]\w*)=(["']?)(\/mnt\/[a-zA-Z]\/[\p{L}\p{N}_.~/-]+)\2[ \t]*\r?$/mu.exec(code);
+    if (!mount) continue;
+    const [, name, , value] = mount;
+    const dir = path.resolve(fromMount(value));
+    if (!within(root, dataPath(DATA_DIR, dir))) {
+      if (reachesKeys(dir)) return { word: value };
+      continue;
+    }
+    // Reuse the shell parser for cd, relative names, links and redirects.
+    // This parse has no session variables and cannot recurse into this check.
+    const shell = fromMount(code);
+    const inner = parseCommand(shell, 'posix', null, { followVars: true });
+    const hit = touchesKeysFromParsed(inner, shell, null, { namesChecked: true });
+    if (hit) return hit;
+    const bindings = inner.assigns.filter((v) => v.names.includes(name));
+    if (bindings.length !== 1 || !bindings[0].sure || inner.opaque.some((o) => !o.line && !o.code)
+      || /(?:^|[\\/\s"'=])\.\.(?=[\\/\s"';]|$)/.test(code) || !active(dir)) continue;
+    const binding = bindings[0].vals[bindings[0].names.indexOf(name)];
+    if (!binding || !sameDir(binding.text, dir) || new RegExp(`\\$\\{${name}\\b(?!\\})`).test(code)) continue;
+    const use = new RegExp(`\\$(?:\\{${name}\\}|${name}\\b)([^\\s"'\x60;|&)]*)`, 'g');
+    if ([...code.matchAll(use)].every(([, tail]) => !tail || (/^\/[\p{L}\p{N}_./-]+$/u.test(tail) && active(path.join(dir, tail))))) safe.add(value);
+  }
+  // A variable expansion may also insert the session root itself into a
+  // quoted script. Remove only those whole words from name-only guesses.
+  const session = root.replaceAll('\\', '/');
+  if (OFF_LIMITS.length > 1 && parsed.assigns?.some((a) => a.vals?.some((v) => v?.text === session)) && active(root)) safe.add(session);
+  if (!safe.size) return null;
+  const words = [...safe].map((s) => s.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'));
+  const re = new RegExp(`(^|[\\s"'=(])(?:${words.join('|')})(?=$|[\\s"';,)])`, 'g');
+  return { names: (s) => s.replace(re, '$1_') };
+}
+// Only trust a fresh child of the session root. Follow simple path
+// bindings in the decoded PowerShell prefix, never arbitrary output.
+function isolatedDataSetup(parsed, a, src) {
+  const root = parsed.vars?.get?.('CRUNCH_SCRATCH');
+  if (!root || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(root)) || !sameDir(path.dirname(root), SCRATCH_ROOT)) return false;
+  const body = parsed.units.find((u) => /^(pwsh|powershell)$/.test(u.prog) && u.args.at(-1)?.text.includes(a.src))?.args.at(-1).text || src;
+  const at = body.indexOf(a.src);
+  if (at < 0 || !new RegExp(`^\\s*\\$${a.names[0]}\\s*\\|`, 'i').test(body.slice(at + a.src.length))) return false;
+  const roots = new Set(['env:crunch_scratch']);
+  let fresh = false;
+  for (const line of body.slice(0, at).split(/[;\n]/)) {
+    const s = line.trim().toLowerCase();
+    if (!s || /^if \(!\$\w+ -or !\[system\.io\.path\]::ispathfullyqualified\(\$\w+\)\) \{ throw '[^']+' \}$/.test(s)
+      || /^if \(\(split-path -leaf \$\w+\) -ne '[\w-]+'\) \{ throw '[^']+' \}$/.test(s)) continue;
+    const bind = /^\$((?:env:)?\w+)\s*=\s*(.+)$/.exec(s);
+    if (!bind || bind[1] === 'env:crunch_scratch') return false;
+    const [, name, value] = bind;
+    const from = /^\$([\w:]+)$/.exec(value) || /^\(resolve-path -literalpath \$(\w+)\)\.path$/.exec(value);
+    if (name === 'env:crunch_data_dir') {
+      const join = /^join-path \$([\w:]+) \('[\w-]+' \+ \[guid\]::newguid\(\)\.tostring\('n'\)\)$/.exec(value);
+      if (!join || !roots.has(join[1]) || fresh) return false;
+      fresh = true;
+    } else if (from && roots.has(from[1])) roots.add(name);
+    else if (!roots.has(name) && (/^(['"])[\w-]+\1$/.test(value) || (fresh && value === '$env:crunch_data_dir'))) continue;
+    else return false;
+  }
+  if (!fresh) return false;
+  try {
+    return fsSync.lstatSync(SCRATCH_ROOT).isDirectory() && fsSync.lstatSync(root).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// A field in a local record is not a path operand. If the record or
+// the field escapes to an unknown consumer, keep the warning.
+function localDataField(code) {
+  const field = /\bconst\s+(\w+)\s*=\s*\{[^{};]*?\b(\w+)\s*:\s*process\.env\.CRUNCH_DATA_DIR\s*[,}]/.exec(code);
+  if (!field || code.split('process.env.CRUNCH_DATA_DIR').length !== 2) return false;
+  const end = code.indexOf('}', field.index);
+  if (end < 0 || !/^\s*;/.test(code.slice(end + 1))) return false;
+  const rest = code.slice(0, field.index) + '\n' + code.slice(field.index + field[0].length);
+  const uses = rest.replace(new RegExp(`^\\s*console\\.log\\(JSON\\.stringify\\(${field[1]}\\)\\);?\\s*$`, 'gm'), '');
+  return !new RegExp(`\\b${field[1]}\\b(?!\\.(?!${field[2]}\\b)\\w+\\b(?!\\s*\\())`).test(uses);
+}
+
+// In a literal script, the dot in process.env.CRUNCH_* is a member
+// operator. Do not turn the variable holding that script into a data
+// directory just because the outer -Command argument refers to it.
+function assignmentNamesData(a, session, parsed, command) {
+  const code = literalScript(a);
+  const src = code && session ? session.names(a.src) : a.src;
+  if (!NAME_WORD.test(src) || exceptOnly(src)) return false;
+  if (!code) return true;
+  // A data root passed to an unknown consumer is still ambiguous. In
+  // particular, a local binding can later supply a file operation.
+  const rest = src.replace(/\bprocess\.env\.CRUNCH_\w+(?=\s*[,});])/g, (member, at) => {
+    if (!member.endsWith('.CRUNCH_DATA_DIR')) return '';
+    if (!/:\s*$/.test(src.slice(0, at))) return member;
+    return localDataField(code) || isolatedDataSetup(parsed, a, command) ? '' : member;
+  });
+  // Keep real paths, composed paths and possible file operations in the
+  // conservative check. The original words still go through checkPlace.
+  return NAME_WORD.test(rest) || KEY_NAMES.test(code) || codeWrites(code)
+    || /\b(?:fs|read\w*|open\w*|stat\w*|access\w*|chdir|glob(?:Sync)?|realpath\w*)\s*[.(]/i.test(code);
+}
 // Consider all assigned values. They can add a possible target but cannot
 // discharge a warning for an unresolved command.
-function assignedPaths(parsed) {
+function assignedPaths(parsed, session = null, command = '') {
   const varMap = new Map(), dataVars = new Set();
   for (const a of parsed?.assigns || []) {
     a.names.forEach((n, k) => {
       const low = n.toLowerCase();
       const v = a.vals?.[k];
       if (v?.text) varMap.set(low, [...(varMap.get(low) || []), v.text]);
-      if (NAME_WORD.test(a.src) && !exceptOnly(a.src)) dataVars.add(low);
+      if (assignmentNamesData(a, session, parsed, command)) dataVars.add(low);
     });
   }
   return { varMap, dataVars };
 }
 // Add candidates for a single PowerShell path prefix. Use only values the
 // shell parser already collected, including its validated session folders.
-export function powerShellPaths(word, parsed) {
+export function powerShellPaths(word, parsed, known = null) {
   const paths = [word];
   if (!word.startsWith('$')) return paths;
   const head = word.split(/[\\/]/, 1)[0];
   const name = head.slice(1).replace(/^\{([^{}]+)\}$/, '$1').toLowerCase();
-  const values = name === 'env:crunch_scratch' ? [parsed.vars?.get?.('CRUNCH_SCRATCH')] : assignedPaths(parsed).varMap.get(name);
+  const values = name === 'env:crunch_scratch' ? [parsed.vars?.get?.('CRUNCH_SCRATCH')] : (known || assignedPaths(parsed).varMap).get(name);
   for (const value of values || []) if (value) paths.push(value + word.slice(head.length));
   return paths;
 }
-export function touchesKeysFromParsed(parsed, text, cwd = null) {
+export function touchesKeysFromParsed(parsed, text, cwd = null, { namesChecked = false, scratch = null } = {}) {
   const src = String(text || '');
   const names = OFF_LIMITS.map((d) => path.basename(d).toLowerCase());
   const nameSaid = NAME_WORD.test(src);
@@ -369,14 +514,19 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
   };
   const checkPlace = (abs, allowHolder) => {
     if (classify(OFF_LIMITS, abs, allowHolder)) return true;
-    if (!OFF_LIMITS_EXCEPT.some((root) => within(root, abs))) return false;
+    // A short spelling of an exception must still be checked for links
+    // into a key folder. It does not grant a data-folder exception.
+    const mapped = dataPath(DATA_DIR, abs, EXCEPTION_NAMES);
+    if (!OFF_LIMITS_EXCEPT.some((root) => within(root, abs) || within(root, mapped))) return false;
     realRoots ??= OFF_LIMITS.map(realPathSync);
     return classify(realRoots, realPathSync(abs), allowHolder);
   };
-  const checkWord = (raw, baseCwd, allowHolder) => {
+  const session = src.includes('\n') && /\/mnt\/|CRUNCH_SCRATCH/i.test(src) && sessionKeyPaths(parsed, scratch || parsed?.vars?.get?.('CRUNCH_SCRATCH'));
+  if (session?.word) return session;
+  const checkWord = (raw, baseCwd, allowHolder, concreteOnly = false) => {
     const s = String(raw || '').trim();
     if (!s) return false;
-    const w = expandWord(s);
+    let w = expandWord(s);
     if (/[*?]/.test(w)) {
       const p = isAbs(w) ? w : baseCwd ? path.join(baseCwd, w) : null;
       if (p && globReachesKeysIn(OFF_LIMITS, p)) return true;
@@ -386,6 +536,10 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
     const linked = scratchParentTarget(w, baseCwd);
     if (linked && (checkPlace(linked, allowHolder) || (/[*?]/.test(linked) && globReachesKeysIn(OFF_LIMITS, linked)))) return true;
     if (!/[*?]/.test(w) && isAbs(w) && checkPlace(path.resolve(w), allowHolder)) return true;
+    // A negative Sh result already covers name-only guesses. Supplement it
+    // with concrete targets (including expanded variables and links) only.
+    if (namesChecked || concreteOnly) return false;
+    if (session && w.includes('\n')) w = session.names(w);
     // Variable / name reference to a data folder outside exceptions
     if (/\$|%[^%\s]+%/.test(w) && names.some((n) => w.toLowerCase().includes(`/${n}`) || w.toLowerCase().endsWith(n))) {
       if (!exceptOnly(w) && (KEY_NAMES.test(src) || allowHolder)) return true;
@@ -400,15 +554,59 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
 
   // Track variables assigned a data-dir / key-path reference in this command (e.g. $dc = "$h\.crunch-code"; Get-Content "$dc\config.json")
   parsed = scratchParsed(parsed);
-  const { varMap, dataVars } = assignedPaths(parsed);
+  // Sh returns the expanded words but no session-variable map. A file
+  // call in the original text can still refer directly to this root.
+  if (scratch && !parsed.vars && /CRUNCH_SCRATCH/i.test(src)) {
+    parsed = { ...parsed, vars: new Map([['CRUNCH_SCRATCH', scratch]]) };
+  }
+  const { varMap, dataVars } = assignedPaths(parsed, session, src);
   const joins = new Map();
+  // A script passed down a pipeline or through a method call can be the
+  // first word of a unit, not an argument of the outer shell.
+  const scripts = new Map();
+  const scanned = new Set();
+  for (const a of parsed.assigns || []) {
+    const code = literalScript(a);
+    if (!code) continue;
+    const name = a.names[0].toLowerCase();
+    if (!scripts.has(name)) scripts.set(name, []);
+    scripts.get(name).push(code);
+  }
 
   for (const u of parsed?.units || []) {
     if (u.funcDecl) continue;
     const isCd = KEY_CD_PROGS.has(u.prog);
     const baseCwd = u.cwd || (cwd ? path.resolve(cwd) : null);
-    const joined = baseCwd && within(DATA_DIR, baseCwd) && joinedPath(u, joins);
-    if (joined && powerShellPaths(joined, parsed).some((p) => checkWord(p, baseCwd, true))) return { word: joined, holder };
+    if (scripts.size && !u.assign) {
+      const inputs = [u.first, ...(u.pipeFrom || []), ...u.args.flatMap((a) => [a.text, ...(a.subs || [])])];
+      for (const input of inputs) {
+        const variable = /^\$(\w+)(?=$|\.\w+\b)/.exec(input?.trim())?.[1]?.toLowerCase();
+        if (!scripts.has(variable)) continue;
+        const key = variable + '\0' + baseCwd;
+        if (scanned.has(key)) continue;
+        scanned.add(key);
+        for (const code of scripts.get(variable)) {
+          for (const p of [...inlinePaths(code), ...commandWords(code)]) {
+            if (checkWord(p, baseCwd, true, true)) return { word: p, holder };
+            // A literal mount can be used directly, without an export.
+            if (process.platform === 'win32' && p.startsWith('/mnt/')
+              && checkWord(fromMount(p), null, true, true)) return { word: p, holder };
+          }
+          if (dataVars.has(variable) && (KEY_NAMES.test(code) || /\bprocess\.env\.CRUNCH_DATA_DIR\b/.test(code))) return { word: input, holder: true };
+        }
+      }
+    }
+    const joined = joinedPath(u, joins);
+    if (joined) {
+      const inData = baseCwd && within(DATA_DIR, dataPath(DATA_DIR, baseCwd));
+      for (const p of powerShellPaths(joined, parsed, varMap)) {
+        if ((inData || isAbs(expandWord(p))) && checkWord(p, baseCwd, !!inData || !u.assign, !inData)) return { word: joined, holder };
+      }
+      // Retain the literal join for a later use, even when the command
+      // starts in a project directory. Do not substitute command output.
+      const name = u.assign && /^\$(\w+)(?:=|$)/.exec(u.first)?.[1]?.toLowerCase();
+      if (name && !joined.includes('\0')) varMap.set(name, [...(varMap.get(name) || []), joined]);
+    }
     // For PowerShell `$x = <rhs>`, inspect rhs words (e.g. `$d = Get-Content config.json`).
     // A pure path assignment (`$dc = '<data>'`) does not itself read keys (allowHolder = false);
     // its variable is still tracked in varMap/dataVars for any command that uses it.
@@ -427,7 +625,11 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
     for (const w of words) {
       for (const form of [w.text, w.alt]) {
         if (!form) continue;
-        if (checkWord(form, baseCwd, allowHolder)) return { word: form, holder };
+        // Check a single literal predicate by its full path. The outer
+        // argument would otherwise look like an unresolved data root.
+        const operand = (u.prog === 'pwsh' || u.prog === 'powershell')
+          && /^(?:return\s+)?\[(?:System\.)?IO\.(?:File|Directory)\]::Exists\(\s*"(\$HOME[\\/][\p{L}\p{N}_. \\/-]+)"\s*\)$/iu.exec(form);
+        if (checkWord(operand?.[1] || form, baseCwd, allowHolder)) return { word: form, holder };
         // Expand --flag=value
         const eq = form.indexOf('=');
         if (eq > 0 && eq < form.length - 1 && checkWord(form.slice(eq + 1), baseCwd, allowHolder)) return { word: form, holder };
@@ -435,10 +637,17 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
         if (/[$%]/.test(form)) {
           for (const m of form.matchAll(KEY_VAR_RE)) {
             const vn = (m[1] || m[2] || '').toLowerCase();
-            if (dataVars.has(vn) && (allowHolder || KEY_NAMES.test(form))) return { word: form, holder: true };
+            if (!namesChecked && dataVars.has(vn) && (allowHolder || KEY_NAMES.test(form))) return { word: form, holder: true };
             for (const val of varMap.get(vn) || []) {
               const expanded = form.replace(m[0], () => val);
               if (checkWord(expanded, baseCwd, allowHolder)) return { word: form, holder };
+              // One more literal prefix, e.g. a path assigned from a
+              // mounted directory. Never recursively evaluate a variable.
+              if (/^\$\{?\w+\}?[\\/]/.test(expanded)) {
+                for (const p of powerShellPaths(expanded, parsed, varMap).slice(1)) {
+                  if (checkWord(p, baseCwd, allowHolder, true)) return { word: form, holder };
+                }
+              }
             }
           }
         }
@@ -448,11 +657,20 @@ export function touchesKeysFromParsed(parsed, text, cwd = null) {
 
   // Opaque regions (node -e, python -c, executable heredocs, variable commands)
   const fallbackBase = cwd ? path.resolve(cwd) : null;
+  // A POSIX parse or an older Sh can retain the assignment but omit
+  // the .NET invocation. Inspect just its literal operands in that case.
+  if (PS_FILE_CALL.test(src) && !parsed.opaque?.some((o) => o.prog === 'pwsh' && o.code)) {
+    for (const code of parsed.psFileSources || [src]) {
+      for (const p of inlinePaths(code)) {
+        if (powerShellPaths(p, parsed, varMap).some((s) => checkWord(s, fallbackBase, true, true))) return { word: p, holder };
+      }
+    }
+  }
   for (const o of (parsed && parsed.opaque) || []) {
     const baseCwd = o.cwd || fallbackBase;
-    if (o.code && baseCwd && (o.prog === 'pwsh' || within(DATA_DIR, baseCwd))) {
-      for (const p of inlinePaths(o.text)) {
-        const paths = o.prog === 'pwsh' ? powerShellPaths(p, parsed) : [p];
+    if (o.code && baseCwd && (o.prog === 'pwsh' || within(DATA_DIR, dataPath(DATA_DIR, baseCwd)))) {
+      for (const p of inlinePaths(o.fileCode ?? o.text)) {
+        const paths = o.prog === 'pwsh' ? powerShellPaths(p, parsed, varMap) : [p];
         if (paths.some((s) => checkWord(s, baseCwd, true))) return { word: p, holder };
       }
     }

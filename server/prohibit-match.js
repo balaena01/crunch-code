@@ -195,7 +195,86 @@ function closeOf(text, at, open, close, dialect) {
   return text.length;
 }
 
-export const PS_FILE_CALL = /(?:^|[;\n])\s*(?:\$\w+\s*=\s*)?\[(?:System\.)?IO\.(?:File|Directory)\]::/i;
+export const PS_FILE_CALL = /(?:^|[;{(!\n]|-(?:and|or|not)\b)\s*(?:\$\w+\s*=\s*)?\[(?:System\.)?IO\.(?:File|Directory)\]::/i;
+export const PS_FILE_METHOD = /\[(?:System\.)?IO\.(?:File|Directory)\]::\w+\s*\(/i;
+
+// PowerShell can start a comment immediately after a complete expression.
+// A quote or $(...) embedded in a bare argument still belongs to that word.
+// Use the same boundaries for nested commands and for the Sh supplement.
+function* psFileTokens(text) {
+  const tokens = /`[\s\S]|<#[\s\S]*?#>|@(['"])[ \t]*\r?\n[\s\S]*?^\1@|'(?:''|[^'])*'|"(?:`[\s\S]|""|[^"`])*"|(\[(?:System\.)?IO\.(?:File|Directory)\]::\w+\s*\()|\$[({]|[(){}#]/gim;
+  const groups = [];
+  const expressionStart = /(?<=(?:^|[;\r\n({])[ \t]*(?:return[ \t]+|\$\w+[ \t]*=[ \t]*)?)/iy;
+  let boundary = -1, m;
+  while ((m = tokens.exec(text))) {
+    const part = m[0], at = m.index;
+    expressionStart.lastIndex = at;
+    const expression = (part === '${' || text[at - 1] === '=') && expressionStart.test(text);
+    const separate = expression || at === 0 || at === boundary || (/[\s;|&({]/.test(text[at - 1]) && text[at - 2] !== '`');
+    if (part === '#') {
+      if (!separate) continue;
+      while (tokens.lastIndex < text.length && !/[\r\n]/.test(text[tokens.lastIndex])) tokens.lastIndex++;
+      m[0] = text.slice(at, tokens.lastIndex);
+    } else if (m[2] || /^\$?[({]$/.test(part)) {
+      // A braced variable in argument mode can continue into a bare word.
+      groups.push(part === '${' ? expression : part !== '$(' || separate);
+      if (!m[2]) continue;
+    } else if (part === ')' || part === '}') {
+      if (groups.pop()) boundary = tokens.lastIndex;
+      continue;
+    } else if (separate && /^['"]/.test(part)) boundary = tokens.lastIndex;
+    yield m;
+  }
+}
+
+// A return value or comparison operand need not start a statement.
+// Recover the invocation itself, not the surrounding text. Older Sh
+// responses contain the decoded -Command argument but no PowerShell code.
+export function withPowerShellFileCalls(parsed, command, cwd) {
+  if (!PS_FILE_METHOD.test(command)) return parsed;
+  const bodies = [];
+  for (const u of parsed.units) {
+    if (u.prog !== 'pwsh' && u.prog !== 'powershell') continue;
+    const at = u.args.findIndex((a) => PWSH_COMMAND.test(a.alt));
+    if (at >= 0) bodies.push({ text: u.args.slice(at + 1).map((a) => a.text).join(' '), cwd: u.cwd || cwd });
+  }
+  if (!bodies.length) bodies.push({ text: command, cwd });
+  const extra = [];
+  let opaque = parsed.opaque || [];
+  const sources = [];
+  for (const body of bodies) {
+    const { text } = body;
+    // Skip comments, quoted examples and literal here-strings. Keep the
+    // original quotes in the arguments for inlinePaths and variable lookup.
+    let clean = '', last = 0;
+    for (const m of psFileTokens(text)) {
+      if (!m[2]) {
+        if (!PS_FILE_METHOD.test(m[0])) continue;
+        // Only mask definite comments and displayed literals. A string
+        // passed to an interpreter or containing a subexpression may run.
+        const before = text.slice(0, m.index);
+        const comment = m[0].startsWith('<#') || m[0].startsWith('#');
+        const displayed = /(?:^|[;\n])\s*(?:Write-Output|echo)\s+$/i.test(before)
+          && !m[0].includes('$(') && /^\s*(?:$|[;\n])/.test(text.slice(m.index + m[0].length));
+        if (comment || displayed) {
+          clean += text.slice(last, m.index) + ' ';
+          last = m.index + m[0].length;
+        }
+        continue;
+      }
+      const end = closeOf(text, m.index + m[0].length - 1, '(', ')', 'pwsh');
+      const call = text.slice(m.index, end + 1);
+      if (parsed.opaque?.some((o) => o.code && o.prog === 'pwsh' && o.text.includes(call))) continue;
+      extra.push({ code: true, prog: 'pwsh', text: call, cwd: body.cwd });
+    }
+    if (last) {
+      clean += text.slice(last);
+      opaque = opaque.map((o) => o.code && o.prog === 'pwsh' && o.text === text ? { ...o, fileCode: clean } : o);
+    }
+    sources.push(last ? clean : text);
+  }
+  return { ...parsed, opaque: [...opaque, ...extra], psFileSources: sources };
+}
 
 function parse(text, dialect, env, out) {
   if (dialect === 'both') {
@@ -331,8 +410,21 @@ function parse(text, dialect, env, out) {
     const sh = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}|^\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])/.exec(rest);
     return sh ? take(sh, sh[1] || sh[2], false, true) : null;
   };
+  let psComments;
   while (i < n) {
     const c = text[i];
+    // A parenthesis in a comment must not create a nested executable
+    // unit. A hash joined to a word (including an escape) is literal.
+    if (isPs && c === '#') {
+      if (cur && !psComments && /[)}'"]/.test(text[i - 1])) {
+        psComments = new Set();
+        for (const token of psFileTokens(text)) if (token[0].startsWith('#')) psComments.add(token.index);
+      }
+      if (!cur || psComments?.has(i)) {
+        while (i < n && text[i] !== '\n' && text[i] !== '\r') i++;
+        continue;
+      }
+    }
     if (c === ' ' || c === '\t') {
       flush();
       i++;
@@ -1449,9 +1541,10 @@ export function inlinePaths(code, writesOnly = false) {
     if (!codeWrites(code)) return [];
   }
   const paths = [];
-  const calls = /\b(chdir|SetCurrentDirectory|join|resolve|Path|Combine|copy(?:File(?:Sync)?|2|tree)?|cp(?:Sync)?|move|rename(?:Sync)?|os\.replace|IO\.File\]::Replace|create(?:WriteStream|Text|Directory|SymbolicLink)?|(?:read|write|append|open|unlink|rm|mkdir|remove|delete)\w*)\s*\(\s*(?:(\w+)\s*,\s*)?((?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?\w+)(?:\s*,\s*(?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?\w+))*)/gi;
+  const calls = /\b(chdir|SetCurrentDirectory|join|resolve|Path|Combine|copy(?:File(?:Sync)?|2|tree)?|cp(?:Sync)?|move|rename(?:Sync)?|os\.replace|IO\.File\]::Replace|IO\.(?:File|Directory)\]::Exists|create(?:WriteStream|Text|Directory|SymbolicLink)?|(?:read|write|append|open|unlink|rm|mkdir|remove|delete)\w*)\s*\(\s*(?:(\w+)\s*,\s*)?((?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?\w+)(?:\s*,\s*(?:["'`][^"'`\r\n]*["'`]|\$(?:env:)?\w+))*)/gi;
   let dir = '';
   for (const m of code.matchAll(calls)) {
+    if (writesOnly && /::Exists$/i.test(m[1])) continue;
     const args = [...m[3].matchAll(/["'`]([^"'`\r\n]*)["'`]|(\$(?:env:)?\w+)/gi)].map((a) => a[1] ?? a[2]);
     if (m[2]) args.unshift(''); // Unknown source, known second argument.
     const join = /^(join|resolve|Path|Combine)$/i.test(m[1]);

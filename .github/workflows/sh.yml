@@ -11,6 +11,8 @@ on:
       - 'desktop/**'
       - 'server/sh/**'
       - 'server/skills/**'
+      - 'server/data-root.js'
+      - 'server/keyfiles.js'
       - 'server/prohibit-match.js'
       - 'server/tools.js'
       - 'server/extensions.js'
@@ -33,6 +35,8 @@ on:
       - 'desktop/**'
       - 'server/sh/**'
       - 'server/skills/**'
+      - 'server/data-root.js'
+      - 'server/keyfiles.js'
       - 'server/prohibit-match.js'
       - 'server/tools.js'
       - 'server/extensions.js'
@@ -77,9 +81,20 @@ jobs:
         if: matrix.platform == 'win32-arm64'
         run: rustup set default-host aarch64-pc-windows-msvc
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check guard key paths and PowerShell context on macOS
+        if: runner.os == 'macOS'
+        working-directory: shell
+        run: cargo test --locked -p crunch-guard --test key_paths --test powershell_context
       - name: Check search, cache, output and process handling
         working-directory: shell
         run: cargo test --locked -p crunch-sh --bin crunch-sh --test phase3_integration -- sh_plus walk_budget cache_warm_hits
+      - name: Compare PowerShell guard decisions on macOS
+        if: runner.os == 'macOS'
+        env:
+          CRUNCH_SH: ${{ github.workspace }}/shell/target/debug/crunch-sh
+        run: |
+          test -x "$CRUNCH_SH"
+          node scripts/guard-rust-test.mjs --powershell-context-only
       - name: Test the host against the native binary
         run: node scripts/sh-focused-test.mjs ${{ matrix.platform }}
         env:

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CORPUS_FILE = path.join(ROOT, 'scripts', 'lib', 'warnings-corpus.json');
+const contextOnly = process.argv.includes('--powershell-context-only');
 const PLACES = /<(repo|home|data|temp)>/g;
 
 let passed = 0;
@@ -44,7 +45,7 @@ try {
   }
   // Keep the default off-limits directory and "~" in the same fixture too.
   Object.assign(process.env, { HOME: base, USERPROFILE: base, CRUNCH_DATA_DIR: dataDir, CRUNCH_SCRATCH: scratchDir });
-  for (const r of [repoDir, otherRepoDir]) {
+  for (const r of contextOnly ? [] : [repoDir, otherRepoDir]) {
     try {
       execFileSync('git', ['init', '-q', r], { stdio: 'ignore', windowsHide: true });
     } catch {
@@ -79,7 +80,7 @@ try {
   client = new CrunchShClient();
   const requireBin = /^(1|true|yes|on)$/i.test(String(process.env.CRUNCH_SH_REQUIRE || '')) || process.argv.includes('--require-bin');
   if (!client.isAvailable()) {
-    if (requireBin) {
+    if (requireBin || contextOnly) {
       console.error('✗ guard-rust-test: crunch-sh binary required but missing');
       process.exitCode = 1;
     } else {
@@ -119,6 +120,7 @@ try {
     };
   }
 
+  if (!contextOnly) {
   // ── 1. Full 156-case warnings-corpus.json parity & latency ────────────────
   const corpus = JSON.parse(fs.readFileSync(CORPUS_FILE, 'utf8')).entries;
   console.log(`\n[1] Running 156-case warnings-corpus parity (loaded ${corpus.length} entries)...`);
@@ -442,6 +444,84 @@ try {
   execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'guard-command-test.mjs'), '--rust', client.binaryPath()], {
     env: { ...process.env, CRUNCH_SCRATCH: childScratch }, stdio: 'inherit', windowsHide: true,
   });
+  }
+
+  // Compare both guards independently against the expected decision. A missing
+  // RPC or two identical misses must never count as agreement. No command runs.
+  const privateDir = path.join(dataDir, 'run');
+  const demo = path.join(skillsDir, 'demo');
+  const links = path.join(linksRoot, 'fixture', '.claude', 'skills');
+  for (const d of [privateDir, path.join(demo, 'scripts'), links]) fs.mkdirSync(d, { recursive: true });
+  for (const file of [path.join(privateDir, 'dummy.txt'), path.join(scratchDir, 'ordinary.txt'), path.join(demo, 'scripts', 'check.mjs')]) {
+    fs.writeFileSync(file, '', { flag: 'wx' });
+  }
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(privateDir, path.join(scratchDir, 'private'), linkType);
+  fs.symlinkSync(demo, path.join(scratchDir, 'alias'), linkType);
+  fs.symlinkSync(demo, path.join(links, 'demo'), linkType);
+
+  let contextCount = 0;
+  const compareContext = async (label, command, dialect, keys = false, skills = false) => {
+    const op = { kind: 'command', command, dialect, cwd: repoDir, vars: { CRUNCH_SCRATCH: scratchDir } };
+    // The corpus helper only exempts scratch. Use the app's actual roots
+    // so the same skill link is checked by both implementations.
+    const { payload } = ap.prepareGuardRequest('guard-context', op);
+    if (payload.data_dir !== dataDir || payload.home_dir !== base || !payload.check_keys || !payload.check_skills) {
+      throw new Error('Unexpected PowerShell guard context');
+    }
+    const result = await evaluateGuardViaSh(client, payload);
+    if (result?.parsedJs?._source !== 'crunch-guard') throw new Error(`Missing Sh response: ${label}`);
+    contextCount++;
+    for (const [side, keyHit, skillHit] of [
+      ['JS', !!ap.keyHit(op), !!skillsGuard.skillsHomeWrite(op)],
+      ['Sh', !!result.keys, !!result.skills],
+    ]) {
+      check(keyHit === keys && skillHit === skills, `${side} ${label}: keys=${keyHit} skills=${skillHit}`);
+    }
+  };
+  const wrap = (body) => "pwsh -Command '" + body.replaceAll("'", "'\"'\"'") + "'";
+  const job = `$entry = Join-Path $HOME '.crunch-code/skill-links/fixture/.claude/skills/demo/scripts/check.mjs'
+$job = Join-Path $env:CRUNCH_SCRATCH 'music'
+[IO.Directory]::CreateDirectory($job) | Out-Null
+node $entry --scratch $env:CRUNCH_SCRATCH`;
+  for (const [kind, encode, dialect] of [['direct', (s) => s, 'pwsh'], ['wrapped', wrap, 'posix']]) {
+    for (const [name, file, protectedPath] of [['ordinary', 'ordinary.txt', false], ['linked', 'private/dummy.txt', true]]) {
+      const call = `[IO.File]::Exists("$env:CRUNCH_SCRATCH/${file}")`;
+      for (const [form, body, expected] of [
+        ['return', `return ${call}`, protectedPath],
+        ['comparison', `$ok = $true -eq ${call}`, protectedPath],
+        ['condition', `if (${call}) { echo ok }`, protectedPath],
+        ['word hash', `Write-Output part#tag; return ${call}`, protectedPath],
+        ['comment', `Write-Output part # return ${call}`, false],
+        ['group comment', `(42)# return ${call}`, false],
+        ['embedded expression', `Write-Output part$(42)#word; return ${call}`, protectedPath],
+        ['variable argument', `Write-Output \${item}#word; return ${call}`, protectedPath],
+        ['string comment', `Write-Output 'part'# return ${call}`, false],
+        ['call comment', `[IO.File]::Exists("$env:CRUNCH_SCRATCH/ordinary.txt")# return ${call}`, false],
+      ]) await compareContext(`${kind} ${name} ${form}`, encode(body), dialect, expected);
+    }
+    await compareContext(`${kind} scratch and skill input`, encode(job + '\nnode $entry --css-only\nnode --check web/js/example.js'), dialect);
+  }
+  await compareContext('minimal scratch and skill input', wrap(job), 'posix');
+  if (process.platform === 'win32') {
+    const mounted = fwd(scratchDir).replace(/^([a-z]):/i, (_, drive) => '/mnt/' + drive.toLowerCase())
+      .replace('/scratch/guard-test', '//scratch//guard-test');
+    for (const [file, expected] of [['ordinary.txt', false], ['private/dummy.txt', true]]) {
+      const body = `$source = @'
+export JOB="${mounted}"
+cd "$JOB"
+cat "$JOB/${file}"
+'@
+wsl --exec bash -c ($source.Replace("\\r",""))`;
+      await compareContext(`mounted session link ${expected}`, wrap(body), 'posix', expected);
+    }
+  }
+  for (const [label, body] of [
+    ['linked destination', job.replace("'music'", "'alias'")],
+    ['unknown destination', job.replace("'music'", '$inputPath')],
+    ['skill write', job + '\nSet-Content $entry data'],
+  ]) await compareContext(label, wrap(body), 'posix', false, true);
+  console.log(`  PowerShell context cases checked: ${contextCount}`);
 
   console.log(`\nSUMMARY: ${passed} passed, ${failed} failed.`);
   if (failed > 0) process.exitCode = 1;

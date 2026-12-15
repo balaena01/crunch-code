@@ -55,11 +55,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR } from './settings.js';
 import { envOf } from './env.js';
-import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, mayUseDataLink, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
 import { checkOperation, loadProhibitions, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
-import { parseCommand, progNameOf, placeWord, PS_LOOK } from './prohibit-match.js';
+import { parseCommand, progNameOf, placeWord, PS_FILE_CALL, PS_FILE_METHOD, withPowerShellFileCalls, PS_LOOK } from './prohibit-match.js';
 import { NULL_DEVICE } from './write-cmds.js';
-import { holdsKeysIn } from './keyfiles.js';
+import { holdsKeysIn, KEY_NAMES } from './keyfiles.js';
+import { shortPathHint } from './data-root.js';
 import { skillsHomeWrite } from './skills/guard.js';
 import { gmFolderWrite } from './gm/folder-guard.js';
 import { fenceWrites } from './fence.js';
@@ -582,14 +583,71 @@ function unitReadsNoFiles(u, funcs, isPs) {
   return false;
 }
 
+// A single file predicate over a list of literal, relative names inspects
+// metadata. Keep direct key operands, unknown values and redirections on
+// the ordinary path. Every other unit must still pass its own check.
+function listedFileTest(u, parsed, command) {
+  if (u.first !== 'test' && u.first !== '[') return false;
+  const a = u.args || [], bracket = u.first === '[';
+  if (u.callOp || u.firstQuoted || u.redirects?.length || a.length !== (bracket ? 3 : 2)
+    || (bracket && a[2].text !== ']') || !/^-[efd]$/.test(a[0].text)) return false;
+  const operand = a[1].text;
+  if (!operand || operand !== a[1].alt || a[1].subs?.length) return false;
+  const relative = (s) => s && !KEY_NAMES.test(s) && !/(?:^|\/)(?:\.\.?|run|crunch-server\.json)(?:\/|$)/i.test(s)
+    && /^[\p{L}\p{N}_.-]+(?:\/[\p{L}\p{N}_.-]+)*$/u.test(s);
+  const at = command.indexOf(u.src);
+  if (at < 0 || !operand.includes('$')) return false;
+  // Only whole components from earlier loops. Appending a suffix or
+  // joining two variable values can form a protected filename.
+  return operand.split('/').every((part) => {
+    const m = /^\$(?:\{([a-zA-Z_]\w*)\}|([a-zA-Z_]\w*))$/.exec(part);
+    if (!m) return relative(part);
+    const name = m[1] || m[2];
+    // A pipeline's final read can update the current shell (e.g. Bash
+    // lastpipe). Do not assume a subshell, even for an older Sh parse.
+    if (parsed.units.some((unit) => {
+      if (unit.prog === 'read' && (unit.piped || unit.pipeFrom?.length)) {
+        const args = unit.args.map((w) => w.alt);
+        const targets = args.filter((s) => !/^-(?:[ers]+|-)$/.test(s));
+        if (!targets.length) return name === 'REPLY';
+        return targets.some((s) => {
+          const literal = /^([a-zA-Z_]\w*)(?:\[\d+\])?$/.exec(s);
+          return !literal || literal[1] === name;
+        });
+      }
+      if (unit.prog !== 'printf') return false;
+      const [flag, next] = unit.args;
+      if (!flag?.alt.startsWith('-v')) return false;
+      const target = flag.alt.slice(2) || next?.alt;
+      return !target || target === name || target.startsWith(name + '[') || /[$\0]/.test(target);
+    })) return false;
+    const inputs = (parsed.assigns || []).filter((v) => v.names.includes(name));
+    return inputs.length && inputs.every((v) => v.dialect === 'posix' && /^(?:do\s+)?for\s/.test(v.src)
+      && command.slice(0, at).includes(v.src) && v.vals?.[0]?.text === v.vals?.[0]?.alt && relative(v.vals?.[0]?.text));
+  });
+}
 function readsNoFileContents(parsed, dialect, command) {
   if (!parsed || !parsed.units || !parsed.units.length) return false;
   const isPs = dialect === 'pwsh' || PS_LOOK.test(String(command || ''));
+  // Older Sh results can contain just the variable inside a .NET call.
+  if (PS_FILE_CALL.test(command)) return false;
   for (const o of parsed.opaque || []) {
     if (o.code || o.heredoc || !o.line) return false;
     if (o.unit && !unitReadsNoFiles(o.unit, parsed.funcs, isPs)) return false;
   }
-  return parsed.units.every((u) => unitReadsNoFiles(u, parsed.funcs, isPs));
+  return parsed.units.every((u) => unitReadsNoFiles(u, parsed.funcs, isPs) || (!isPs && listedFileTest(u, parsed, command)));
+}
+// Sh compares lexical paths. A DOS name can occur on either side of
+// that comparison, including a relative command's working directory.
+function recheckShortPaths(op, roots) {
+  if (process.platform !== 'win32') return false;
+  if (shortPathHint(roots) || shortPathHint(op.cwd) || shortPathHint(op.command)) return true;
+  if (!/CRUNCH_SCRATCH/i.test(op.command)) return false;
+  if (op.vars?.CRUNCH_SCRATCH) return shortPathHint(op.vars.CRUNCH_SCRATCH);
+  // A scratch path with another spelling may only be present in Sh's
+  // expanded words, since describeForApproval selects roots lexically.
+  const shortWord = (w) => shortPathHint(w?.text) || shortPathHint(w?.alt);
+  return op.parsed?.units?.some((u) => shortPathHint(u.cwd) || u.args?.some(shortWord) || u.redirects?.some((r) => shortWord(r.word)));
 }
 // the key files (server/keyfiles.js): a file read or written, or a command that names one → a hit, or null.
 // A read of a folder that holds them (a search: Claude Code's Grep) counts, except our own grep (op.skipsKeys:
@@ -610,22 +668,30 @@ export function keyHit(op) {
   }
   if (op.kind !== 'command' || !op.command) return null;
   const pre = op._guard;
-  if (pre && pre.meta && pre.meta.sig.checkKeys && pre.meta.sig.offLimitsKey === OFF_LIMITS.join('\0')) {
+  const checked = pre && pre.meta && pre.meta.sig.checkKeys && pre.meta.sig.offLimitsKey === OFF_LIMITS.join('\0');
+  if (checked) {
     const k = pre.res.keys;
-    if (!k) return null;
-    return hit(k.word, { unit: { text: k.word, via: '' } });
+    if (k) return hit(k.word, { unit: { text: k.word, via: '' } });
+    // A literal script or a joined path may be consumed through a variable
+    // rather than an argument in Sh's result. Keep positive results above.
+    const psPath = (op.command.includes("@'") && op.command.includes('\n'))
+      || ((PS_FILE_METHOD.test(op.command) || PS_FILE_CALL.test(op.command) || /\bJoin-Path\b/i.test(op.command))
+        && (OFF_LIMITS.length > 1 || /CRUNCH_SCRATCH|\.crunch|[\\/]\.\.[\\/]/i.test(op.command)));
+    const loopTest = /\bfor\s+\w+\s+in\b/.test(op.command) && /(?:^|[\s;])(?:test|\[)\s+-[efd]\b/.test(op.command);
+    if (!psPath && !loopTest && !recheckShortPaths(op, pre.meta.sig.offLimitsKey) && !mayUseDataLink(op.command, op.cwd)) return null;
   }
   const dialect = op.dialect || 'both';
   let parsed = op.parsed || null;
-  if (!parsed) {
+  if (!parsed || (checked && !parsed.units?.length)) {
     try {
       parsed = parseCommand(op.command, dialect, op.cwd || null, { followVars: true, vars: op.vars || null });
     } catch {
       parsed = null;
     }
   }
+  if (parsed) parsed = withPowerShellFileCalls(parsed, op.command, op.cwd);
   if (parsed && readsNoFileContents(parsed, dialect, op.command)) return null;
-  const t = parsed ? touchesKeysFromParsed(parsed, op.command, op.cwd || null) : touchesKeys(op.command, op.cwd || null, { dialect, vars: op.vars });
+  const t = parsed ? touchesKeysFromParsed(parsed, op.command, op.cwd || null, { namesChecked: checked, scratch: op.vars?.CRUNCH_SCRATCH }) : touchesKeys(op.command, op.cwd || null, { dialect, vars: op.vars });
   if (!t) return null;
   return hit(t.word, { unit: { text: t.word, via: '' } });
 }
@@ -636,6 +702,22 @@ export function skillsHit(op) {
   const pre = op && op._guard;
   if (op && op.kind === 'command' && pre && pre.meta && pre.meta.sig.checkSkills && pre.meta.sig.dataDir === DATA_DIR) {
     home = pre.res.skills || null;
+    if (!home && PS_FILE_CALL.test(op.command)) {
+      // Older Sh results omit the PowerShell .NET call from opaque code.
+      // Retain actual writes next to a script invocation in the same body.
+      const hasCode = op.parsed?.opaque?.some((o) => o.code && o.prog === 'pwsh');
+      home = skillsHomeWrite(hasCode ? op : { ...op, parsed: null });
+      // The Sh adapter labels even a bare PowerShell body as POSIX.
+      // Only supplement a negative result when the file call was missing.
+      if (!home && !hasCode && op.dialect !== 'pwsh' && !op.parsed?.units?.some((u) => /^(pwsh|powershell)$/.test(u.prog))) {
+        home = skillsHomeWrite({ ...op, dialect: 'pwsh', parsed: null });
+      }
+    } else if (!home && /\bJoin-Path\b/i.test(op.command) && /[\\/]skill(?:s|-links)[\\/]/i.test(op.command)) {
+      // A joined skill path can be passed on as an unresolved output.
+      home = skillsHomeWrite(op);
+    } else if (!home && (recheckShortPaths(op, DATA_DIR) || /CRUNCH_SCRATCH|[\\/]scratch[\\/]/i.test(op.command) || (op.cwd && inDir(DATA_DIR, op.cwd)))) {
+      home = skillsHomeWrite(op, { pathsOnly: true });
+    }
   } else {
     home = skillsHomeWrite(op);
   }
