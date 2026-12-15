@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ASSETS, CUTINS, FACES, latestRaw } from './pipeline.js';
+import { HOST_ASSETS } from './sheets.js';
 import { decodePNG } from './png.js';
 import { httpError } from '../sessions.js';
 
@@ -20,7 +21,7 @@ const MAX_FILES = 80;
 const ASSET_FILE = /^assets\/(character\.json|[a-z0-9-]{1,40}\.png)$/;
 const REF_FILE = /^ref\/[a-z0-9-]{1,40}\.png$/;
 // (bg.txt: whether the background came out, pipeline.js noteBackdrop)
-const RAW_FILE = /^raw\/((?:cutin|arena)-[a-z]{1,12}|portrait)(?:-v\d{1,3})?\.(png|check\.txt|boxes\.txt|count\.txt|bg\.txt)$/;
+const RAW_FILE = /^raw\/((?:cutin|arena|host)-[a-z]{1,12}|portrait)(?:-v\d{1,3})?\.(png|check\.txt|boxes\.txt|count\.txt|bg\.txt)$/;
 const B64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
 const fileSize = (f) => (fs.existsSync(f) ? fs.statSync(f).size : 0);
@@ -32,7 +33,7 @@ function entries(w, sheet, full) {
   if (fs.existsSync(w.outDir)) for (const f of fs.readdirSync(w.outDir).sort()) if (ASSET_FILE.test(`assets/${f}`)) out.push([`assets/${f}`, path.join(w.outDir, f)]);
   if (!full) return out;
   for (const r of sheet.refs || []) if (REF_FILE.test(r) && fs.existsSync(path.join(w.dir, r))) out.push([r, path.join(w.dir, r)]);
-  for (const a of ASSETS) {
+  for (const a of [...ASSETS, ...HOST_ASSETS]) {
     const f = latestRaw(w.dir, a);
     if (!f || !RAW_FILE.test(`raw/${path.basename(f)}`)) continue;
     out.push([`raw/${path.basename(f)}`, f]);
@@ -65,10 +66,11 @@ export function readShare(obj) {
   const list = Object.entries(obj.files);
   if (list.length > MAX_FILES) throw httpError(400, 'err.character.shareFiles');
   const files = new Map();
+  let host = null;
   for (const [rel, data] of list) {
     if (!(ASSET_FILE.test(rel) || REF_FILE.test(rel) || RAW_FILE.test(rel))) throw httpError(400, 'err.character.sharePath', { path: String(rel).slice(0, 80) });
     const m = RAW_FILE.exec(rel);
-    if (m && !ASSETS.includes(m[1])) throw httpError(400, 'err.character.sharePath', { path: rel });
+    if (m && !ASSETS.includes(m[1]) && !HOST_ASSETS.includes(m[1])) throw httpError(400, 'err.character.sharePath', { path: rel });
     if (typeof data !== 'string' || !B64.test(data)) throw httpError(400, 'err.character.shareBad', { path: rel });
     const buf = Buffer.from(data, 'base64');
     if (buf.length > (rel.endsWith('.png') ? MAX_FILE : MAX_TEXT)) throw httpError(413, 'err.character.shareBig', { path: rel });
@@ -79,7 +81,8 @@ export function readShare(obj) {
       } catch {
         img = null;
       }
-      if (!img) throw httpError(400, 'err.character.shareBad', { path: rel });
+      if (!img || (rel === 'assets/ultimate.png' && (img.width !== 1536 || img.height !== 1024))) throw httpError(400, 'err.character.shareBad', { path: rel });
+      if (rel === 'assets/ultimate.png') host = img;
     }
     files.set(rel, buf);
   }
@@ -92,7 +95,7 @@ export function readShare(obj) {
     }
     files.delete('assets/character.json'); // written again from checked values
   }
-  return { sheet: obj.sheet, files, manifest };
+  return { sheet: obj.sheet, files, manifest, host };
 }
 
 const num = (v, lo, hi) => (Number.isFinite(Number(v)) && Number(v) >= lo && Number(v) <= hi ? Math.round(Number(v)) : null);

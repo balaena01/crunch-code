@@ -10,6 +10,9 @@
 //           (look, details checklist, compare boxes, personality, attack, skill, notes)
 //   trial   the idle animation and the "go" cut-in only, by one backend or two side by side (draw-off)
 //   full    everything not drawn yet (idle and go first, the portrait last), then import
+//   quick   group the missing parts into at most six sheets and import the individual parts
+//   repair  one pass over just the selected parts, with a note for each
+//   ultimate  a full-body pose sheet for the tavern, independent of the mascot
 //   redraw  some assets again, with one more instruction
 //   import  turn the latest pictures into the app's files
 //   locate  find the compare parts in cut-ins drawn without them
@@ -22,6 +25,8 @@ import path from 'node:path';
 import { ASSETS, CUTINS, FACES, BUILTIN_ART, BUILTIN_OUT, loadSheet, generate, importCharacter, locate, countCheck, latestRaw, nextRaw, wrongLines } from './pipeline.js';
 import { exportShare, readShare, cleanManifest, cleanWording, shareSizes } from './share.js';
 import { decodePNG } from './png.js';
+import { HOST_ASSETS, checkPart, crop, existingArt, frameCount, generateSheets, quickPhases, replaceFrame, revisions, savePart, sheetJobs, unpackPixels, validFrame } from './sheets.js';
+import { buildHost } from './host-atlas.js';
 import { backendOf, listBackends } from './backends.js';
 import { httpError } from '../sessions.js';
 
@@ -33,6 +38,18 @@ const slug = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a
 const readJSON = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
 const fileTime = (f) => (fs.existsSync(f) ? fs.statSync(f).mtimeMs : 0);
 const L = (lang, ja, en) => (lang === 'en' ? en : ja);
+
+function uploadedPng(dataUrl) {
+  const m = String(dataUrl || '').match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+  if (!m) throw httpError(400, 'err.character.refPng');
+  const buf = Buffer.from(m[1], 'base64');
+  if (buf.length > MAX_REF_BYTES || (buf.length >= 24 && buf.readUInt32BE(16) * buf.readUInt32BE(20) > 16777216)) throw httpError(413, 'err.character.refBig');
+  try {
+    return { buf, img: decodePNG(buf) };
+  } catch {
+    throw httpError(400, 'err.character.refPng');
+  }
+}
 
 export class CharacterStudio {
   constructor({ dataDir, harnesses }) {
@@ -82,6 +99,9 @@ export class CharacterStudio {
     const { sheet } = loadSheet(w.dir);
     const m = this.manifest(w);
     const drawn = ASSETS.filter((a) => latestRaw(w.dir, a)).length;
+    const stamp = fileTime(path.join(w.outDir, 'ultimate.png'));
+    const ultimate = w.builtIn && id === 'kujira' ? '/assets/ultimate/kujira.webp' :
+      stamp ? `/assets/characters/${id}/ultimate.png?v=${Math.round(stamp)}` : null;
     return {
       id,
       name: sheet.name || id,
@@ -93,13 +113,16 @@ export class CharacterStudio {
       drawn,
       total: ASSETS.length,
       imported: !!m,
+      ultimate,
+      hostProps: sheet.hostProps || {},
+      hostDrawn: HOST_ASSETS.filter((a) => latestRaw(w.dir, a)).length,
       // ?v= changes when the file does, so a redrawn face is never an old copy from the browser
       portrait: m && m.portrait ? `/assets/characters/${id}/${m.portrait.file}?v=${Math.round(fileTime(path.join(w.outDir, m.portrait.file)))}` : null,
       portraitCell: m && m.portrait ? m.portrait.cell : null,
       cutin: m && m.cutins && m.cutins.go ? `/assets/characters/${id}/${m.cutins.go}` : null,
       hasArena: !!(m && m.arena),
       fromFile: sheet.origin === 'file',
-      share: m ? shareSizes(w, sheet) : null,
+      share: m || stamp ? shareSizes(w, sheet) : null,
     };
   }
 
@@ -120,21 +143,26 @@ export class CharacterStudio {
     const rel = (f) => (f ? path.relative(w.dir, f).replace(/\\/g, '/') : null);
     const trialDir = path.join(w.dir, 'raw', 'trial');
     const trials = fs.existsSync(trialDir) ? fs.readdirSync(trialDir).filter((b) => backendOf(b)) : [];
-    const raws = ASSETS.map((asset) => {
-      const f = latestRaw(w.dir, asset);
+    const part = (asset) => {
+      const history = revisions(w.dir, asset);
+      const f = history.length ? path.join(w.dir, history[0].file) : null;
       const trial = {};
       for (const b of trials) {
         const t = path.join(trialDir, b, `${asset}.png`);
         if (fs.existsSync(t)) trial[b] = { file: rel(t), wrong: wrongLines(t.replace(/\.png$/, '.check.txt')) };
       }
-      return { asset, file: rel(f), wrong: f ? wrongLines(f.replace(/\.png$/, '.check.txt')) : null, trial };
-    });
+      const frames = frameCount(asset);
+      return { asset, file: rel(f), history, frames, wrong: f ? wrongLines(f.replace(/\.png$/, '.check.txt')) : null, trial };
+    };
+    const raws = ASSETS.map(part);
     const cmpDir = path.join(w.dir, 'compare');
     const compare = fs.existsSync(cmpDir) ? fs.readdirSync(cmpDir).filter((f) => f.endsWith('.png')).map((f) => `compare/${f}`) : [];
     return {
       ...this.summary(id),
       sheet: { ...sheet },
       raws,
+      hostRaws: HOST_ASSETS.map(part),
+      quickCount: sheetJobs(raws.filter((a) => !a.file).map((a) => a.asset)).length,
       trials,
       compare,
       preview: fs.existsSync(path.join(w.dir, 'preview.png')) ? 'preview.png' : null,
@@ -177,19 +205,14 @@ export class CharacterStudio {
     this.update(id, (s) => (s.sessionId = sessionId));
   }
 
+  preparePixels(id) {
+    const w = this.must(id, { writable: true });
+    if (loadSheet(w.dir).sheet.origin === 'file') unpackPixels(w, this.manifest(w));
+  }
+
   // reference images arrive as PNG data URLs (the browser converts other formats first)
   addRef(id, { name, dataUrl } = {}) {
-    const m = String(dataUrl || '').match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
-    if (!m) throw httpError(400, 'err.character.refPng');
-    const buf = Buffer.from(m[1], 'base64');
-    if (buf.length > MAX_REF_BYTES) throw httpError(413, 'err.character.refBig');
-    let img;
-    try {
-      img = decodePNG(buf);
-    } catch {
-      img = null;
-    }
-    if (!img) throw httpError(400, 'err.character.refPng');
+    const { buf } = uploadedPng(dataUrl);
     return this.update(id, (sheet, w) => {
       if ((sheet.refs || []).length >= 6) throw httpError(400, 'err.character.refMany');
       const base = slug(String(name || '').replace(/\.\w+$/, '')) || 'ref';
@@ -199,6 +222,49 @@ export class CharacterStudio {
       fs.writeFileSync(path.join(w.dir, file), buf);
       sheet.refs = [...(sheet.refs || []), file];
     });
+  }
+
+  // A revision is never overwritten. Only use an exact version from this asset's own history.
+  replaceArt(id, { asset, version, frame, dataUrl } = {}) {
+    const w = this.must(id, { writable: true });
+    const strip = asset === 'host-sheet';
+    const host = strip || HOST_ASSETS.includes(asset);
+    if (!host && !ASSETS.includes(asset)) throw httpError(400, 'err.character.noAssets');
+    if (!host) this.preparePixels(id);
+    const rev = version != null && !strip && revisions(w.dir, asset).find((r) => r.version === version);
+    if (version != null && !rev) throw httpError(400, 'err.character.version');
+    if (frame != null) {
+      if (host || !Number.isInteger(frame) || !latestRaw(w.dir, asset)) throw httpError(400, 'err.character.art');
+      const current = decodePNG(fs.readFileSync(latestRaw(w.dir, asset)));
+      const source = rev ? decodePNG(fs.readFileSync(path.join(w.dir, rev.file))) : uploadedPng(dataUrl).img;
+      try {
+        replaceFrame(asset, current, frame - 1, source, !!rev);
+      } catch {
+        throw httpError(400, 'err.character.art');
+      }
+      savePart(w.dir, asset, current);
+    } else if (rev) {
+      const src = path.join(w.dir, rev.file);
+      const dest = nextRaw(w.dir, asset);
+      for (const ext of ['.png', '.check.txt', '.boxes.txt', '.bg.txt', '.count.txt']) {
+        const file = src.replace(/\.png$/, ext);
+        if (fs.existsSync(file)) fs.copyFileSync(file, dest.replace(/\.png$/, ext));
+      }
+    } else {
+      const { img } = uploadedPng(dataUrl);
+      const keys = strip ? HOST_ASSETS : [asset];
+      const parts = keys.map((key, i) => crop(img, i, { cols: keys.length, rows: 1 }));
+      // Validate all columns before publishing any of them.
+      let checks;
+      try {
+        checks = parts.map((part, i) => checkPart(keys[i], part));
+      } catch {
+        throw httpError(400, 'err.character.art');
+      }
+      parts.forEach((part, i) => savePart(w.dir, keys[i], part, '', checks[i]));
+    }
+    if (host) buildHost(w);
+    else this.importAll(w, () => {}, { only: [asset], frame });
   }
 
   removeRef(id, ref) {
@@ -235,14 +301,14 @@ export class CharacterStudio {
   // full: also the reference images and the latest pictures, so it can be redrawn
   shareFile(id, { full = false } = {}) {
     const w = this.must(id);
-    if (!this.manifest(w)) throw httpError(400, 'err.character.notImported');
+    if (!this.manifest(w) && !fs.existsSync(path.join(w.outDir, 'ultimate.png'))) throw httpError(400, 'err.character.notImported');
     const { sheet } = loadSheet(w.dir);
     return { name: `${id}${full ? '-full' : ''}.crunch-character.json`, body: exportShare(w, sheet, { full }) };
   }
 
   // a file someone shared becomes a new character of this person's own (a new id when the name is taken)
   importShare(obj) {
-    const { sheet: given, files, manifest } = readShare(obj);
+    const { sheet: given, files, manifest, host } = readShare(obj);
     const nm = String(given.name || '').trim();
     if (!nm || Array.from(nm).length > TEXT_FIELDS.name) throw httpError(400, 'err.character.name');
     const base = slug(given.id) || slug(given.romaji) || slug(nm) || 'chara';
@@ -254,6 +320,21 @@ export class CharacterStudio {
     try {
       for (const d of ['ref', 'raw', 'assets']) fs.mkdirSync(path.join(tmp, d), { recursive: true });
       for (const [rel, buf] of files) fs.writeFileSync(path.join(tmp, ...rel.split('/')), buf);
+      // A light export has no originals. Reuse its finished columns so changing
+      // one pose never requires drawing the other two again.
+      if (host) {
+        for (const [i, key] of HOST_ASSETS.entries()) {
+          if (latestRaw(tmp, key)) continue;
+          const part = crop(host, i, { cols: HOST_ASSETS.length, rows: 1 });
+          let checks;
+          try {
+            checks = checkPart(key, part);
+          } catch {
+            throw httpError(400, 'err.character.shareBad', { path: 'assets/ultimate.png' });
+          }
+          savePart(tmp, key, part, '', checks);
+        }
+      }
       const listed = (Array.isArray(given.refs) ? given.refs : []).filter((r) => typeof r === 'string' && files.has(r));
       const refs = [...new Set([...listed, ...[...files.keys()].filter((k) => k.startsWith('ref/'))])].slice(0, 6);
       const sheet = { id, name: nm, romaji: '', description: '', about: '', refs, look: '', details: [], compare: [], personality: '', attack: '', skill: '', notes: '', backend: 'codex', sessionId: null, origin: 'file' };
@@ -292,7 +373,10 @@ export class CharacterStudio {
       summary += text;
       emit({ type: 'text.delta', text });
     };
-    if ((action === 'draft' || action === 'trial' || action === 'full') && !(sheet.refs || []).length) throw httpError(400, 'err.character.noRefs');
+    const compact = ['quick', 'repair', 'ultimate'].includes(action);
+    if (sheet.origin === 'file' && ['quick', 'repair', 'redraw', 'trial', 'full', 'import'].includes(action)) unpackPixels(w, this.manifest(w));
+    if (!(sheet.refs || []).length && (['draft', 'trial', 'full'].includes(action) ||
+        (action === 'quick' && !existingArt(w.dir)))) throw httpError(400, 'err.character.noRefs');
 
     if (action === 'draft') {
       const backend = pickBackend(body.backend);
@@ -308,18 +392,28 @@ export class CharacterStudio {
       say(L(uiLang, '設定の下書きができました。工房で読んで、違うところを直してから試し描きへ進んでください。', 'The settings are drafted. Read them in the studio, fix what is off, then go on to the trial drawing.'));
       const doubts = (draft.doubts || []).length;
       if (doubts) say(L(uiLang, `\n\nAI が迷ったところが ${doubts} つあります（工房に出ています）。参照画像を見て、正しい方に直してください。`, `\n\nThe AI was unsure about ${doubts} thing(s) (shown in the studio). Check them against the references and fix the settings.`));
-    } else if (action === 'trial' || action === 'full' || action === 'redraw') {
+    } else if (compact || action === 'trial' || action === 'full' || action === 'redraw') {
       const wanted = (Array.isArray(body.backends) && body.backends.length ? body.backends : [body.backend || sheet.backend || 'codex']).slice(0, 2);
       const backends = [...new Set(wanted)].map(pickBackend);
       const drawOff = action === 'trial' && backends.length > 1;
       let plan;
       if (action === 'trial') plan = [TRIAL];
       else if (action === 'redraw') plan = [cleanAssets(body.assets)];
-      else {
+      else if (action === 'ultimate') {
+        const keys = HOST_ASSETS.filter((a) => body.assets == null ? !latestRaw(w.dir, a) : Array.isArray(body.assets) && body.assets.includes(a));
+        plan = [keys];
+      } else if (compact) {
+        const keys = action === 'repair' ? cleanAssets(body.assets) : ASSETS.filter((a) => !latestRaw(w.dir, a));
+        plan = quickPhases(keys);
+      } else {
         const missing = ASSETS.filter((a) => !latestRaw(w.dir, a));
         plan = [missing.filter((a) => TRIAL.includes(a)), missing.filter((a) => !TRIAL.includes(a) && a !== 'portrait'), missing.filter((a) => a === 'portrait')].filter((p) => p.length);
       }
-      if (!plan.flat().length) throw httpError(400, action === 'full' ? 'err.character.allDrawn' : 'err.character.noAssets');
+      if (!plan.flat().length) throw httpError(400, action === 'full' || action === 'quick' ? 'err.character.allDrawn' : 'err.character.noAssets');
+      const frame = body.frame;
+      if (frame != null && (action !== 'repair' || plan.flat().length !== 1 || !validFrame(plan[0][0], frame) || !latestRaw(w.dir, plan[0][0]))) {
+        throw httpError(400, 'err.character.art');
+      }
       const note = String(body.note || '').slice(0, 600);
       const wf = { id: `chr-${Date.now().toString(36)}`, title: `${sheet.name} · ${action.toUpperCase()}`, phases: [] };
       plan.forEach((assets, i) => {
@@ -327,29 +421,50 @@ export class CharacterStudio {
         else wf.phases.push({ id: `p${i}`, title: i === 0 ? L(uiLang, 'まず', 'first') : i === plan.length - 1 && plan.length > 2 ? L(uiLang, '最後', 'last') : L(uiLang, '本番', 'main'), members: assets.map((a) => ({ id: a, label: a })) });
       });
       emit({ type: 'workflow.start', workflow: wf });
-      say(L(uiLang, `${backends.map((b) => b.label).join(' と ')} で ${plan.flat().length} 枚描きます。1枚に数分かかります。\n\n`, `Drawing ${plan.flat().length} picture(s) with ${backends.map((b) => b.label).join(' and ')}. Each takes a few minutes.\n\n`));
+      if (compact) {
+        const count = plan.reduce((n, phase) => n + sheetJobs(phase).length, 0);
+        say(L(uiLang, `${backends[0].label} で ${count} 枚を生成し、${plan.flat().length} 種類の素材に分けます。\n\n`, `Drawing ${count} sheet(s) with ${backends[0].label} for ${plan.flat().length} parts.\n\n`));
+      } else say(L(uiLang, `${backends.map((b) => b.label).join(' と ')} で ${plan.flat().length} 枚描きます。1枚に数分かかります。\n\n`, `Drawing ${plan.flat().length} picture(s) with ${backends.map((b) => b.label).join(' and ')}. Each takes a few minutes.\n\n`));
       const results = [];
       const runPhase = async (assets, i, backend, target) => {
         const phaseId = drawOff ? `p${i}-${backend.id}` : `p${i}`;
         const mid = (a) => (drawOff ? `${backend.id}:${a}` : a);
         emit({ type: 'workflow.update', id: wf.id, phaseId, status: 'running' });
-        const res = await generate({
+        const draw = compact ? generateSheets : generate;
+        // The workflow tracks each cut-out, while the log counts actual generation requests.
+        const batches = compact ? sheetJobs(assets).map(({ keys }) => ({ keys, parts: [] })) : [];
+        const batchOf = (a) => batches.find((batch) => batch.keys.includes(a));
+        const res = await draw({
           dir: w.dir,
           sheet: loadSheet(w.dir).sheet,
           assets,
           backend,
           note,
+          notes: body.notes || {},
+          frame,
           jobs: drawOff ? 1 : 2,
           signal,
           target,
           onStart: (a) => {
             emit({ type: 'workflow.update', id: wf.id, phaseId, memberId: mid(a), status: 'running', note: backend.label });
-            emit({ type: 'tool.call', id: mid(a), name: 'image_gen', args: JSON.stringify({ asset: a, backend: backend.id, ...(note ? { note } : {}) }) });
+            const batch = batchOf(a);
+            if (batch && batch.keys[0] !== a) return;
+            const asset = batch ? batch.keys.join(', ') : a;
+            emit({ type: 'tool.call', id: mid(a), name: 'image_gen', args: JSON.stringify({ asset, frame, backend: backend.id, ...(note ? { note } : {}) }) });
           },
           onDone: (r) => {
+            emit({ type: 'workflow.update', id: wf.id, phaseId, memberId: mid(r.asset), status: r.ok ? 'done' : 'failed', note: r.ok ? `${r.secs}s` : 'failed' });
+            const batch = batchOf(r.asset);
+            if (batch) {
+              batch.parts.push(r);
+              if (batch.parts.length < batch.keys.length) return;
+              const images = batch.parts.filter((p) => p.ok).map((p) => p.file);
+              const output = batch.parts.map((p) => `${p.asset} · ${p.ok ? p.wrong?.join('\n') || 'OK' : p.error}`).join('\n');
+              emit({ type: 'tool.result', id: mid(batch.keys[0]), ok: images.length === batch.keys.length, summary: `${images.length}/${batch.keys.length}`, output: output.slice(0, 4000), images, ms: r.secs * 1000 });
+              return;
+            }
             const wrong = r.wrong || [];
             emit({ type: 'tool.result', id: mid(r.asset), ok: r.ok, summary: r.ok ? (wrong.length ? `${wrong.length} item(s) still off` : r.wrong ? 'self-check OK' : 'saved') : r.error.slice(0, 80), output: r.ok ? (fs.existsSync(r.report) ? fs.readFileSync(r.report, 'utf8').slice(0, 4000) : '') : r.error, ...(r.ok ? { images: [r.file] } : {}), ms: r.secs * 1000 });
-            emit({ type: 'workflow.update', id: wf.id, phaseId, memberId: mid(r.asset), status: r.ok ? 'done' : 'failed', note: r.ok ? `${r.secs}s` : 'failed' });
           },
         });
         emit({ type: 'workflow.update', id: wf.id, phaseId, status: res.every((r) => r.ok) ? 'done' : 'failed' });
@@ -375,10 +490,12 @@ export class CharacterStudio {
         sayBg();
       } else {
         if (backends[0].id !== sheet.backend && action !== 'redraw') this.update(s.character, (sh) => (sh.backend = backends[0].id));
-        if (ok.length) this.importAll(w, emit, { only: action === 'full' ? null : groupsOf(ok.map((r) => r.asset)) });
-        const counted = await this.countAll(w, backends[0], ok.map((r) => r.asset).filter((a) => a.startsWith('cutin-')), emit, signal);
+        if (ok.length && action === 'ultimate') buildHost(w);
+        else if (ok.length) this.importAll(w, emit, { only: action === 'full' ? null : ok.map((r) => r.asset), frame });
+        const counted = compact ? [] : await this.countAll(w, backends[0], ok.map((r) => r.asset).filter((a) => a.startsWith('cutin-')), emit, signal);
         if (signal && signal.aborted) throw new Error('aborted');
-        say(L(uiLang, `${ok.length}/${results.length} 枚描けました。`, `${ok.length}/${results.length} picture(s) drawn.`));
+        if (compact) say(L(uiLang, `${ok.length}/${results.length} 種類の素材を保存しました。`, `Saved ${ok.length}/${results.length} parts.`));
+        else say(L(uiLang, `${ok.length}/${results.length} 枚描けました。`, `${ok.length}/${results.length} picture(s) drawn.`));
         const diffs = counted.reduce((n, c) => n + c.diffs.length, 0);
         if (counted.length) say(diffs ? L(uiLang, ` 数を数え直したら、お手本とちがう所が ${diffs} つありました（確認ボードで黄色）。`, ` The side-by-side count found ${diffs} difference(s) from the references (yellow on the review board).`) : L(uiLang, ' 縞や輪の数は、お手本と同じでした。', ' The stripes and rings count the same as the references.'));
         if (off.length) say(L(uiLang, ` ${off.length} 枚は、描いた AI の自己チェックで「まだ違う」所が残っています（確認ボードに出ます）。`, ` In ${off.length}, the AI's own check still lists something off (shown on the review board).`));
@@ -440,10 +557,10 @@ export class CharacterStudio {
     return done;
   }
 
-  importAll(w, emit, { only = null }) {
+  importAll(w, emit, { only = null, frame = null }) {
     const id = `import-${Date.now().toString(36)}`;
-    emit({ type: 'tool.call', id, name: 'import', args: JSON.stringify({ only: only || 'all' }) });
-    const r = importCharacter({ dir: w.dir, outDir: w.outDir, id: w.id, only });
+    emit({ type: 'tool.call', id, name: 'import', args: JSON.stringify({ only: only || 'all', frame: frame || undefined }) });
+    const r = importCharacter({ dir: w.dir, outDir: w.outDir, id: w.id, only, frame });
     const pics = [path.join(w.dir, 'preview.png')].filter((f) => fs.existsSync(f));
     emit({ type: 'tool.result', id, ok: true, summary: `${r.report.length} asset(s)`, output: r.report.join('\n'), images: pics });
     return r;
@@ -451,7 +568,6 @@ export class CharacterStudio {
 }
 
 const cleanAssets = (list) => (Array.isArray(list) ? list.filter((a) => ASSETS.includes(a)) : []).slice(0, ASSETS.length);
-const groupsOf = (assets) => [...new Set(assets.map((a) => (a === 'portrait' ? 'portrait' : a.split('-')[0])))];
 
 function cleanList(v, max, len) {
   return (Array.isArray(v) ? v : []).map((x) => String(x || '').trim()).filter(Boolean).slice(0, max).map((x) => x.slice(0, len));
@@ -466,6 +582,9 @@ function cleanCompare(v, refs) {
 
 function applyFields(sheet, body) {
   for (const [k, max] of Object.entries(TEXT_FIELDS)) if (typeof body[k] === 'string') sheet[k] = body[k].slice(0, max);
+  for (const k of ['ticket', 'report']) {
+    if (typeof body.hostProps?.[k] === 'boolean') sheet.hostProps = { ...sheet.hostProps, [k]: body.hostProps[k] };
+  }
   if (body.details !== undefined) sheet.details = cleanList(body.details, 20, 400);
   if (body.doubts !== undefined) sheet.doubts = cleanList(body.doubts, 5, 300);
   if (body.compare !== undefined) sheet.compare = cleanCompare(body.compare, sheet.refs || []);

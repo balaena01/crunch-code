@@ -71,9 +71,9 @@ const codex = {
   label: 'Codex',
   harness: 'codex',
   background: 'transparent', // its image_gen saves a PNG with real alpha
-  async draw({ asset, sheet, note, extra, images, cwd, file, report, signal }) {
+  async draw({ asset, sheet, note, drawing, extra, images, cwd, file, report, signal }) {
     const rel = path.relative(cwd, file).replace(/\\/g, '/');
-    const prompt = jobPrompt({ asset, sheet, note, extra, background: 'transparent', save: `Then copy only that PNG to ${rel} (relative to the working directory). Do not create or change any other file.` });
+    const prompt = jobPrompt({ asset, sheet, note, drawing, extra, background: 'transparent', save: `Then copy only that PNG to ${rel} (relative to the working directory). Do not create or change any other file.` });
     const r = await codexExec({ prompt, images, cwd, out: report, sandbox: 'workspace-write', signal });
     return r.code === 0 ? {} : { error: lastLines(r.out) || `codex exited (${r.code})` };
   },
@@ -133,8 +133,15 @@ function acpBackend({ id, label, mod, outDirs, refPaths = false, background = 'f
     return { text, failed, pics, sessionId };
   };
   // the reference images by path (drawing: at most 3 go to generate_image, the first ones)
-  const withPaths = (prompt, images, drawing = false) => {
-    if (!refPaths || !images.length) return prompt;
+  const withPaths = (prompt, images, drawing = false, hostDir = null) => {
+    if (!images.length) return prompt;
+    // Some ACP sessions accept text only. Keep the same image order when
+    // their drawing tool needs to read the workshop files itself.
+    if (!refPaths && hostDir) {
+      const files = images.map(f => path.relative(hostDir, f).split(path.sep).join('/'));
+      return `${prompt}\n\nIf attachments are unavailable, open these reference files in the workspace in the same order and pass them to the image tool: ${JSON.stringify(files)}`;
+    }
+    if (!refPaths) return prompt;
     const how = drawing ? 'pass them to your image tool as reference images by these paths, at most 3, the first ones first' : 'the same pictures as files, if you need to open them';
     return `${prompt}\n\nREFERENCE IMAGE FILES (the attached images, in the same order; ${how}):\n${images.map((f) => `- ${path.resolve(f)}`).join('\n')}`;
   };
@@ -143,9 +150,10 @@ function acpBackend({ id, label, mod, outDirs, refPaths = false, background = 'f
     label,
     harness: id,
     background,
-    async draw({ asset, sheet, note, extra, images, cwd, file, report, signal }) {
+    async draw({ asset, sheet, note, drawing, extra, images, cwd, file, report, signal }) {
       const before = new Map(outDirs(cwd, null).map((d) => [d, new Set(fs.existsSync(d) ? fs.readdirSync(d) : [])]));
-      const prompt = withPaths(jobPrompt({ asset, sheet, note, extra, background, save: 'Do not copy, move or convert the picture yourself. End your reply with one line "FINAL: <full path of the generated image to keep>".' }), images, true);
+      const host = drawing?.keys?.[0]?.startsWith('host-');
+      const prompt = withPaths(jobPrompt({ asset, sheet, note, drawing, extra, background, save: 'Do not copy, move or convert the picture yourself. End your reply with one line "FINAL: <full path of the generated image to keep>".' }), images, true, host ? cwd : null);
       const r = await talk({ prompt, images, cwd, signal, pictures: true });
       fs.writeFileSync(report, r.text || r.failed || '');
       const final = (r.text.match(/FINAL:\s*`?([^`\n]+?\.(?:png|jpe?g|webp))`?\s*$/im) || [])[1];

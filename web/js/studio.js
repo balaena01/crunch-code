@@ -1,5 +1,5 @@
 // The character studio: the top of the LOG in a character session (GUILD → CHARACTERS → + new).
-// Five steps, top to bottom, each one a short block:
+// Start with a compact 2D sheet plan or a tavern host. Individual 2D tools:
 //   1 SETTINGS   reference images, your own description, the drawing AI → "draft" fills in the English
 //                settings (look, details checklist, compare parts), which you read and fix
 //   2 TRIAL      the idle animation and the "go" cut-in only; with two drawing AIs, a draw-off
@@ -12,10 +12,7 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { lightbox } from './media.js';
-
-const CUTIN_KINDS = ['go', 'win', 'peak', 'oops'];
-const ANIMS = ['idle', 'run', 'attack', 'cast', 'wait', 'hit', 'down', 'win'];
-const ASSETS = [...CUTIN_KINDS.map((k) => `cutin-${k}`), ...ANIMS.map((a) => `arena-${a}`), 'portrait'];
+import { StudioArt } from './studio-art.js';
 
 function h(tag, props = {}, ...kids) {
   // h('b', 'text') / h('div', node, …): no props, the second argument is already content
@@ -60,12 +57,15 @@ export class Studio {
   // host: the element above the transcript; input: the composer textarea (it is locked here)
   // onStarted(sessionId, turnId, label): a studio action started as this session's turn (the LOG follows it)
   // onUpdated(characterId): an action finished (its pictures may have changed)
-  constructor(host, { input, toast = () => {}, onMascot = () => {}, getMascot = () => 'kujira', onStarted = () => {}, onUpdated = () => {}, sfx = null } = {}) {
+  constructor(host, { input, toast = () => {}, onMascot = () => {}, getMascot = () => 'kujira', onHost = () => {}, getHost = () => 'kujira', previewHost, onStarted = () => {}, onUpdated = () => {}, sfx = null } = {}) {
     this.host = host;
     this.input = input;
     this.toast = toast;
     this.onMascot = onMascot;
     this.getMascot = getMascot;
+    this.onHost = onHost;
+    this.getHost = getHost;
+    this.previewHost = previewHost;
     this.onStarted = onStarted;
     this.onUpdated = onUpdated;
     this.sfx = sfx;
@@ -74,7 +74,10 @@ export class Studio {
     this.backends = [];
     this.stamp = Date.now();
     this.mono = false;
-    this.notes = {};
+    this.art = new StudioArt(this, h);
+    this.saving = new Set();
+    this.collapsed = new Set();
+    this.scroll = new Map();
     this.drawOff = false;
     this.second = '';
     this.loading = null;
@@ -99,7 +102,9 @@ export class Studio {
   // called with the focused session's meta whenever it changes
   sync(meta) {
     const was = this.meta;
+    const previous = this.lastState;
     this.meta = meta && meta.kind === 'character' ? meta : null;
+    this.lastState = this.meta?.state;
     if (!this.meta) {
       if (was) this.leave();
       return;
@@ -115,10 +120,15 @@ export class Studio {
     if (this.lockNote) this.lockNote.hidden = false;
     this.host.hidden = false;
     const changed = !was || was.id !== this.meta.id;
-    const finished = was && was.id === this.meta.id && was.state === 'working' && this.meta.state !== 'working';
+    const finished = !changed && previous === 'working' && this.meta.state !== 'working';
     if (finished) this.onUpdated(this.meta.character);
+    if (changed) {
+      this.detail = null;
+      this.host.scrollTop = 0;
+      this.render();
+    }
     if (changed || finished) this.load();
-    else this.render();
+    else if (previous !== this.lastState) this.render();
   }
 
   leave() {
@@ -131,6 +141,7 @@ export class Studio {
     if (this.lockNote) this.lockNote.hidden = true;
     this.host.hidden = true;
     this.host.replaceChildren();
+    this.loading = null;
     this.detail = null;
   }
 
@@ -141,12 +152,13 @@ export class Studio {
     this.loading = job;
     try {
       const [d, all] = await job;
-      if (this.loading !== job) return;
+      if (this.loading !== job || this.meta?.character !== id) return;
       this.detail = d;
       this.backends = all.backends || [];
       this.stamp = Date.now();
       if (!this.second) this.second = (this.backends.find((b) => b.ready && b.id !== d.backend) || {}).id || '';
     } catch (err) {
+      if (this.loading !== job) return;
       this.detail = null;
       this.error = err.message;
     }
@@ -154,7 +166,7 @@ export class Studio {
   }
 
   busy() {
-    return !!(this.meta && (this.meta.state === 'working' || this.meta.state === 'blocked'));
+    return !!(this.meta && (this.saving.has(this.meta.character) || this.meta.state === 'working' || this.meta.state === 'blocked'));
   }
 
   file(rel) {
@@ -162,30 +174,74 @@ export class Studio {
   }
 
   async patch(body) {
+    const id = this.detail.id;
+    const request = api('PATCH', `/api/characters/${encodeURIComponent(id)}`, body);
+    this.pending = request;
     try {
-      this.detail = await api('PATCH', `/api/characters/${encodeURIComponent(this.detail.id)}`, body);
+      const data = await request;
+      if (body.hostProps) this.onUpdated(id);
+      if (this.pending !== request || this.meta?.character !== id) return;
+      this.detail = data;
       this.render();
     } catch (err) {
       this.toast(err.message);
+    } finally {
+      if (this.pending === request) this.pending = null;
     }
   }
 
   async run(body) {
     if (this.busy()) return;
+    const id = this.detail.id;
+    const state = this.art.editState(this.detail);
+    this.saving.add(id);
     try {
-      const r = await api('POST', `/api/characters/${encodeURIComponent(this.detail.id)}/run`, body);
+      await this.pending;
+      if (this.meta?.character !== id) return;
+      const r = await api('POST', `/api/characters/${encodeURIComponent(id)}/run`, body);
+      if (this.meta?.character !== id) return;
+      for (const asset of body.assets || []) state.selected.delete(asset);
       if (this.sfx && this.sfx.send) this.sfx.send();
-      this.onStarted(r.sessionId, r.turnId, `🎨 ${t(`studio.act.${body.action}`)}${body.assets && body.assets.length ? ` · ${body.assets.join(', ')}` : ''}${body.note ? ` · ${body.note}` : ''}`);
+      const frame = body.frame ? ` #${body.frame}` : '';
+      this.onStarted(r.sessionId, r.turnId, `🎨 ${t(`studio.act.${body.action}`)}${body.assets?.length ? ` · ${body.assets.join(', ')}` : ''}${frame}${body.note ? ` · ${body.note}` : ''}`);
     } catch (err) {
       this.toast(err.message);
+    } finally {
+      this.saving.delete(id);
+    }
+  }
+
+  async replaceArt(asset, { file, version, frame }) {
+    if (this.busy()) return;
+    const id = this.detail.id;
+    this.saving.add(id);
+    this.render();
+    try {
+      await this.pending;
+      const dataUrl = file ? await toPng(file) : undefined;
+      const data = await api('POST', `/api/characters/${encodeURIComponent(id)}/art`, { asset, dataUrl, version, frame });
+      this.onUpdated(id);
+      if (this.meta?.character !== id) return;
+      this.detail = data;
+      this.stamp = Date.now();
+      this.toast(t(version ? 'studio.restored' : 'studio.replaced'));
+    } catch (err) {
+      this.toast(err.message);
+    } finally {
+      this.saving.delete(id);
+      if (this.meta?.character === id) this.render();
     }
   }
 
   async addRefs(files) {
+    const id = this.detail.id;
     for (const f of [...files].slice(0, 6)) {
       try {
         const dataUrl = await toPng(f);
-        this.detail = await api('POST', `/api/characters/${encodeURIComponent(this.detail.id)}/refs`, { name: f.name, dataUrl });
+        if (this.meta?.character !== id) return;
+        const data = await api('POST', `/api/characters/${encodeURIComponent(id)}/refs`, { name: f.name, dataUrl });
+        if (this.meta?.character !== id) return;
+        this.detail = data;
       } catch (err) {
         this.toast(err.message);
       }
@@ -197,6 +253,8 @@ export class Studio {
   // which step we are on (the first one that still needs something)
   step(d) {
     const s = d.sheet;
+    if (this.art.isHost(d)) return d.ultimate ? 3 : d.hostDrawn || s.refs?.length ? 2 : 1;
+    if (d.drawn === d.total) return d.imported ? 5 : 4;
     if (d.fromFile && d.imported && !d.drawn) return 5; // read from a shared file: ready to use
     if (!(s.refs || []).length || !s.look) return 1;
     if (!d.raws.some((r) => r.asset === 'arena-idle' && r.file)) return 2;
@@ -213,6 +271,8 @@ export class Studio {
       return;
     }
     const top = this.host.scrollTop;
+    const folded = this.collapsed.has(d.id);
+    const host = this.art.isHost(d);
     const step = this.step(d);
     // the first time, or the current step moved on: the open blocks are forgotten, so the current step opens
     if (this.openedFor.get(d.id) !== step) {
@@ -225,12 +285,25 @@ export class Studio {
     const card = h(
       'div.st-card',
       { class: `${busy ? 'busy' : ''}${this.mono ? ' mono' : ''}` },
-      h('div.st-head', h('b', `🎨 ${d.name}`), d.romaji ? h('span.st-dim', d.romaji) : null, h('span.st-steps', steps), busy ? h('span.st-busy', t('studio.busy')) : null),
-      this.blockSettings(d, ready, busy),
-      this.blockTrial(d, ready, busy),
-      this.blockFull(d, busy),
-      this.blockReview(d, busy),
-      this.blockDone(d, busy),
+      h('div.st-head', h('b', d.name), d.romaji && d.romaji !== d.name ? h('span.st-dim', d.romaji) : null,
+        !host && !folded ? h('span.st-steps', steps) : null, busy ? h('span.st-busy', t('studio.busy')) : null,
+        h('button.chip.mini.st-fold', { type: 'button', 'aria-expanded': String(!folded), on: { click: () => {
+          if (folded) this.collapsed.delete(d.id);
+          else {
+            this.scroll.set(d.id, this.host.scrollTop);
+            this.collapsed.add(d.id);
+          }
+          this.render();
+          if (folded) this.host.scrollTop = this.scroll.get(d.id) || 0;
+          this.host.querySelector('.st-fold')?.focus({ preventScroll: true });
+        } } }, folded ? t('studio.expand') : t('studio.fold'))),
+      ...(folded ? [] : [
+        this.art.modesBar(d),
+        this.art.plan(d, busy),
+        this.blockSettings(d, ready, busy),
+        host ? this.block(2, t('studio.host.poses'), true, h('p.st-dim', t('studio.host.order')), this.art.review(d, busy)) :
+          [this.blockTrial(d, ready, busy), this.blockFull(d, busy), this.blockReview(d, busy), this.blockDone(d, busy)],
+      ]),
     );
     this.host.replaceChildren(card);
     this.host.scrollTop = top;
@@ -238,7 +311,7 @@ export class Studio {
 
   // a <details> that stays as the person left it (this.opened); open: how it is when they have not touched it
   fold(key, open) {
-    const k = `${this.detail.id}:${key}`;
+    const k = `${this.detail.id}:${this.art.isHost(this.detail) ? 'host' : 'pixel'}:${key}`;
     return { open: (this.opened.has(k) ? this.opened.get(k) : !!open) || undefined, on: { toggle: (e) => this.opened.set(k, e.target.open) } };
   }
 
@@ -303,7 +376,7 @@ export class Studio {
     return this.block(
       1,
       t('studio.step.1.title'),
-      this.step(d) === 1,
+      this.step(d) === 1 || !this.art.canDraw(d),
       h('p.st-dim', t('studio.ref.help')),
       refs,
       h('label.st-field', h('span', t('studio.desc')), desc),
@@ -327,7 +400,7 @@ export class Studio {
       t('studio.drawoff'),
     );
     const second = this.drawOff && can ? h('select.st-sel', { disabled: busy, on: { change: (e) => (this.second = e.target.value) } }, others.map((b) => h('option', { value: b.id, selected: b.id === this.second }, b.label))) : null;
-    const go = h('button.chip', { type: 'button', disabled: busy || !s.look, on: { click: () => this.run({ action: 'trial', backends: this.drawOff && can ? [s.backend || 'codex', this.second || (others[0] && others[0].id)] : [s.backend || 'codex'] }) } }, t('studio.trial.go'));
+    const go = h('button.chip', { type: 'button', disabled: busy || !s.look || !s.refs?.length || !this.art.canDraw(d), on: { click: () => this.run({ action: 'trial', backends: this.drawOff && can ? [s.backend || 'codex', this.second || (others[0] && others[0].id)] : [s.backend || 'codex'] }) } }, t('studio.trial.go'));
     // a draw-off to decide: each AI's two pictures side by side
     const board = d.trials.length
       ? h(
@@ -363,33 +436,13 @@ export class Studio {
       3,
       t('studio.step.3.title'),
       this.step(d) === 3,
-      h('p.st-dim', t('studio.full.help', { n: left, min: Math.max(3, Math.round((left * 7) / 2)) })),
-      h('div.st-row', h('button.chip', { type: 'button', disabled: busy || !left || !d.raws.some((r) => r.asset === 'arena-idle' && r.file), on: { click: () => this.run({ action: 'full' }) } }, left ? t('studio.full.go', { n: left }) : t('studio.full.none'))),
+      left ? h('p.st-dim', t('studio.full.help', { n: left, min: Math.max(3, Math.round((left * 7) / 2)) })) : null,
+      h('div.st-row', h('button.chip', { type: 'button', disabled: busy || !left || !this.art.canDraw(d) || !d.sheet.refs?.length || !d.raws.some((r) => r.asset === 'arena-idle' && r.file), on: { click: () => this.run({ action: 'full' }) } }, left ? t('studio.full.go', { n: left }) : t('studio.full.none'))),
     );
   }
 
   blockReview(d, busy) {
-    // the background check's lines (server/characters/pipeline.js noteBackdrop) in the page's language; the AI's own
-    // self-check lines stay as they came
-    const shown = (l) => (/^BG\. WRONG \(background left\)/.test(l) ? t('studio.check.bgLeft') : /^BG\. WRONG \(character lost\)/.test(l) ? t('studio.check.bgLost') : l);
-    const grid = h(
-      'div.st-grid',
-      ASSETS.map((a) => {
-        const r = d.raws.find((x) => x.asset === a) || {};
-        const wrong = r.wrong || [];
-        const note = h('input.st-note', { type: 'text', placeholder: t('studio.note.ph'), value: this.notes[a] || '', disabled: busy || !r.file, on: { input: (e) => (this.notes[a] = e.target.value) } });
-        return h(
-          'div.st-cell',
-          { class: r.file ? (wrong.length ? 'warn' : 'ok') : 'empty' },
-          h('b', a),
-          r.file ? h('img', { src: this.file(r.file), alt: a, loading: 'lazy', on: { click: () => lightbox(this.file(r.file), a) } }) : h('span.st-dim', t('studio.notyet')),
-          r.file ? h('span.st-check', { title: wrong.join('\n') }, r.wrong == null ? '—' : wrong.length ? t('studio.check.off', { n: wrong.length }) : t('studio.check.ok')) : null,
-          wrong.length ? h('small.st-wrong', wrong.slice(0, 2).map(shown).join(' / ')) : null,
-          note,
-          h('button.chip.mini', { type: 'button', disabled: busy || !r.file, on: { click: () => this.run({ action: 'redraw', assets: [a], note: this.notes[a] || '' }) } }, t('studio.redraw')),
-        );
-      }),
-    );
+    const grid = this.art.review(d, busy);
     const extras = h(
       'div.st-row',
       h('label.st-check', h('input', { type: 'checkbox', checked: this.mono, on: { change: (e) => {
@@ -400,7 +453,7 @@ export class Studio {
       ...d.compare.map((c) => h('button.chip.mini', { type: 'button', on: { click: () => lightbox(this.file(c), c) } }, `⇆ ${c.replace(/^compare\//, '').replace(/\.png$/, '')}`)),
       d.compare.length && (d.sheet.compare || []).length ? h('button.chip.mini', { type: 'button', disabled: busy, title: t('studio.count.help'), on: { click: () => this.run({ action: 'count' }) } }, `# ${t('studio.count')}`) : null,
     );
-    return this.block(4, t('studio.step.4.title'), this.step(d) === 4, h('p.st-dim', t('studio.review.help')), extras, grid);
+    return this.block(4, t('studio.step.4.title'), this.step(d) === 4 || !!d.drawn, h('p.st-dim', t('studio.review.help')), extras, grid);
   }
 
   blockDone(d, busy) {

@@ -44,7 +44,35 @@ function paint(im, backdrop) {
   }
 }
 
-export function drawAsset(asset, backdrop = null) {
+export function drawAsset(asset, backdrop = null, prompt = '') {
+  if (prompt.includes('Single frame repair:')) {
+    const im = blank(256, 256);
+    paint(im, backdrop);
+    figure(im, 40, 24, 172, 244, 6);
+    return encodePNG(im);
+  }
+  const parts = /Valid IDs: ([a-z,-]+(?: [a-z,-]+)*)\./.exec(prompt)?.[1].split(', ') || [];
+  if (parts[0]?.startsWith('host-')) {
+    const im = blank(256 * parts.length, 512);
+    paint(im, backdrop);
+    for (const [i, part] of parts.entries()) {
+      figure(im, i * 256 + 8, 12, 240, 570, 10);
+      if (part === 'host-take') rect(im, i * 256 + 8, 216, 100, 42, [194, 56, 30]);
+      if (part === 'host-give') rect(im, i * 256 + 44, 236, 168, 48, [241, 193, 65]);
+    }
+    return encodePNG(im);
+  }
+  if (parts.length > 1) {
+    const arena = parts[0].startsWith('arena-');
+    const im = arena ? blank(768, 1024) : blank(768, 384 * Math.ceil(parts.length / 2));
+    paint(im, backdrop);
+    if (arena) for (let i = 0; i < 12; i++) figure(im, i % 3 * 256 + 86, Math.floor(i / 3) * 256 + 34, 84 + i % 2 * 4, 192, 4);
+    else for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === 'cutin-oops' && prompt.includes('[skip-cutin-oops]')) continue;
+      figure(im, i % 2 * 384 + 50, Math.floor(i / 2) * 384 + 40, 288, 386, 4);
+    }
+    return encodePNG(im);
+  }
   if (asset.startsWith('arena-')) {
     const im = blank(1536, 1024);
     paint(im, backdrop);

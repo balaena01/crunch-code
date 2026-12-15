@@ -131,6 +131,8 @@ export class Guild {
     this.openSession = openSession || (() => {});
     this.getMascot = getMascot || (() => 'kujira');
     this.setMascot = setMascot || (() => {});
+    this.getHost = getHost || (() => 'kujira');
+    this.setHost = setHost || (() => {});
     // who plays whom in the arena: { "<model ref>" | "<provider>": characterId }
     this.getCast = getCast || (() => ({}));
     this.setCast = setCast || (() => {});

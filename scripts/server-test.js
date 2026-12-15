@@ -2714,6 +2714,9 @@ const gmId = await gmServerChecks({ check, request, sleep, tmp, dataDir });
   const again = await request('POST', '/api/characters/test-chara/session', {});
   check(again.status === 200 && again.json.session.id !== CS.id && again.json.session.kind === 'character', 'a deleted character session is made again when the character is opened');
   await request('DELETE', `/api/sessions/${again.json.session.id}`);
+  const { characterSheetChecks, preparedArtChecks } = await import('./lib/character-sheets-checks.mjs');
+  await characterSheetChecks({ request, check, until: until2 });
+  await preparedArtChecks({ request, check, until: until2 });
 }
 
 // ── 7e. over Tailscale only the machine's owner gets in (server/tailnet.js) ──

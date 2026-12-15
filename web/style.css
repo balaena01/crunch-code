@@ -2100,6 +2100,88 @@ html.is-mobile .ci-text { font-size: 32px; }
 .st-wrong { color: var(--lemon); line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .st-note { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--ink); border: 1px solid var(--line); font: inherit; font-size: 11px; padding: 3px 5px; }
 .st-card.busy .st-block button:not(.keep) { opacity: 0.55; }
+.gd-host-art { display: block; width: 84px; height: 84px; overflow: hidden; background: var(--panel2); }
+.gd-host-art img { display: block; width: 300%; height: auto; max-width: none; }
+.st-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.st-mode {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;
+  cursor: pointer; min-width: 0; min-height: 40px; border: 1px solid var(--line); padding: 7px 10px;
+  background: var(--panel2); color: var(--ink2); font: 15px/1.25 var(--display); text-align: left;
+}
+.st-mode b { font-weight: normal; }
+.st-mode span { font-size: 13px; }
+.st-mode[aria-pressed="true"] { color: var(--acc); border-color: var(--acc); box-shadow: inset 0 -3px var(--acc); }
+.st-plan { border-left: 3px solid var(--acc); padding: 8px 10px; background: var(--panel2); display: grid; gap: 7px; }
+.st-plan b { font: 15px/1.3 var(--display); }
+.st-plan p { margin: 3px 0 0; line-height: 1.5; }
+.st-need { color: var(--lemon); font-size: 12px; }
+.st-head b, .st-plan, .st-cell { overflow-wrap: anywhere; }
+.st-head .st-fold { margin-left: auto; font-size: 12px; }
+.st-head .st-steps { margin-left: 0; }
+.st-card :is(.st-sel,.chip,.st-note,.st-text) { max-width: 100%; min-width: 0; }
+.st-card .chip { white-space: normal; height: auto; min-height: 30px; line-height: 1.3; }
+.st-upload { display: inline-flex; min-width: 0; }
+.st-review { display: grid; gap: 8px; }
+.st-review .st-grid { grid-template-columns: repeat(auto-fit, minmax(min(170px,100%), 1fr)); }
+.st-review .st-cell { gap: 6px; opacity: 1; }
+.st-review .st-cell:has(.st-part input:checked) { box-shadow: inset 0 0 0 1px var(--acc); border-color: var(--acc); }
+.st-review .st-cell.warn .st-part b { color: var(--lemon); }
+.st-part { display: flex; align-items: center; gap: 6px; cursor: pointer; min-height: 26px; font-size: 13px; }
+.st-part input { margin: 0; width: 16px; height: 16px; accent-color: var(--acc); }
+.st-review .st-embedded { cursor: pointer; min-height: 32px; line-height: 1.4; }
+.st-review .st-embedded input { width: 16px; height: 16px; flex-shrink: 0; margin: 0; accent-color: var(--acc); }
+.st-placeholder { height: 96px; display: grid; place-items: center; color: var(--dim); background: var(--bg); }
+.st-poses .st-cell img, .st-poses .st-placeholder { height: clamp(138px,20vh,226px); image-rendering: auto; }
+.st-poses .st-placeholder { font: 34px/1 var(--display); }
+.st-review .st-note { font-size: 12px; padding: 7px 5px; margin-top: auto; }
+.st-history, .st-part-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.st-history .st-sel { flex: 1 1 70px; font-size: 12px; }
+.st-part-actions > * { flex: 1 1 auto; }
+.st-part-actions .chip { padding: 5px; flex: 1; }
+.st-part-actions .st-upload { flex: 1; }
+.st-review .st-select { gap: 6px; }
+.st-frame-tools { border-top: 1px solid var(--line); padding-top: 4px; }
+.st-frame-tools summary { cursor: pointer; font-size: 12px; color: var(--acc); padding: 5px 0; }
+.st-frame-body { display: grid; gap: 5px; margin: 3px 0; }
+.st-frame-body > * { margin: 0; min-width: 0; }
+.st-tiles {
+  align-self: center; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 3px;
+  width: min(100%,180px); justify-self: center;
+}
+.st-tiles .st-tile {
+  appearance: none; cursor: pointer; aspect-ratio: 1; box-sizing: border-box;
+  min-width: 0; padding: 0; border: 1px solid var(--line); background-color: var(--bg);
+  image-rendering: pixelated; background-repeat: no-repeat; touch-action: manipulation;
+}
+.st-tiles .st-tile:hover, .st-tiles .st-tile:focus-visible { border-color: var(--ink); }
+.st-tiles .st-tile[aria-pressed="true"] {
+  border-color: var(--acc); background-color: color-mix(in srgb,var(--acc) 22%,var(--bg));
+  box-shadow: inset 0 0 0 1px var(--acc);
+}
+.st-tiles .st-tile:focus-visible { outline: 2px solid var(--lemon); outline-offset: 0; }
+.st-frame-tools .st-upload, .st-frame-tools .chip, .st-frame-tools .st-sel { width: 100%; }
+@media (max-width: 560px) {
+  .studio { padding: 6px; }
+  .st-mode { padding: 6px; font-size: 13px; }
+  .st-review .st-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 5px; }
+  .st-pixels .st-cell:has(.st-frame-tools[open]) { grid-column: 1/-1; }
+  .st-pixels .st-cell:has(.st-frame-tools[open]) img { height: 145px; }
+  .st-pixels .st-frame-body { grid-template-columns: minmax(110px,1fr) minmax(0,1.2fr); gap: 4px; }
+  .st-pixels .st-frame-body .st-tiles { grid-column: 1; grid-row: 2 / span 3; }
+  .st-pixels .st-frame-body > :is(.st-frame,.st-frame-draw,.st-upload) { grid-column: 2; }
+  .st-pixels .st-frame-body .st-frame { min-height: 34px; }
+  .st-pixels .st-frame-body :is(p,.st-history) { grid-column: 1/-1; }
+  .st-pixels .st-frame-body .st-history { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.5fr); gap: 4px; }
+  .st-review .st-poses { grid-template-columns: 1fr; }
+  .st-review .st-poses .st-cell { display: grid; grid-template-columns: 36% 1fr; align-content: center; }
+  .st-poses .st-cell :is(img,.st-placeholder) { grid-column: 1; grid-row: 1/7; }
+  .st-poses .st-cell > :not(img,.st-placeholder) { grid-column: 2; }
+  .st-history > * { flex: 1 1 100%; }
+  .st-card .chip { min-height: 36px; }
+  .st-card .st-part-actions .chip { font-size: 12px; }
+  .st-card .st-part-actions > * { flex: 1 1 60px; }
+  .st-mode span { font-size: 12px; }
+}
 /* the studio does not use the input box (studio.js makes it read only; composer.js counts no keys and sends nothing;
    main.js takes no files and no voice): the box is dimmed and hatched, a line with the lock says so above it, and
    SEND, TELL NOW, FILE, VOICE and the mic are dimmed and cannot be pressed. STOP stays (it stops a studio action) */

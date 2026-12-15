@@ -396,7 +396,7 @@ async function prompt(params, loaded) {
     const asset = /3 columns and 2 rows/.test(text) ? 'arena-idle' : /3 columns and 3 rows/.test(text) ? 'portrait' : 'cutin-go';
     const backdrop = text.includes('[busy-bg]') ? 'busy' : /pure magenta/.test(text) ? 'magenta' : 'checker';
     const out = path.join(dir, `character_asset_${Date.now()}.png`);
-    fs.writeFileSync(out, drawAsset(asset, backdrop));
+    fs.writeFileSync(out, drawAsset(asset, backdrop, text));
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_sub', title: 'Run invoke_subagent', kind: 'other', status: 'completed', rawInput: raw });
     const refPart = text.includes('REFERENCE IMAGE FILES') ? text.split('REFERENCE IMAGE FILES')[1] : '';
     const refPaths = (refPart.match(/^- .+\.(png|jpe?g|webp)$/gim) || []).filter((l) => fs.existsSync(l.slice(2).trim())).length;
