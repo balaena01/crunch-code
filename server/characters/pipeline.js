@@ -91,13 +91,25 @@ export function loadSheet(dir) {
   return { dir, sheet: readJSON(f) };
 }
 
+// Finished portraits deliberately extend to the edge of a cell. The alpha
+// channel is already the final cutout, so don't flood-fill from those edges.
+export function finishedFaceMask(image, grid) {
+  if (image.width !== grid * PORTRAIT_CELL || image.height !== grid * PORTRAIT_CELL) return null;
+  const mask = new Uint8Array(image.width * image.height);
+  let count = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (image.data[i * 4 + 3] >= 128) { mask[i] = 1; count++; }
+  }
+  return count > 0 && count < mask.length ? mask : null;
+}
+
 // the background each template asks for ({{BACKGROUND}}). 'transparent': real alpha (Codex returns a PNG with it).
 // 'flat': one flat colour the character does not use, for a backend whose picture has no transparency (Grok Build,
 // Antigravity: JPEG; Gemini CLI's nanobanana): asked for "transparent", such an AI may paint a grey-and-white
 // checkerboard, a gradient or a floor instead, and a character touching the edge is cut there (maskOf)
 const KEY_COLOUR = 'one flat, solid colour that the character does not use: pure magenta #FF00FF (pure green #00FF00 instead if the character has any magenta, pink or purple). Every background pixel is exactly that one colour';
 const NO_FAKE = 'Never draw a checkerboard (grey-and-white squares that stand for transparency), a gradient, vignette, glow, halo, shadow, floor or texture';
-const BACKGROUNDS = {
+export const BACKGROUNDS = {
   transparent: {
     cutin: 'Background: completely transparent (real alpha). Do not draw any background colour, gradient, vignette, glow, halo or light panel; the pixels around the character stay fully transparent. No floor, no scenery, no frame, no text, no effects, no speed lines.',
     arena: 'Background: completely transparent (real alpha) in every cell. Do not draw any background colour, gradient, vignette, glow, halo, aura, light panel or shadow behind or around the character; the pixels between the character and the cell edges stay fully transparent. No floor, no scenery, no text, no grid lines, no frame numbers.',
@@ -114,7 +126,9 @@ const BACKGROUNDS = {
 export function promptFor(asset, sheet, note, { background = 'transparent' } = {}) {
   const DETAILS = (sheet.details || []).map((d, i) => `${i + 1}. ${d}`).join('\n') || '(none: follow the reference images)';
   const bg = BACKGROUNDS[background] || BACKGROUNDS.transparent;
-  const vars = { NAME: sheet.romaji ? `${sheet.romaji} (${sheet.name})` : sheet.name, LOOK: sheet.look, PERSONALITY: sheet.personality, NOTES: sheet.notes, ATTACK: sheet.attack, SKILL: sheet.skill, DETAILS, BACKGROUND: asset === 'portrait' ? bg.portrait : asset.startsWith('cutin-') ? bg.cutin : bg.arena };
+  // Single sheets (including the nine faces) can be requested without drafting the settings first.
+  const look = [sheet.look, sheet.description].filter(Boolean).join('. ');
+  const vars = { NAME: sheet.romaji ? `${sheet.romaji} (${sheet.name})` : sheet.name, LOOK: look, PERSONALITY: sheet.personality, NOTES: sheet.notes, ATTACK: sheet.attack, SKILL: sheet.skill, DETAILS, BACKGROUND: asset === 'portrait' ? bg.portrait : asset.startsWith('cutin-') ? bg.cutin : bg.arena };
   let body;
   if (asset === 'portrait') {
     const FACES_TEXT = FACES.map(([k, d], i) => `${i + 1}. ${(sheet.faces && sheet.faces[k]) || d}`).join('\n');
@@ -132,10 +146,10 @@ export function promptFor(asset, sheet, note, { background = 'transparent' } = {
 export function nextRaw(dir, asset) {
   const raw = path.join(dir, 'raw');
   fs.mkdirSync(raw, { recursive: true });
-  let n = 1;
-  const name = (i) => (i === 1 ? `${asset}.png` : `${asset}-v${i}.png`);
-  while (fs.existsSync(path.join(raw, name(n)))) n++;
-  return path.join(raw, name(n));
+  // Shared characters can have just the last revision, e.g. -v4 without v1 to v3.
+  const last = latestRaw(dir, asset);
+  const n = last ? Number(/-v(\d+)\.png$/.exec(last)?.[1] || 1) + 1 : 1;
+  return path.join(raw, n === 1 ? `${asset}.png` : `${asset}-v${n}.png`);
 }
 export function latestRaw(dir, asset) {
   const raw = path.join(dir, 'raw');
@@ -153,21 +167,27 @@ export function latestRaw(dir, asset) {
 // the instructions around an asset's prompt: draw, check against the checklist and the references,
 // redraw up to 3 times, save. save: how the picture is kept (copy it to a path, or name it on a FINAL line).
 // background: 'transparent' or 'flat' (the backend's: server/characters/backends.js)
-export function jobPrompt({ asset, sheet, note = '', save, extra = [], background = 'transparent' }) {
+export function jobPrompt({ asset, sheet, note = '', drawing, save, extra = [], background = 'transparent' }) {
   const flat = background === 'flat';
+  const guide = drawing?.hostGuide;
+  const references = guide
+    ? `Image ${guide} shows a DIFFERENT character. ${guide === 1 ? 'Follow its illustration style, shapes and proportions.' : 'Match the approved pose in Image 1 first. Consult the other character only for compatible drawing technique.'} Match the target identity to the written description and the other images, if present. Exclude Image ${guide} from all identity checks.`
+    : 'The attached images are reference images of the character (not edit targets): match the character design exactly.';
   return [
     'You are making a game asset for Crunch Code. Use your built-in image generation tool to generate the image described by the prompt below.',
-    `The attached images are reference images of the character (not edit targets): match the character design exactly. ${flat ? 'Ask for the flat one-colour background described in the prompt (pure magenta, or pure green), never a checkerboard that stands for transparency, and keep the character away from the edges.' : 'Ask for a transparent background.'}`,
+    `${references} ${flat ? 'Ask for the flat one-colour background described in the prompt (pure magenta, or pure green), never a checkerboard that stands for transparency, and keep the character away from the edges.' : 'Ask for a transparent background.'}`,
     ...extra,
     '',
     `CHECK YOUR IMAGE BEFORE YOU SAVE IT. After each generation, open the generated image and look at it closely next to the reference images. Go through the checklist under "Details that must match" item by item: zoom in on every accessory and pattern, count stripes and rings, and compare the colour, direction, shape and position of each part with the reference images themselves (the checklist is the minimum, not the whole list). Also check the pose, the framing, the facing and ${flat ? 'the flat one-colour background asked for in the prompt (no checkerboard, no gradient or floor, nothing touching the edges)' : 'the transparent background asked for in the prompt'}.`,
-    'If any item is wrong, generate again and name the exact correction in the new image prompt (for example "the scarf has exactly three cyan stripes in each group"). Make at most 3 generations in total and keep the one that passes the most items.',
+    drawing ? 'Generate this image ONCE. Do not regenerate it. Report issues for each affected part so the artist can choose what to redraw.' :
+      'If any item is wrong, generate again and name the exact correction in the new image prompt (for example "the scarf has exactly three cyan stripes in each group"). Make at most 3 generations in total and keep the one that passes the most items.',
     save,
     'Reply with the saved path, the pixel size, how many generations you made, and then one line per checklist item in the form "N. OK", "N. WRONG: what is still off", or "N. SKIP: not in the frame" for an item this framing does not show at all (for example boots in a bust). Never SKIP an item that is visible, even partly: check what is visible.',
+    ...(drawing ? [`Start each check line with the exact part ID in brackets, for example [${drawing.keys[0]}]. Valid IDs: ${drawing.keys.join(', ')}.`] : []),
     ...(asset.startsWith('cutin-') && (sheet.compare || []).length ? [boxAsk(sheet)] : []),
     '',
     'PROMPT:',
-    promptFor(asset, sheet, note, { background }),
+    drawing ? drawing.prompt : promptFor(asset, sheet, note, { background }),
   ].join('\n');
 }
 
@@ -178,8 +198,8 @@ export function inputsFor(dir, sheet, asset) {
   const idle = asset.startsWith('arena-') && asset !== 'arena-idle' ? latestRaw(dir, 'arena-idle') : null;
   const face = asset === 'portrait' ? latestRaw(dir, 'cutin-go') : null;
   const extra = [];
-  if (idle) extra.push("The last attached image is this character's idle sprite sheet: draw the new animation in exactly that pixel-art style, size, proportions and palette.");
-  if (face) extra.push("The last attached image is one of this character's cut-ins: draw the faces with the same face, the same details and the same pixel-art style.");
+  if (idle) extra.push(`Image ${refs.length + 1} is this character's idle sprite sheet: draw the new animation in exactly that pixel-art style, size, proportions and palette.`);
+  if (face) extra.push(`Image ${refs.length + 1} is one of this character's cut-ins: draw the faces with the same face, the same details and the same pixel-art style.`);
   return { images: [...refs, ...(idle ? [idle] : []), ...(face ? [face] : [])], extra };
 }
 
@@ -582,7 +602,9 @@ export function noteBackdrop(file, asset, img = null, mask = null) {
   const out = file.replace(/\.png$/, '.bg.txt');
   try {
     const im = img || decodePNG(fs.readFileSync(file));
-    const lines = backdropIssues(im, mask || maskOf(im, gridOf(asset)));
+    const nativeFace = asset === 'portrait' && finishedFaceMask(im, 3);
+    const lines = backdropIssues(im, mask || nativeFace || maskOf(im, gridOf(asset)))
+      .filter((line) => !nativeFace || !line.startsWith('BG. WRONG (background left)'));
     if (lines.length) fs.writeFileSync(out, `${lines.join('\n')}\n`);
     else fs.rmSync(out, { force: true });
     return lines;
@@ -757,7 +779,7 @@ function crop(im, b, pad = 0) {
   blit(im, out, pad - b.x0, pad - b.y0);
   return out;
 }
-function blit(src, dst, dx, dy) {
+export function blit(src, dst, dx, dy) {
   for (let y = 0; y < src.height; y++) {
     for (let x = 0; x < src.width; x++) {
       const s = (y * src.width + x) * 4;
@@ -769,7 +791,7 @@ function blit(src, dst, dx, dy) {
     }
   }
 }
-function scale(im, n) {
+export function scale(im, n) {
   const out = blank(im.width * n, im.height * n);
   for (let y = 0; y < out.height; y++) for (let x = 0; x < out.width; x++) {
     const s = (((y / n) | 0) * im.width + ((x / n) | 0)) * 4;
@@ -822,8 +844,30 @@ export async function importCharacterAsync({ dir, outDir, id = path.basename(dir
   return importCharacter({ dir, outDir, id, only });
 }
 
-export function importCharacter({ dir, outDir, id = path.basename(dir), only = null }) {
-  const bin = rustImgBin();
+// Recalculating a shared palette or the center of the head can change every
+// frame. Copy unaffected game pixels even when a source is a light export.
+function originalTiles(outDir, kind, config, cols, rows) {
+  if (!config || config.file !== kind + '.png' || !Number.isInteger(config.cell)) return null;
+  const file = path.join(outDir, kind + '.png');
+  if (!fs.existsSync(file)) return null;
+  const src = decodePNG(fs.readFileSync(file));
+  const size = config.cell;
+  if (src.width !== cols * size || src.height !== rows * size) return null;
+  return (out, x, y, col, row) => {
+    for (let j = 0; j < size; j++) {
+      const i = ((row * size + j) * src.width + col * size) * 4;
+      out.data.set(src.data.subarray(i, i + size * 4), ((y + j) * out.width + x) * 4);
+    }
+  };
+}
+
+export function importCharacter({ dir, outDir, id = path.basename(dir), only = null, frame = null }) {
+  const { sheet } = loadSheet(dir);
+  const keepRows = only?.some((a) => a.startsWith('arena-')) &&
+    (frame || ANIMS.some((a) => !only.includes('arena-' + a.name))) && fs.existsSync(path.join(outDir, 'arena.png'));
+  // The native importer always rebuilds whole sheets and rescales portraits.
+  const sharedFaces = sheet.origin === 'file' && (!only || only.includes('portrait'));
+  const bin = frame || keepRows || sharedFaces ? null : rustImgBin();
   if (bin) {
     try {
       const payload = JSON.stringify({
@@ -847,7 +891,6 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
       /* fall back to JS implementation */
     }
   }
-  const { sheet } = loadSheet(dir);
   fs.mkdirSync(outDir, { recursive: true });
   const want = (name) => !only || only.some((o) => name === o || name.startsWith(`${o}-`) || o.startsWith(`${name}-`));
   // what is there already stays for every picture that has no raw to make it from (a character read
@@ -912,7 +955,9 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
     reducePalette(frames.flatMap((F) => F.got.filter(Boolean).map((x) => x.art)), 24);
     const maxW = Math.max(...frames.flatMap((F) => F.got.filter(Boolean).map((x) => x.art.width)));
     const maxH = Math.max(...frames.flatMap((F) => F.got.filter(Boolean).map((x) => x.art.height)));
-    const cell = Math.ceil((Math.max(maxW, maxH) + 8) / 8) * 8;
+    const old = before.arena;
+    const retain = keepRows && old?.rows && originalTiles(outDir, 'arena', old, old.cols, old.rows.length);
+    const cell = Math.max(retain ? old.cell : 0, Math.ceil((Math.max(maxW, maxH) + 8) / 8) * 8);
     const feet = cell - 4;
     const cols = 6;
     const sheetImg = blank(cell * cols, cell * ANIMS.length);
@@ -923,7 +968,14 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
       if (!F) return;
       // vertical: jumps and knock-backs keep their motion (one shared offset); the rest stand on the line
       const lowest = Math.max(...F.got.filter(Boolean).map((x) => x.b.y1));
+      const prev = retain ? old.rows.findIndex((row) => row.name === a.name) : -1;
+      const changed = only?.includes('arena-' + a.name);
       F.got.forEach((x, i) => {
+        if (prev >= 0 && i < old.cols && i < old.rows[prev].frames && (!changed || (frame && i + 1 !== frame))) {
+          const extra = cell - old.cell;
+          retain(sheetImg, i * cell + Math.floor(extra / 2), r * cell + extra, i, prev);
+          return;
+        }
         if (!x) return;
         const im = x.art;
         // horizontal: centre on the lower body (the legs), so a swing or a skill effect doesn't push the body sideways
@@ -940,7 +992,8 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
     });
     fs.writeFileSync(path.join(outDir, 'arena.png'), encodePNG(sheetImg));
     const stand = (frames.find((F) => F.a.name === 'idle') || frames[0]).got.filter(Boolean).map((x) => x.art.height).sort((p, q) => p - q);
-    manifest.arena = { file: 'arena.png', cell, cols, feet, figure: stand[stand.length >> 1], facing: 'right', rows };
+    const figure = retain && !only.includes('arena-idle') && old.figure ? old.figure : stand[stand.length >> 1];
+    manifest.arena = { file: 'arena.png', cell, cols, feet, figure, facing: 'right', rows };
     for (const [r, a] of ANIMS.entries()) {
       if (!frames.find((x) => x.a === a)) continue;
       const row = blank(cell * a.frames, cell);
@@ -952,7 +1005,8 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
   const pf = want('portrait') ? latestRaw(dir, 'portrait') : null;
   if (pf) {
     const img = decodePNG(fs.readFileSync(pf));
-    const mask = maskOf(img, { cols: 3, rows: 3 });
+    const packed = sharedFaces && finishedFaceMask(img, 3);
+    const mask = packed || maskOf(img, { cols: 3, rows: 3 });
     const bgLeft = noteBackdrop(pf, 'portrait', img, mask).length;
     const cw = img.width / 3, ch = img.height / 3;
     const hs = [];
@@ -969,7 +1023,7 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
       if (top >= 0) hs.push(bottom - top + 1);
     }
     hs.sort((p, q) => p - q);
-    const p = Math.max(2, (hs[hs.length >> 1] || ch * 0.8) / PORTRAIT_HEAD);
+    const p = packed ? 1 : Math.max(2, (hs[hs.length >> 1] || ch * 0.8) / PORTRAIT_HEAD);
     const got = cells.map(({ cx, cy }) => {
       const art = downsampleArea(img, mask, p, cx, cy, cx + cw, cy + ch);
       const b = bbox(art);
@@ -977,15 +1031,21 @@ export function importCharacter({ dir, outDir, id = path.basename(dir), only = n
     });
     const ok = got.filter(Boolean);
     if (ok.length) {
-      reducePalette(ok.map((x) => x.art), 32);
+      if (!packed) reducePalette(ok.map((x) => x.art), 32);
       const med = (arr) => arr.sort((a, b) => a - b)[arr.length >> 1];
       const cxm = med(ok.map((x) => (x.b.x0 + x.b.x1) / 2));
       const bym = med(ok.map((x) => x.b.y1));
       const c = PORTRAIT_CELL;
       // the bottom of the scarf may leave the cell a little, so more of the hair (and the ahoge, a mood sign) stays
-      const sx = Math.round(c / 2 - cxm), sy = Math.round(c - 1 - bym + 5);
+      const sx = packed ? 0 : Math.round(c / 2 - cxm), sy = packed ? 0 : Math.round(c - 1 - bym + 5);
       const strip = blank(c * FACES.length, c);
+      const old = before.portrait;
+      const retain = frame && old?.cell === c && originalTiles(outDir, 'portrait', old, FACES.length, 1);
       got.forEach((x, i) => {
+        if (retain && i + 1 !== frame) {
+          const prev = old.faces?.indexOf(FACES[i][0]) ?? i;
+          if (prev >= 0 && prev < FACES.length) return retain(strip, i * c, 0, prev, 0);
+        }
         if (!x) return;
         const tile = blank(c, c);
         blit(x.art, tile, x.b.x0 + sx, x.b.y0 + sy);

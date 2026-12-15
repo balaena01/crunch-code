@@ -1,0 +1,77 @@
+/* Character workbench in the log panel. Keep its own scroll area above the turn transcript. */
+html[data-tavern] #app #studio {
+  --acc: var(--u-aqua); --ink: #f0fbff; --ink2: #b4d1dd; --dim: #8dadba;
+  --line: #365563; --bg: #05121b; --panel: #0b1e29; --panel2: #112f3b; --on: #061520;
+  max-height: 74%; pointer-events: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  scrollbar-color: #428699 #05131a; border-color: #4c919f;
+  background: linear-gradient(142deg,#102e3bef,#06121bf5 75%);
+  font-family: var(--u-ui);
+}
+html[data-tavern] #studio .st-head { color: var(--ink); padding: 2px 0 4px; font: 14px/1.4 var(--u-ui); }
+html[data-tavern] #studio .st-head b { font-weight: 750; letter-spacing: .04em; }
+html[data-tavern] #studio .st-head {
+  position: sticky; top: -8px; background: #0b2330; z-index: 2;
+  padding: 4px 6px; border-bottom: 1px solid var(--line);
+}
+html[data-tavern] #studio .st-head b { max-width: 46%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html[data-tavern] #studio { scroll-padding-top: 54px; }
+html[data-tavern] #studio .st-mode {
+  position: relative; color: #aecbd6; background: linear-gradient(#193b48,#0b1c26);
+  font: 650 13px/1.25 var(--u-ui); border: 1px solid #406370;
+  clip-path: polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
+}
+html[data-tavern] #studio .st-mode span { letter-spacing: .04em; font: 16px/1 var(--u-game); }
+html[data-tavern] #studio .st-mode[aria-pressed="true"] {
+  color: #e6ffff; border-color: #74ecf5; background: linear-gradient(110deg,#1b5765,#0b2b36);
+  box-shadow: inset 0 -3px #82faff,inset 0 0 16px #47dcea36;
+}
+html[data-tavern] #studio .st-mode b { font-weight: 700; }
+html[data-tavern] #studio .st-mode:focus-visible { outline: 2px solid var(--u-amber); outline-offset: -4px; }
+html[data-tavern] #studio .st-plan {
+  background: linear-gradient(100deg,#143844,#0b1c27 90%);
+  border-left: 2px solid var(--u-amber); color: #ffda9b; padding: 9px 12px;
+}
+html[data-tavern] #studio .st-plan b { font: 700 14px/1.35 var(--u-ui); }
+html[data-tavern] #studio .st-dim { color: #a7c7d2; font: 12px/1.55 var(--u-ui); }
+html[data-tavern] #studio .st-block { background: #081a24dc; }
+html[data-tavern] #studio .st-block > summary { font: 600 13px/1.35 var(--u-ui); min-height: 36px; }
+html[data-tavern] #studio .st-block > summary::after { content: '+'; color: var(--u-aqua); margin-left: auto; }
+html[data-tavern] #studio .st-block[open] > summary::after { content: '−'; }
+html[data-tavern] #studio .st-block[open] > summary { background: #143441; }
+html[data-tavern] #studio .st-block > summary i { font: 14px/1 var(--u-game); flex-shrink: 0; }
+html[data-tavern] #studio .st-cell { background: linear-gradient(160deg,#11323f,#0a1923 65%); }
+html[data-tavern] #studio .st-cell b { font: 600 12px/1.4 var(--u-ui); }
+html[data-tavern] #studio .st-tiles .st-tile {
+  clip-path: polygon(4px 0,100% 0,100% calc(100% - 4px),calc(100% - 4px) 100%,0 100%,0 4px);
+}
+html[data-tavern] #studio .st-tiles .st-tile[aria-pressed="true"] { --acc: var(--u-amber); }
+html[data-tavern] #studio .st-placeholder {
+  color: #77b5c9; border: 1px dashed #325462;
+  background: repeating-linear-gradient(125deg,#0b2330 0 2px,#0a1a25 2px 8px);
+}
+html[data-tavern] #studio :is(.st-text,.st-note,.st-sel) {
+  background: #05121bea; border: 1px solid #395d6a; color: var(--ink);
+  font: 13px/1.4 var(--u-ui); min-height: 32px; padding: 5px;
+}
+html[data-tavern] #studio :is(.st-text,.st-note,.st-sel):focus { border-color: var(--u-aqua); }
+html[data-tavern] #app #studio :is(.chip,.st-drop) {
+  border: 1px solid #537986; box-shadow: inset 0 1px 0 #91fcff24;
+  font: 650 12px/1.4 var(--u-ui); color: #e5f5fb; min-height: 32px;
+  background: linear-gradient(#1a3c49,#0b202c);
+  clip-path: polygon(6px 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%,0 6px);
+}
+html[data-tavern] #app #studio .chip:is(.st-apply,.st-generate,.st-selected:enabled,.st-frame-draw:enabled) {
+  color: #041e24; border-color: #a8ffff; background: linear-gradient(115deg,#a4fbf3,#55c8de);
+}
+html[data-tavern] #app #studio :is(.chip,.st-drop):disabled { opacity: .57; }
+html[data-tavern] #app #studio :is(.chip,.st-drop):enabled:is(:hover,:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--u-amber); border-color: var(--u-amber); filter: brightness(1.13);
+}
+html[data-tavern] .gd-use-host { color: var(--u-aqua); border-color: #52a7b8; }
+html[data-tavern-phone] #app #studio { max-height: 80%; }
+html[data-tavern-phone] #app #studio :is(.chip,.st-drop) { min-height: 38px; }
+html[data-tavern-phone] #app #studio :is(input.st-note,textarea) { font-size: 16px; }
+html[data-tavern-phone] #studio .st-steps { display: none; }
+html.studio-mode[data-tavern] #app .composer :is(#input,#btn-send,#btn-steer,#btn-mic) { display: none !important; }
+html.studio-mode[data-tavern] body:not(.busy) #app .composer .actions { display: none; }
+html.studio-mode[data-tavern] #app .composer .st-locked { color: #afccd6; border: 0; padding: 2px; margin: 0; }

@@ -32,7 +32,9 @@ export class GuildHeroes {
     // the mascot first; the others keep the server's order (built-in ones, then your own)
     const list = [...(data.characters || [])].sort((a, b) => (b.id === mascot) - (a.id === mascot));
     for (const c of list) {
-      const face = this.charFace(c);
+      const host = c.id === this.getHost();
+      const face = c.ultimate && !c.builtIn && (!c.portrait || document.documentElement.hasAttribute('data-tavern'))
+        ? h('span.gd-host-art', h('img', { src: c.ultimate, alt: c.name, loading: 'lazy' })) : this.charFace(c);
       const open = async () => {
         try {
           const r = await api('POST', `/api/characters/${encodeURIComponent(c.id)}/session`, {});
@@ -45,7 +47,7 @@ export class GuildHeroes {
       grid.append(
         h(
           'div.gd-char',
-          { class: c.id === mascot ? 'mascot' : null },
+          { class: c.id === mascot ? 'mascot' : null, dataset: { character: c.id } },
           face,
           h('div.gd-char-name', h('b', c.name), h('small', c.romaji || c.id)),
           h(
@@ -53,6 +55,7 @@ export class GuildHeroes {
             h('span.gd-badge', c.builtIn ? t('guild.chr.builtIn') : t('guild.chr.own')),
             c.fromFile && !c.drawn ? h('span.gd-badge', { title: t('guild.chr.fromFile.help') }, `📦 ${t('guild.chr.fromFile')}`) : h('span.gd-badge', t('guild.chr.drawn', { n: c.drawn, total: c.total })),
             c.id === mascot ? h('span.gd-badge.mascot', `★ ${t('guild.chr.mascot')}`) : null,
+            c.ultimate || c.hostDrawn ? h('span.gd-badge', host ? t('studio.host.on') : t('studio.host.count', { n: c.ultimate ? 3 : c.hostDrawn })) : null,
           ),
           h(
             'div.gd-char-acts',
@@ -62,6 +65,11 @@ export class GuildHeroes {
               this.sound('equip');
               this.rerender();
             } } }, t('guild.chr.makeMascot')),
+            c.ultimate ? h('button.chip.mini.gd-use-host', { type: 'button', disabled: host, on: { click: () => {
+              this.setHost(c);
+              this.sound('equip');
+              this.rerender();
+            } } }, host ? t('studio.host.on') : t('studio.host.use')) : null,
             h('button.chip.mini', { type: 'button', disabled: !c.share, title: c.share ? t('guild.chr.export.help') : t('guild.chr.export.notYet'), 'aria-expanded': 'false', on: { click: (e) => {
               const box = e.currentTarget.closest('.gd-char').querySelector('.gd-char-export');
               box.hidden = !box.hidden;
@@ -73,9 +81,9 @@ export class GuildHeroes {
         ),
       );
     }
-    const nameIn = h('input.gd-input', { placeholder: t('guild.chr.name.ph'), maxLength: 40, disabled: !ready.length });
-    const romajiIn = h('input.gd-input', { placeholder: t('guild.chr.romaji.ph'), maxLength: 60, disabled: !ready.length });
-    const create = h('button.chip', { type: 'button', disabled: !ready.length, on: { click: async () => {
+    const nameIn = h('input.gd-input', { placeholder: t('guild.chr.name.ph'), maxLength: 40 });
+    const romajiIn = h('input.gd-input', { placeholder: t('guild.chr.romaji.ph'), maxLength: 60 });
+    const create = h('button.chip', { type: 'button', on: { click: async () => {
       if (!nameIn.value.trim()) {
         nameIn.focus();
         return;

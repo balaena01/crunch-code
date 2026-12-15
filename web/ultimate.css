@@ -1,5 +1,6 @@
 @import url("./ultimate-music.css");
 @import url("./ultimate-panels.css");
+@import url("./ultimate-studio.css");
 @import url("./ultimate-sessions.css");
 /* Opt-in guild tavern. Chat, the composer and inspectors stay in the DOM. */
 html[data-tavern] {

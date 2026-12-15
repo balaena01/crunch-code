@@ -7,19 +7,20 @@
 //                              so the model can compare details itself
 //   character_create  normal   a new character from reference images in the user's folders (and its session)
 //   character_set     normal   its settings (the words the drawing follows)
-//   character_run     normal   a studio action as its session's turn: draft · trial · full · redraw · import ·
-//                    (danger)  locate · count. Drawing many pictures (full, or more than DRAW_ASK at once) is asked
+//   character_run     normal   a studio action: draft, trial, quick, full, repair, ultimate, redraw, import, locate,
+//                    (danger)  count. Drawing many pictures (quick, full, or over DRAW_ASK at once) is asked
 //                              every time: each picture takes minutes and uses the backend's plan or credits
 // Built-in characters (くじら) are read only. There is no delete: the studio has none (the pictures cost to draw).
 import fs from 'node:fs';
 import path from 'node:path';
 import { ASSETS, latestRaw } from '../characters/pipeline.js';
+import { HOST_ASSETS, sheetJobs, validFrame } from '../characters/sheets.js';
 import { decodeImage } from '../characters/image.js';
 import { encodePNG } from '../characters/png.js';
 import { resolveInside } from '../tools.js';
 import { msg } from '../i18n.js';
 
-export const ACTIONS = ['draft', 'trial', 'full', 'redraw', 'import', 'locate', 'count'];
+export const ACTIONS = ['draft', 'trial', 'quick', 'repair', 'ultimate', 'full', 'redraw', 'import', 'locate', 'count'];
 const TRIAL = ['arena-idle', 'cutin-go'];
 const DRAW_ASK = 4; // more pictures than this in one action: asked every time, like full
 const MAX_SIDE = 1568; // a picture given to the model: at most this many pixels on its long side
@@ -34,7 +35,7 @@ export const STUDIO_DEFS = [
   { name: 'character_image', level: 'read', description: 'Look at one picture of a character, as an image: a picture by its name (cutin-go, arena-idle, portrait, …: the latest drawn), or a file from character_read (ref/…, raw/…, compare/…, preview.png). Compare a drawn picture with the reference images detail by detail.', properties: { id: cid, file: { type: 'string', description: 'A picture name (cutin-go) or a file of the character (ref/front.png, compare/cutin-go.png, preview.png).' } }, required: ['id', 'file'] },
   { name: 'character_create', level: 'normal', description: "Create a character (and its studio session) from reference images in the user's folders (PNG or JPEG, up to 6). Then draft its settings with character_run action draft.", properties: { name: { type: 'string', description: 'Its name (up to 40 characters).' }, romaji: { type: 'string', description: 'Its name in Latin letters (it becomes the id).' }, description: str, refs: { type: 'array', items: { type: 'string' }, description: "Paths of reference images in the user's folders." } }, required: ['name'] },
   { name: 'character_set', level: 'normal', description: "Change a character's settings: the words the drawing follows. Built-in characters cannot be changed.", properties: { id: cid, name: str, romaji: str, description: str, about: str, look: str, details: { type: 'array', items: { type: 'string' }, description: 'The details checklist (each line one detail the pictures must keep).' }, personality: str, attack: str, skill: str, notes: str, backend: { type: 'string', description: 'The drawing backend (from characters_list): codex, grok, antigravity or gemini.' } }, required: ['id'] },
-  { name: 'character_run', level: 'normal', description: `Run a studio action as the character's session turn (you get a notice when it ends): draft (the settings from the references), trial (the idle animation and the "go" cut-in; with two backends, a draw-off), full (every picture not drawn yet: asked every time), redraw (assets again, with a note saying exactly what to change), import (the latest pictures into the app's files), locate (find the compare parts), count (count stripes and rings again). Drawing more than ${DRAW_ASK} pictures at once is asked every time (full too): it is deferred: the tool answers at once ("Deferred (d…)") and its card waits for the user; when they allow it, Crunch Code runs the call once and you get a notice. Built-in characters cannot be run.`, properties: { id: cid, action: { type: 'string', enum: ACTIONS }, backend: { type: 'string', description: "The drawing backend (default: the character's): codex, grok, antigravity or gemini (Codex, Grok Build, Antigravity, Gemini CLI; characters_list says which are ready)." }, backends: { type: 'array', items: { type: 'string' }, description: 'trial only: two backends for a draw-off.' }, assets: { type: 'array', items: { type: 'string' }, description: `redraw only: the pictures to draw again (${ASSETS.join(', ')}).` }, note: { type: 'string', description: 'redraw: what to change, concretely (up to 600 characters).' } }, required: ['id', 'action'] },
+  { name: 'character_run', level: 'normal', description: `Run a studio action as the character's session turn (you get a notice when it ends): draft (the settings from the references), trial (the idle animation and the "go" cut-in; with two backends, a draw-off), quick (group the missing 2D parts in up to six sheets, always ask), repair (group selected 2D assets once), ultimate (one tavern host sheet with missing or selected poses), full (every missing 2D picture separately, always ask), redraw (assets again, with a note saying exactly what to change), import (the latest pictures into the app's files), locate (find the compare parts), count (count stripes and rings again). Drawing more than ${DRAW_ASK} pictures at once is asked every time (full and quick too): it is deferred: the tool answers at once ("Deferred (d…)") and its card waits for the user; when they allow it, Crunch Code runs the call once and you get a notice. Built-in characters cannot be run.`, properties: { id: cid, action: { type: 'string', enum: ACTIONS }, backend: { type: 'string', description: "The drawing backend (default: the character's): codex, grok, antigravity or gemini (Codex, Grok Build, Antigravity, Gemini CLI; characters_list says which are ready)." }, backends: { type: 'array', items: { type: 'string' }, description: 'trial only: two backends for a draw-off.' }, assets: { type: 'array', items: { type: 'string' }, description: `redraw or repair: the selected 2D parts (${ASSETS.join(', ')}). For ultimate omit to draw missing poses or select from ${HOST_ASSETS.join(', ')}.` }, frame: { type: 'integer', description: 'Repair only: select one existing animation or portrait in assets, then choose one frame (1-based, in row order). Other frames are preserved.' }, note: { type: 'string', description: 'For a correction, what to change, concretely (up to 600 characters).' } }, required: ['id', 'action'] },
 ];
 
 // what a studio turn did, from its events (sessions.js: GameMaster's notice when it ends)
@@ -58,7 +59,10 @@ export function studioOf(events, display) {
       } catch {
         /* the id says it */
       }
-      (e.ok ? drawn : failed).push(String(asset).slice(0, 40));
+      for (const part of String(asset).split(', ')) {
+        const success = e.ok || e.images?.some((img) => path.basename(String(img?.path || img)).replace(/(?:-v\d+)?\.png$/, '') === part);
+        (success ? drawn : failed).push(part.slice(0, 40));
+      }
     } else if (c.name === 'count_check' && e.ok) {
       counted++;
       const m = /^(\d+) difference/.exec(String(e.summary || ''));
@@ -175,7 +179,8 @@ export function studioHandlers(deps) {
         } catch {
           missing = [];
         }
-        return { id: c.id, name: c.name, builtIn: c.builtIn, refs: c.refs, drawn: c.drawn, total: c.total, missing, imported: c.imported, backend: c.backend, session: sessionInfo(c.sessionId) };
+        return { id: c.id, name: c.name, builtIn: c.builtIn, refs: c.refs, drawn: c.drawn, total: c.total, missing, imported: c.imported,
+          quickSheets: sheetJobs(missing).length, hostReady: !!c.ultimate, hostDrawn: c.hostDrawn, backend: c.backend, session: sessionInfo(c.sessionId) };
       });
       const backends = st.backends().map((b) => ({ id: b.id, label: b.label, ready: !!b.ready, ...(b.reason ? { why: b.reason } : {}) }));
       return ok(data({ characters, backends }), `${characters.length} characters`);
@@ -192,7 +197,10 @@ export function studioHandlers(deps) {
         builtIn: d.builtIn,
         settings: { name: sh.name, romaji: sh.romaji, description: sh.description, about: sh.about, look: sh.look, details: sh.details || [], compare: (sh.compare || []).map((c) => ({ label: c.label, ref: c.ref })), personality: sh.personality, attack: sh.attack, skill: sh.skill, notes: sh.notes, doubts: sh.doubts || [], backend: sh.backend },
         refs: sh.refs || [],
-        pictures: d.raws.map((x) => ({ asset: x.asset, file: x.file, ...(x.wrong && x.wrong.length ? { off: x.wrong } : {}), ...(Object.keys(x.trial || {}).length ? { trial: Object.fromEntries(Object.entries(x.trial).map(([b, t]) => [b, t.file])) } : {}) })),
+        quickSheets: d.quickCount,
+        hostReady: !!d.ultimate,
+        poses: d.hostRaws.map(({ asset, file, wrong }) => ({ asset, file, off: wrong || [] })),
+        pictures: d.raws.map((x) => ({ asset: x.asset, file: x.file, frames: x.frames, ...(x.wrong && x.wrong.length ? { off: x.wrong } : {}), ...(Object.keys(x.trial || {}).length ? { trial: Object.fromEntries(Object.entries(x.trial).map(([b, t]) => [b, t.file])) } : {}) })),
         compare: d.compare,
         preview: d.preview,
         imported: d.imported,
@@ -207,7 +215,7 @@ export function studioHandlers(deps) {
       if (r.err) return fail(r.err, 'no such character');
       const want = String(a.file || '').trim();
       let abs = null;
-      if (ASSETS.includes(want)) abs = latestRaw(r.w.dir, want);
+      if (ASSETS.includes(want) || HOST_ASSETS.includes(want)) abs = latestRaw(r.w.dir, want);
       else if (/^(ref|raw|compare)\/[\w./-]{1,120}$|^preview\.png$/.test(want) && !want.includes('..')) abs = path.join(r.w.dir, ...want.split('/'));
       else return fail(`"${want.slice(0, 80)}": give a picture name (${ASSETS.join(', ')}) or a file of the character (ref/…, raw/…, compare/…, preview.png).`);
       if (!abs || !fs.existsSync(abs)) return fail(`${r.w.id} has no ${want} yet.`, 'not there');
@@ -277,19 +285,31 @@ export function studioHandlers(deps) {
       const action = String(a.action || '');
       if (!ACTIONS.includes(action)) return fail(`action is one of ${ACTIONS.join(', ')}.`);
       const d0 = st.detail(r.w.id);
-      if (['draft', 'trial', 'full'].includes(action) && !(d0.sheet.refs || []).length) return fail(`${r.w.id} has no reference image: add them first (character_create takes them).`);
+      if (!(d0.sheet.refs || []).length && (['draft', 'trial', 'full'].includes(action) ||
+          (action === 'quick' && !d0.hostDrawn && !d0.drawn && !d0.cutin && !d0.ultimate))) {
+        return fail(`${r.w.id} has no reference image: add them first (character_create takes them).`);
+      }
       const ready = backendsNow();
       const wanted = action === 'trial' && Array.isArray(a.backends) && a.backends.length ? [...new Set(a.backends.map(String))].slice(0, 2) : [String(a.backend || d0.sheet.backend || 'codex')];
       const notReady = wanted.filter((b) => !ready.get(b) || !ready.get(b).ready);
-      if (['draft', 'trial', 'full', 'redraw', 'locate', 'count'].includes(action) && notReady.length) return fail(`Backend not ready: ${notReady.join(', ')}. Ready now: ${[...ready.values()].filter((b) => b.ready).map((b) => b.id).join(', ') || 'none'}.`);
-      const assets = action === 'redraw' ? (Array.isArray(a.assets) ? a.assets : []).filter((x) => ASSETS.includes(x)) : [];
-      if (action === 'redraw' && !assets.length) return fail(`redraw needs assets: some of ${ASSETS.join(', ')}.`);
+      if (['draft', 'trial', 'quick', 'repair', 'ultimate', 'full', 'redraw', 'locate', 'count'].includes(action) && notReady.length) return fail(`Backend not ready: ${notReady.join(', ')}. Ready now: ${[...ready.values()].filter((b) => b.ready).map((b) => b.id).join(', ') || 'none'}.`);
+      const selection = ['redraw', 'repair', 'ultimate'].includes(action);
+      const allowed = action === 'ultimate' ? HOST_ASSETS : ASSETS;
+      const assets = selection && Array.isArray(a.assets) ? allowed.filter((x) => a.assets.includes(x)) : [];
+      if (selection && !assets.length && !(action === 'ultimate' && a.assets == null)) return fail(`${action} needs assets: some of ${allowed.join(', ')}.`);
+      if (action === 'ultimate' && !assets.length && d0.hostRaws.every((x) => x.file)) return fail('Every pose is ready. Select poses with assets to redraw them.');
+      const frame = a.frame;
+      if (frame != null && (action !== 'repair' || assets.length !== 1 || !validFrame(assets[0], frame) || !d0.raws.some((x) => x.asset === assets[0] && x.file))) {
+        return fail('Choose one existing animation or portrait and a frame number within it.');
+      }
       const missing = d0.raws.filter((x) => !x.file).map((x) => x.asset);
-      if (action === 'full' && !missing.length) return fail(`${r.w.id}: every picture is drawn already. Use redraw for some of them.`);
-      const pictures = action === 'trial' ? TRIAL.length * wanted.length : action === 'full' ? missing.length : action === 'redraw' ? assets.length : 0;
+      const all = action === 'full' || action === 'quick';
+      if (all && !missing.length) return fail(`${r.w.id}: every picture is drawn already. Use redraw for some of them.`);
+      const pictures = ({ trial: TRIAL.length * wanted.length, full: missing.length, redraw: assets.length,
+        quick: d0.quickCount, repair: sheetJobs(assets).length, ultimate: 1 })[action] || 0;
       const labels = wanted.map((b) => (ready.get(b) ? ready.get(b).label : b)).join(' + ');
       const note = String(a.note || '').slice(0, 600);
-      const level = action === 'full' || pictures > DRAW_ASK ? 'danger' : 'normal';
+      const level = all || pictures > DRAW_ASK || assets.length > DRAW_ASK ? 'danger' : 'normal';
       const s0 = (() => {
         const sid = st.summary(r.w.id).sessionId;
         return sid && store.sessions.get(sid);
@@ -298,13 +318,13 @@ export function studioHandlers(deps) {
       // (in the language of the page that started this turn: the user reads it on the BOSS)
       const lang = deps.uiLang === 'en' ? 'en' : 'ja';
       const what = pictures ? msg(lang, 'gmAsk.draw', { n: pictures, labels }) : action === 'import' ? msg(lang, 'gmAsk.import') : msg(lang, 'gmAsk.look', { labels });
-      const d = await permit(level, 'character_run', { target: `${d0.name} · ${action.toUpperCase()} · ${pictures} picture(s) · ${labels}`, note: what, preview: [action === 'redraw' ? `assets: ${assets.join(', ')}` : '', note ? `note: ${note}` : ''].filter(Boolean).join('\n') });
+      const d = await permit(level, 'character_run', { target: `${d0.name} · ${action.toUpperCase()} · ${pictures} picture(s) · ${labels}`, note: what, preview: [assets.length ? `assets: ${assets.join(', ')}` : '', frame ? `frame: ${frame}` : '', note ? `note: ${note}` : ''].filter(Boolean).join('\n') });
       if (d === 'deny') return fail('The user refused to run this.', 'refused');
       const s = sessionOf(r.w.id);
       if (store.runs.has(s.id)) return fail(`${r.w.id}'s session #${s.seq} is working now: wait for its notice.`, 'busy');
       host.watch(s.id, true);
-      const body = { action, ...(action === 'trial' && wanted.length > 1 ? { backends: wanted } : { backend: wanted[0] }), ...(assets.length ? { assets } : {}), ...(note ? { note } : {}) };
-      const label = `🎨 ${action.toUpperCase()}${assets.length ? ` · ${assets.join(', ')}` : ''}${note ? ` · ${note.slice(0, 80)}` : ''}`;
+      const body = { action, ...(action === 'trial' && wanted.length > 1 ? { backends: wanted } : { backend: wanted[0] }), ...(assets.length ? { assets } : {}), ...(frame ? { frame } : {}), ...(note ? { note } : {}) };
+      const label = `🎨 ${action.toUpperCase()}${assets.length ? ` · ${assets.join(', ')}` : ''}${frame ? ` #${frame}` : ''}${note ? ` · ${note.slice(0, 80)}` : ''}`;
       const started = store.startTurn(s.id, { content: label, display: { text: label, from: 'gm' }, character: body }, { uiLang: deps.uiLang || 'ja' });
       return ok({ id: r.w.id, action, pictures, backend: labels, session: { n: s.seq, id: s.id }, turnId: started.turnId, next: 'You get a notice when it ends.' }, `${action} started · ${pictures} picture(s)`);
     },

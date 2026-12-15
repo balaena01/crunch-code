@@ -2,6 +2,7 @@
 // characterRoute with deps (store, studio, readJson, sendJson); this file does not import server/index.js.
 import { reqLang } from '../i18n.js';
 import { MAX_SHARE_BYTES } from '../characters/share.js';
+import { httpError } from '../sessions.js';
 
 // /api/characters…: list, create (with its session), settings, reference images, draw-off pick,
 // and studio actions (they run as the character session's turns)
@@ -20,7 +21,7 @@ export async function characterRoute(req, res, url, p, m, { store, studio, readJ
     const id = studio.importShare(await readJson(req, MAX_SHARE_BYTES));
     return sendJson(res, 201, { character: studio.summary(id) });
   }
-  const cm = p.match(/^\/api\/characters\/([a-z0-9-]{1,40})(?:\/(refs|adopt|run|session|export))?$/);
+  const cm = p.match(/^\/api\/characters\/([a-z0-9-]{1,40})(?:\/(refs|adopt|run|session|export|art))?$/);
   if (!cm) return sendJson(res, 404, { error: 'not found' });
   const [, id, sub] = cm;
   if (!sub && m === 'GET') return sendJson(res, 200, studio.detail(id));
@@ -34,6 +35,12 @@ export async function characterRoute(req, res, url, p, m, { store, studio, readJ
   }
   if (sub === 'refs' && m === 'DELETE') {
     studio.removeRef(id, String(url.searchParams.get('ref') || ''));
+    return sendJson(res, 200, studio.detail(id));
+  }
+  if (sub === 'art' && m === 'POST') {
+    const body = await readJson(req, 12 * 1024 * 1024);
+    if (store.runs.has(studio.summary(id).sessionId)) throw httpError(409, 'err.turnRunning');
+    studio.replaceArt(id, body);
     return sendJson(res, 200, studio.detail(id));
   }
   if (sub === 'export' && m === 'GET') {
@@ -55,11 +62,16 @@ export async function characterRoute(req, res, url, p, m, { store, studio, readJ
     studio.attachSession(id, s.id);
     return s;
   };
-  if (sub === 'session' && m === 'POST') return sendJson(res, 200, { session: store.meta(sessionOf()) });
+  if (sub === 'session' && m === 'POST') {
+    const session = sessionOf();
+    if (!store.runs.has(session.id)) studio.preparePixels(id);
+    return sendJson(res, 200, { session: store.meta(session) });
+  }
   if (sub === 'run' && m === 'POST') {
     const body = await readJson(req, 64 * 1024);
     const s = sessionOf();
-    const label = `🎨 ${String(body.action || '').toUpperCase()}${Array.isArray(body.assets) && body.assets.length ? ` · ${body.assets.join(', ')}` : ''}${body.note ? ` · ${String(body.note).slice(0, 80)}` : ''}`;
+    const frame = Number.isInteger(body.frame) ? ` #${body.frame}` : '';
+    const label = `🎨 ${String(body.action || '').toUpperCase()}${Array.isArray(body.assets) && body.assets.length ? ` · ${body.assets.join(', ')}` : ''}${frame}${body.note ? ` · ${String(body.note).slice(0, 80)}` : ''}`;
     const r = store.startTurn(s.id, { content: label, display: { text: label }, character: body }, { uiLang: reqLang(req) });
     return sendJson(res, 202, { ...r, sessionId: s.id });
   }

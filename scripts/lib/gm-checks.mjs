@@ -1413,6 +1413,11 @@ export async function gmUnitChecks({ check }) {
     const back = small && decodePNG(small.data);
     c(small && small.width === 1067 && small.height === 14 && back.width === 1067 && Array.from(back.data.slice(0, 4)).join() === '10,200,30,255' && S.forModel(Buffer.from('not a picture')) === null, `a big picture goes to the model at most 1568 px on its long side, colours kept (${small && `${small.width}×${small.height}`})`);
     const st = S.studioOf(evs, { text: '🎨 REDRAW · cutin-go' });
+    const partial = S.studioOf([
+      { type: 'tool.call', id: 'host-take', name: 'image_gen', args: J({ asset: 'host-take, host-give' }) },
+      { type: 'tool.result', id: 'host-take', ok: false, images: ['raw/host-give-v2.png'] },
+    ], { text: '🎨 ULTIMATE' });
+    c(partial?.action === 'ultimate' && J(partial.drawn) === J(['host-give']) && J(partial.failed) === J(['host-take']), 'a partly successful sheet names just the pose that needs a retry');
     c(J(st) === J({ action: 'redraw', drawn: ['arena-idle'], failed: ['cutin-go'], counted: 1, diffs: 2 }) && S.studioOf([], { text: 'hi' }) === null, `a studio turn's events → what it drew, what it could not, the count's differences (${J(st)})`);
     const text = P.noticeText([{ kind: 'end', id: 'x', seq: 7, title: 'GMテスト', outcome: 'ok', studio: st }]);
     const view = P.noticeView([{ kind: 'end', id: 'x', seq: 7, title: 'GMテスト', outcome: 'ok', studio: st }]);
@@ -4067,6 +4072,11 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const FU = await deferTurn('all of it [gm-chara-run:gm-chara:full]');
     const fr = FU.ev;
     const FU2 = await answerDeferred(FU.p, 'deny');
+    const quick = await deferTurn('compact [gm-chara-run:gm-chara:quick]');
+    const denied = await answerDeferred(quick.p, 'deny');
+    c(quick.ev?.tool === 'gm:character_run' && quick.ev.risk === 'high' && quick.ev.noAlways &&
+      /QUICK · 6 picture\(s\)/.test(quick.ev.target) && denied.st?.state === 'refused',
+      'the grouped drawings ask every time and show the sheet count');
     // (its note in the page's language: Japanese here, no X-Crunch-Lang)
     c(FU.t && /character_run: ok \| Deferred/.test(said(FU.t)) && fr && fr.tool === 'gm:character_run' && fr.risk === 'high' && fr.noAlways && /FULL · \d+ picture\(s\)/.test(fr.target) && /\d+ 枚の絵を .+ で描く。1 枚に数分かかり、その AI のプランかクレジットを使う/.test(fr.note) && FU2.st && FU2.st.state === 'refused', `drawing every missing picture is asked every time (deferred), with how many and which backend (${fr && fr.target} — ${fr && fr.note})`);
     // Claude Code looks at the picture over MCP: an image item in the answer

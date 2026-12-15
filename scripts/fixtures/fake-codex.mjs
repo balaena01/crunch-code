@@ -102,10 +102,15 @@ if (argv[0] === 'exec') {
   }
   const m = prompt.match(/copy only that PNG to (\S+?) \(relative to the working directory\)/);
   if (!m || sandbox !== 'workspace-write') process.exit(3);
+    if (prompt.includes('[require-image]') && !argv.some((a) => a.startsWith('--image=') && fs.existsSync(a.slice(8)))) process.exit(4);
   const target = path.join(cwd, m[1]);
   const asset = path.basename(target).replace(/(-v\d+)?\.png$/, '');
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, drawAsset(asset));
+  fs.writeFileSync(target, drawAsset(asset, null, prompt));
+  if (asset === 'sheet-cutin-go') {
+    say('[cutin-go] 1. WRONG: scarf width\n[cutin-win] 1. OK');
+    process.exit(0);
+  }
   say(`Saved ${m[1]} (1 generation)\n1. OK\n2. ${asset === 'cutin-go' ? 'WRONG: the scarf band is too thin' : 'OK'}\n${asset.startsWith('cutin-') ? 'BOX face: 300 150 650 400\nBOX scarf: 300 520 650 60\n' : ''}`);
   process.exit(0);
 }
