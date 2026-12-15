@@ -136,6 +136,7 @@ const guild = new Guild($('guild'), {
   sfx,
   toast: (msg, color) => toast(msg, color || C.lemon),
   getSession: () => hub.get(focusId),
+  getSessionHub: () => hub,
   openSession: (id) => focusSession(id),
   getMascot: () => settings.mascot || 'kujira',
   setMascot: (id) => setMascot(id),

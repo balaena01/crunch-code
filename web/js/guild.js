@@ -1,6 +1,6 @@
 // GUILD HALL: the orchestrator's guild. Who your heroes (models and profiles) are, how good they
 // are at each task type, and the rules that decide who joins a raid.
-//   HEROES      ability stats: a radar of success rate per task type, rank letters, Lv, reset (guild-heroes.js)
+//   HEROES      session activity and separate RAID ranks, success rates, Lv and resets (guild-heroes.js)
 //   CHARACTERS  the characters (くじら and your own), who can draw, the mascot, "+ new character" (guild-heroes.js)
 //   PROFILES    named workers: model, effort, permission ceiling, role prompt; the default ★ (guild-profiles.js)
 //   POLICY      who gets which task type: strategy, preferred heroes, exploration (guild-profiles.js)
@@ -116,7 +116,7 @@ function demoData() {
 
 // ── the modal ─────────────────────────────────────────────────────────
 export class Guild {
-  constructor(root, { sfx, toast, onChanged, getSession, openSession, getMascot, setMascot, getCast, setCast, equipStore, onUseWorkflow, onRunPipelineWorkflow, onOpenExtensions } = {}) {
+  constructor(root, { sfx, toast, onChanged, getSession, getSessionHub, openSession, getMascot, setMascot, getHost, setHost, getCast, setCast, equipStore, onUseWorkflow, onRunPipelineWorkflow, onOpenExtensions } = {}) {
     // GUILD → WORKFLOWS: "Start a PARTY with this workflow" (main.js turns the session's lever on with it)
     this.onUseWorkflow = onUseWorkflow || null;
     this.onRunPipelineWorkflow = onRunPipelineWorkflow || null;
@@ -127,6 +127,7 @@ export class Guild {
     this.toast = toast || (() => {});
     this.onChanged = onChanged || (() => {});
     this.getSession = getSession || (() => null);
+    this.getSessionHub = getSessionHub;
     this.openSession = openSession || (() => {});
     this.getMascot = getMascot || (() => 'kujira');
     this.setMascot = setMascot || (() => {});
@@ -201,6 +202,7 @@ export class Guild {
   }
 
   close() {
+    this.stopActivity();
     this.root.hidden = true;
     this.gen++;
   }
@@ -210,8 +212,7 @@ export class Guild {
       e.stopPropagation();
       e.preventDefault();
       if (this.tab === 'heroes' && this.ui.detail) {
-        this.ui.detail = null;
-        this.rerender();
+        this.backToHeroes();
         return;
       }
       this.close();
@@ -261,6 +262,7 @@ export class Guild {
   }
 
   async show(tab) {
+    this.stopActivity();
     this.tab = tab;
     const tb = TABS.find((x) => x.id === tab);
     this.card.style.setProperty('--tc', toVar(tb.color));
@@ -312,6 +314,7 @@ export class Guild {
   }
 
   render() {
+    this.stopActivity();
     this.footRefs = null;
     this.foot.replaceChildren();
     this.body.replaceChildren();
