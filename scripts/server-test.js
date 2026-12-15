@@ -808,7 +808,8 @@ async function stopServer() {
   if (!server) return;
   const s = server;
   server = null;
-  const gone = new Promise((r) => s.on('exit', r));
+  if (s.exitCode != null || s.signalCode != null) return;
+  const gone = new Promise((r) => s.once('exit', r));
   s.kill();
   await gone;
 }
@@ -2531,7 +2532,12 @@ await acpOpenErrorChecks({ check, request, sessionTurn, tmp });
 // ── 7h4. Antigravity's pictures in the LOG: only its own conversations' folders (scripts/lib/media-checks.mjs) ──
 await antigravityMediaChecks({ check, request, rawGet, sessionTurn, tmp, brain: fakeAcpAgents(path.join(ROOT, 'scripts', 'fixtures')).CRUNCH_ANTIGRAVITY_BRAIN });
 // ── 7i. the skills from every harness, and GUILD → SKILLS (scripts/lib/skills-checks.mjs) ──
-await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
+try {
+  await skillsServerChecks({ check, request, sse, sessionTurn, said, sleep, tmp, dataDir });
+} catch (err) {
+  await stopServer();
+  throw err;
+}
 // ── 7j. prompts sent while a turn runs: the queue (A) and telling the running turn (B) (scripts/lib/inflight-checks.mjs) ──
 await inflightServerChecks({ check, request, sse, sleep, tmp, dataDir });
 // ── 7k. the diagnostics: a failing turn and a provider holding a key, an e-mail address, the home folder (scripts/lib/diagnostics-checks.mjs) ──
