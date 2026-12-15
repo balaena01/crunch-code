@@ -14,6 +14,7 @@ import { ArenaThink } from './arena-think.js';
 import { ArenaPrefill } from './arena-prefill.js';
 import { ArenaWrite } from './arena-write.js';
 import { ArenaIdle } from './arena-idle.js';
+import { ArenaLive } from './arena-live.js';
 import { ArenaCards } from './arena-cards.js';
 import { ArenaSpells } from './arena-spells.js';
 import { ArenaSolo } from './arena-solo.js';
@@ -52,6 +53,7 @@ export class Arena {
     // the world every scene stands on, and the old monitor every frame is shown through
     this.sea = new DeepSea();
     this.screen = new Screen(canvas);
+    this.live = new ArenaLive();
     // heroes are drawn as characters (GUILD → CHARACTERS): each hero by the one cast for its model or
     // its provider, else the mascot (Yaseki Kujira); the knight is the fallback while none is loaded
     this.cast = { mascot: 'kujira', by: {} };
@@ -346,6 +348,7 @@ export class Arena {
     // a finished party leaves with the stage (the result screen takes over)
     if (this.pm && this.pm.done && scene !== 'party') this.pm = null;
     this.scene = scene;
+    this.live.leave();
     this.wipe = 1;
     this.tapT = 0;
     this.drawNow = true;
@@ -1001,6 +1004,7 @@ export class Arena {
 
     // Discard only cosmetic effects. Spells, hits, payouts and audio above still run on the simulation clock.
     if (!visible) {
+      if (this.live.moving) this.live.rest();
       if (this.parts.length || this.pops.length || this.rings.length || this.impacts.length) {
         this.parts.length = this.pops.length = this.rings.length = this.impacts.length = 0;
       }
@@ -1033,6 +1037,8 @@ export class Arena {
     this.sea.backdrop(g, this.w, this.h, this.t, {
       intensity: this.scene === 'idle' && !this.cz ? 1 : 0.55, lite: this.saveFrames,
     });
+    // Paint below game targets, TAP RUSH and the shield. LIVE never changes the scene.
+    this.live.paint(this, g);
 
     g.save();
     const steady = this.reduceMotion || this.lowFlash || this.density < 0.3;
@@ -1054,7 +1060,7 @@ export class Arena {
         this.drawCasino(g);
         break;
       case 'idle':
-        this.drawIdle(g);
+        if (!this.live.stage) this.drawIdle(g);
         break;
       case 'prefill':
         this.drawPrefill(g);
@@ -1072,7 +1078,7 @@ export class Arena {
         this.drawWorkflow(g);
         break;
       case 'clear':
-        this.drawClear(g);
+        if (!this.live.stage) this.drawClear(g);
         break;
       case 'boss':
         this.drawEncounter(g);
@@ -1147,6 +1153,10 @@ export class Arena {
     const cap = this.fpsCap > 0 ? Math.max(0, 1 / this.fpsCap - 0.004) : 0;
     const save = this.saveFrames;
     if (!this.everyFrame()) {
+      if (this.live.moving && !this.reduceMotion && this.density >= 0.3) {
+        if (this.density < 1 || (this.touchDraw && this.scrollBusyUntil > performance.now())) return Math.max(CALM_STEP, cap);
+        return Math.max(1 / (this.touchDraw ? 15 : 20) - 0.004, cap);
+      }
       const settled = this.t - this.calmSince >= 6 || this.quiet >= 10;
       // Hold the picture longer after the entrance. Keep the clock and the waiting indicator alive.
       if (save && settled) return Math.max(1 / (this.reduceMotion ? 2 : 5) - 0.004, cap);
