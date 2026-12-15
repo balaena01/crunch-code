@@ -83,33 +83,213 @@ const MASKED_DIR_RE = /^(?:root_\d+|dir_[0-9a-f]{6,12})$/i;
 // ── Path parsing regexes (Windows, Verbatim, file://, WSL, MSYS2/Cygwin, macOS, Linux) ──
 // WIN_PATH_BODY keeps `\` for Windows paths (e.g. C:\Users\alice\new_dir); POSIX_PATH_BODY excludes `\` and `=`
 // so escaped `\n` / `\r` / `\t` / `\"` and `KEY=/path` assignments cleanly delimit adjacent POSIX paths.
-const WIN_PATH_BODY = `[^\\s"'\`<>|*?;\r\n,)}\\]:]+`;
-const POSIX_PATH_BODY = `[^\\s"'\`<>|*?;\r\n,)}\\]:\\\\=]+`;
-// Match at start, whitespace, quotes, =, :, ;, brackets, or escaped literal \n / \r / \t
-const POSIX_BOUNDARY = `(?<=^|[\\s"'\`=:,;(\\[{]|\\\\[nrt])`;
+// A one-letter Windows folder such as \n\ is valid. Require a new path
+// prefix before interpreting the same characters as an escaped line break.
+const ESCAPED_PATH_BREAK = String.raw`[nrt](?:[a-zA-Z]:[\\/]|file:\/|[\\/]{2,}wsl|\/(?:home|Users|mnt|cygdrive)\/)`;
+const WIN_PATH_BODY = `(?:(?!&&)[^\\s"'\`<>|*?;\r\n,)}\\]:\\\\]|\\\\(?!${ESCAPED_PATH_BREAK}))+`;
+const POSIX_PATH_BODY = `(?:(?!&&)[^\\s"'\`<>|*?;\r\n,)}\\]:\\\\=])+`;
+// Only a complete literal ANSI SGR sequence separates paths. Folders such as
+// \env and \033data still belong to a mixed WSL path.
+const ESCAPED_SGR = String.raw`(?:x1[bB]|033|e)\[[0-9;:]*m`;
+const AFTER_SGR = String.raw`(?<=\\${ESCAPED_SGR})`;
+const POSIX_BOUNDARY = `(?:(?<=^|[\\s"'\`=:,;(\\[{]|\\\\[nrt])|${AFTER_SGR})`;
 
-// 1. file:// and file:/ URI paths (file:///C:/..., file:///Users/..., file://wsl.localhost/..., file:/wsl.localhost/...)
+// 1. Local file URIs. WSL file URIs use the same parser as UNC paths below.
 const FILE_URI_RE = new RegExp(
-  `\\bfile:\\/{1,2}(?:\\/(?:[A-Za-z]:\\/${POSIX_PATH_BODY}|(?:home|Users|private\\/Users|private\\/var\\/folders|var\\/folders|tmp|var\\/tmp|mnt\\/[a-z]|cygdrive\\/[a-z]|opt|srv|workspace|workspaces)\\/${POSIX_PATH_BODY})|wsl(?:\\.localhost|\\$)\\/${POSIX_PATH_BODY})`,
+  `(?:\\b|${AFTER_SGR})file:\\/{2,3}(?:[A-Za-z]:\\/${POSIX_PATH_BODY}|(?:home|Users|private\\/Users|private\\/var\\/folders|var\\/folders|tmp|var\\/tmp|mnt\\/[a-z]|cygdrive\\/[a-z]|opt|srv|workspace|workspaces)\\/${POSIX_PATH_BODY})`,
   'gi',
 );
 
-// 2. WSL UNC paths: \\wsl.localhost\Distro\..., \\?\UNC\wsl.localhost\Distro\..., //?/UNC/wsl.localhost/Distro/...,
-//    \\wsl$\Distro\..., //wsl.localhost/Distro/..., /wsl.localhost/Distro/..., wsl.localhost/Distro/..., JSON-escaped \\\\
-const WSL_UNC_RE = new RegExp(
-  `(?:\\\\{2,4}(?:\\?\\\\{1,2}UNC\\\\{1,2})?wsl(?:\\.localhost|\\$)(?:\\\\{1,2}${WIN_PATH_BODY})+|${POSIX_BOUNDARY}(?:\\/\\/\\?\\/UNC\\/)?\\/{0,2}wsl(?:\\.localhost|\\$)(?:\\/${POSIX_PATH_BODY})+|(?<=\\/)wsl(?:\\.localhost|\\$)(?:\\/${POSIX_PATH_BODY})+)`,
+// 2. Older traces can contain the internal /wsl/<distro>/home/... form with extra
+// slashes from repeated escaping. Only recognize the short host with a home root.
+const WSL_SEGMENT = `(?:(?!&&)[^\\s"'\`<>|*?;\r\n,)}\\]:\\\\/=])+`;
+const WSL_HOME = String.raw`(?:home|(?:private[\\/]+)?Users|(?:mnt|cygdrive)[\\/]+[a-z][\\/]+Users)`;
+const WSL_HOME_PATH = String.raw`[\\/]+(${WSL_SEGMENT})[\\/]+${WSL_HOME}[\\/]+(${WSL_SEGMENT})`;
+const WSL_HOST = String.raw`(?:\\{2,}\?\\+UNC\\+|(?:\/\/\?\/UNC\/)?[\\/]*)wsl(?:\.localhost|\$)`;
+const WSL_SHORT = String.raw`[\\/]+wsl(?=${WSL_HOME_PATH})`;
+const WSL_PREFIX = String.raw`(?<uriPrefix>file:)?(?<prefix>${WSL_HOST}|${WSL_SHORT})`;
+const WSL_PARTS_RE = new RegExp(
+  String.raw`^${WSL_PREFIX}(?<sep>[\\/]+)(?<rawDistro>[^\\/]+)(?:[\\/]+(?<rest>.*))?$`,
+  'i',
+);
+// Read the entire home before handling the suffix. Shell output can mix both
+// separators, including JSON-escaped forward slashes, in the same path.
+const WSL_FORWARD_SEGMENT = String.raw`\\*\/+${WSL_SEGMENT}`;
+const WSL_BACK_SEGMENT = String.raw`\\+(?![nrtbf]|u[0-9a-f]{4}|${ESCAPED_SGR})${WSL_SEGMENT}`;
+const WSL_BACK_FILE = String.raw`\\+[nrtbf]${WSL_SEGMENT}\.[\w-]+(?![\w/-]|\.[\w-])`;
+const WSL_BACK_PATH = String.raw`${WSL_BACK_SEGMENT}(?:${WSL_BACK_FILE})?`;
+const WSL_SUFFIX = String.raw`(?:${WSL_FORWARD_SEGMENT}|${WSL_BACK_PATH})`;
+// Only treat a possible escape as a project when another backslash identifies
+// the parent (\work\repo) or a child (\repo\src). Preserve \rdocs/guide,
+// \n.\doc and consecutive text escapes after a forward path.
+const PROJECT_PARENTS = ['documents', 'desktop', 'projects', 'workspaces', 'repos', 'src', 'code', 'work', 'dev'];
+const WSL_PARENT = `(?:${PROJECT_PARENTS.join('|')}|worktrees)`;
+const WSL_AMBIGUOUS_DIR = String.raw`\\+[nrtbf](?!\.{1,2}\\)${WSL_SEGMENT}`;
+const WSL_BACK_PROJECT = String.raw`\\+${WSL_PARENT}(?:${WSL_AMBIGUOUS_DIR}|${WSL_SUFFIX})`;
+// Keep masking a project immediately before the color reset without consuming it.
+const WSL_BACK_DIR = String.raw`(?:\\*\/+${WSL_PARENT})?(?:${WSL_AMBIGUOUS_DIR}){1,2}(?:${WSL_BACK_PATH}|${WSL_BACK_FILE}|(?=\\+${ESCAPED_SGR}))`;
+const WSL_FORWARD_BODY = String.raw`(?:${WSL_HOME_PATH}(?:${WSL_BACK_PROJECT}|${WSL_BACK_DIR})?|${WSL_FORWARD_SEGMENT})${WSL_SUFFIX}*`;
+const WSL_BOUNDARY = String.raw`(?:${POSIX_BOUNDARY}|(?<=\/)(?=wsl)|(?<![\\/])(?=[\\/]{2})|\b(?=file:))`;
+const WSL_UNC_BODY = String.raw`(?=\\*\/)${WSL_FORWARD_BODY}|\\+${WIN_PATH_BODY}`;
+const WSL_UNC_RE = new RegExp(String.raw`${WSL_BOUNDARY}${WSL_PREFIX}(?:${WSL_UNC_BODY})`, 'gi');
+
+// JSON fragments inside prose are not necessarily parseable as a whole.
+// Accept only escaped home roots here. Audit mixed or incomplete encodings too.
+const JSON_SEPARATOR = String.raw`\\+(?:\/|u002f|u005c)`;
+const JSON_SEPARATOR_RE = new RegExp(String.raw`(?<!\\)${JSON_SEPARATOR}`, 'gi');
+const JSON_OR_SLASH = String.raw`(?:\/|${JSON_SEPARATOR})`;
+const JSON_HOME = String.raw`(?:home|Users|private${JSON_OR_SLASH}Users|(?:(?:mnt|cygdrive)${JSON_OR_SLASH})?[a-z]${JSON_OR_SLASH}Users)`;
+const JSON_HOME_RE = new RegExp(
+  String.raw`${POSIX_BOUNDARY}(?:[a-z]:(?=${JSON_OR_SLASH}Users))?(${JSON_OR_SLASH})${JSON_HOME}(?:${JSON_OR_SLASH}${WSL_SEGMENT})+`,
   'gi',
 );
+
+// Logs and quoted examples can join a home to another word, URI or drive.
+// Keep the WSL wrapper and project with the identity. Capture a single-slash
+// file URI separately so its final letter cannot be read as a drive.
+const EMBEDDED_HOME_RE = new RegExp(
+  String.raw`(\bfile:)?(?:[\\/]wsl${WSL_HOME_PATH}|(?:[a-z]:[\\/]+Users[\\/]+|(?<!\\)${JSON_OR_SLASH}${JSON_HOME}${JSON_OR_SLASH})${WSL_SEGMENT})`
+    + String.raw`(?:${WSL_BACK_PROJECT}|${WSL_BACK_DIR})?(?:${WSL_SUFFIX}|\\+u00(?:2f|5c)${WSL_SEGMENT})*`,
+  'gi',
+);
+
+// A home name can contain spaces or punctuation that normally ends a path
+// in prose. Read just that directory, never across a line or an adjacent path.
+const HOME_SEP = String.raw`(?:\\+u00(?:2f|5c)|[\\/]+)`;
+// A closing bracket before a serialized tab or newline can look like part
+// of the account. Only delimit complete home literals with paired markers.
+const HOME_MARKERS = new Map([['*', '*'], ['**', '**'], ['(', ')'], ['[', ']'], ['{', '}']]);
+const WRAPPED_HOME_RE = new RegExp(
+  String.raw`(?<!\S)(\*{1,2}|[([{])((?:[a-z]:[\\/]+Users|(?:/|(?:${WSL_HOST}|[\\/]+wsl)[\\/]+${WSL_SEGMENT}[\\/]+)${WSL_HOME})`
+    + String.raw`[\\/]+[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.+-]{0,254})(\*{1,2}|[)\]}])(?=$|[\s,.;!)\]])`,
+  'giu',
+);
+// An operator, option, assignment or explicit relative path starts a new
+// shell token. A quoted directory remains bounded by its closing quote.
+const ARG_BOUNDARY_RE = /&&|[ \t]+(?:[&|;<>]|[0-9]+[<>]|--?\S|[\w.-]+=|(?:\.{1,2}|~)(?=[\\/])|[\\/])/;
+const NAME_CHAR = String.raw`[^\s\\/"'<>|\x60?:;*]`;
+const NAME_INNER = String.raw`(?:[^\\/"'<>|\x60?:;*\r\n]|(?<=[\p{L}\p{N}])[';](?=[\p{L}\p{N}])|\\+ )`;
+// A project directory can bound an account containing shell punctuation.
+// Do not cross another separator, a line break or a separate path argument.
+const PROJECT_CHILD = new RegExp(String.raw`^[\\/]+${WSL_PARENT}[\\/]`, 'i');
+const PROJECT_INNER = String.raw`(?:[^\\/<>:,\x60{}\[\]\r\n"';]|["'](?=[\p{L}\p{N}])|;(?=[ \t]*[^\s\\/]+[\\/]))`;
+const PROJECT_ACCOUNT = String.raw`${NAME_CHAR}${PROJECT_INNER}{0,253}[^\s\\/<>:,\x60{}\[\]](?=[\\/]+${WSL_PARENT}[\\/])`;
+const HOME_NAME_RE = new RegExp(
+  String.raw`((?<![\\/])${HOME_SEP}(?:home|Users)${HOME_SEP})(${PROJECT_ACCOUNT}|${NAME_CHAR}(?:${NAME_INNER}{0,253}${NAME_CHAR})?)(?=[ \t]*(?:[\\/"'\x60|;<>\r\n]|$)|[*?]|(?<=[ \t][a-zA-Z]):[\\/])`,
+  'giu',
+);
+const TEXT_ESCAPE_RE = new RegExp(String.raw`^\\+(?:[nrtbf]|["'\x60]|u(?!002f|005c)[0-9a-f]{4}|${ESCAPED_SGR})`, 'i');
+const MIXED_DIR_RE = new RegExp(String.raw`^(?:${WSL_BACK_PROJECT}|${WSL_BACK_DIR})`, 'i');
+const QUERY_VALUE_RE = /[?&][^\s"'\x60?&#=]+=$/;
+const NEXT_HOME_RE = /^[\\/]+(?:wsl(?:\.localhost|\$)?|home|Users|private[\\/]+Users|mnt|cygdrive)(?=[\\/\s"'\x60]|$)/i;
+const ACCOUNT_END = String.raw`(?=$|[\s\\/"'\x60:;<>|]|&&|[.,!?)}\]](?=\s|$))`;
+
+// A registered home identifies the whole account, including literal shell
+// characters. A stored workspace can also prove the suffix of a partial alias.
+function knownAccounts(roots) {
+  const accounts = [];
+  for (const { kind, norm, winCanon } of roots) {
+    if (!['home', 'workspace', 'worktree'].includes(kind)) continue;
+    const [, parent, name] = (winCanon || norm).match(/^([a-z]:\/Users|(?:\/\/wsl\/[^/]+)?\/(?:home|(?:private\/)?Users))\/([^/]+)/i) || [];
+    if (!name || name.length > 255 || MASKED_USER_RE.test(name) || /[\r\n\0]/.test(name)) continue;
+    if (kind !== 'home' && !/[^\p{L}\p{N}_.-]/u.test(name)) continue;
+    const sep = HOME_SEP;
+    let prefix = parent.split('/').map(escapeRegex).join(sep);
+    if (winCanon) {
+      const drive = winCanon[0];
+      prefix = String.raw`(?:${drive}:|${sep}(?:(?:mnt|cygdrive)${sep})?${drive})${sep}Users`;
+    } else if (parent.startsWith('//wsl/')) {
+      prefix = String.raw`(?:${WSL_HOST}|[\\/]+wsl)${sep}` + parent.slice(6).split('/').map(escapeRegex).join(sep);
+    }
+    const tail = name.match(/^\S+(\s.+)$/u)?.[1];
+    const legacy = tail ? String.raw`(?<alias>user(?:_[0-9a-f]{6,12})?)${escapeRegex(tail)}|` : '';
+    const pattern = new RegExp(
+      String.raw`${POSIX_BOUNDARY}(?<root>${prefix}${sep})(?:${legacy}${escapeRegex(name)})${ACCOUNT_END}`,
+      'giu',
+    );
+    accounts.push({ name, pattern });
+  }
+  return accounts.sort((a, b) => b.name.length - a.name.length);
+}
+
+function extendedHomeName(text, offset, root, name) {
+  if (!/[\s"';=,)}\]#&|?]/.test(name) || /^\.{2,}\s/.test(name)) return null;
+  // A reference followed by prose and another relative path is two tokens.
+  if (isReferencePath(text, offset)) return null;
+  let start = offset;
+  while (start && !/[\s"'\x60<>]/.test(text[start - 1])) start--;
+  const prefix = text.slice(start, offset);
+  const quote = text[start - 1];
+  const quoted = /["'\x60]/.test(quote) && !(quote === '"' && /[:,\[]/.test(text[start - 2]));
+  const base = offset + root.length;
+  // A separate drive starts another argument, just like a POSIX path.
+  // Keep its separator and drive letter outside the account.
+  const stop = text[base + name.length];
+  const driveList = stop === ':' && /,[ \t]+[a-zA-Z]$/.test(name);
+  if (stop === ':') name = name.replace(/,?[ \t]+[a-zA-Z]$/, '');
+  // Never replace only the first word before ambiguous markup or punctuation.
+  if ((driveList || stop === '*' || stop === '?') && /\s/.test(name) && !ARG_BOUNDARY_RE.test(name)) {
+    return { name, start, prefix, ambiguous: true, keepAlias: true };
+  }
+  const standalone = !start || (quote === '"' && /[:,\[]/.test(text[start - 2]));
+  if (/["';|?&=]|\s-\S/.test(name) && PROJECT_CHILD.test(text.slice(base + name.length)) && !/^https?:\/\//i.test(prefix)
+    && (quoted || /\s-[^-\s]\S*$/.test(name) || (standalone && !/(?:&&\s|\s(?:\.{1,2}|~)|\s--|\s\|\|)/.test(name)))) {
+    return { name, start, prefix, ambiguous: false };
+  }
+  // In a path-valued query parameter, '=' may belong to the account.
+  // A real parameter separator or fragment must remain outside the path.
+  if (/^https?:\/\//i.test(prefix)) {
+    if (!QUERY_VALUE_RE.test(prefix)) return null;
+    name = name.split(/[\s&#]/, 1)[0];
+  } else if (!quoted) {
+    const arg = text.slice(base, base + name.length + 1).search(ARG_BOUNDARY_RE);
+    if (arg >= 0) name = name.slice(0, arg);
+  }
+  if (!/[\s';=,)}\]#&]/.test(name)) return null;
+  const end = base + name.length;
+  const next = text[end];
+  // A complete alias can be followed by unrelated words. A folder directly
+  // after the next word can still be the tail of a partially masked account.
+  const first = name.split(/\s/, 1)[0];
+  if (!quoted && name !== first && MASKED_USER_RE.test(cleanTrailingPunct(first))) {
+    if (first !== cleanTrailingPunct(first)) return null;
+    // The JSON audit also sees a separator at a line break. Keep the same
+    // ambiguous span before relative mode can replace its home with "~".
+    const multipleWords = /^\S+\s+\S+\s+/.test(name);
+    if (next !== '/' && next !== '\\' && !(multipleWords && (next === '\n' || next === '\r'))) return null;
+    // A second home is a separate match. Never absorb the intervening
+    // sentence into the previous alias or skip the next identity.
+    if (NEXT_HOME_RE.test(text.slice(end))) return null;
+    if (multipleWords) return { name, start, prefix, ambiguous: true, keepAlias: true };
+  }
+  const component = { name, start, prefix, ambiguous: false };
+  if (next === '/') return component;
+  if (next === '\\') {
+    const tail = text.slice(end);
+    if (quoted && tail.match(/^\\+(["'\x60])/)?.[1] === quote) return component;
+    if (root.endsWith('\\') || !TEXT_ESCAPE_RE.test(tail) || MIXED_DIR_RE.test(tail)) return component;
+    // A text escape can end a multiword account. Do not let the generic
+    // path matcher replace just its first word and leave a partial alias.
+    if (name !== first && !MASKED_USER_RE.test(first)) return { ...component, ambiguous: true };
+    return null;
+  }
+  if ((!next && !start) || (quoted && quote === next)) return component;
+  return { name, start, prefix, ambiguous: /\s/.test(name) };
+}
+
+function decodePathSeparators(text) {
+  return text.replace(JSON_SEPARATOR_RE, sep => /u005c$/i.test(sep) ? '\\' : '/');
+}
 
 // 3. Windows verbatim prefix \\?\C:\... (and JSON-escaped \\\\?\\C:\\...)
 const WIN_VERBATIM_RE = new RegExp(
-  `\\\\{2,4}\\?\\\\{1,2}[A-Za-z]:(?:\\\\{1,2}|\\/)${WIN_PATH_BODY}`,
+  `(?<!\\\\)\\\\{2,}\\?\\\\+[A-Za-z]:(?:\\\\+|\\/)${WIN_PATH_BODY}`,
   'g',
 );
 
 // 4. Standard Windows drive paths: C:\..., C:/..., C:\\..., VAR=C:\...
 const WIN_ABS_RE = new RegExp(
-  `(?<![A-Za-z0-9_])([A-Za-z]):(\\\\{1,2}|\\/)${WIN_PATH_BODY}`,
+  `(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt])|${AFTER_SGR})([A-Za-z]):(\\\\+|\\/)${WIN_PATH_BODY}`,
   'g',
 );
 
@@ -143,7 +323,7 @@ const POSIX_HOME_RE = new RegExp(
 
 function cleanTrailingPunct(p) {
   let out = p;
-  while (out.length > 1 && /[.,;:!?)}\]]$/.test(out)) {
+  while (out.length > 1 && /[.,;:!?)}\]\u3001\u3002\uff01\uff1f]$/.test(out)) {
     out = out.slice(0, -1);
   }
   return out;
@@ -153,34 +333,137 @@ function splitSegments(p) {
   return String(p || '').split(/[\\/]+/).filter(Boolean);
 }
 
+// A host or file extension alone cannot distinguish a reference from a home.
+function isReferencePath(text, offset) {
+  if (!offset || !/[\w.~-]/.test(text[offset - 1])) return false;
+  const boundary = /[\s"'\`<>()\[\]{},;=\\]/;
+  let start = offset;
+  let end = offset;
+  while (start && !boundary.test(text[start - 1])) start--;
+  while (end < text.length && !boundary.test(text[end]) && !/[?#]/.test(text[end])) end++;
+  // The audit sees serialized line breaks. Keep a backslash followed by a
+  // directory ambiguous unless the reference is delimited by escaped breaks.
+  const afterBreak = text[start - 1] === '\\' && /[nrt]/.test(text[start]);
+  if (afterBreak) start++;
+  if (text[end] === '\\' && !/^\\(?:[nrt]|\\*["'])/.test(text.slice(end))
+    && !(afterBreak && /^\\+[nrt]/.test(text.slice(end)))) return false;
+  const token = cleanTrailingPunct(text.slice(start, end));
+  const origin = token.match(/^https?:\/\/(?!wsl\.localhost\b)(?:(?:[\w-]+\.)+[\w-]+|localhost)(?::\d+)?\//i);
+  const route = origin ? token.slice(origin[0].length) : token.replace(/^\.\//, '');
+  const parts = route.replace(/\/$/, '').split('/');
+  if (!parts.every(part => /^[\w~-][\w.~-]*$/.test(part))) return false;
+  parts.pop();
+  if (!['home', 'Users'].includes(parts.pop())) return false;
+  if (parts.some(part => /^(?:home|Users|private|mnt|cygdrive|wsl\.localhost)$/i.test(part))) return false;
+  // Source files require a relative source root and an immediate file leaf.
+  // Exclude URI parameters, mixed drive paths, UNC and short WSL wrappers.
+  if (!origin && /^(?:src|app)$/.test(parts[0]) && /\.(?:[cm]?[jt]s|[jt]sx)$/i.test(route)) {
+    if (parts.some(part => /^wsl$/i.test(part)) || /\/$/.test(route)) return false;
+    return !start || afterBreak || /[\s"'\x60([{]/.test(text[start - 1]);
+  }
+  if (!/\.(?:md|mdx|rst|adoc|html?)$/i.test(route)) return false;
+  return !!origin || (parts.length > 0 && !/^wsl\//i.test(route));
+}
+
+// A name may already be an alias while the project beneath it is still raw.
+function hasEmbeddedProject(path) {
+  const parts = splitSegments(path);
+  const user = parts.findIndex((part, i) => MASKED_USER_RE.test(part) && /^(?:home|Users)$/i.test(parts[i - 1]));
+  if (user < 0 || !parts[user + 1] || parts[user + 1].startsWith('.')) return false;
+  const parent = parts[user + 1].toLowerCase();
+  const child = parts[user + 2];
+  if (parent === 'worktrees') return !!child && !MASKED_WT_RE.test(cleanTrailingPunct(child));
+  const project = PROJECT_PARENTS.includes(parent) ? child : parts[user + 1];
+  return !!project && !MASKED_REPO_RE.test(cleanTrailingPunct(project));
+}
+
+// Only a quoted literal or a delimited example in prose gives us a span
+// to repair. Standalone ambiguous routes still go to the mandatory audit.
+function maskEmbeddedHomes(text, replacePath) {
+  if (!/(?:home|Users)/i.test(text)) return text;
+  const first = text.search(/\S/);
+  const boundary = /[\s"'\x60<>]/;
+  return text.replace(EMBEDDED_HOME_RE, (match, scheme = '', ...args) => {
+    const offset = args.at(-2);
+    const path = match.slice(scheme.length).split(/[&#]/, 1)[0];
+    const decoded = path.replace(JSON_SEPARATOR_RE, '/');
+    if ((!hasRawPath(decoded) && !hasEmbeddedProject(decoded)) || isReferencePath(text, offset)) return match;
+    let start = offset;
+    while (start > first && !boundary.test(text[start - 1])) start--;
+    const prefix = text.slice(start, offset);
+    if (/^https?:\/\//i.test(prefix)) {
+      const quote = text[start - 1];
+      if (/["'\x60]/.test(quote)) {
+        let end = offset + match.length;
+        while (end < text.length && !boundary.test(text[end])) end++;
+        if (text[end] !== quote) return match;
+      } else if (start === first || cleanTrailingPunct(match) === match) {
+        return match;
+      }
+    } else if (start === first && /^[\w./:~-]+$/.test(prefix)) {
+      return match;
+    }
+
+    // Preserve URI fragments, query parameters and the original separator.
+    let masked = replacePath(decoded);
+    if (decoded.startsWith('/') && !masked.startsWith('/')) masked = '/' + masked;
+    const sep = path.match(/^(?:[a-z]:)?(\\+(?:\/|u002f|u005c))/i);
+    if (sep) masked = masked.replace(/\//g, () => sep[1]);
+    return scheme + masked + match.slice(scheme.length + path.length);
+  });
+}
+
+function parseWslPath(raw) {
+  const match = raw.match(WSL_PARTS_RE);
+  if (!match) return null;
+  return { kind: 'wsl_unc', ...match.groups };
+}
+
+// Match the whole registered directory before the generic WSL pattern can
+// stop at a space or quote. Keep the WSL wrapper attached for relative mode.
+function wslPatternForRoots(roots) {
+  const known = [];
+  const escapePart = part => escapeRegex(part).replace(/["']/g, quote => String.raw`\\*${quote}`);
+  for (const { raw } of roots) {
+    if (!/[\s"'`]/.test(raw)) continue;
+    const wsl = parseWslPath(raw);
+    if (!wsl && !/^\/(?:home|Users|mnt|cygdrive)\//.test(raw)) continue;
+    const distro = wsl ? escapeRegex(wsl.rawDistro) : WSL_SEGMENT;
+    const parts = splitSegments(wsl ? wsl.rest : raw);
+    known.push([distro, ...parts.map(escapePart)].join(String.raw`[\\/]+`));
+  }
+  if (!known.length) return WSL_UNC_RE;
+  const root = String.raw`[\\/]+(?:${known.join('|')})(?=[.!\u3001\u3002\uff01\uff1f]*(?!${WSL_SEGMENT}))`;
+  const forward = String.raw`(?=\\*\/)${root}(?:${WSL_FORWARD_SEGMENT})*`;
+  const back = String.raw`${root}(?:\\+${WSL_SEGMENT})*`;
+  return new RegExp(String.raw`${WSL_BOUNDARY}${WSL_PREFIX}(?:${forward}|${back}|${WSL_UNC_BODY})`, 'gi');
+}
+
 function normalizeForMatch(p) {
   let s = String(p || '').trim();
   if (!s) return '';
+
+  const wsl = parseWslPath(s);
+  if (wsl) {
+    const rest = splitSegments(wsl.rest).join('/');
+    return `//wsl/${wsl.rawDistro.toLowerCase()}${rest ? `/${rest}` : ''}`;
+  }
 
   // Strip file:// or file:/ URI wrapper for root matching
   const fileUri = s.match(/^file:\/{1,2}(.*)$/i);
   if (fileUri) {
     const rest = fileUri[1];
     if (/^\/[A-Za-z]:\//.test(rest)) s = rest.slice(1);
-    else if (/^wsl(?:\.localhost|\$)\//i.test(rest)) s = `//${rest}`;
     else s = rest;
   }
 
   // Strip Windows verbatim prefix \\?\
-  const verb = s.match(/^\\{2,4}\?\\{1,2}([A-Za-z]:[\\/].*)$/);
+  const verb = s.match(/^\\{2,}\?\\+([A-Za-z]:[\\/].*)$/);
   if (verb) s = verb[1];
 
   // Windows drive letter
   if (/^[A-Za-z]:[\\/]/.test(s)) {
-    return `${s[0].toLowerCase()}:/${s.slice(3).replace(/\\/g, '/').replace(/\/+$/, '')}`;
-  }
-  // WSL UNC \\wsl.localhost\Distro\..., \\?\UNC\wsl.localhost\Distro\..., //?/UNC/wsl.localhost/Distro/...,
-  // //wsl.localhost/Distro/..., /wsl.localhost/Distro/..., wsl.localhost/Distro/...
-  const wsl = s.match(/^(?:\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?|(?:\/\/\?\/UNC\/)?\/{0,2})wsl(?:\.localhost|\$)(?:\\+|\/+)([^\\/]+)(?:[\\/](.*))?$/i);
-  if (wsl) {
-    const distro = wsl[1].toLowerCase();
-    const rest = (wsl[2] || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    return `//wsl/${distro}${rest ? `/${rest}` : ''}`;
+    return `${s[0].toLowerCase()}:/${splitSegments(s.slice(2)).join('/')}`;
   }
   // WSL /mnt/<drive>/..., Cygwin /cygdrive/<drive>/..., MSYS2 /<drive>/...
   const mnt = s.match(/^\/mnt\/([a-z])(?:\/(.*))?$/i);
@@ -387,7 +670,15 @@ export class TrajectoryMasker {
     this._registerKnownRoot('home', this.context.homeDir);
     for (const d of this.dataDirs) this._registerKnownRoot('data', d);
     for (const r of this.context.extraRoots) this._registerKnownRoot('extra', r);
+    this._accounts = knownAccounts(this._knownRoots);
+    // Matching a registered workspace must still work after a parent account
+    // with spaces has been aliased. Keep both spellings local to this masker.
+    for (const { kind, raw } of [...this._knownRoots]) {
+      const withAlias = this._maskExtendedNames(raw);
+      if (withAlias !== raw) this._registerKnownRoot(kind, withAlias);
+    }
     this._knownRoots.sort((a, b) => b.norm.length - a.norm.length);
+    this._wslPattern = wslPatternForRoots(this._knownRoots);
 
     if (this.context.username) this._aliasUser(this.context.username);
   }
@@ -493,11 +784,11 @@ export class TrajectoryMasker {
     const clean = parts.filter((s) => s !== '' && s != null);
     let body;
     if (style.kind === 'win') {
-      const sep = style.sep; // '\\', '\\\\', or '/'
+      const sep = style.sep;
       const winPrefix = style.verbatimPrefix || '';
       body = `${winPrefix}${style.drive}:${sep}${clean.join(sep)}`;
     } else if (style.kind === 'wsl_unc') {
-      const sep = style.sep; // '\\', '\\\\', or '/'
+      const sep = style.sep;
       const prefix = style.prefix; // '\\wsl.localhost', '\\\\wsl.localhost', '//wsl.localhost', etc.
       body = `${prefix}${sep}${style.distro}${clean.length ? `${sep}${clean.join(sep)}` : ''}`;
     } else if (style.kind === 'wsl_mnt') {
@@ -515,10 +806,6 @@ export class TrajectoryMasker {
     }
 
     if (style.uriPrefix) {
-      if (style.kind === 'wsl_unc') {
-        // file://wsl.localhost/distro/... (strip leading //)
-        return `${style.uriPrefix}${body.replace(/^\/+/, '')}`;
-      }
       if (style.kind === 'win') {
         return `${style.uriPrefix}/${body}`;
       }
@@ -528,6 +815,8 @@ export class TrajectoryMasker {
   }
 
   _detectStyle(raw) {
+    const wsl = parseWslPath(raw);
+    if (wsl) return wsl;
     let s = raw;
     let uriPrefix = '';
 
@@ -538,28 +827,16 @@ export class TrajectoryMasker {
       s = fileUri[2];
       // file:///C:/... -> strip single leading slash before drive letter
       if (/^\/[A-Za-z]:\//.test(s)) s = s.slice(1);
-      // file://wsl.localhost/... or file:/wsl.localhost/... -> normalize for wsl_unc parsing
-      else if (/^wsl(?:\.localhost|\$)\//i.test(s)) s = `//${s}`;
-    }
-
-    // 2. WSL UNC (backslash or 0-2 forward slashes, with optional \\?\UNC\ or //?/UNC/ prefix)
-    const wslBack = s.match(/^(\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?wsl(?:\.localhost|\$))(\\{1,2})([^\\]+)(.*)$/i);
-    if (wslBack) {
-      return { kind: 'wsl_unc', prefix: wslBack[1], sep: wslBack[2], rawDistro: wslBack[3], uriPrefix };
-    }
-    const wslFwd = s.match(/^((?:\/\/\?\/UNC\/)?\/{0,2}wsl(?:\.localhost|\$))(\/)([^/]+)(.*)$/i);
-    if (wslFwd) {
-      return { kind: 'wsl_unc', prefix: wslFwd[1], sep: wslFwd[2], rawDistro: wslFwd[3], uriPrefix };
     }
 
     // 3. Windows verbatim \\?\C:\...
-    const verb = s.match(/^(\\{2,4}\?\\{1,2})([A-Za-z]):(\\{1,2}|\/)/);
+    const verb = s.match(/^(\\{2,}\?\\+)([A-Za-z]):(\\+|\/)/);
     if (verb) {
       return { kind: 'win', drive: verb[2].toUpperCase(), sep: verb[3], verbatimPrefix: verb[1], uriPrefix };
     }
 
     // 4. Standard Windows drive C:\... or C:/...
-    const win = s.match(/^([A-Za-z]):(\\{1,2}|\/)/);
+    const win = s.match(/^([A-Za-z]):(\\+|\/)/);
     if (win) {
       return { kind: 'win', drive: win[1].toUpperCase(), sep: win[2], verbatimPrefix: '', uriPrefix };
     }
@@ -591,8 +868,7 @@ export class TrajectoryMasker {
     if (this._pathCache.has(rawPath)) return this._pathCache.get(rawPath);
 
     const style = this._detectStyle(rawPath);
-    const unescaped = style.sep === '\\\\' ? rawPath.replace(/\\\\/g, '\\') : rawPath;
-    const norm = normalizeForMatch(unescaped);
+    const norm = normalizeForMatch(rawPath);
     if (!norm || norm === '/') return rawPath;
     const normWinCanon = toWindowsDriveCanonical(norm);
 
@@ -619,7 +895,8 @@ export class TrajectoryMasker {
     const isDriveStyle = ['win', 'wsl_mnt', 'cygwin_drive', 'msys_drive'].includes(style.kind);
 
     if (matchedRoot) {
-      const relParts = matchedRel ? matchedRel.split('/').filter(Boolean) : [];
+      const parts = matchedRel ? matchedRel.split('/').filter(Boolean) : [];
+      const relParts = matchedRoot.kind === 'home' ? this._maskUserSubpath(parts) : parts;
       if (this.mode === 'relative' && !style.uriPrefix) {
         const sep = style.kind === 'win' ? style.sep : '/';
         if (matchedRoot.kind === 'workspace') {
@@ -673,7 +950,7 @@ export class TrajectoryMasker {
       }
     } else {
       // 2. General absolute path not inside registered context roots
-      masked = this._maskGenericPath(unescaped, norm, style);
+      masked = this._maskGenericPath(rawPath, norm, style);
     }
 
     this._pathCache.set(rawPath, masked);
@@ -687,14 +964,11 @@ export class TrajectoryMasker {
     if (fileUri) {
       body = fileUri[1];
       if (/^\/[A-Za-z]:\//.test(body)) body = body.slice(1);
-      else if (/^wsl(?:\.localhost|\$)\//i.test(body)) body = `//${body}`;
     }
 
     if (style.kind === 'wsl_unc') {
-      const m = body.match(/^(?:\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?|(?:\/\/\?\/UNC\/)?\/{0,2})wsl(?:\.localhost|\$)(?:\\+|\/+)([^\\/]+)(?:[\\/](.*))?$/i);
-      const rawDistro = m ? m[1] : 'Linux';
-      const distro = this._aliasDistro(rawDistro);
-      const segs = splitSegments(m && m[2] ? m[2] : '');
+      const distro = this._aliasDistro(style.rawDistro);
+      const segs = splitSegments(style.rest);
       const maskedSegs = this._maskPosixSegments(segs);
       if (this.mode === 'relative' && !style.uriPrefix) {
         return maskedSegs.length ? `./${maskedSegs.join('/')}` : '.';
@@ -705,7 +979,7 @@ export class TrajectoryMasker {
     if (['win', 'wsl_mnt', 'cygwin_drive', 'msys_drive'].includes(style.kind)) {
       let afterDrive = body;
       if (style.kind === 'win') {
-        afterDrive = body.replace(/^\\{2,4}\?\\{1,2}/, '').slice(2);
+        afterDrive = body.replace(/^\\{2,}\?\\+/, '').slice(2);
       } else if (style.kind === 'wsl_mnt') {
         afterDrive = body.replace(/^\/mnt\/[a-z]/i, '');
       } else if (style.kind === 'cygwin_drive') {
@@ -735,11 +1009,11 @@ export class TrajectoryMasker {
           const tmpAlias = this._aliasTemp(tmpBase);
           return this._formatStyle(['Users', u, 'AppData', 'Local', 'Temp', tmpAlias, ...afterTmp], style);
         }
+        const maskedRest = this._maskUserSubpath(rest);
         if (this.mode === 'relative' && !style.uriPrefix) {
           const sep = style.kind === 'win' ? style.sep : '/';
-          return rest.length ? `~${sep}${rest.join(sep)}` : '~';
+          return maskedRest.length ? `~${sep}${maskedRest.join(sep)}` : '~';
         }
-        const maskedRest = this._maskUserSubpath(rest);
         return this._formatStyle(['Users', u, ...maskedRest], style);
       }
       if (firstLower === 'windows' || firstLower === 'program files' || firstLower === 'program files (x86)') {
@@ -760,11 +1034,11 @@ export class TrajectoryMasker {
     const maskedSegs = this._maskPosixSegments(segs);
     if (this.mode === 'relative' && !style.uriPrefix) {
       if (segs[0] === 'home' || segs[0] === 'Users') {
-        const rest = segs.slice(2);
+        const rest = maskedSegs.slice(2);
         return rest.length ? `~/${rest.join('/')}` : '~';
       }
       if (segs[0] === 'private' && segs[1] === 'Users') {
-        const rest = segs.slice(3);
+        const rest = maskedSegs.slice(3);
         return rest.length ? `~/${rest.join('/')}` : '~';
       }
       if (segs[0] === 'tmp' || (segs[0] === 'var' && segs[1] === 'tmp')) {
@@ -784,12 +1058,15 @@ export class TrajectoryMasker {
   _maskPosixSegments(segs) {
     if (!segs.length) return segs;
     const head = segs[0];
-    if ((head === 'home' || head === 'Users') && segs.length >= 2) {
+    if (/^(?:mnt|cygdrive)$/i.test(head) && /^[a-z]$/i.test(segs[1]) && /^Users$/i.test(segs[2]) && segs.length >= 4) {
+      return [...segs.slice(0, 3), this._aliasUser(segs[3]), ...this._maskUserSubpath(segs.slice(4))];
+    }
+    if (/^(?:home|Users)$/i.test(head) && segs.length >= 2) {
       const u = this._aliasUser(segs[1]);
       const rest = this._maskUserSubpath(segs.slice(2));
       return [head, u, ...rest];
     }
-    if (head === 'private' && segs[1] === 'Users' && segs.length >= 3) {
+    if (/^private$/i.test(head) && /^Users$/i.test(segs[1]) && segs.length >= 3) {
       const u = this._aliasUser(segs[2]);
       const rest = this._maskUserSubpath(segs.slice(3));
       return ['private', 'Users', u, ...rest];
@@ -825,7 +1102,7 @@ export class TrajectoryMasker {
     if (!rest.length) return rest;
     const first = rest[0];
     const firstLower = first.toLowerCase();
-    if (['documents', 'desktop', 'projects', 'workspaces', 'repos', 'src', 'code', 'work', 'dev'].includes(firstLower)) {
+    if (PROJECT_PARENTS.includes(firstLower)) {
       if (rest.length >= 2) {
         return [first, this._aliasRepo(rest[1]), ...rest.slice(2)];
       }
@@ -838,6 +1115,47 @@ export class TrajectoryMasker {
       return [this._aliasRepo(first), ...rest.slice(1)];
     }
     return rest;
+  }
+
+  _maskExtendedNames(text) {
+    if (!/(?:home|Users)/i.test(text)) return text;
+    for (const { name, pattern } of this._accounts) {
+      text = text.replace(pattern, (match, ...args) => {
+        const { root, alias } = args.at(-1);
+        // A longer account may share this exact first word. Without a
+        // sentence boundary, let the full component go through normal masking.
+        const offset = args.at(-3);
+        const end = offset + match.length;
+        if (!alias && /[ \t]/.test(text[end])) {
+          const suffix = text.slice(end, end + 256);
+          const next = suffix.search(/[ \t][\\/]/);
+          if (!/^\s+["'\x60]/.test(suffix) && suffix.search(ARG_BOUNDARY_RE) !== 0
+            && !(next >= 0 && NEXT_HOME_RE.test(suffix.slice(next + 1)))
+            && !/[.!?\u3002\uff01\uff1f](?=\s|$)/.test(suffix)) return match;
+          // Quote only the home we just recognized at capture. Its boundary
+          // then survives JSON escaping without trusting any existing alias.
+          if (!this.pathsOnly && match === this.context.homeDir && (!offset || /\s/.test(text[offset - 1]))
+            && /^(?:[ \t]+[\p{L}\p{M}]+){2,}[.!?\u3002\uff01\uff1f]\r?\n/u.test(suffix)) {
+            return `"${root}${this._aliasUser(name)}"`;
+          }
+        }
+        return root + (alias || this._aliasUser(name));
+      });
+    }
+    const first = text.search(/\S/);
+    let unresolved = false;
+    const masked = text.replace(HOME_NAME_RE, (match, root, value, offset) => {
+      const span = extendedHomeName(text, offset, root, value);
+      if (!span) return match;
+      const { start, prefix, name } = span;
+      if (span.ambiguous && (this.pathsOnly || span.keepAlias)) unresolved = true;
+      // Leave ambiguous routes to the same audit as single-word accounts.
+      if (start === first && /^[\w./:~-]+$/.test(prefix)
+        && !/^(?:[a-z]:|file:|\/|wsl\.localhost)/i.test(prefix)) return match;
+      return root + this._aliasUser(name) + value.slice(name.length);
+    });
+    // Never turn an unresolved name into an apparently safe partial alias.
+    return unresolved && hasRawPath(JSON.stringify(text)) ? null : masked;
   }
 
   // Mask all secrets (unless pathsOnly) and paths in a single string
@@ -894,7 +1212,9 @@ export class TrajectoryMasker {
 
     // 4. Mask paths across all OS styles (specific wrappers first, then general patterns)
     const replacePathMatch = (m) => {
-      const cleaned = cleanTrailingPunct(m);
+      // Preserve trailing separators, including the escape on a closing quote.
+      const cleaned = cleanTrailingPunct(m.endsWith('\\') ? m.replace(/\\+$/, '') : m);
+      if (/^[a-z]:$/i.test(cleaned)) return m;
       const tail = m.slice(cleaned.length);
       return `${this.maskPath(cleaned)}${tail}`;
     };
@@ -902,15 +1222,34 @@ export class TrajectoryMasker {
     const replaceNonUriPathMatch = (m, ...args) => {
       const str = args[args.length - 1];
       const offset = args[args.length - 2];
+      if (m.startsWith('/') && isReferencePath(str, offset)) return m;
+      const param = m.search(/&[\w.-]+$/);
+      if (param > 0 && str[offset + m.length] === '=' && QUERY_VALUE_RE.test(str.slice(0, offset))) {
+        return replacePathMatch(m.slice(0, param)) + m.slice(param);
+      }
       if (typeof offset === 'number' && typeof str === 'string' && offset >= 5) {
         const before = str.slice(Math.max(0, offset - 8), offset);
         if (/file:\/{0,3}$/i.test(before)) return m;
       }
+      // A Unicode separator after a drive is not a folder named "u002fUsers".
+      // Leave escaped drive separators intact for the independent audit.
+      if (/\\+(?:\/|u002f|u005c)/i.test(m) && /^[a-z]:[\\/]+Users[\\/]+/i.test(decodePathSeparators(m))) return m;
       return replacePathMatch(m);
     };
 
-    // 4a. file:// URI paths first (prevents inner drive/POSIX regex from breaking the URI prefix)
+    // Protect names before any of the OS-specific patterns can stop halfway.
+    if (/(?:home|Users)/i.test(out)) {
+      out = out.replace(WRAPPED_HOME_RE, (match, open, home, close) =>
+        HOME_MARKERS.get(open) === close ? `${open}"${home}"${close}` : match);
+    }
+    const protectedNames = this._maskExtendedNames(out);
+    if (protectedNames === null) return out;
+    out = protectedNames;
+    // 4a. Match the wrapper before an inner home or drive can be made relative.
     out = out.replace(FILE_URI_RE, replacePathMatch);
+    // Only a registered root can match an interior quote. Unescape it before
+    // splitting the root into folders so the project stays a single segment.
+    out = out.replace(this._wslPattern, m => replacePathMatch(m.replace(/(?<=[^\\/])\\+(?=["'])/g, '')));
 
     // 4b. Explicit known context roots (handles spaces / special chars + cross-style Windows equivalents)
     for (const r of this._knownRoots) {
@@ -930,7 +1269,8 @@ export class TrajectoryMasker {
       }
       for (const v of variants) {
         if (v.length >= 4 && (r.caseInsensitive ? out.toLowerCase().includes(v.toLowerCase()) : out.includes(v))) {
-          const escaped = escapeRegex(v);
+          // A registered home is not the prefix of another account or alias.
+          const escaped = r.kind === 'home' ? POSIX_BOUNDARY + escapeRegex(v) + ACCOUNT_END : escapeRegex(v);
           const sepClass = v.includes('\\\\') ? '\\\\' : v.includes('\\') ? '\\\\' : '/';
           const re = new RegExp(`${escaped}(?:${sepClass}[^\\s"'\`<>|*?;\r\n,)}\\]\\\\:]*(?:${sepClass}[^\\s"'\`<>|*?;\r\n,)}\\]\\\\:]*)*)?`, r.caseInsensitive ? 'gi' : 'g');
           out = out.replace(re, replaceNonUriPathMatch);
@@ -938,25 +1278,33 @@ export class TrajectoryMasker {
       }
     }
 
-    // 4c. WSL UNC (\\wsl.localhost\..., \\wsl$\..., //wsl.localhost/...)
-    out = out.replace(WSL_UNC_RE, replaceNonUriPathMatch);
+    // Match the entire escaped path before a plain path pattern can consume
+    // only its prefix. Use its first separator consistently in mixed fragments.
+    if (out.includes('\\')) {
+      out = out.replace(JSON_HOME_RE, (m, sep) => {
+        if (!m.includes('\\')) return m;
+        const decoded = m.replace(JSON_SEPARATOR_RE, '/');
+        return replacePathMatch(decoded).replace(/\//g, () => sep);
+      });
+    }
 
-    // 4d. Windows verbatim \\?\C:\... before plain Windows C:\...
+    // 4c. Windows verbatim \\?\C:\... before plain Windows C:\...
     out = out.replace(WIN_VERBATIM_RE, replaceNonUriPathMatch);
 
-    // 4e. Standard Windows drive paths C:\..., C:/..., VAR=C:\...
+    // 4d. Standard Windows drive paths C:\..., C:/..., VAR=C:\...
     out = out.replace(WIN_ABS_RE, replaceNonUriPathMatch);
 
-    // 4f. WSL /mnt/<drive>/... and Cygwin /cygdrive/<drive>/...
+    // 4e. WSL /mnt/<drive>/... and Cygwin /cygdrive/<drive>/...
     out = out.replace(WSL_MNT_RE, replaceNonUriPathMatch);
     out = out.replace(CYGWIN_DRIVE_RE, replaceNonUriPathMatch);
 
-    // 4g. MSYS2 / Git Bash / crunch-sh drive paths (/c/Users/..., /d/work/..., S=/c/Users/...)
+    // 4f. MSYS2 / Git Bash / crunch-sh drive paths (/c/Users/..., /d/work/..., S=/c/Users/...)
     out = out.replace(MSYS_USER_RE, replaceNonUriPathMatch);
     out = out.replace(MSYS_DRIVE_RE, replaceNonUriPathMatch);
 
-    // 4h. macOS / Linux POSIX paths (/Users/..., /private/Users/..., /var/folders/..., /home/..., /tmp/...)
+    // 4g. macOS / Linux POSIX paths (/Users/..., /private/Users/..., /var/folders/..., /home/..., /tmp/...)
     out = out.replace(POSIX_HOME_RE, replaceNonUriPathMatch);
+    out = maskEmbeddedHomes(out, replacePathMatch);
 
     if (!this.pathsOnly) {
       // 5. High-entropy token heuristic (catches unknown vendor tokens/secrets)
@@ -1033,6 +1381,7 @@ export class TrajectoryMasker {
       }
     }
 
+    if (hasExtendedHome(serialized, true)) leaks.push('raw_path');
     const rawPathsToForbid = [this.context.homeDir, this.context.workspace, this.context.worktree]
       .filter((p) => typeof p === 'string' && p.length >= 5);
     const lowerSer = serialized.toLowerCase();
@@ -1075,10 +1424,18 @@ export class TrajectoryMasker {
 // Deliberately paths-only so leaked secrets on disk are NEVER silently papered over and remain caught by auditTrajectory().
 export function remaskTrajectoryPaths(trajectory, { mode = 'randomized' } = {}) {
   if (!trajectory || typeof trajectory !== 'object') return trajectory;
+  // Stored roots are untrusted. Use only bounded, explicit home paths that
+  // require a complete match across whitespace or quotes. Never resolve them.
+  const storedRoot = value => {
+    if (typeof value !== 'string' || value.length > 4096 || /[\r\n\0]/.test(value) || !/[\s"'`;?&|]/.test(value)) return '';
+    return /^(?:(?:\/\/wsl\/[^/]+)?\/(?:home|(?:private\/)?Users|mnt|cygdrive)|(?:[a-z]:|\/[a-z])\/Users)\/[^/]+\//.test(normalizeForMatch(value)) ? value : '';
+  };
   const masker = new TrajectoryMasker({
     mode,
     pathsOnly: true,
     noHostContext: true,
+    workspace: storedRoot(trajectory.environment?.workspace),
+    worktree: storedRoot(trajectory.environment?.worktree),
   });
   return masker.maskValue(trajectory);
 }
@@ -1102,18 +1459,60 @@ export const CRITICAL_AUDIT_KINDS = new Set([
 ]);
 
 // Detect unmasked personal home / WSL / MSYS2 / Cygwin / macOS temp paths while allowing masked tokens (including with trailing ...)
-// Username/distro segments must begin and end with alnum/_/- so literal ellipsis placeholders like `/Users/...` are never false-positived.
-const UNMASKED_WIN_USER_RE = /[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)(?!user(?:_[0-9a-f]{6,12})?(?:\\|\/|\.{2,}|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\\{1,2}|\/|\.{2,}|"|'|\s|$)/gi;
-const UNMASKED_DRIVE_USER_RE = /(?:\/cygdrive|\/mnt)?\/[a-z]\/Users\/(?!user(?:_[0-9a-f]{6,12})?(?:\/|\\|\.{2,}|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\/|\\|\.{2,}|"|'|\s|$)/gi;
-const UNMASKED_POSIX_HOME_RE = /(?:\/private)?\/(?:home|Users)\/(?!user(?:_[0-9a-f]{6,12})?(?:\/|\\|\.{2,}|"|'|\s|:|;|,|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\/|\\|\.{2,}|"|'|\s|$)/g;
-const UNMASKED_WSL_UNC_RE = /(?:\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?|(?<![A-Za-z0-9_.])\/{0,2})wsl(?:\.localhost|\$)(?:\\{1,2}|\/)(?!wsl_[0-9a-f]{6,12}(?:\\|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$))(?!distro(?:\\|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:\\{1,2}|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$)/gi;
+// Accept complete aliases and literal ellipses, not just an alias prefix.
+// A real account can contain punctuation, symbols or Unicode characters.
+const USER_END = String.raw`(?=[.,;!)}\]\u3001\u3002\uff01\uff1f]*(?:[\\/"'\s:?#&<>\x60]|$))`;
+const RAW_USER = String.raw`(?!user(?:_[0-9a-f]{6,12})?${USER_END})(?!\.{2,}${USER_END})[^\s\\/"'<>|\x60?:;*,)}\]]`;
+const UNMASKED_WIN_USER_RE = new RegExp(String.raw`[A-Za-z]:[\\/]+Users[\\/]+${RAW_USER}`, 'iu');
+const UNMASKED_DRIVE_USER_RE = new RegExp(String.raw`(?:\/cygdrive|\/mnt)?\/[a-z]\/Users\/${RAW_USER}`, 'iu');
+const UNMASKED_POSIX_HOME_RE = new RegExp(String.raw`(?:\/private)?\/(?:home|Users)\/${RAW_USER}`, 'gu');
+const UNMASKED_WSL_UNC_RE = /(?:\\{2,4}(?:\?\\{1,2}UNC\\{1,2})?|(?<![A-Za-z0-9_.])\/{0,2})wsl(?:\.localhost|\$)[\\/]+(?!wsl_[0-9a-f]{6,12}(?:\\|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$))(?!distro(?:\\|\/|\.{2,}|"|'|\s|,|;|\)|\}|\]|$))([A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,38}[A-Za-z0-9_-])?)(?:[\\/]|\.{2,}|"|'|\s|,|;|\)|\}|\]|$)/gi;
 const UNMASKED_MACOS_VAR_FOLDERS_RE = /(?:\/private)?\/var\/folders\/(?!tmp(?:_[0-9a-f]{6,12})?(?:\/|\\|\.{2,}|"|'|\s|$))[A-Za-z0-9_-]{2}\/[A-Za-z0-9_=-]{8,}\//g;
 
-export function auditTrajectory(trajectory) {
+// Check both identities independently, even when the other is already masked.
+// The serialized input may have more than one layer of JSON escaping.
+const WSL_HOME_AUDIT_RE = new RegExp(
+  String.raw`(?:\bwsl(?:\.localhost|\$)|[\\/]wsl)${WSL_HOME_PATH}`,
+  'gi',
+);
+
+function hasRawWslHome(text) {
+  for (const match of text.matchAll(WSL_HOME_AUDIT_RE)) {
+    if (isReferencePath(text, match.index)) continue;
+    const [, distro, user] = match;
+    if (!MASKED_DISTRO_RE.test(distro) || !MASKED_USER_RE.test(cleanTrailingPunct(user))) return true;
+  }
+  return false;
+}
+
+function hasExtendedHome(text, ambiguousOnly = false) {
+  for (const m of text.matchAll(HOME_NAME_RE)) {
+    const span = extendedHomeName(text, m.index, m[1], m[2]);
+    if (span && (!ambiguousOnly || span.ambiguous)) return true;
+  }
+  return false;
+}
+
+function hasRawPath(text) {
+  if (hasExtendedHome(text)) return true;
+  UNMASKED_WSL_UNC_RE.lastIndex = 0;
+  UNMASKED_MACOS_VAR_FOLDERS_RE.lastIndex = 0;
+  if (UNMASKED_WIN_USER_RE.test(text) || UNMASKED_DRIVE_USER_RE.test(text)
+    || UNMASKED_WSL_UNC_RE.test(text) || hasRawWslHome(text)
+    || UNMASKED_MACOS_VAR_FOLDERS_RE.test(text)) return true;
+  for (const match of text.matchAll(UNMASKED_POSIX_HOME_RE)) {
+    if (!isReferencePath(text, match.index)) return true;
+  }
+  return false;
+}
+
+export function auditTrajectory(trajectory, { beforeRemask = trajectory, checkControlBoundaries = false } = {}) {
   const warnings = [];
   let text = '';
+  let originalText = '';
   try {
     text = JSON.stringify(trajectory);
+    if (beforeRemask !== trajectory) originalText = JSON.stringify(beforeRemask);
   } catch {
     return {
       clean: false,
@@ -1123,25 +1522,23 @@ export function auditTrajectory(trajectory) {
     };
   }
 
+  // A serialized newline can put a word character directly before a credential.
+  // Keep the original checks and also test the control boundaries for Worker exports.
+  const atBoundaries = s => checkControlBoundaries ? s.replace(/\\(?:[nrtbf]|u00[01][\da-f])/g, ' ') : s;
+  const bounded = atBoundaries(text);
+  const boundedOriginal = atBoundaries(originalText);
+  // A path alias must never hide a credential that was part of a directory name.
   for (const [name, re] of LEAK_CHECK_PATTERNS) {
-    if (re.test(text)) {
+    if (re.test(text) || re.test(originalText) ||
+        (bounded !== text && re.test(bounded)) ||
+        (boundedOriginal !== originalText && re.test(boundedOriginal))) {
       warnings.push({ kind: name, severity: 'critical', detail: `Matched credential pattern: ${name}` });
     }
   }
 
-  // Check for unmasked OS home/WSL/MSYS2/Cygwin/macOS paths
-  UNMASKED_WIN_USER_RE.lastIndex = 0;
-  UNMASKED_DRIVE_USER_RE.lastIndex = 0;
-  UNMASKED_POSIX_HOME_RE.lastIndex = 0;
-  UNMASKED_WSL_UNC_RE.lastIndex = 0;
-  UNMASKED_MACOS_VAR_FOLDERS_RE.lastIndex = 0;
-  if (
-    UNMASKED_WIN_USER_RE.test(text)
-    || UNMASKED_DRIVE_USER_RE.test(text)
-    || UNMASKED_POSIX_HOME_RE.test(text)
-    || UNMASKED_WSL_UNC_RE.test(text)
-    || UNMASKED_MACOS_VAR_FOLDERS_RE.test(text)
-  ) {
+  // Also inspect embedded JSON fragments without rewriting the message.
+  const decoded = decodePathSeparators(text);
+  if (hasRawPath(text) || (decoded !== text && hasRawPath(decoded))) {
     warnings.push({ kind: 'raw_user_path', severity: 'critical', detail: 'Detected unmasked OS home or WSL path' });
   }
 

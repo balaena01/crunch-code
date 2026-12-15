@@ -15,8 +15,13 @@ import {
   LICENSE_FILTERS,
   resolveExportMode,
 } from './exporter.js';
-import { auditTrajectory, remaskTrajectoryPaths, PATH_MASK_MODES } from './masker.js';
+import { auditTrajectory, remaskTrajectoryPaths, TrajectoryMasker, PATH_MASK_MODES } from './masker.js';
 import { evaluateTrajectoryPolicy, getPolicyOverview } from './policy.js';
+
+const WORKER_REVIEW_FIELDS = new Set([
+  'exportMode', 'format', 'agent', 'model', 'outcome', 'verifiedOnly', 'hasThinking',
+  'tool', 'language', 'minTokens', 'maxTokens', 'fromDate', 'toDate', 'licenseFilter', 'workerPathTicket',
+]);
 
 export function createTrajectoryService({ dataDir, settings = null, getSecrets = null } = {}) {
   const resolvedDataDir = path.resolve(dataDir);
@@ -29,6 +34,24 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
     dataDirs,
     getSecrets,
   });
+  // A new Worker check replaces the prior one, including in another tab.
+  const workerReview = { pending: null };
+  function runExport(action, options) {
+    const { exportMode, format } = resolveExportMode(options);
+    let state = null;
+    if (format === 'worker_only' || Object.hasOwn(options, 'workerPathTicket')) {
+      if (Object.keys(options).every(key => WORKER_REVIEW_FIELDS.has(key))) state = workerReview;
+      else if (!Object.hasOwn(options, 'workerPathTicket') || workerReview.pending?.ticket === options.workerPathTicket) {
+        workerReview.pending = null;
+      }
+    }
+    return action(storage.loadAll().map(x => x.trajectory), {
+      ...options,
+      dataDir: resolvedDataDir,
+      pathMaskMode: storage.config.pathMaskMode,
+      trainingExportEnabled: exportMode === 'training' ? !!storage.config.trainingExportEnabled : true,
+    }, state);
+  }
 
   return {
     storage,
@@ -71,6 +94,7 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
       };
     },
     updateSettings(patch) {
+      workerReview.pending = null;
       storage.updateConfig(patch);
       return this.getSettingsView();
     },
@@ -83,40 +107,54 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
     getItem(id) {
       const raw = storage.get(id);
       if (!raw) return null;
-      const trajectory = remaskTrajectoryPaths(raw, { mode: storage.config.pathMaskMode });
+      const mode = storage.config.pathMaskMode;
+      let trajectory = remaskTrajectoryPaths(raw, { mode });
+      const checkControlBoundaries = ['worker', 'swarm_worker', 'solo'].includes(raw.agent_role);
+      const inspect = (value, beforeRemask = value) => auditTrajectory(value, { beforeRemask, checkControlBoundaries });
+      const audit = inspect(trajectory, raw);
+      if (audit.hasCritical && inspect(trajectory).hasCritical) {
+        // Keep the export verdict even when a credential can be hidden in the viewer.
+        const view = new TrajectoryMasker({ mode, noHostContext: true }).maskTrajectory(trajectory);
+        if (!view.ok || inspect(view.masked).hasCritical) {
+          const header = { trajectory_id: id };
+          return { trajectory: auditTrajectory(header).hasCritical ? {} : header, audit, policyEvaluation: null };
+        }
+        trajectory = view.masked;
+      }
+      // Use the same original model and provenance as the export gate. Policy
+      // metadata can repeat a local model path, so only display a safe copy.
+      const evaluation = evaluateTrajectoryPolicy(raw, { dataDir: resolvedDataDir });
+      const policyView = new TrajectoryMasker({ mode, noHostContext: true }).maskTrajectory(evaluation);
+      if (policyView.ok && typeof raw.source_model === 'string' && raw.source_model !== trajectory.source_model) {
+        // A provider prefix split can leave only the suffix of a local path.
+        // Use the already masked model label for that same model everywhere.
+        const { policy, provenance } = policyView.masked;
+        for (const source of [policy, ...(provenance?.participants || [])]) {
+          if (source.model_name && raw.source_model.endsWith(source.model_name)) source.model_name = trajectory.source_model;
+        }
+      }
       return {
         trajectory,
-        audit: auditTrajectory(trajectory),
-        policyEvaluation: evaluateTrajectoryPolicy(trajectory, { dataDir: resolvedDataDir }),
+        audit,
+        policyEvaluation: policyView.ok && !inspect(policyView.masked).hasCritical ? policyView.masked : null,
       };
     },
     deleteItem(id) {
+      workerReview.pending = null;
       return storage.deleteOne(id);
     },
     deleteAll() {
+      workerReview.pending = null;
       return storage.deleteAll();
     },
+    cancelWorkerReview(ticket) {
+      if (workerReview.pending?.ticket === ticket) workerReview.pending = null;
+    },
     reviewExport(options = {}) {
-      const trajectories = storage.loadAll().map((x) => x.trajectory);
-      const { exportMode } = resolveExportMode(options);
-      // Enforce server-side trainingExportEnabled — caller cannot spoof it via body!
-      return reviewExport(trajectories, {
-        ...options,
-        dataDir: resolvedDataDir,
-        pathMaskMode: storage.config.pathMaskMode,
-        trainingExportEnabled: exportMode === 'training' ? !!storage.config.trainingExportEnabled : true,
-      });
+      return runExport(reviewExport, options);
     },
     exportJsonl(options = {}) {
-      const trajectories = storage.loadAll().map((x) => x.trajectory);
-      const { exportMode } = resolveExportMode(options);
-      // Enforce server-side trainingExportEnabled — caller cannot spoof it via body!
-      return exportJsonl(trajectories, {
-        ...options,
-        dataDir: resolvedDataDir,
-        pathMaskMode: storage.config.pathMaskMode,
-        trainingExportEnabled: exportMode === 'training' ? !!storage.config.trainingExportEnabled : true,
-      });
+      return runExport(exportJsonl, options);
     },
   };
 }

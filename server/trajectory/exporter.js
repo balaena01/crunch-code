@@ -12,7 +12,8 @@
 // - Both modes unconditionally re-run `auditTrajectory()` inside `exportJsonl()` and refuse export
 //   if any critical secret or unmasked user path is detected (no audit bypass path exists).
 
-import { auditTrajectory, remaskTrajectoryPaths } from './masker.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { auditTrajectory, CRITICAL_AUDIT_KINDS, remaskTrajectoryPaths } from './masker.js';
 import { SCHEMA_VERSION } from './normalizer.js';
 import { evaluateTrajectoryPolicy, loadPolicyOverrides, POLICY_VERSION } from './policy.js';
 
@@ -443,14 +444,17 @@ function prepareExport(trajectories, options = {}) {
       excludedByPolicyCount: 0,
       excludedByPolicy: [],
       criticalWarnings: [],
+      warningCount: 0,
       warnings: [],
     };
   }
 
   const filters = { ...(options.filters || options), format };
+  const checkControlBoundaries = format === 'worker_only';
   const matched = [];
   const excludedByPolicy = [];
   const warnings = [];
+  let warningCount = 0;
   const criticalWarnings = [];
 
   for (const t of list) {
@@ -481,31 +485,32 @@ function prepareExport(trajectories, options = {}) {
       : remaskTrajectoryPaths(t, { mode: options.pathMaskMode || 'randomized' });
 
     // Gate 3: Mandatory auditTrajectory() check (NO bypass flag exists!)
-    const audit = auditTrajectory(candidate);
-    if (!audit.clean) {
-      for (const w of audit.warnings) {
-        const entry = { trajectory_id: candidate.trajectory_id, kind: w.kind, severity: w.severity || 'warning', detail: w.detail };
-        if (warnings.length < 40) warnings.push(entry);
-        if (w.severity === 'critical') criticalWarnings.push(entry);
-      }
-    }
+    const audit = auditTrajectory(candidate, { beforeRemask: t, checkControlBoundaries });
+    // The sample is bounded. Count findings independently, once per kind
+    // for this record, even when several output lines repeat the finding.
+    const seen = new Set();
+    const recordWarning = w => {
+      const severity = CRITICAL_AUDIT_KINDS.has(w.kind) ? 'critical' : (w.severity || 'warning');
+      const key = severity + ':' + w.kind;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const entry = { trajectory_id: candidate.trajectory_id, kind: w.kind, severity, detail: w.detail };
+      warningCount++;
+      if (warnings.length < 40) warnings.push(entry);
+      if (severity === 'critical') criticalWarnings.push(entry);
+    };
+    for (const w of audit.warnings) recordWarning(w);
 
     const records = formatTrajectoryRecords(candidate, format, evaluation);
     if (!records.length) continue;
 
     // Also audit formatted output records to ensure zero critical secrets or raw paths appear in emitted payload
     for (const rec of records) {
-      const recAudit = auditTrajectory(rec);
-      if (recAudit.hasCritical) {
-        for (const cw of recAudit.criticalWarnings) {
-          if (!criticalWarnings.some((x) => x.trajectory_id === candidate.trajectory_id && x.kind === cw.kind)) {
-            criticalWarnings.push({ trajectory_id: candidate.trajectory_id, kind: cw.kind, severity: 'critical', detail: cw.detail });
-          }
-        }
-      }
+      const recAudit = auditTrajectory(rec, { checkControlBoundaries });
+      for (const w of recAudit.warnings) recordWarning(w);
     }
 
-    matched.push({ trajectory: candidate, evaluation, records });
+    matched.push({ trajectory: candidate, evaluation, records, findings: [...seen] });
   }
 
   return {
@@ -523,13 +528,109 @@ function prepareExport(trajectories, options = {}) {
     excludedByPolicyCount: excludedByPolicy.length,
     excludedByPolicy,
     criticalWarnings,
+    warningCount,
     warnings,
   };
 }
 
+// Only the service can supply this in-memory state. The client never supplies
+// IDs, indexes, a policy, or a flag to bypass any part of the audit.
+const WORKER_REVIEW_MS = 5 * 60 * 1000;
+
+function workerSnapshot(list, options) {
+  // Hash the original records, not the randomized aliases produced on each pass.
+  const fields = Object.keys(options).sort().map(key => [key, options[key]]);
+  const hash = createHash('sha256').update(JSON.stringify([POLICY_VERSION, fields]));
+  for (const t of list) hash.update('\n').update(JSON.stringify(t));
+  return hash.digest('hex');
+}
+
+function auditSignature(rows) {
+  // Include all findings, even those beyond the UI limits or only in the formatted row.
+  const hash = createHash('sha256');
+  for (const { trajectory, findings, records } of rows) {
+    hash.update(JSON.stringify([trajectory.trajectory_id, findings, records.length]));
+  }
+  return hash.digest('hex');
+}
+
+function pathWarningIds(prep) {
+  if (prep.code !== 'AUDIT_FAILED' || !prep.criticalWarnings.length ||
+      prep.criticalWarnings.some(w => w.kind !== 'raw_user_path')) return null;
+  return new Set(prep.criticalWarnings.map(w => w.trajectory_id));
+}
+
+function prepareRequest(list, options, state, saving) {
+  const requested = Object.hasOwn(options, 'workerPathTicket');
+  if (!state && !requested) return prepareExport(list, options);
+  const { workerPathTicket, ...filters } = options;
+  const { exportMode, format } = resolveExportMode(options);
+  const worker = exportMode === 'training' && format === 'worker_only';
+  const previous = state?.pending;
+  // A stale tab cannot consume a newer tab's ticket. A matching request
+  // consumes its ticket even if the check subsequently fails.
+  if (state && (!requested || previous?.ticket === workerPathTicket)) state.pending = null;
+  if (exportMode === 'training' && options.trainingExportEnabled === false) return prepareExport(list, options);
+  const stale = () => ({
+    ...prepareExport([], { format: 'worker_only' }),
+    ok: false, blocked: true, code: 'WORKER_REVIEW_CHANGED',
+    error: 'Run a new Worker export check before continuing.',
+  });
+  if (!state || !worker) return requested ? stale() : prepareExport(list, options);
+  if (requested && (!previous || previous.ticket !== workerPathTicket ||
+      previous.saving !== saving || previous.expires <= Date.now())) return stale();
+
+  const current = { ...filters, overrides: loadPolicyOverrides(options.dataDir).overrides };
+  const issue = (prep, plan, ready) => {
+    const ticket = randomBytes(24).toString('base64url');
+    state.pending = { ...plan, ticket, saving: ready, expires: Date.now() + WORKER_REVIEW_MS };
+    prep.workerPathReview = {
+      step: ready ? 'save' : 'review', ticket,
+      excludedCount: plan.indexes.size, remainingCount: plan.remainingCount,
+    };
+    return prep;
+  };
+
+  if (!requested) {
+    const full = prepareExport(list, current);
+    const blocked = pathWarningIds(full);
+    if (!blocked) return full;
+    const ids = new Set();
+    const indexes = new Set();
+    for (const [i, t] of list.entries()) {
+      const id = t?.trajectory_id;
+      if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{4,80}$/.test(id) || ids.has(id)) return full;
+      ids.add(id);
+      if (blocked.has(id)) indexes.add(i);
+    }
+    const removed = full.matched.filter(row => blocked.has(row.trajectory.trajectory_id));
+    const kept = full.matched.filter(row => !blocked.has(row.trajectory.trajectory_id));
+    if (!kept.length || indexes.size !== blocked.size || removed.length !== blocked.size) return full;
+    return issue(full, {
+      snapshot: workerSnapshot(list, current), indexes, remainingCount: kept.length,
+      removedAudit: auditSignature(removed), keptAudit: auditSignature(kept),
+    }, false);
+  }
+
+  if (previous.snapshot !== workerSnapshot(list, current)) return stale();
+  // Both partitions go through the original policy, filters and both audit
+  // stages on every request. Only the retained result can reach the serializer.
+  const removed = [], kept = [];
+  list.forEach((t, i) => (previous.indexes.has(i) ? removed : kept).push(t));
+  const excluded = prepareExport(removed, current);
+  const result = prepareExport(kept, current);
+  if (pathWarningIds(excluded)?.size !== removed.length || excluded.matched.length !== removed.length ||
+      auditSignature(excluded.matched) !== previous.removedAudit ||
+      !result.ok || !result.matched.length || result.matched.length !== previous.remainingCount ||
+      auditSignature(result.matched) !== previous.keptAudit) return stale();
+  result.totalScanned = list.length;
+  result.excludedByPathCount = removed.length;
+  return saving ? result : issue(result, previous, true);
+}
+
 // Pre-export review / audit check (shares exact policy & audit logic with exportJsonl)
-export function reviewExport(trajectories, options = {}) {
-  const prep = prepareExport(trajectories, options);
+export function reviewExport(trajectories, options = {}, workerState = null) {
+  const prep = prepareRequest(trajectories, options, workerState, false);
   const byAgent = {};
   const byOutcome = {};
   const byPolicyStatus = {};
@@ -541,7 +642,7 @@ export function reviewExport(trajectories, options = {}) {
 
   for (const { trajectory: t, evaluation, records } of prep.matched) {
     estimatedLines += records.length;
-    if (samples.length < 3 && records.length > 0) {
+    if (!prep.blocked && !prep.excludedByPathCount && samples.length < 3 && records.length > 0) {
       samples.push(records[0]);
     }
     const te = (t.metadata && t.metadata.token_estimates) || {};
@@ -573,17 +674,19 @@ export function reviewExport(trajectories, options = {}) {
     policyVersion: prep.policyVersion,
     totalScanned: prep.totalScanned,
     matchedCount: prep.matched.length,
+    ...(prep.workerPathReview && { workerPathReview: prep.workerPathReview }),
+    ...(prep.excludedByPathCount && { excludedByPathCount: prep.excludedByPathCount }),
     excludedByPolicyCount: prep.excludedByPolicyCount,
     excludedByPolicy: prep.excludedByPolicy.slice(0, 20),
     estimatedLines,
     estimatedRecordedTokens,
     estimatedModelGeneratedTokens,
     estimatedTrainableTokens,
-    clean: prep.warnings.length === 0,
+    clean: prep.code !== 'WORKER_REVIEW_CHANGED' && prep.warningCount === 0,
     hasCritical: prep.criticalWarnings.length > 0,
     criticalCount: prep.criticalWarnings.length,
     criticalWarnings: prep.criticalWarnings.slice(0, 20),
-    warningCount: prep.warnings.length,
+    warningCount: prep.warningCount,
     warnings: prep.warnings.slice(0, 25),
     breakdown: { byAgent, byOutcome, byPolicyStatus },
     samples,
@@ -591,8 +694,8 @@ export function reviewExport(trajectories, options = {}) {
 }
 
 // Generate JSONL export payload (ALWAYS re-evaluates policy + mandatory auditTrajectory())
-export function exportJsonl(trajectories, options = {}) {
-  const prep = prepareExport(trajectories, options);
+export function exportJsonl(trajectories, options = {}, workerState = null) {
+  const prep = prepareRequest(trajectories, options, workerState, true);
   const date = new Date().toISOString().slice(0, 10);
   const prefix = prep.exportMode === 'debug' ? 'crunch-traces-debug' : `crunch-training-${prep.format}`;
 
@@ -607,6 +710,7 @@ export function exportJsonl(trajectories, options = {}) {
       policyVersion: prep.policyVersion,
       filename: `${prefix}-${date}.jsonl`,
       trajectoryCount: 0,
+      ...(prep.workerPathReview && { workerPathReview: prep.workerPathReview }),
       excludedByPolicyCount: prep.excludedByPolicyCount,
       lineCount: 0,
       criticalWarnings: prep.criticalWarnings,
@@ -631,6 +735,7 @@ export function exportJsonl(trajectories, options = {}) {
     policyVersion: prep.policyVersion,
     filename: `${prefix}-${date}.jsonl`,
     trajectoryCount: prep.matched.length,
+    ...(prep.excludedByPathCount && { excludedByPathCount: prep.excludedByPathCount }),
     excludedByPolicyCount: prep.excludedByPolicyCount,
     lineCount: lines.length,
     criticalWarnings: [],

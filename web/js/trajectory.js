@@ -29,9 +29,49 @@ const TARGET_KEYS = [
 const OUTCOME_KEYS = ['success', 'partial_success', 'failed', 'interrupted', 'unverified'];
 const TRAINING_FORMAT_KEYS = ['full', 'openai_messages', 'assistant_turns', 'gm_only', 'worker_only'];
 const LICENSE_KEYS = ['all', 'with_agreement', 'permissive_code'];
+const CRITICAL_LIMIT = 20;
+const validTraceId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{4,80}$/.test(id);
 
 function fmtNum(n) {
   return Number(n || 0).toLocaleString(lang === 'ja' ? 'ja-JP' : 'en-US');
+}
+
+// Only local labels may reach the UI, never a server-supplied kind or detail.
+function criticalLabel(kind) {
+  switch (kind) {
+    case 'raw_user_path': return t('traj.finding.path');
+    case 'email': return t('traj.finding.email');
+    case 'invalid_json': return t('traj.finding.format');
+    case 'private_key': case 'anthropic_key': case 'openai_key': case 'github_token':
+    case 'xai_key': case 'google_key': case 'aws_key': case 'slack_token': case 'jwt':
+      return t('traj.finding.credentials');
+    default: return '';
+  }
+}
+
+function warningLabel(kind) {
+  switch (kind) {
+    case 'ip_address': return t('traj.finding.ip');
+    case 'external_url': return t('traj.finding.url');
+    case 'high_entropy': return t('traj.finding.entropy');
+    default: return t('traj.finding.warning');
+  }
+}
+
+function hiddenReasons(audit, reviewLabel) {
+  const labels = new Set();
+  const generic = t('traj.finding.critical');
+  if (Array.isArray(audit?.criticalWarnings)) {
+    for (const w of audit.criticalWarnings) labels.add(criticalLabel(w?.kind) || generic);
+  }
+  if (!labels.size && Array.isArray(audit?.warnings)) {
+    for (const w of audit.warnings) {
+      const label = criticalLabel(w?.kind);
+      if (label || w?.severity === 'critical') labels.add(label || generic);
+    }
+  }
+  if (labels.size) return [...labels].join(' · ');
+  return reviewLabel || (audit?.hasCritical || audit?.criticalCount > 0 ? generic : '');
 }
 
 function outcomeClass(st) {
@@ -59,7 +99,7 @@ export function trajectorySection(menu, container) {
   const wrap = el('div', 'tj-wrap');
   container.appendChild(wrap);
 
-  let state = { settingsView: null, stats: null, list: null, openItem: null, debugReview: null, trainingReview: null };
+  const state = { settingsView: null, stats: null, list: null };
 
   const flash = (msg, bad = false) => {
     if (menu && typeof menu.flash === 'function') menu.flash(msg);
@@ -88,7 +128,6 @@ export function trajectorySection(menu, container) {
     try {
       state.settingsView = await api('PUT', '/api/trajectory/settings', patch);
       state.stats = await api('GET', '/api/trajectory/stats');
-      if (patch.trainingExportEnabled === false) state.trainingReview = null;
       if (menu && typeof menu.tick === 'function') menu.tick();
       render();
       if (statusEl) statusEl.textContent = t('traj.saved');
@@ -97,7 +136,7 @@ export function trajectorySection(menu, container) {
     }
   }
 
-  async function downloadJsonl(opts, statusEl) {
+  async function downloadJsonl(opts, selection, current) {
     const doExport = async (fresh = false) =>
       fetch('/api/trajectory/export', {
         method: 'POST',
@@ -115,18 +154,31 @@ export function trajectorySection(menu, container) {
       }
       if (maybePass && maybePass.pass === 'needed') res = await doExport(true);
     }
-    if (!res.ok) {
-      let errMsg = `HTTP ${res.status}`;
-      try {
-        const j = await res.json();
-        if (j && j.error) errMsg = j.error;
-      } catch {
-        /* ignore */
-      }
-      throw new Error(errMsg);
+    if (res.status === 403) return { denied: true };
+    if (res.status === 422) {
+      // The export response contains findings, not a review or a preview.
+      const body = await res.json();
+      if (body?.code === 'WORKER_REVIEW_CHANGED') return { stale: true };
+      const warnings = body?.criticalWarnings;
+      if (body?.code !== 'AUDIT_FAILED' || !Array.isArray(warnings) || !warnings.length) return null;
+      const rows = warnings.slice(0, CRITICAL_LIMIT)
+        .filter((w) => validTraceId(w?.trajectory_id) && typeof w.kind === 'string' && w.kind &&
+          (w.severity === undefined || w.severity === 'critical'))
+        .map(({ trajectory_id, kind }) => ({ trajectory_id, kind }));
+      return rows.length ? { rows, total: warnings.length, workerPathReview: body.workerPathReview } : null;
+    }
+    if (res.status !== 200 || !/^application\/x-ndjson(?:;|$)/i.test(res.headers.get('Content-Type') || '')) return null;
+    const lines = Number(res.headers.get('X-Trajectory-Lines')) || 0;
+    // A server that does not recognize the reviewed selection must not cause a download.
+    if (selection && (!current() || res.headers.get('X-Export-Mode') !== 'training' ||
+        res.headers.get('X-Worker-Path-Excluded') !== String(selection.excludedCount) ||
+        res.headers.get('X-Trajectory-Count') !== String(selection.remainingCount) ||
+        lines !== selection.remainingCount)) {
+      await res.body?.cancel();
+      return { stale: true };
     }
     const text = await res.text();
-    const lines = Number(res.headers.get('X-Trajectory-Lines')) || 0;
+    if (selection && (!text || !current())) return { stale: true };
     const cd = res.headers.get('Content-Disposition') || '';
     const fnMatch = cd.match(/filename="([^"]+)"/);
     const filename = fnMatch ? fnMatch[1] : `crunch-traces-${opts.format || 'export'}.jsonl`;
@@ -139,10 +191,114 @@ export function trajectorySection(menu, container) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (statusEl) {
-      statusEl.className = 'tj-status';
-      statusEl.textContent = t('traj.exported', { lines: fmtNum(lines) });
+    return { lines };
+  }
+
+  // Open only on an explicit click. Keep the form, review page and scroll position intact.
+  async function showDetails(id, reviewLabel = '') {
+    const dialog = el('dialog', 'tj-detail-dialog');
+    dialog.setAttribute('aria-label', t('traj.viewerTitle'));
+    const viewer = el('div', 'tj-viewer');
+    const head = el('div', 'tj-card-head');
+    const close = el('button', 'chip mini', t('traj.closeView'));
+    close.type = 'button';
+    close.onclick = () => dialog.close();
+    head.append(el('h4', '', t('traj.viewerTitle')), close);
+    const status = el('div', 'tj-status', t('traj.detailLoading'));
+    status.setAttribute('role', 'status');
+    viewer.append(head, status);
+    dialog.appendChild(viewer);
+    dialog.onclose = () => dialog.remove();
+    wrap.appendChild(dialog);
+    dialog.showModal();
+    try {
+      const item = await api('GET', `/api/trajectory/items/${encodeURIComponent(id)}`);
+      if (!dialog.isConnected || !dialog.open) return;
+      // Older servers may send the entire record even after a failed audit.
+      // Validate the verdict before reading any body or policy fields into the DOM.
+      const audit = item?.audit;
+      if (audit?.hasCritical !== false || (audit.criticalCount ?? 0) !== 0 || !Array.isArray(audit.warnings) ||
+          audit.clean !== (audit.warnings.length === 0) || audit.warnings.some((w) => w?.severity !== 'warning' || criticalLabel(w.kind)) ||
+          (audit.criticalWarnings !== undefined && (!Array.isArray(audit.criticalWarnings) || audit.criticalWarnings.length)) ||
+          item.trajectory?.trajectory_id !== id) {
+        status.className = 'tj-status bad';
+        status.textContent = t('traj.detailHidden');
+        const reasons = hiddenReasons(audit, reviewLabel);
+        if (reasons) status.prepend(el('strong', 'tj-finding-label', reasons));
+        return;
+      }
+      status.className = audit.clean ? 'tj-status' : 'tj-status warn';
+      status.textContent = audit.clean ? t('traj.viewerAuditClean') : t('traj.viewerAuditWarn', { n: audit.warnings.length });
+      const pe = item.policyEvaluation;
+      if (pe?.policy) {
+        viewer.appendChild(el('small', 'tj-help', t('traj.viewerPolicyLine', {
+          status: pe.policy.training_status || 'unverified',
+          provenance: pe.provenance ? pe.provenance.status : 'unverified',
+          basis: pe.policy.policy_basis || '',
+        })));
+      }
+      viewer.appendChild(el('pre', 'tj-pre', JSON.stringify(item.trajectory, null, 2)));
+    } catch {
+      status.className = 'tj-status bad';
+      status.textContent = t('traj.detailFailed');
     }
+  }
+
+  function paintFindings(box, findings, total, critical) {
+    // Counts refer to findings, not unique IDs.
+    const rows = Array.isArray(findings) ? findings.slice(0, critical ? CRITICAL_LIMIT : 25) : [];
+    if (rows.length < total) {
+      box.appendChild(el('div', 'tj-help', t('traj.reviewLimited', { available: fmtNum(rows.length), total: fmtNum(total) })));
+    }
+    if (!rows.length) return;
+    const list = el('ul', critical ? 'tj-warn-list bad' : 'tj-warn-list');
+    const pageSize = 10;
+    const show = (start) => {
+      list.replaceChildren();
+      for (const w of rows.slice(start, start + pageSize)) {
+        const id = w?.trajectory_id;
+        const validId = validTraceId(id);
+        const row = el('li');
+        if (critical) {
+          const label = criticalLabel(w?.kind) || t('traj.finding.critical');
+          const info = el('div', 'tj-finding');
+          info.append(el('strong', 'tj-finding-label', label), el('span', 'tj-item-id', validId ? id : t('traj.detailFailed')));
+          row.appendChild(info);
+          if (validId) {
+            const details = el('button', 'chip mini', t('traj.detailBtn'));
+            details.type = 'button';
+            details.setAttribute('aria-haspopup', 'dialog');
+            details.onclick = () => showDetails(id, label);
+            row.appendChild(details);
+          }
+        } else row.textContent = [validId && id, warningLabel(w?.kind)].filter(Boolean).join(' · ');
+        list.appendChild(row);
+      }
+    };
+    if (rows.length > pageSize) {
+      const controls = el('div', 'tj-actions');
+      const status = el('span', 'tj-help');
+      status.setAttribute('aria-live', 'polite');
+      const range = (start) => {
+        const first = start + 1, last = Math.min(start + pageSize, rows.length);
+        return first === last ? fmtNum(first) : t('traj.reviewRange', { first, last });
+      };
+      const page = (start) => {
+        status.textContent = t('traj.reviewShowing', { range: range(start), total: fmtNum(total) });
+        controls.replaceChildren(status);
+        for (const next of [start - pageSize, start + pageSize]) {
+          if (next < 0 || next >= rows.length) continue;
+          const button = el('button', 'chip', t('traj.reviewShow', { range: range(next) }));
+          button.type = 'button';
+          button.onclick = () => page(next);
+          controls.appendChild(button);
+        }
+        show(start);
+      };
+      box.appendChild(controls);
+      page(0);
+    } else show(0);
+    box.appendChild(list);
   }
 
   function paintReviewInto(box, rev) {
@@ -152,8 +308,10 @@ export function trajectorySection(menu, container) {
       return;
     }
     box.hidden = false;
-    if (rev.blocked && rev.error) {
-      box.appendChild(el('div', 'tj-status bad', rev.error));
+    const critical = rev.hasCritical || rev.criticalCount > 0 || rev.criticalWarnings?.length > 0;
+    if (!critical && rev.blocked) {
+      box.appendChild(el('div', 'tj-status bad', t('traj.reviewFailed')));
+      return;
     }
     if (rev.matchedCount === 0) {
       box.appendChild(el('p', 'tj-help', t('traj.reviewEmpty', { excluded: fmtNum(rev.excludedByPolicyCount || 0) })));
@@ -171,28 +329,179 @@ export function trajectorySection(menu, container) {
     if (rev.excludedByPolicyCount > 0) {
       box.appendChild(el('div', 'tj-status warn', t('traj.reviewPolicyExcluded', { n: fmtNum(rev.excludedByPolicyCount) })));
     }
-    if (rev.hasCritical) {
-      box.appendChild(el('div', 'tj-status bad', t('traj.reviewCritical', { n: rev.criticalCount })));
-      const ul = el('ul', 'tj-warn-list bad');
-      for (const w of (rev.criticalWarnings || []).slice(0, 10)) {
-        ul.appendChild(el('li', '', `${w.trajectory_id}: ${w.detail}`));
-      }
-      box.appendChild(ul);
+    if (critical) {
+      box.appendChild(el('div', 'tj-status bad', t('traj.reviewCritical', { n: fmtNum(rev.criticalCount) })));
+      paintFindings(box, rev.criticalWarnings, rev.criticalCount, true);
     } else if (rev.clean) {
       box.appendChild(el('div', 'tj-status', t('traj.reviewClean')));
     } else {
       box.appendChild(el('div', 'tj-status warn', t('traj.reviewWarn', { n: rev.warningCount })));
-      const ul = el('ul', 'tj-warn-list');
-      for (const w of (rev.warnings || []).slice(0, 10)) {
-        ul.appendChild(el('li', '', `${w.trajectory_id}: ${w.detail}`));
-      }
-      box.appendChild(ul);
+      paintFindings(box, rev.warnings, rev.warningCount, false);
     }
-    if (Array.isArray(rev.samples) && rev.samples.length) {
+    if (!critical && Array.isArray(rev.samples) && rev.samples.length) {
       box.appendChild(el('small', 'tj-help', t('traj.reviewSampleTitle')));
       const sampleText = rev.samples.map((s) => JSON.stringify(s, null, 2)).join('\n---\n');
       box.appendChild(el('pre', 'tj-pre', sampleText));
     }
+  }
+
+  function bindExportActions(review, download, status, box, readOpts, form) {
+    // Results belong to this form and its current filters only.
+    let revision = 0;
+    let selection = null;
+    let watcher = null;
+    const reviewUrl = '/api/trajectory/export/review';
+    const cancel = choice => {
+      if (typeof choice?.ticket === 'string') {
+        api('DELETE', reviewUrl, { workerPathTicket: choice.ticket }).catch(() => {});
+      }
+    };
+    const clear = () => {
+      revision++;
+      cancel(selection);
+      selection = null;
+      watcher?.disconnect();
+      watcher = null;
+      window.removeEventListener('pagehide', clear);
+      review.disabled = download.disabled = false;
+      status.textContent = '';
+      paintReviewInto(box, null);
+    };
+    const watchWorker = () => {
+      // Settings can hide the panel without removing it, or rebuild the section.
+      watcher = new MutationObserver(() => {
+        if (!box.isConnected || menu?.root?.hidden) clear();
+      });
+      if (menu?.root) watcher.observe(menu.root, { attributes: true, attributeFilter: ['hidden'] });
+      watcher.observe(container, { childList: true });
+      watcher.observe(wrap, { childList: true });
+      window.addEventListener('pagehide', clear);
+    };
+    const showWorkerChoice = (choice, formKey) => {
+      const ready = choice.step === 'save';
+      selection = { ...choice, formKey };
+      const selected = selection;
+      const panel = el('div', 'tj-worker-review' + (ready ? ' ready' : ''));
+      panel.dataset.testid = 'traj-worker-selection';
+      const counts = { excluded: fmtNum(choice.excludedCount), remaining: fmtNum(choice.remainingCount) };
+      const summary = el('b', '', t(ready ? 'traj.workerReviewed' : 'traj.workerOffer', counts));
+      summary.setAttribute('role', 'status');
+      summary.tabIndex = -1;
+      const actions = el('div', 'tj-actions');
+      const next = el('button', ready ? 'chip primary' : 'chip', t(ready ? 'traj.workerSave' : 'traj.workerRecheck', counts));
+      next.type = 'button';
+      next.dataset.testid = ready ? 'traj-worker-save' : 'traj-worker-recheck';
+      next.onclick = event => {
+        if (event.detail <= 1 && selection === selected) run(!ready, selected);
+      };
+      if (ready) {
+        const reset = el('button', 'chip', t('traj.workerReset'));
+        reset.type = 'button';
+        reset.dataset.testid = 'traj-worker-reset';
+        reset.onclick = clear;
+        actions.appendChild(reset);
+      }
+      actions.appendChild(next);
+      panel.append(summary, el('p', 'tj-help', t(ready ? 'traj.workerSaveHelp' : 'traj.workerOfferHelp')), actions);
+      box.prepend(panel);
+      // Announce the result without putting keyboard focus on Save.
+      summary.focus({ preventScroll: true });
+      panel.scrollIntoView({ block: 'nearest' });
+    };
+    const validChoice = (choice, step) => choice?.step === step &&
+      typeof choice.ticket === 'string' && /^[A-Za-z0-9_-]{32}$/.test(choice.ticket) &&
+      Number.isSafeInteger(choice.excludedCount) && choice.excludedCount > 0 &&
+      Number.isSafeInteger(choice.remainingCount) && choice.remainingCount > 0;
+    clear();
+    form?.addEventListener('input', clear);
+    form?.addEventListener('change', clear);
+    status.setAttribute('role', 'status');
+    const run = async (checking, selected = null) => {
+      const opts = readOpts();
+      const formKey = JSON.stringify(opts);
+      const worker = opts.exportMode === 'training' && opts.format === 'worker_only';
+      if (selected && (!worker || selected !== selection || selected.formKey !== formKey)) {
+        clear();
+        return;
+      }
+      if (selected) {
+        opts.workerPathTicket = selected.ticket;
+        selection = null; // Consumed by this request; never retry or fall back to the full set.
+      }
+      clear();
+      const version = revision;
+      const current = () => version === revision && box.isConnected &&
+        (!worker || (!menu?.root?.hidden && JSON.stringify(readOpts()) === formKey));
+      if (!current()) return;
+      if (worker) watchWorker();
+      review.disabled = download.disabled = true;
+      if (selected) {
+        status.className = 'tj-status';
+        status.textContent = t(checking ? 'traj.workerChecking' : 'traj.workerSaving');
+      }
+      const failed = selected ? t('traj.workerStale') :
+        checking ? t('traj.reviewFailed') : t('traj.exportFailed', { check: review.textContent });
+      try {
+        const result = checking ? await api('POST', reviewUrl, opts) : await downloadJsonl(opts, selected, current);
+        const choice = result?.workerPathReview;
+        if (!current()) {
+          cancel(choice);
+          return;
+        }
+        status.textContent = '';
+        if (checking && selected) {
+          if (!validChoice(choice, 'save') || choice.ticket === selected.ticket ||
+              choice.excludedCount !== selected.excludedCount || choice.remainingCount !== selected.remainingCount ||
+              result.format !== 'worker_only' || result.exportMode !== 'training' ||
+              result.ok !== true || result.blocked !== false || result.hasCritical !== false ||
+              result.criticalCount !== 0 || result.criticalWarnings?.length !== 0 ||
+              result.excludedByPathCount !== choice.excludedCount || result.matchedCount !== choice.remainingCount ||
+              result.estimatedLines !== choice.remainingCount) {
+            cancel(choice);
+            status.className = 'tj-status bad';
+            status.textContent = failed;
+            return;
+          }
+          paintReviewInto(box, { ...result, samples: [] });
+          showWorkerChoice(choice, formKey);
+        } else if (checking && result) {
+          paintReviewInto(box, result);
+        } else if (result?.lines !== undefined) {
+          status.className = 'tj-status';
+          status.textContent = selected
+            ? t('traj.workerSaved', { lines: fmtNum(result.lines), excluded: fmtNum(selected.excludedCount) })
+            : t('traj.exported', { lines: fmtNum(result.lines) });
+        } else if (result?.rows) {
+          status.className = 'tj-status bad';
+          status.textContent = t('traj.exportBlocked', { n: fmtNum(result.total) });
+          box.hidden = false;
+          box.appendChild(el('div', 'tj-help', t('traj.exportInspect')));
+          paintFindings(box, result.rows, result.total, true);
+        } else {
+          status.className = 'tj-status bad';
+          status.textContent = result?.denied ? t('traj.exportDenied') : failed;
+        }
+        const findings = checking ? result?.criticalWarnings : result?.rows;
+        if (worker && !selected && validChoice(choice, 'review') &&
+            (!checking || (result.blocked && result.code === 'AUDIT_FAILED' &&
+              result.matchedCount === choice.excludedCount + choice.remainingCount)) &&
+            findings?.length && findings.every(w => w?.kind === 'raw_user_path')) {
+          showWorkerChoice(choice, formKey);
+        }
+      } catch (err) {
+        if (!current()) return;
+        paintReviewInto(box, null);
+        status.className = 'tj-status bad';
+        status.textContent = selected && err?.status === 403 ? t('traj.exportDenied') : failed;
+      } finally {
+        if (version === revision) {
+          review.disabled = false;
+          download.disabled = !!selection;
+        }
+      }
+    };
+    review.onclick = () => run(true);
+    download.onclick = () => { if (!selection) run(false); };
   }
 
   function render() {
@@ -454,9 +763,6 @@ export function trajectorySection(menu, container) {
         if (!window.confirm(t('traj.deleteAllConfirm'))) return;
         try {
           const r = await api('DELETE', '/api/trajectory/items');
-          state.openItem = null;
-          state.debugReview = null;
-          state.trainingReview = null;
           await loadAll();
           flash(t('traj.deletedAll', { n: r.deletedCount || 0 }));
         } catch (err) {
@@ -495,23 +801,13 @@ export function trajectorySection(menu, container) {
         const act = el('div', 'tj-item-act');
         const viewBtn = el('button', 'chip mini', t('traj.view'));
         viewBtn.type = 'button';
-        viewBtn.addEventListener('click', async () => {
-          try {
-            state.openItem = await api('GET', `/api/trajectory/items/${encodeURIComponent(it.trajectory_id)}`);
-            render();
-          } catch (err) {
-            flash(err.message, true);
-          }
-        });
+        viewBtn.addEventListener('click', () => showDetails(it.trajectory_id));
         const delBtn = el('button', 'chip mini danger', t('traj.delete'));
         delBtn.type = 'button';
         delBtn.addEventListener('click', async () => {
           if (!window.confirm(t('traj.deleteConfirm'))) return;
           try {
             await api('DELETE', `/api/trajectory/items/${encodeURIComponent(it.trajectory_id)}`);
-            if (state.openItem && state.openItem.trajectory && state.openItem.trajectory.trajectory_id === it.trajectory_id) {
-              state.openItem = null;
-            }
             await loadAll();
             flash(t('traj.deletedOne'));
           } catch (err) {
@@ -525,36 +821,6 @@ export function trajectorySection(menu, container) {
       listCard.appendChild(ul);
     }
 
-    if (state.openItem && state.openItem.trajectory) {
-      const vBox = el('div', 'tj-viewer');
-      const vHead = el('div', 'tj-card-head');
-      vHead.appendChild(el('h4', '', `${t('traj.viewerTitle')}: ${state.openItem.trajectory.trajectory_id}`));
-      const closeV = el('button', 'chip mini', t('traj.closeView'));
-      closeV.type = 'button';
-      closeV.addEventListener('click', () => {
-        state.openItem = null;
-        render();
-      });
-      vHead.appendChild(closeV);
-      const audit = state.openItem.audit || { clean: true, warnings: [] };
-      const auditLine = el(
-        'div',
-        `tj-status ${audit.hasCritical ? 'bad' : audit.clean ? '' : 'warn'}`,
-        audit.clean ? t('traj.viewerAuditClean') : t('traj.viewerAuditWarn', { n: audit.warnings.length }),
-      );
-      vBox.append(vHead, auditLine);
-      if (state.openItem.policyEvaluation && state.openItem.policyEvaluation.policy) {
-        const pe = state.openItem.policyEvaluation;
-        vBox.appendChild(el('small', 'tj-help', t('traj.viewerPolicyLine', {
-          status: pe.policy.training_status || 'unverified',
-          provenance: pe.provenance ? pe.provenance.status : 'unverified',
-          basis: pe.policy.policy_basis || '',
-        })));
-      }
-      const pre = el('pre', 'tj-pre', JSON.stringify(state.openItem.trajectory, null, 2));
-      vBox.appendChild(pre);
-      listCard.appendChild(vBox);
-    }
     wrap.appendChild(listCard);
 
     // 9. Separated Export Card A: Debug / Audit Trace Export (always available, strips training fields)
@@ -577,30 +843,8 @@ export function trajectorySection(menu, container) {
 
     const dbgReviewBox = el('div', 'tj-review');
     dbgReviewBox.dataset.testid = 'traj-debug-review-box';
-    paintReviewInto(dbgReviewBox, state.debugReview);
-
-    dbgReviewBtn.addEventListener('click', async () => {
-      dbgReviewBtn.disabled = true;
-      try {
-        state.debugReview = await api('POST', '/api/trajectory/export/review', { exportMode: 'debug', format: 'debug_trace' });
-        paintReviewInto(dbgReviewBox, state.debugReview);
-      } catch (err) {
-        flash(err.message, true);
-      }
-      dbgReviewBtn.disabled = false;
-    });
-
-    dbgExportBtn.addEventListener('click', async () => {
-      dbgExportBtn.disabled = true;
-      try {
-        await downloadJsonl({ exportMode: 'debug', format: 'debug_trace' }, dbgStatus);
-      } catch (err) {
-        dbgStatus.className = 'tj-status bad';
-        dbgStatus.textContent = err.message;
-        flash(err.message, true);
-      }
-      dbgExportBtn.disabled = false;
-    });
+    bindExportActions(dbgReviewBtn, dbgExportBtn, dbgStatus, dbgReviewBox,
+      () => ({ exportMode: 'debug', format: 'debug_trace' }));
 
     debugCard.appendChild(dbgReviewBox);
     wrap.appendChild(debugCard);
@@ -746,30 +990,7 @@ export function trajectorySection(menu, container) {
 
       const reviewBox = el('div', 'tj-review');
       reviewBox.dataset.testid = 'traj-training-review-box';
-      paintReviewInto(reviewBox, state.trainingReview);
-
-      reviewBtn.addEventListener('click', async () => {
-        reviewBtn.disabled = true;
-        try {
-          state.trainingReview = await api('POST', '/api/trajectory/export/review', readTrainingOpts());
-          paintReviewInto(reviewBox, state.trainingReview);
-        } catch (err) {
-          flash(err.message, true);
-        }
-        reviewBtn.disabled = false;
-      });
-
-      exportBtn.addEventListener('click', async () => {
-        exportBtn.disabled = true;
-        try {
-          await downloadJsonl(readTrainingOpts(), expStatus);
-        } catch (err) {
-          expStatus.className = 'tj-status bad';
-          expStatus.textContent = err.message;
-          flash(err.message, true);
-        }
-        exportBtn.disabled = false;
-      });
+      bindExportActions(reviewBtn, exportBtn, expStatus, reviewBox, readTrainingOpts, trControls);
 
       trControls.appendChild(reviewBox);
       trainCard.appendChild(trControls);
