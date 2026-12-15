@@ -107,14 +107,11 @@ html[data-tavern="log"] .ult-flat > div { left: 78%; }
   display: flex; align-items: center; gap: 16px;
 }
 .ult-top { top: max(14px, env(safe-area-inset-top)); }
-.ult-mark { display: flex; align-items: center; gap: 11px; filter: drop-shadow(0 2px 6px #001018); }
-#ult-ui .ult-mark svg {
-  width: 42px; height: 42px; color: var(--u-aqua); padding: 4px; border: 1px solid #99faffb5;
-  background: radial-gradient(circle at 55% 100%,#206376,#071820e3 70%);
-  box-shadow: inset 0 0 0 3px #05111c, inset 0 0 0 4px #446570, 0 0 12px #29bdcb35;
+.ult-mark {
+  display: block; flex: 0 1 192px; min-width: 0; height: 64px;
+  filter: drop-shadow(0 2px 5px #01080fba);
 }
-.ult-mark b { font: italic 900 23px/.98 var(--u-ui); letter-spacing: .045em; white-space: nowrap; }
-.ult-mark small { display: block; color: var(--u-aqua); font: 700 9px/1.4 var(--u-ui); letter-spacing: .245em; margin-top: 4px; }
+.ult-mark img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: left center; }
 /* Raised keys. The two bevels are separate from the hit area so the
    clipped corners never take a tap away or hide the floating TAP payout. */
 .ult-key {
@@ -163,7 +160,7 @@ html[data-tavern="log"] .ult-flat > div { left: 78%; }
   background: linear-gradient(168deg,#28424a,#020a0fde 38%,#050e14f5 80%,#3e5556);
   border: 1px solid #81969691; box-shadow: inset 0 1px #bfd5cd42, 0 5px 17px #0107097d;
 }
-.ult-nav { margin-left: auto; }
+.ult-nav { margin-left: auto; flex-shrink: 0; }
 #ult-ui .ult-nav button { color: #e1f7fa; font: 700 12px/1.15 var(--u-ui); letter-spacing: .06em; }
 .ult-nav .ult-key, .ult-index .ult-key:not(.ult-home), .ult-more .ult-key {
   --cut: 4px; --rim: #476169; --face: linear-gradient(180deg,#172c34,#0e1c25 55%,#10232b);
@@ -218,7 +215,7 @@ html[data-tavern="desk"] #ult-ui:not([data-roaming]) [data-action="back"], html:
 .ult-name::before { top: 3px; right: 0; width: 58%; background: linear-gradient(90deg,#4e9096, #77fbff); }
 .ult-name::after { bottom: 2px; left: 20px; width: 37px; background: repeating-linear-gradient(-58deg,#75cdd9 0 3px,transparent 3px 6px); }
 .ult-name small { font-size: 10px; font-weight: 800; letter-spacing: .19em; color: var(--u-aqua); text-transform: uppercase; }
-.ult-name b { grid-row: 2; font-size: 21px; letter-spacing: .06em; text-shadow: 0 2px 4px #02090d; }
+.ult-name b { grid-row: 2; max-width: min(14em,48vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 21px; letter-spacing: .06em; text-shadow: 0 2px 4px #02090d; }
 .ult-name em {
   --rim: #dbffff; --lit: #095066; --face: linear-gradient(157deg,#b2fff8,#58e8f6 65%,#3abadc);
   grid-row: 1 / 3; grid-column: 2; font: inherit; font-weight: 800; display: flex; align-items: center;
@@ -297,7 +294,7 @@ html[data-tavern="slot"] .ult-score { top: 36%; }
   .ult-score { top: 38%; }
 }
 #ult-ui .ult-tables button[aria-disabled="true"] { filter: grayscale(.7); opacity: .8; }
-html:not([data-tavern="desk"]) :is(.ult-tables, #ult-ui #ult-gm, #ult-ui [data-action="resume"], .ult-loading),
+html:not([data-tavern="desk"]) :is(.ult-tables, #ult-ui #ult-gm, #ult-ui [data-action="resume"]),
 html[data-tavern="log"] .ult-footer { display: none; }
 html[data-tavern-status] #ult-ui :is(.ult-footer, .ult-tables, #ult-gm),
 html[data-tavern]:has(#encounter:not([hidden])) #ult-ui :is(.ult-footer, .ult-tables, #ult-gm) { display: none; }
@@ -580,10 +577,10 @@ html[data-tavern="board"] :is(.ult-footer,.ult-nav,#banner) { display: none; }
 html[data-tavern="board"] #ult-room::after {
   background: linear-gradient(#020a13b3, transparent 18%, transparent 82%, #020a13da);
 }
-.ult-book, .ult-index, .ult-empty {
+.ult-book, .ult-index {
   position: absolute; left: 50%; transform: translateX(-50%);
 }
-.ult-book, .ult-empty {
+.ult-book {
   background: linear-gradient(150deg,#213c42f5,#071820ed);
   border: 1px solid #729aa3; box-shadow: inset 0 2px #bbebeb20,0 5px 15px #01091260;
 }
@@ -605,21 +602,22 @@ html[data-tavern="board"] #ult-room::after {
 .ult-index {
   bottom: max(10px,env(safe-area-inset-bottom)); width: max-content; max-width: calc(100vw - 12px);
 }
-.ult-pages { display: flex; align-items: center; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.ult-page { padding-inline: 6px; text-align: center; color: #ffdb94; }
-#ult-ui .ult-pages button { padding: 0; width: 44px; }
-#ult-ui .ult-pages button span { display: none; }
+.ult-scroll {
+  position: absolute; right: max(4px,env(safe-area-inset-right)); top: 50%; transform: translateY(-50%);
+  width: 4px; background: #04141ecd; pointer-events: none;
+}
+.ult-scroll::before {
+  content: ""; position: absolute; inset-inline: 0; top: var(--offset); height: var(--visible);
+  background: var(--u-aqua); box-shadow: 0 0 6px #70e6ff80;
+}
 #ult-ui .ult-index button { font-size: 13px; color: var(--u-aqua); }
 #ult-ui .ult-index button:disabled { opacity: .46; }
 #ult-ui .ult-index [data-action="create"] { --lit: #ffdc99; --rim: #e7a668; color: #ffdc99; }
-.ult-empty { top: 44%; width: max-content; max-width: 84vw; padding: 18px 26px; }
 @media (max-width: 680px), (max-height: 510px) {
   .ult-book { top: max(8px,env(safe-area-inset-top)); max-width: 62vw; padding: 0 10px; }
   .ult-book > div { gap: 6px; }
   .ult-index { bottom: max(4px,env(safe-area-inset-bottom)); gap: 0; padding: 1px; }
   #ult-ui .ult-index button { padding: 0 10px; gap: 5px; min-width: 44px; }
-  #ult-ui .ult-index [data-action="groups"] span,
-  #ult-ui .ult-index:has(.ult-pages:not([hidden])) button span { display: none; }
 }
 
 html[data-tavern] #banner { left: 78%; top: 88%; background: #081722e8; padding: 8px 12px; }
@@ -639,7 +637,6 @@ html[data-tavern]:has(.diff-open,.modal:not([hidden])) #banner { display: none; 
 
 /* Foldables and small windows. Keep readable text and ample space for the keyboard. */
 #ult-ui .ult-nav [data-action="more"] span { display: none; }
-#ult-ui .ult-mark svg { border-radius: 50% !important; }
 html[data-tavern] #app .panel, html[data-tavern] :is(.sw-card,.opt-card,.ns-card) { border-radius: 7px !important; }
 html[data-tavern] #app .msg { border-radius: 4px !important; }
 @media (max-width: 1050px), (max-height: 620px) {
@@ -662,7 +659,8 @@ html[data-tavern] #app .msg { border-radius: 4px !important; }
 @media (max-aspect-ratio: 9/10), (max-width: 740px) and (max-aspect-ratio: 7/6) {
   html[data-tavern] { --u-log: calc(100vw - 2 * var(--u-edge)); --u-top: calc(max(8px, env(safe-area-inset-top)) + 54px); }
   .ult-top { top: max(8px, env(safe-area-inset-top)); gap: 6px; }
-  .ult-mark b, #ult-ui [data-action="back"] span, #ult-ui .ult-nav button:not([data-action="retro"]) span { display: none; }
+  .ult-mark { height: 52px; }
+  #ult-ui [data-action="back"] span, #ult-ui .ult-nav button:not([data-action="retro"]) span { display: none; }
   #ult-ui [data-action="back"] { padding: 0 12px; }
   #ult-ui .ult-nav button { width: clamp(37px, 12vw, 47px); padding: 0; }
   /* Reserve room for the studs. A new work phase must never move TAP
@@ -711,6 +709,11 @@ html[data-tavern-phone] {
   --u-bottom: max(7px, env(safe-area-inset-bottom));
 }
 html[data-tavern-phone] .ult-top { top: max(5px, env(safe-area-inset-top)); }
+/* On the phone both reading pages have their own return key at the bottom. */
+html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) {
+  --u-top: max(5px, env(safe-area-inset-top));
+}
+html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) #ult-ui .ult-top { display: none; }
 html[data-tavern-phone] #ult-ui .ult-top .ult-home {
   position: fixed; left: max(var(--u-edge),env(safe-area-inset-left)); bottom: var(--u-bottom);
   min-width: 46px; padding: 0 12px; z-index: 1;
@@ -750,13 +753,11 @@ html[data-tavern-phone] #ult-ui .ult-index { bottom: var(--u-bottom); }
 html[data-tavern-phone] #ult-ui .ult-index .ult-home { min-width: 44px; }
 html[data-tavern-phone] #ult-ui .ult-book { max-width: 90vw; }
 @media (max-width: 420px) {
-  html[data-tavern-phone] #ult-ui .ult-nav button { width: clamp(44px,12vw,47px); }
+  html[data-tavern-phone] #ult-ui .ult-nav button { width: 44px; }
   html[data-tavern-phone] #ult-ui .ult-index button { padding: 0 7px; }
 }
 @media (max-width: 350px) {
-  html[data-tavern-phone] #ult-ui .ult-mark { display: none; }
-  html[data-tavern-phone] #ult-ui .ult-nav { margin: auto; }
-  html[data-tavern-phone] #ult-ui .ult-page { padding-inline: 3px; font-size: 11px; }
+  html[data-tavern-phone] #ult-ui .ult-nav { gap: 0; padding-inline: 2px; }
 }
 html[data-tavern-phone] #app :is(.quest-panel,.diff-panel,.arena-panel:has(.encounter:not([hidden]))),
 html[data-tavern-phone][data-tavern-status] #app .arena-panel {
@@ -777,6 +778,58 @@ html[data-tavern-phone][data-tavern="board"] #app { --u-away: 105vw; }
 html[data-tavern-phone][data-tavern="log"] #app :is(.log-panel,.composer) { animation: none; }
 html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) .ult-flat > div { left: calc(100% + 25vh); }
 html[data-tavern-phone]:is([data-tavern="log"],[data-tavern="todo"]) #banner { display: none; }
+
+/* One engraved ticket. The mobile copy stays inside the LOG header as the keyboard moves. */
+.ult-flight {
+  position: fixed; z-index: 6; pointer-events: none; top: 16%; left: 16%; transform: translateX(-50%);
+  display: flex; gap: 8px; align-items: center; padding: 5px 12px; max-width: 30vw;
+  background: linear-gradient(115deg,#ffffff0d,transparent 40%,#fff1),#071522;
+  box-shadow: inset 0 0 14px color-mix(in srgb,var(--pour) 20%,transparent),0 3px 12px #0009;
+  border: 1px solid var(--pour); border-inline: 4px double var(--pour);
+  color: var(--pour); font: 700 22px/1.1 var(--u-game); text-align: left; white-space: nowrap;
+}
+.ult-flight svg { width: 46px; height: 46px; flex: none; fill: var(--pour); }
+.ult-flight:not(.royal) .crown { display: none; }
+.ult-flight > div { min-width: 0; }
+.ult-flight :is(strong,small) { display: block; overflow: hidden; text-overflow: ellipsis; }
+.ult-flight small { color: #effaff; font: 600 13px/1.25 var(--u-ui); }
+.ult-flight i {
+  width: 7px; height: calc(var(--steps) * 5px); flex: none;
+  background: repeating-linear-gradient(currentColor 0 3px,transparent 3px 5px);
+}
+.ult-flight.prism svg { fill: url(#ult-prism); }
+.ult-flight.prism strong {
+  background: linear-gradient(95deg,#ff8da1,#ffe866,#7affca,#86eaff,#e2a4ff);
+  background-clip: text; color: transparent;
+}
+.ult-flight.royal { border-block: 2px solid #ffdf89; background-color: #291632; }
+.ult-flight.prism::after {
+  content: ""; position: absolute; inset: auto 0 0; height: 2px;
+  background: linear-gradient(90deg,#ff517b,#ffdd63,#6affcf,#76bcff,#d989ff);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ult-flight.prism:not(.still) svg path:nth-of-type(2) {
+    transform-origin: center; animation: ult-glint .85s ease-in-out 2 alternate;
+  }
+  @keyframes ult-glint { from { opacity: .45; transform: scale(.8); } to { opacity: 1; transform: scale(1); } }
+}
+.ult-flight.soft { font-size: 16px; box-shadow: none; opacity: .92; }
+html[data-tavern="log"] body > .ult-flight { top: max(7px,env(safe-area-inset-top)); left: 34%; }
+@media (max-width: 1100px) {
+  html[data-tavern="log"] body > .ult-flight { gap: 4px; font-size: 16px; padding: 3px 6px; }
+  body > .ult-flight svg { width: 32px; height: 34px; }
+}
+html[data-tavern-phone] body > .ult-flight { left: 50%; top: 13%; max-width: 94vw; font-size: 17px; }
+html[data-tavern-phone][data-tavern="log"] #app .log-panel > .ult-flight {
+  position: absolute; top: 1px; left: 50px; right: 59px; transform: none; height: 42px;
+  max-width: none; gap: 4px; padding: 0 4px; font-size: clamp(13px,4.3vw,18px);
+  box-sizing: border-box; justify-content: center;
+}
+#app .ult-flight svg { width: 32px; height: 34px; }
+#app .ult-flight small { font-size: clamp(10px,2.95vw,12px); }
+html:is([data-tavern-game],:has(.diff-open,.modal:not([hidden])),:not([data-tavern="log"],[data-tavern="desk"])) .ult-flight,
+html[data-tavern-phone][data-tavern="log"] body > .ult-flight,
+html:not([data-tavern-phone][data-tavern="log"]) #app .ult-flight { display: none; }
 html[data-tavern-phone][data-tavern="todo"] #app :is(.log-panel,.composer) {
   translate: calc(-100vw + var(--u-drag,0px)) 0;
   transition: translate .18s ease-out, visibility 0s linear .18s;
@@ -803,10 +856,6 @@ html[data-tavern-phone][data-tavern="desk"] #app .ult-todo-page[inert] { transla
 }
 html[data-tavern-phone] #app .ult-todo-nav .ult-home span { display: inline; }
 #app .ult-todo-nav .ult-home { --lit: var(--u-amber); --rim: #e5ad72; }
-#app .ult-todo-page .qtab[data-tab="log"] { display: none; }
-#app .ult-todo-page .qtab.on {
-  border: 0; padding: 0; min-height: 26px; background: none; color: var(--u-aqua); font-size: 18px;
-}
 #app .ult-todo-page .todo { padding: 12px; overscroll-behavior: contain; font: 14px/1.5 var(--u-ui); }
 #app .ult-todo-page .todo-h { color: var(--u-aqua); font: 700 14px/1.5 var(--u-ui); margin: 14px 0 5px; }
 #app .ult-todo-page .todo-h:first-child { margin-top: 0; }

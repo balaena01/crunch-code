@@ -1,12 +1,13 @@
-// The west wall shows the same live list as the tabs. Only the sheets on
-// the current page have geometry. No titles or previews leave the client.
+// The west wall uses the live session list. Only nearby sheets need meshes.
 import * as T from '../../vendor/three/three.module.min.js';
 import { t } from '../i18n.js';
 import { STATES } from '../sessions.js';
+import { sessionTags, tagText } from '../session-tags.js';
 import { groupHue } from '../group-menu.js';
 import { sections } from './session-groups.js';
 import { board, quarter, framing } from './motion.js';
 import { Objects3D, Piece, brass, iron, upright } from './game-parts.js';
+import { BoardTitles } from './board-titles.js';
 
 const state=key=>STATES[key] || STATES.idle;
 const compare=(a,b)=>state(a.state).rank-state(b.state).rank || a.seq-b.seq;
@@ -21,29 +22,69 @@ function layout(width,height) {
   const aspect=width/height;
   const span=framing(aspect,'board').lens*board.distance;
   const scale=height/span;
-  const cols=aspect<.89 || .862*scale<170 ? 1 : 2;
-  const spanY=Math.min(1.12,Math.max(96,height-124)/scale);
+  const spanY=Math.min(1.12,Math.max(96,height-144)/scale);
   const rows=Math.max(2,Math.min(12,Math.floor((spanY*scale+5)/49)));
   const gap=5/scale;
-  const w=Math.min(cols===1?1.78:.862,(span*aspect*.914)/cols-.036);
-  const h=Math.min((spanY-gap*(rows-1))/rows,w*.27);
-  return {cols,rows,capacity:cols*rows,w,h,gap,pixels:Math.round(w*scale)};
+  const w=Math.min(1.55,600/scale,span*aspect*.914-.036);
+  const h=(spanY-gap*(rows-1))/rows;
+  return {rows,w,h,gap,pixels:Math.round(w*scale),step:(h+gap)*scale};
 }
 
 // A dark file jacket for a group and a numbered, perforated slip for a
 // session. The left pin sits outside the text even on the narrowest board.
-function printLine(ctx,text,x,y,limit) {
-  let line=text.replace(/\s+/gu,' ').trim();
-  if (ctx.measureText(line).width>limit) {
+function printLine(ctx,text,x,y,limit,overflow=Infinity) {
+  const full=text.replace(/\s+/gu,' ').trim();
+  const width=ctx.measureText(full).width;
+  let line=full;
+  if (width>limit) {
     const chars=Array.from(line);
-    do { chars.pop(); line=chars.join('')+'…'; }
-    while (chars.length && ctx.measureText(line).width>limit);
+    let lo=0,hi=chars.length;
+    while (hi-lo>1) {
+      const mid=(lo+hi)>>1;
+      if (ctx.measureText(chars.slice(0,mid).join('')+'…').width<=limit) lo=mid;
+      else hi=mid;
+    }
+    line=chars.slice(0,lo).join('')+'…';
+    if (width-limit>overflow) return {full,line,width,x,y,limit,font:ctx.font,color:ctx.fillStyle};
   }
   ctx.fillText(line,x,y);
 }
 
-function sheet(data,width,height,pixels) {
+// Print the stamps in the fixed second line. Never shorten the title's
+// scrolling track on a session slip, or let a preview scroll over a stamp.
+function stampTags(ctx,tags,x,y,sub,budget) {
+  if (!tags.length) return x;
+  ctx.save();
+  ctx.font='850 '+Math.round(sub*.91)+'px '+font;
+  const pad=sub*.24,gap=sub*.22,half=sub*.59;
+  const width=text=>ctx.measureText(text).width+2*pad+gap;
+  const compact=tags.reduce((sum,tag)=>sum+width(tagText(tag)),0)>budget;
+  for (const tag of tags) {
+    const text=compact?tag.text:tagText(tag);
+    const advance=width(text);
+    if (advance>budget) break;
+    const end=x+advance-gap;
+    ctx.fillStyle=tag.paper;
+    ctx.beginPath();
+    ctx.moveTo(x+pad,y-half); ctx.lineTo(end,y-half); ctx.lineTo(end,y+half-pad);
+    ctx.lineTo(end-pad,y+half); ctx.lineTo(x,y+half); ctx.lineTo(x,y-half+pad);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle=tag.ink;
+    ctx.lineWidth=Math.max(1,sub*.035);
+    ctx.stroke();
+    ctx.fillStyle=tag.ink;
+    ctx.fillText(text,x+pad,y);
+    x+=advance;
+    budget-=advance;
+  }
+  ctx.restore();
+  return x;
+}
+
+function sheet(data,{w:width,h:height,pixels},scroll) {
   const w=960,h=Math.round(w*height/width);
+  // Like the DOM labels, ignore up to two CSS pixels of overflow.
+  const overflow=scroll ? 2*w/pixels : Infinity;
   return {w,h,draw(ctx,W,H) {
     const {group,current,color}=data;
     const ink=group?'#fcf8e8':'#14222a';
@@ -98,7 +139,12 @@ function sheet(data,width,height,pixels) {
       ctx.strokeStyle='#cbf9fb';
       ctx.lineWidth=5;
       ctx.beginPath();
-      ctx.moveTo(W-52,H*.5-16); ctx.lineTo(W-36,H*.5); ctx.lineTo(W-52,H*.5+16); ctx.stroke();
+      if (data.expanded) {
+        ctx.moveTo(W-60,H*.5-8); ctx.lineTo(W-44,H*.5+8); ctx.lineTo(W-28,H*.5-8);
+      } else {
+        ctx.moveTo(W-52,H*.5-16); ctx.lineTo(W-36,H*.5); ctx.lineTo(W-52,H*.5+16);
+      }
+      ctx.stroke();
     } else {
       ctx.fillStyle=current?'#07424b':'#202f37';
       ctx.fillRect(0,0,144,H);
@@ -120,11 +166,19 @@ function sheet(data,width,height,pixels) {
     ctx.fillStyle=ink;
     ctx.font='800 '+size+'px '+font;
     const space=W-left-(group?201:34);
-    printLine(ctx,data.title,left,data.sub?H*.327:H*.49,space);
+    this.line=printLine(ctx,data.title,left,data.sub?H*.327:H*.49,space,group?Infinity:overflow);
     if (data.sub) {
+      const start=left+(group?0:34);
+      const x=stampTags(ctx,data.tags,start,H*.73,sub,left+space-start-sub*(group?5:3));
+      const remaining=left+space-x;
       ctx.fillStyle=group?data.badge:'#283d47';
       ctx.font='700 '+sub+'px '+font;
-      printLine(ctx,data.sub,left+(group?0:34),H*.73,space-(group?0:34));
+      if (group && scroll && data.prefix) {
+        // Leave the state and number pinned next to a scrolling preview.
+        const prefixWidth=Math.min(ctx.measureText(data.prefix).width,remaining-sub*2);
+        ctx.fillText(data.prefix,x,H*.73,prefixWidth);
+        this.line=printLine(ctx,data.sub.slice(data.prefix.length),x+prefixWidth,H*.73,remaining-prefixWidth,overflow);
+      } else printLine(ctx,data.sub,x,H*.73,remaining);
     }
     if (current) {
       ctx.strokeStyle='#64fff1';
@@ -134,12 +188,12 @@ function sheet(data,width,height,pixels) {
   }};
 }
 
-function note(data,{w,h,pixels}) {
+function note(data,{w,h},art) {
   const p=new Piece();
   p.box([.004,-.005,-.009],[w+.003,h+.002,.009],fastener);
   if (data.group) p.box([.006,-.004,-.005],[w,h,.005],paper,[0,0,.003]);
   p.box([0,0,0],[w,h,.008],paper);
-  p.face([0,0,.0045],w,h,[],sheet(data,w,h,pixels),.64);
+  p.face([0,0,.0045],w,h,[],art,.64);
   const r=Math.min(w*.012,h*.085);
   const x=w*(data.group?-.465:-.428),y=data.group?0:h*.378;
   p.round([x,y,.007],r*1.2,.007,iron,upright);
@@ -148,40 +202,50 @@ function note(data,{w,h,pixels}) {
   return p;
 }
 
-function groupCard(g,active) {
+function groupCard(g,active,hasDraft) {
   const members=g.members;
   const current=members.find(s=>s.id===active);
   const priority=members.reduce((s,n)=>!s || compare(n,s)<0?n:s,null);
   const first=current && current.state===priority.state?current:priority;
   const important=first && first.state!=='idle'?state(first.state):null;
-  const sub=first ? [important?.label,'#'+first.seq,first.title].filter(Boolean).join(' · ') : '';
+  const meta=first ? [important?.label,first.seq && '#'+first.seq].filter(Boolean).join(' · ') : '';
+  const prefix=first?.title && meta ? meta+' · ' : '';
+  const sub=first?.title ? prefix+first.title : meta;
   return {
     id:g.id,group:true,title:g.name,count:members.length,code:t('ult.count',{n:members.length}),
-    color:'hsl('+groupHue(g.id)+',69%,72%)',current:!!current,sub,
-    badge:important?.color || '#c1dbe0',
+    color:'hsl('+groupHue(g.id)+',69%,72%)',current:!!current,sub,prefix,
+    badge:important?.color || '#c1dbe0',tags:first?sessionTags(first,hasDraft(first.id)):[],
   };
 }
 
-function sessionCard(s,active) {
+function sessionCard(s,active,hasDraft) {
   const st=state(s.state);
-  return {id:s.id,group:false,title:s.title || t('ses.bar.newAria'),code:'#'+s.seq,
-    current:s.id===active,sub:[st.label,s.folder].filter(Boolean).join(' · '),badge:st.color};
+  return {id:s.id,group:false,title:s.title || t('ses.bar.newAria'),code:s.seq?'#'+s.seq:'',
+    current:s.id===active,sub:[st.label,s.folder].filter(Boolean).join(' · '),badge:st.color,
+    tags:sessionTags(s,hasDraft(s.id))};
 }
 
 export class NoticeBoard {
-  constructor({scene,uniforms,defines,lightweight,redraw,hub,getSession,focusSession,enter,controls,clear}) {
-    Object.assign(this,{redraw,hub,getSession,focusSession,enter,controls,clear});
+  constructor({scene,moving,uniforms,defines,lightweight,redraw,hub,getSession,hasDraft=()=>false,focusSession,enter,controls,clear,phone}) {
+    Object.assign(this,{redraw,hub,getSession,hasDraft,focusSession,enter,controls,clear,phone});
+    this.bounds=new T.Vector2(board.y,1);
+    const ink={...uniforms,boardBounds:{value:this.bounds}};
+    this.titles=new BoardTitles(moving,ink);
+    this.reduced=matchMedia('(prefers-reduced-motion: reduce)');
     const wall=new T.Group();
     wall.position.set(board.x,board.y,board.z);
     wall.rotation.y=quarter;
     scene.add(wall);
-    this.kit=new Objects3D(wall,uniforms,defines,lightweight()?1024:2048,1024);
+    this.kit=new Objects3D(wall,ink,{...defines,BOARD_SLIPS:1},lightweight()?1024:2048,1024);
     this.keys=controls.querySelector('.ult-notes');
     this.selected=null;
-    this.page=0;
-    this.parentPage=0;
+    this.expanded=new Set();
+    this.rows=[];
+    this.offset=0;
     this.dirty=true;
     this.open=false;
+    this.keydown=e=>this.navigate(e);
+    this.keys.addEventListener('keydown',this.keydown);
   }
   resize(width,height) {
     this.width=width;
@@ -195,19 +259,15 @@ export class NoticeBoard {
     this.controls.hidden=!open;
     if (!open) {
       this.highlight(null);
-      this.kit.group.position.x=0;
-      this.slide=null;
-      this.unfold=null;
-      delete this.controls.dataset.unfolding;
-      this.selected=null;
-      this.locate=null;
-      this.page=this.parentPage=0;
+      this.expanded.clear();
+      this.selected=this.locate=this.expand=this.focusKey=null;
+      this.offset=0;
     }
     this.dirty=true;
-    this.focusNext=open;
+    if (open) this.focusKey??=this.rows[0]?.key;
+    else this.sync();
   }
   invalidate() { this.dirty=true; }
-  // Resolve the live group and page after a resize or a change of state.
   returnTo(session) {
     this.locate=session?.kind==='gm' ? null : session?.id;
     this.dirty=true;
@@ -218,64 +278,65 @@ export class NoticeBoard {
   select(key) {
     const data=this.card(key);
     if (!data || !this.clear()) return;
-    if (data.group) {
-      if (data.id && !this.hub.group(data.id)) return;
-      this.parentPage=this.page;
-      this.selected=data.id;
-      this.page=0;
-      this.expand=true;
-      if (!this.open) this.enter();
-      this.focusNext=this.dirty=true;
-    } else {
+    if (!data.group) {
       const s=this.hub.get(data.id);
-      if (s && !s.archived && s.kind!=='gm' && (this.hub.group(s.group)?.id || '')===this.selected) {
-        this.focusSession(s.id);
-      }
+      if (s && !s.archived && s.kind!=='gm') this.focusSession(s.id);
+      return;
     }
+    if (data.id && !this.hub.group(data.id)) return;
+    if (!this.open) this.enter();
+    this.toggle(data.id);
+  }
+  toggle(id) {
+    if (this.expanded.delete(id)) {
+      if (this.selected===id) this.selected=[...this.expanded].pop()??null;
+    } else {
+      this.expanded.add(id);
+      this.selected=this.expand=id;
+    }
+    this.focusKey='g:'+id;
+    this.dirty=true;
+    this.redraw();
   }
   back() {
     if (this.selected===null) return false;
-    this.selected=null;
-    this.expand=false;
-    this.page=this.parentPage;
-    this.focusNext=this.dirty=true;
+    this.toggle(this.selected);
     return true;
   }
-  turn(delta) {
-    const next=this.page+delta;
-    if (next<0 || next>=this.pages) return;
-    this.page=next;
-    this.settle(delta*this.layout.w*.26);
-    this.focusNext=this.dirty=true;
-  }
-  // Keep the paper, pins and their focus targets together. Push back a
-  // little at the ends of the list, and only build the newly visible page.
-  preview(dx) {
-    if (!dx) return this.settle(this.kit.group.position.x);
-    const end=dx>0 ? !this.page : this.page===this.pages-1;
-    this.slide=null;
-    this.kit.group.position.x=Math.tanh(dx*3)*this.layout.w*(end?.055:.24);
+  // Keep offsets in rows. A resize preserves the same slip at the top.
+  scrollBy(px) {
+    if (!this.layout || !this.open) return;
+    const next=Math.max(0,Math.min(this.limit,this.offset+px/this.layout.step));
+    if (this.offset===next) return;
+    this.offset=next;
     this.projectNext=true;
     this.redraw();
   }
-  settle(x) {
-    this.slide={x,at:performance.now()};
+  navigate(e) {
+    if (!this.clear() || !this.open || e.altKey || e.ctrlKey || e.metaKey) return;
+    const i=this.rows.findIndex(r=>r.key===e.target.dataset.key);
+    if (i<0) return;
+    const jump=this.layout.rows-1;
+    const to={ArrowDown:i+1,ArrowUp:i-1,Home:0,End:this.rows.length-1,PageDown:i+jump,PageUp:i-jump};
+    if (!(e.key in to)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const index=Math.max(0,Math.min(this.rows.length-1,to[e.key]));
+    this.focusKey=this.rows[index].key;
+    this.reveal(index);
     this.redraw();
   }
-  animate(ms) {
-    if (!this.slide && !this.unfold) return false;
-    if (this.slide) {
-      const remaining=Math.max(0,Math.min(1,1-(ms-this.slide.at)/210));
-      this.kit.group.position.x=this.slide.x*remaining**3;
-      if (!remaining) this.slide=null;
-    }
+  reveal(i) {
+    this.offset=Math.max(0,Math.min(this.limit,i,Math.max(this.offset,i+1-this.layout.rows)));
+  }
+  animate(ms,travelling) {
+    const changing=!!this.unfold;
     if (this.unfold) {
-      // Each slip pivots on its upper edge. Update the real meshes so
-      // highlights, shadows and the projected keyboard targets follow.
       let moving=false;
       for (const obj of this.kit.targets) {
-        const {row,y}=obj.userData;
-        const elapsed=ms-this.unfold.at-row*17;
+        const {delay,y}=obj.userData;
+        if (delay==null) continue;
+        const elapsed=ms-this.unfold.at-delay;
         const t=Math.max(0,Math.min(1,elapsed/235));
         const angle=-1.45*(1-t)**3;
         obj.visible=elapsed>=0;
@@ -289,8 +350,9 @@ export class NoticeBoard {
         delete this.controls.dataset.unfolding;
       }
     }
-    this.projectNext=true;
-    return true;
+    if (changing) this.projectNext=true;
+    this.titles.animate(ms,this.projectNext,travelling || changing);
+    return changing;
   }
   highlight(key) {
     const item=key?.startsWith('note-')?this.kit.targets.find(o=>o.userData.action===key):null;
@@ -299,82 +361,133 @@ export class NoticeBoard {
     this.kit.highlight(item);
     this.redraw();
   }
-  sync() {
-    if (!this.dirty) return;
-    this.dirty=false;
-    const active=this.getSession()?.id;
+  // Reconcile identities separately from drawing. Preserve the top anchor
+  // across live sorting, and the tapped jacket across expansion/collapse.
+  rebuild() {
+    const anchor=this.rows[Math.floor(this.offset)]?.key;
     const groups=sections(this.hub);
     const locate=this.locate && this.hub.get(this.locate);
     this.locate=null;
-    if (locate && !locate.archived) this.selected=this.hub.group(locate.group)?.id || '';
-    if (this.selected!==null && !groups.has(this.selected)) this.selected=null;
-    const g=groups.get(this.selected);
-    const all=g?g.members.sort(compare):Array.from(groups.values());
-    const nextLayout=layout(this.width,this.height);
-    const {w,h,gap,cols,rows,capacity}=nextLayout;
-    if (g) this.parentPage=Math.floor([...groups.keys()].indexOf(g.id)/capacity);
-    // Keep the first visible item in view across a resize or rotation.
-    if (g && locate) {
-      this.page=Math.floor(all.findIndex(s=>s.id===locate.id)/capacity);
-    } else if (this.layout && this.section===this.selected && this.layout.capacity!==capacity) {
-      this.page=Math.floor(this.page*this.layout.capacity/capacity);
+    if (locate && !locate.archived) {
+      this.selected=this.hub.group(locate.group)?.id || '';
+      this.expanded.add(this.selected);
+      this.focusKey='s:'+locate.id;
     }
-    this.section=this.selected;
-    this.layout=nextLayout;
-    this.pages=Math.max(1,Math.ceil(all.length/capacity));
-    this.page=Math.max(0,Math.min(this.page,this.pages-1));
-    const items=all.slice(this.page*capacity,(this.page+1)*capacity)
-      .map(item=>g?sessionCard(item,active):groupCard(item,active));
-    const info=g?g.name:t('ult.groups');
-    const signature=JSON.stringify([this.layout,this.selected,info,this.page,this.pages,all.length,items]);
-    if (signature===this.last) {
-      if (this.focusNext) {
-        this.projectNext=true;
-        (this.keys.querySelector('[aria-current]') || this.keys.firstElementChild)?.focus({preventScroll:true});
-        this.focusNext=false;
+    for (const id of this.expanded) if (!groups.has(id)) this.expanded.delete(id);
+    if (!this.expanded.has(this.selected)) this.selected=[...this.expanded].pop()??null;
+    this.layout=layout(this.width,this.height);
+    const {rows,h,gap}=this.layout;
+    this.bounds.y=rows*(h+gap)/2;
+    this.rows=[];
+    for (const group of groups.values()) {
+      const expanded=this.expanded.has(group.id);
+      this.rows.push({key:'g:'+group.id,group,expanded});
+      if (expanded) {
+        for (const session of group.members.sort(compare)) {
+          this.rows.push({key:'s:'+session.id,group,session});
+        }
       }
-      return;
     }
-    this.last=signature;
-    const ui=this.controls;
+    this.limit=Math.max(0,this.rows.length-rows);
+    const top=this.rows.findIndex(r=>r.key===anchor);
+    if (top>=0 && this.open) this.offset=top+this.offset%1;
+    this.offset=Math.min(this.offset,this.limit);
+    if (this.focusKey) {
+      const i=this.rows.findIndex(r=>r.key===this.focusKey);
+      if (i>=0) {
+        this.reveal(i);
+        if (this.expand!=null && this.rows[i].group.members.length) this.reveal(i+1);
+      }
+    }
+    const ui=this.controls,g=groups.get(this.selected);
     ui.dataset.level=g?'sessions':'groups';
     ui.style.setProperty('--file-color',g?'hsl('+groupHue(g.id)+',69%,72%)':'var(--u-aqua)');
-    ui.toggleAttribute('data-unfolding',!!(g && this.expand && items.length));
-    this.unfold=ui.hasAttribute('data-unfolding')?{at:performance.now()}:null;
-    this.expand=false;
-    const parent=ui.querySelector('[data-action="groups"]');
-    parent.hidden=!g;
     const book=ui.querySelector('.ult-book');
-    book.querySelector('.ult-book-name').textContent=info;
+    book.querySelector('.ult-book-name').textContent=g?.name || '';
     book.querySelector('.ult-book-level').textContent=g?t('ult.sessions'):t('ult.groups');
-    book.querySelector('.ult-book-count').textContent=String(all.length);
+    book.querySelector('.ult-book-count').textContent=String(g?g.members.length:groups.size);
     book.querySelector('button').hidden=!g?.id;
     if (g?.id) book.dataset.groupId=g.id;
     else delete book.dataset.groupId;
-    ui.querySelector('.ult-page').textContent=(this.page+1)+' / '+this.pages;
-    ui.querySelector('.ult-pages').hidden=this.pages===1;
-    ui.querySelector('[data-action="previous"]').disabled=this.page===0;
-    ui.querySelector('[data-action="next"]').disabled=this.page===this.pages-1;
-    const empty=ui.querySelector('.ult-empty');
-    empty.textContent=g?.id?t('ult.vacant'):t('ult.noOpen');
-    empty.hidden=!!items.length;
-    const focused=this.keys.contains(document.activeElement)?document.activeElement.dataset.note:null;
+    this.dirty=false;
+  }
+  sync() {
+    const scroll=this.open && this.phone.matches && !this.reduced.matches;
+    const changed=this.dirty || scroll!==this.scroll;
+    if (this.dirty) this.rebuild();
+    const {rows,h,gap,step}=this.layout;
+    const moved=this.drawn!==this.offset;
+    if (!changed && !moved && !this.focusKey) return;
+    this.scroll=scroll;
+    this.drawn=this.offset;
+    this.kit.group.position.y=this.offset*(h+gap);
+    this.projectNext=true;
+    const meter=this.controls.querySelector('.ult-scroll');
+    meter.hidden=!this.limit;
+    meter.style.height=rows*step+'px';
+    meter.style.setProperty('--visible',100*rows/this.rows.length+'%');
+    meter.style.setProperty('--offset',100*this.offset/this.rows.length+'%');
+    // The spare rows let the wall move continuously without repacking
+    // the texture on every pointer or trackpad event.
+    const hadFocus=this.keys.contains(document.activeElement);
+    if (changed || this.offset<this.start || this.offset+rows>this.end) this.renderWindow();
+    let focus,first;
+    for (const obj of this.kit.targets) {
+      const {button,index}=obj.userData;
+      const inside=index>=this.offset-.5 && index<this.offset+rows-.5;
+      button.hidden=!inside;
+      if (inside) first??=button;
+      if (inside && button.dataset.key===this.focusKey) focus=button;
+    }
+    if (hadFocus && (!this.keys.contains(document.activeElement) || document.activeElement.hidden)) focus??=first;
+    this.focusKey=null;
+    if (this.open) focus?.focus({preventScroll:true});
+    this.redraw();
+  }
+  renderWindow() {
+    const {h,gap,rows}=this.layout;
+    const active=this.getSession()?.id;
+    const start=Math.max(0,Math.floor(this.offset)-3);
+    const end=Math.min(this.rows.length,Math.ceil(this.offset)+rows+(this.open?3:0));
+    const items=this.rows.slice(start,end).map(({session,group,expanded})=>{
+      if (session) return sessionCard(session,active,this.hasDraft);
+      const data=groupCard(group,active,this.hasDraft);
+      data.expanded=expanded;
+      if (expanded) {
+        data.current=false;
+        data.sub=group.members.length?'':t('ult.vacant');
+        data.tags=[];
+      }
+      return data;
+    });
+    const signature=JSON.stringify([this.layout,start,items,this.scroll]);
+    if (signature===this.last) return;
+    this.last=signature;
+    this.start=start;
+    this.end=end;
+    const focused=this.keys.contains(document.activeElement)?document.activeElement.dataset.key:null;
+    if (!this.focusKey && focused && this.open) this.focusKey=focused;
     this.keys.replaceChildren();
     this.kit.reset();
     this.hover=null;
-    let next=null;
+    let delay=0;
     for (const [i,data] of items.entries()) {
-      const col=i%cols,row=Math.floor(i/cols);
-      const key='note-'+i;
-      const x=(col-(Math.min(cols,items.length)-1)/2)*(w+.072);
-      const y=((rows-1)/2-row)*(h+gap);
-      const angle=[.21,-.27,-.12,.24,.10,-.17][i%6]*gap;
-      const obj=this.kit.add(note(data,this.layout),[x,y,board.depth],[0,0,angle],{action:key,data,row,y});
+      const index=start+i;
+      const row=this.rows[index];
+      const key='note-'+index;
+      const y=((rows-1)/2-index)*(h+gap);
+      const angle=[.21,-.27,-.12,.24,.10,-.17][index%6]*gap;
+      const art=sheet(data,this.layout,this.scroll);
+      const fold=!this.reduced.matches && row.session && this.expand===row.group.id;
+      const obj=this.kit.add(note(data,this.layout,art),[0,y,board.depth],[0,0,angle],
+        {action:key,data,index,y,art,delay:fold?delay++*17:null});
       obj.layers.disable(1);
       const button=document.createElement('button');
       button.type='button';
-      button.textContent=[data.title,data.code,data.sub].join(' · ');
+      button.textContent=[data.title,data.code,...data.tags.map(tagText),data.sub].filter(Boolean).join(' · ');
       button.dataset.note=key;
+      button.dataset.key=row.key;
+      if (data.group) button.setAttribute('aria-expanded',String(data.expanded));
       if (data.id) button.dataset[data.group?'groupId':'sessionId']=data.id;
       if (data.current) button.setAttribute('aria-current','true');
       button.addEventListener('click',()=>this.select(key));
@@ -382,13 +495,12 @@ export class NoticeBoard {
       button.addEventListener('blur',()=>this.highlight(null));
       obj.userData.button=button;
       this.keys.appendChild(button);
-      if (!next || (this.focusNext || locate ? data.current : key===focused)) next=button;
     }
+    this.expand=null;
+    this.unfold=delay?{at:performance.now()}:null;
+    this.controls.toggleAttribute('data-unfolding',!!delay);
     this.kit.finish();
-    this.projectNext=true;
-    if (this.open && (focused || this.focusNext)) (next || parent).focus({preventScroll:true});
-    this.focusNext=false;
-    this.redraw();
+    this.titles.set(this.kit.targets,this.layout);
   }
   project(camera,moving) {
     if (!this.open || (!moving && !this.projectNext)) return;
@@ -402,6 +514,8 @@ export class NoticeBoard {
     this.projectNext=moving;
   }
   dispose() {
+    this.keys.removeEventListener('keydown',this.keydown);
+    this.titles.dispose();
     this.kit.group.parent.removeFromParent();
     this.kit.dispose();
     this.keys.replaceChildren();

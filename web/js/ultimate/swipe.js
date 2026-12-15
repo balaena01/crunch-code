@@ -50,57 +50,88 @@ export function toolPages(app, phone, key, caption, signal) {
   }, {once:true});
 }
 
-// The sheets and the space between them share one canvas. Only a tap may
-// select a sheet. In particular, a swipe at either end must not open one.
-export function swipePages(canvas, { enabled, preview, turn, signal }) {
-  let drag = null, blockClick = false;
+// The canvas also handles clicks and long presses. Lock the axis once,
+// and suppress the compatibility click even when the swipe was cancelled.
+export function swipeBoard(canvas,{active,enabled,scroll,resume,signal}) {
+  let drag=null,blockClick=false,frame=0;
   function cancel() {
-    const d = drag;
-    drag = null;
-    if (!d?.active) return;
-    if (canvas.hasPointerCapture(d.id)) canvas.releasePointerCapture(d.id);
-    preview(0);
+    cancelAnimationFrame(frame);
+    const d=drag;
+    drag=null;
+    if (d && canvas.hasPointerCapture(d.id)) canvas.releasePointerCapture(d.id);
   }
-  canvas.addEventListener('pointerdown', e => {
+  canvas.addEventListener('pointerdown',e=>{
     cancel();
-    if (!e.isPrimary) return;
-    blockClick = false;
-    if (e.button || e.pointerType === 'mouse' || !enabled() || window.visualViewport?.scale > 1.01) return;
-    drag = { ...dragStart(e), start:e.timeStamp };
-  }, {signal});
-  canvas.addEventListener('pointermove', e => {
-    const d = drag;
-    if (d?.id !== e.pointerId) return;
-    const {dx,dy} = dragDelta(d,e);
-    if (!d.active) {
-      if (Math.hypot(dx,dy) < 10) return;
-      blockClick = true;
-      if (Math.abs(dx) < Math.abs(dy)*1.4 || !enabled()) return cancel();
-      d.active = true;
+    blockClick=false;
+    if (!active()) return;
+    // Outside presses close a popover later in this same event. They
+    // must not also select a slip or move the board underneath it.
+    if (!e.isPrimary || !enabled() || window.visualViewport?.scale>1.01) {
+      blockClick=true;
+      return;
+    }
+    if (e.button) return;
+    drag={...dragStart(e),last:0,at:e.timeStamp,touch:e.pointerType!=='mouse'};
+  },{signal});
+  canvas.addEventListener('pointermove',e=>{
+    const d=drag;
+    if (d?.id!==e.pointerId) return;
+    const {dx,dy}=dragDelta(d,e);
+    if (!d.axis) {
+      if (Math.hypot(dx,dy)<10) return;
+      blockClick=true;
+      d.axis=d.touch && dx<0 && -dx>Math.abs(dy)*1.8 ? 'back' : 'scroll';
       canvas.setPointerCapture(d.id);
     }
-    preview(dx/canvas.clientWidth);
-  }, {signal});
-  canvas.addEventListener('pointerup', e => {
-    const d = drag;
-    if (d?.id !== e.pointerId) return;
-    const {dx,dy} = dragDelta(d,e);
-    const distance = Math.abs(dx);
-    const flick = distance > 36 && distance/Math.max(1,e.timeStamp-d.start) > .5;
-    if (Math.hypot(dx,dy) >= 10) blockClick = true;
-    cancel();
-    if (distance >= Math.abs(dy)*1.4 && (flick || distance >= Math.min(110,canvas.clientWidth*.22)) && enabled()) {
-      turn(dx<0 ? 1 : -1);
+    if (!enabled()) return cancel();
+    if (d.axis==='back') {
+      if (Math.abs(dy)>Math.max(22,-dx*.55)) cancel();
+      return;
     }
-  }, {signal});
-  canvas.addEventListener('click', e => {
+    const delta=d.last-dy;
+    d.speed=delta/Math.max(12,e.timeStamp-d.at);
+    d.at=e.timeStamp;
+    d.last=dy;
+    scroll(delta);
+  },{signal});
+  canvas.addEventListener('pointerup',e=>{
+    const d=drag;
+    if (d?.id!==e.pointerId) return;
+    cancel();
+    const {dx,dy}=dragDelta(d,e);
+    if (Math.hypot(dx,dy)>=10) blockClick=true;
+    if (!enabled()) return;
+    if (d.axis==='back' && -dx>=Math.min(110,canvas.clientWidth*.22) && -dx>Math.abs(dy)*1.8) resume();
+    if (d.axis!=='scroll' || !d.touch || e.timeStamp-d.at>85 || Math.abs(d.speed)<.25) return;
+    let speed=Math.max(-2,Math.min(2,d.speed)),at=performance.now();
+    function coast(ms) {
+      if (!enabled()) return;
+      const dt=Math.max(0,Math.min(48,ms-at));
+      at=ms;
+      scroll(dt*speed);
+      speed*=Math.exp(-dt/145);
+      if (Math.abs(speed)>.045) frame=requestAnimationFrame(coast);
+    }
+    frame=requestAnimationFrame(coast);
+  },{signal});
+  canvas.addEventListener('wheel',e=>{
+    if (e.ctrlKey || !enabled() || !e.deltaY) return;
+    e.preventDefault();
+    cancel();
+    scroll(e.deltaY*(e.deltaMode===1?18:e.deltaMode===2?canvas.clientHeight*.7:1));
+  },{signal,passive:false});
+  canvas.addEventListener('click',e=>{
     if (!blockClick || !e.detail) return;
-    blockClick = false;
+    blockClick=false;
     e.preventDefault();
     e.stopImmediatePropagation();
-  }, {capture:true,signal});
+  },{capture:true,signal});
   for (const type of ['pointercancel','lostpointercapture']) {
-    canvas.addEventListener(type, e => { if (drag?.id === e.pointerId) cancel(); }, {signal});
+    canvas.addEventListener(type,e=>{
+      if (drag?.id!==e.pointerId) return;
+      blockClick=true;
+      cancel();
+    },{signal});
   }
   window.addEventListener('resize',cancel,{signal});
   window.addEventListener('blur',cancel,{signal});
