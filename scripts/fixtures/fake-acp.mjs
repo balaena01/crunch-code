@@ -329,6 +329,32 @@ async function prompt(params, loaded) {
     update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'choices-' + choices.join('') } });
     return { stopReason: 'end_turn' };
   }
+  if (text.includes('[mouse-replay]')) {
+    const { replayMouse } = await import('./mouse-action-replay.mjs');
+    const cfg = mcpGiven.find((x) => x.name === 'crunch-mouse');
+    const token = cfg.headers.find((h) => h.name === 'Authorization').value.slice(7);
+    const reply = await replayMouse({ url: cfg.url, token }, async (toolCallId, tool, input, other) => {
+      const server = other ? 'other' : 'crunch-mouse';
+      const gemini = text.endsWith('acp-gemini');
+      const grok = text.endsWith('acp-grok');
+      const stub = { toolCallId, kind: 'other', title: gemini ? tool : grok ? 'use_tool' : 'MCP Tool ' + tool };
+      const rawInput = gemini ? input : grok ? { tool_name: server + '__' + tool, tool_input: input }
+        : { ServerName: server, ToolName: tool, Arguments: JSON.stringify(input) };
+      update(sid, { sessionUpdate: 'tool_call', ...stub, status: 'pending', rawInput });
+      if (!other) {
+        const meta = gemini ? { 'gemini-cli': { mcp: { server_name: server, tool_name: tool } } } : {};
+        const r = await ask('session/request_permission', { sessionId: sid, toolCall: { ...stub, rawInput: {}, _meta: meta },
+          options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }, { optionId: 'deny', kind: 'reject_once', name: 'Reject' }] });
+        if (r?.outcome?.optionId !== 'allow') throw new Error('Mouse permission');
+      }
+    }, (toolCallId, tool, blocks, failed) => {
+      update(sid, { sessionUpdate: 'tool_call_update', toolCallId, status: failed ? 'failed' : 'completed',
+        content: blocks.map((content) => ({ type: 'content', content })),
+        rawOutput: toolCallId === 'manual' || toolCallId === 'other' ? blocks[0].text : { content: blocks } });
+    });
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } });
+    return { stopReason: 'end_turn' };
+  }
   if (text.includes('[crunch-search]')) {
     // Synthetic lazy MCP wrapper, including the empty permission input in acp-checks.mjs.
     const server = mcpGiven.find((x) => x.name === 'crunch-search');

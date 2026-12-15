@@ -431,7 +431,8 @@ export async function forkThread({ workspace, threadId, beforeTurnId } = {}) {
 }
 
 export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, onCheckpoint = null, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
-  emit = searchEvents(equipKit, emit);
+  const mouse = noTools ? null : equipKit?.mouseHistory?.(emit);
+  emit = searchEvents(equipKit, mouse?.emit || emit);
   const b = bin();
   if (!b) throw new Error('Codex (codex) is not installed');
   const last = messages[messages.length - 1];
@@ -551,6 +552,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   const callCard = (item, call) => {
     called.add(item.id);
     const eq = item.type === 'mcpToolCall' ? asEquip(item.server, item.tool) : null;
+    mouse?.note(item.id, eq);
     emit({ type: 'tool.call', id: item.id, name: eq ? eq.full : call.name, args: JSON.stringify(call.args), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
   };
 
@@ -648,6 +650,17 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
             callCard(merged, toolCallFor(merged));
           }
           let ok = merged.status === 'completed' && (merged.type !== 'commandExecution' || merged.exitCode === 0 || merged.exitCode == null);
+          if (mouse && merged.type === 'mcpToolCall') {
+            if (!was.server || !was.tool) mouse.note(item.id, asEquip(merged.server, merged.tool));
+            const blocks = merged.result?.content;
+            const record = mouse.result(item.id, ok && !merged.error && !merged.result?.isError, blocks?.[0]?.text,
+              !merged.error && blocks?.length === 1 && blocks[0]?.type === 'text');
+            if (record) {
+              emit(record);
+              needStep = true;
+              break;
+            }
+          }
           let summary = merged.status || 'done';
           let output = '';
           let kept = { images: [], over: 0 }; // pictures the tool handed to the model, kept for the LOG
@@ -948,6 +961,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     if (signal && signal.aborted) throw new Error('aborted');
     if (failed || status === 'failed') emit({ type: 'error', message: failed || 'Codex turn failed' });
     else emit({ type: 'turn.end', messages: [{ role: 'assistant', content: finalText || headline(finalText) }] });
+  } catch (err) {
+    throw mouse ? mouse.error(err) : err;
   } finally {
     questions.abort();
     if (signal) signal.removeEventListener('abort', onAbort);
