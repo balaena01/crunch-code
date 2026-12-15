@@ -1,8 +1,10 @@
 // Short mechanical transients and resonances routed through the existing
 // master, limiter, voice budget and reverb. No samples or separate audio clock.
 import { hoist, phonograph, printer, watch } from './motion.js';
+import { prepareGlass, breakGlass } from './glass-sound.js';
 
 export function tavernSound(sfx,signal,buttons=document,position=()=>null) {
+  prepareGlass();
   // Use the same C major pentatonic pitch ladder as the counter and raid.
   const pitch=i=>261.63 * 2**(Math.floor(i/5)+[0,2,4,7,9][i%5]/12);
   let step=0;
@@ -128,6 +130,17 @@ export function tavernSound(sfx,signal,buttons=document,position=()=>null) {
           latch(0,pan,.44);
           tone(.055,220,330,.126,.026,pan,.21);
         }
+        break;
+      }
+      case 'glass': {
+        if (!gate(name,70)) return;
+        const pan=position(detail)??-.3;
+        const detune=1+(Math.random()-.5)*.055;
+        // Keep the wood impact under the glass, on the same audio clock.
+        breakGlass(sfx,gain,pan);
+        grain(0,3900*detune,960,.053,.082,pan,.79);
+        tone(.001,245*detune,108,.106,.049,pan,.07,'triangle');
+        grain(.003,810,340,.074,.051,pan,1.1);
         break;
       }
       case 'tap': {

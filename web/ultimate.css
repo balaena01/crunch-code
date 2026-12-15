@@ -1,5 +1,6 @@
 @import url("./ultimate-music.css");
 @import url("./ultimate-panels.css");
+@import url("./ultimate-notices.css");
 @import url("./ultimate-studio.css");
 @import url("./ultimate-sessions.css");
 @import url("./ultimate-loading.css");
@@ -72,7 +73,7 @@ html[data-tavern="log"] #ult-room::after {
   background: radial-gradient(ellipse 82% 98% at 53% 49%, transparent 49%, #04070c69 90%, #02080bb5),
     linear-gradient(#020810c9, transparent 16%, transparent 89%, #030c146e);
 }
-html[data-tavern="desk"] #ult-room:has(+ #ult-ui [data-rail])::after {
+html[data-tavern="desk"] #ult-room:is([data-drinks],:has(+ #ult-ui [data-rail]))::after {
   background: radial-gradient(ellipse 80% 120% at 50% 58%, transparent 50%, #04070c4f 86%, #02080bea),
     linear-gradient(#020810d9, transparent 18%, transparent 93%, #030c1499);
 }
@@ -624,6 +625,37 @@ html[data-tavern] #banner { left: 78%; top: 88%; background: #081722e8; padding:
 html[data-tavern] #banner .b-title { font-size: 16px; filter: none; -webkit-text-stroke: 0; }
 html[data-tavern] #banner .b-sub { font-size: 12px; }
 html[data-tavern] #banner .b-title span { transform: none !important; opacity: 1 !important; }
+/* Reserve the counter for glasses, keeping the payout above them. */
+html[data-tavern] body #banner:is(.k-mug,.k-flute) {
+  --pour: #ffc16b;
+  border: 1px solid #e39e57;
+  border-inline: 4px double var(--pour);
+  border-radius: 0;
+  padding: 7px 18px;
+  background: repeating-linear-gradient(0deg,#ffc36109 0 1px,transparent 1px 4px),
+    linear-gradient(110deg,#452911,#191620 52%,#2e1e15);
+  box-shadow: inset 0 0 16px #f99d342e, 0 0 16px #e286202b;
+  color: var(--pour);
+}
+html[data-tavern] body #banner.k-flute { --pour: #ffe08c; }
+html[data-tavern] body #banner:is(.k-mug,.k-flute) .b-title {
+  font: 700 21px/1.1 var(--u-game); letter-spacing: .06em; text-shadow: 0 0 10px #ff991655;
+}
+html[data-tavern="desk"]:not([data-tavern-phone]) body #banner:is(.k-mug,.k-flute) {
+  top: 16%; left: 18%; max-width: 29vw; overflow-wrap: anywhere;
+}
+html[data-tavern="desk"] #ult-room[data-drinks] + #ult-ui .ult-rush {
+  top: auto; bottom: calc(100% + 8px);
+}
+html[data-tavern="desk"]:not([data-tavern-phone]) #ult-room[data-drinks] + #ult-ui .ult-rush {
+  /* The bell's price board projects higher on narrower desks. */
+  bottom: calc(100% + clamp(8vh, 33vh - 15vw, 13vh));
+  right: auto; left: calc(100% + min(135px, 12vw)); translate: 0;
+}
+html[data-tavern-phone][data-tavern="desk"] body #banner:is(.k-mug,.k-flute) {
+  top: 28%; left: 23%; max-width: 40vw; overflow-wrap: anywhere; padding: 5px 8px;
+}
+html[data-tavern-phone][data-tavern="desk"] body #banner:is(.k-mug,.k-flute) .b-title { font-size: 16px; }
 /* The turn result sits between the navigation controls, clear of the paper. */
 html[data-tavern="log"] #banner {
   top: max(14px, env(safe-area-inset-top)); left: calc(50vw - 218px);
@@ -672,6 +704,7 @@ html[data-tavern] #app .msg { border-radius: 4px !important; }
   }
   #ult-ui .ult-tables button { flex: 1; min-width: 0; font-size: clamp(13px,3.9vw,16px); padding: 0 4px; }
   #ult-ui .ult-tables [data-action="tap"] { flex: .56; }
+  html[data-tavern-phone][data-tavern="desk"] .ult-rush { right: 0; }
   #ult-ui .ult-tables button { flex-direction: column; gap: 3px; min-height: 55px; }
   #ult-ui .ult-tables button svg { width: 19px; height: 19px; }
   html[data-tavern] body #app { gap: 7px; }
@@ -679,6 +712,14 @@ html[data-tavern] #app .msg { border-radius: 4px !important; }
   html[data-tavern] #banner { left: 27%; top: 14%; white-space: normal; max-width: 44vw; }
   html[data-tavern] #app .input-tools { gap: 5px; }
   html[data-tavern] #app .log-panel { min-height: 0; }
+}
+/* Reserve a strip above the counter even when no glasses have arrived. */
+@media (min-height: 661px) and (max-aspect-ratio: 31/20), (min-height: 661px) and (max-height: 850px) {
+  html[data-tavern="desk"]:not([data-tavern-phone]) #ult-ui {
+    --desk-row: min(81%, calc(86% - 51px), calc(62% + 15vw - 51px));
+  }
+  html[data-tavern="desk"]:not([data-tavern-phone]) .ult-tables { top: var(--desk-row); }
+  html[data-tavern="desk"]:not([data-tavern-phone]) #ult-ui #ult-gm { height: calc(var(--desk-row) - 14%); }
 }
 @media (max-height: 660px) {
   html[data-tavern] { --u-top: calc(52px + env(safe-area-inset-top)); --u-bottom: max(6px,env(safe-area-inset-bottom)); }

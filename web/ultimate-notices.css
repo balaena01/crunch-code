@@ -1,0 +1,191 @@
+/* The three overlays share a frame. Leave the in-log cards, the real
+   permission controls and the hold timer in their original components. */
+html[data-tavern] body > :is(.sm,.rv,.hazard) {
+  --accent: var(--u-aqua);
+  --frame: color-mix(in srgb,var(--accent) 52%,#142733);
+  --dim: #aec8d2;
+  --line: #42626e;
+  --body: var(--u-ui);
+  padding: max(12px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right))
+    max(12px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));
+  font: 500 14px/1.5 var(--u-ui);
+  background: radial-gradient(ellipse at 50% 38%,#02111a40,#010711bc),#01091163;
+  color: var(--ink);
+  overscroll-behavior: contain;
+}
+html[data-tavern] body > .rv {
+  --accent: var(--u-amber);
+  --rv-acc: var(--accent);
+  --rv-stop: #ff9689;
+}
+html[data-tavern] body > .hazard {
+  --accent: #ff8b78;
+  --hz-red: var(--accent);
+  --hz-yellow: #ffcf85;
+  --hz-dim: #d8c8bd;
+}
+html[data-tavern] body:has(.sm:not([hidden]),.rv:not([hidden]),.hazard:not([hidden])) > :is(.xb,.xb-tab,.sm-reopen,#banner) {
+  visibility: hidden; pointer-events: none;
+}
+html[data-tavern] body :is(.sm-card,.rv-card,.hz-card) {
+  box-sizing: border-box; max-width: 100%; min-width: 0; min-height: 0;
+  border: 1px solid var(--frame); border-radius: 2px 15px 2px 12px;
+  background: var(--u-sheet); box-shadow: var(--u-shadow),0 0 42px #0008;
+  animation: ult-enter .18s ease-out;
+}
+html[data-tavern] :is(.sm-head,.rv-head,.hz-head) {
+  flex: none; display: flex; align-items: center; gap: 6px 14px; padding: 12px 18px;
+  background:
+    linear-gradient(90deg,var(--accent),transparent) top left/54% 2px no-repeat,
+    repeating-linear-gradient(115deg,var(--frame) 0 3px,transparent 3px 6px) right 15px top 5px/34px 3px no-repeat,
+    linear-gradient(115deg,color-mix(in srgb,var(--accent) 17%,#081923),#091b27 72%);
+  border-bottom: 1px solid var(--frame); overflow-wrap: anywhere;
+}
+html[data-tavern] :is(.sm-title,.rv-title,.hz-title) {
+  margin: 0; min-width: 0; color: var(--accent); font: 800 18px/1.35 var(--u-ui);
+  letter-spacing: .045em; text-shadow: 0 0 14px color-mix(in srgb,currentColor 25%,transparent);
+}
+html[data-tavern] :is(.sm-title,.rv-title,.sm-reopen:not([hidden])) { display: flex; gap: 9px; align-items: center; }
+html[data-tavern] :is(.sm-title,.rv-title,.sm-reopen,.sm-install) .retro-mark { display: none; }
+html[data-tavern] body #banner.k-card {
+  color: var(--u-amber); border-color: #dfac75; background: linear-gradient(110deg,#473525,#11242aff 58%,#0b1723);
+}
+html[data-tavern] body #banner.k-card .b-title { display: flex; gap: 8px; align-items: center; }
+html[data-tavern] :is(.sm-title,.rv-title,.sm-reopen)::before,
+html[data-tavern] #banner.k-card .b-title::before {
+  content: ""; flex: none; height: 26px; width: 26px; background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7'%3E%3Cpath d='M5 5V2h14v3M3 6h18v15H3zM12 9l4 4-4 4-4-4z'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+html[data-tavern] body #banner.k-card .b-title::before { width: 1.3em; height: 1.3em; }
+html[data-tavern] .rv-title::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7'%3E%3Cpath d='M12 2l9 4v6q-1 6-9 10-8-4-9-10V6zM8 11h8M8 14h6M8 8h8'/%3E%3C/svg%3E");
+}
+html[data-tavern] :is(.sm-body,.rv-list,.hz-body) {
+  min-height: 0; padding: 16px 18px; overflow: auto; overscroll-behavior: contain;
+  scrollbar-color: var(--frame) #05131b; scrollbar-width: thin; font: 500 14px/1.55 var(--u-ui);
+}
+html[data-tavern] :is(.sm-body,.rv-list,.hz-body) :is(textarea,input:not([type="radio"],[type="checkbox"]),select,pre) {
+  min-width: 0; max-width: 100%; background: #030f19; color: #e1f8ff; border-color: var(--line);
+}
+html[data-tavern] :is(.sm,.rv,.hazard) :is(input,textarea,select) { accent-color: var(--accent); }
+html[data-tavern] :is(.sm-foot,.rv-foot,.hz-actions) {
+  flex: none; padding: 12px 16px; gap: 9px; background: linear-gradient(104deg,#112c36,#06141e);
+  border-top: 1px solid var(--frame);
+}
+html[data-tavern] body :is(.sm button,.sm-reopen,.rv-btn,.rv-choice button,.hz-btn,.hz-plain) {
+  --rim: #608f9c;
+  min-height: 44px; min-width: 0; padding: 8px 13px; margin: 0;
+  font: 700 14px/1.35 var(--u-ui); letter-spacing: .02em; white-space: normal; overflow-wrap: anywhere;
+  border: 1px solid var(--rim); color: var(--ink); clip-path: var(--u-key-edge); border-radius: 0;
+  background:
+    linear-gradient(135deg,var(--rim) 0 6px,transparent 6.5px) top left/11px 11px no-repeat,
+    linear-gradient(315deg,var(--rim) 0 6px,transparent 6.5px) bottom right/11px 11px no-repeat,
+    var(--u-tile);
+  box-shadow: inset 0 1px #fff2,inset 0 -3px #0004;
+}
+html[data-tavern] body :is(.sm button,.sm-reopen,.rv-btn,.rv-choice button,.hz-btn,.hz-plain):enabled:is(:hover,:focus-visible,.on) {
+  --rim: var(--accent,var(--u-aqua)); box-shadow: inset 0 0 0 2px var(--rim), inset 0 -12px 22px #91e6ff18;
+}
+html[data-tavern] body :is(.sm button,.rv-btn,.rv-choice button,.hz-btn,.hz-plain):disabled {
+  border-color: #45606a; color: #90a9b2; opacity: .68; cursor: not-allowed;
+}
+html[data-tavern] body :is(.sm-install,.rv-btn.save):enabled {
+  border-color: #dffffc; color: #05151e;
+  background: repeating-linear-gradient(0deg,#00243408 0 1px,transparent 1px 4px),linear-gradient(160deg,#eafffa,var(--accent) 65%);
+}
+html[data-tavern] body :is(.sm-install,.rv-btn.save):enabled:is(:hover,:focus-visible) {
+  box-shadow: inset 0 0 0 3px #0b253a; filter: brightness(1.12);
+}
+/* Skill card, installation scope, checks and tests */
+html[data-tavern] body .sm-x { flex: none; width: 44px; padding: 0; font: 26px var(--u-ui); }
+html[data-tavern] .sm-q { color: #ddf6ff; font-weight: 650; }
+html[data-tavern] .sm-body > * { flex: none; min-width: 0; }
+html[data-tavern] .sm-top {
+  padding: 14px; gap: 15px; border-color: var(--line); border-left-color: var(--sk);
+  background: linear-gradient(110deg,color-mix(in srgb,var(--sk) 10%,#0a1924),#071822);
+}
+html[data-tavern] .sm-icon {
+  display: grid; place-items: center; flex: none; width: 50px; height: 56px; color: var(--sk);
+  border: 1px solid var(--sk); clip-path: var(--u-key-edge); background: #04121e; box-shadow: inset 0 0 18px #84edff2b;
+}
+html[data-tavern] .sm-name { color: #ebfbff; font: 750 17px/1.4 var(--u-ui); }
+html[data-tavern] :is(.sm-place legend,.sm-label,.hz-h,.rv-label) {
+  color: var(--accent); font: 750 13px/1.45 var(--u-ui); letter-spacing: .05em;
+}
+html[data-tavern] :is(.sm-place,.sm-tests,.sm-problems,.sm-ask,.sm-cancel,.sm-prohibited,.rv-edit) {
+  border: 1px solid var(--line); background: #071822a3; padding: 10px 12px; overflow-wrap: anywhere;
+}
+html[data-tavern] :is(.sm-problems,.sm-prohibited,.sm-cancel,.hz-builtin-off) { border-left: 3px solid var(--u-amber); background: #31211a; }
+html[data-tavern] :is(.sm-radio,.sm-check) { align-items: center; min-height: 44px; padding: 6px 9px; background: var(--u-tile); }
+html[data-tavern] .sm-radio.on { color: var(--u-aqua); border-color: currentColor; background: var(--u-active); }
+html[data-tavern] .sm-chk { padding: 4px 8px; border: 1px solid #42626e; background: #061620; font: 650 12px/1.4 var(--u-ui); }
+html[data-tavern] :is(.sm-file,.sm-out) summary { padding: 8px 10px; font-size: 13px; overflow-wrap: anywhere; color: #c8eef8; background: var(--u-tile); }
+html[data-tavern] :is(.sm-cmd,.sm-pre,.sm-out pre,.sm-radio-txt code) { font-size: 12px; }
+html[data-tavern] .sm-foot .sm-install { flex: 1; }
+html[data-tavern] body .sm-reopen:not([hidden]) {
+  --rim: var(--u-aqua); right: var(--u-edge); bottom: calc(var(--u-bottom) + 66px);
+  max-width: calc(100vw - 2 * var(--u-edge)); background: var(--u-sheet); color: var(--u-aqua);
+}
+/* Candidate decisions and the warning that a command was stopped */
+html[data-tavern] .rv-sub { background: #02121b9e; color: var(--dim); padding: 8px 16px; }
+html[data-tavern] .rv-count { color: #c8dce5; overflow-wrap: anywhere; }
+html[data-tavern] .rv-row { grid-template-columns: 5.4em minmax(0,1fr); }
+html[data-tavern] .rv-item {
+  padding: 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  background: linear-gradient(110deg,#132e39,#081822); gap: 6px 14px;
+}
+html[data-tavern] .rv-item + .rv-item { margin-top: 12px; }
+html[data-tavern] body .rv-choice button.on { --rim: var(--rv-acc); color: var(--rv-acc); background: #352b21; }
+html[data-tavern] body .rv-choice button.decline.on { --rim: var(--rv-stop); color: var(--rv-stop); background: #321d25; }
+html[data-tavern] .rv-choice button.on kbd { background: transparent; color: inherit; }
+html[data-tavern] :is(.rv-text,.hz-text) { line-height: 1.5; font-family: var(--u-ui); font-weight: 680; }
+html[data-tavern] .hz-red { animation: none; background: radial-gradient(ellipse,#280c1200 45%,#790f2745); }
+html[data-tavern] .hz-sign { width: 44px; height: 44px; color: var(--accent); animation: none; filter: drop-shadow(0 0 8px #ff725952); }
+html[data-tavern] .hz-title { letter-spacing: .14em; font-size: 22px; }
+html[data-tavern] .hz-band {
+  height: 5px; animation: none;
+  background: repeating-linear-gradient(-55deg,var(--frame) 0 6px,#15161c 6px 10px);
+}
+html[data-tavern] .hz-rule { border: 1px solid var(--frame); border-left: 4px solid var(--accent); background: #351f24; padding: 12px; }
+html[data-tavern] :is(.hz-diff,.hz-cmd,.hz-rule,.rv-item,.sm-test) { overflow-wrap: anywhere; }
+html[data-tavern] body .hz-actions .hz-btn { --rim: var(--hz-yellow); color: var(--rim); min-height: 60px; }
+html[data-tavern] body .hz-actions .hz-fix { --rim: var(--u-aqua); }
+html[data-tavern] body .hz-actions .hz-stop { --rim: var(--accent); }
+html[data-tavern] .hz-btn small { color: #e5f2f8; opacity: .9; }
+html[data-tavern] .hz-btn .hz-fill {
+  background: linear-gradient(90deg,transparent,color-mix(in srgb,var(--rim) 32%,transparent));
+  border-right: 3px solid var(--rim); box-shadow: inset 0 -4px var(--rim);
+}
+@media(max-width: 600px) {
+  html[data-tavern] body > :is(.sm,.rv,.hazard) {
+    padding: max(5px,env(safe-area-inset-top)) max(5px,env(safe-area-inset-right))
+      max(5px,env(safe-area-inset-bottom)) max(5px,env(safe-area-inset-left));
+  }
+  html[data-tavern] :is(.sm-body,.rv-list,.hz-body) { padding: 10px; }
+  html[data-tavern] .sm-head { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 6px; padding: 9px 12px; }
+  html[data-tavern] .sm-x { grid-area: 1 / 2 / 3; }
+  html[data-tavern] .sm-q { grid-column: 1; }
+  html[data-tavern] :is(.sm-title,.rv-title) { font-size: 16px; }
+  html[data-tavern] :is(.sm-top,.rv-item,.rv-sub,.rv-head,.hz-head) { padding: 9px 10px; gap: 8px; }
+  html[data-tavern] .sm-icon { width: 38px; height: 46px; font-size: 24px; }
+  html[data-tavern] .sm-foot { display: grid; grid-template-columns: 1fr 1fr; }
+  html[data-tavern] .sm-foot .sm-install { grid-column: 1/-1; }
+  html[data-tavern] :is(.sm-foot,.rv-foot,.hz-actions) { padding: 8px; gap: 6px; }
+  html[data-tavern] body :is(.sm button,.rv-btn,.rv-choice button,.hz-btn,.hz-plain) { padding: 7px 6px; font-size: 13px; }
+  html[data-tavern] body .hz-actions .hz-btn { min-height: 49px; }
+  html[data-tavern] :is(.sm,.rv,.hazard) :is(input,textarea,select) { font-size: 16px; }
+  html[data-tavern] body .sm-reopen:not([hidden]) {
+    top: calc(var(--u-top) + var(--u-alert,0px) + 5px); bottom: auto; font-size: 13px;
+  }
+  html[data-tavern="log"] body:has(.sm-reopen:not([hidden])) #app:not([data-keyboard]) {
+    top: calc(var(--u-top) + var(--u-alert,0px) + 58px);
+  }
+}
+@media(max-height: 460px) {
+  html[data-tavern] body .sm-head { display: flex; gap: 8px; }
+  html[data-tavern] :is(.sm-head,.rv-head,.rv-sub,.hz-head,.sm-foot,.rv-foot,.hz-actions) { padding: 5px 10px; }
+  html[data-tavern] body .sm-foot { display: flex; }
+  html[data-tavern] body .sm-foot .chip { flex: 1 1 28%; }
+  html[data-tavern] .hz-actions:not(.plain) { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  html[data-tavern] .hz-actions .hz-btn { flex-direction: column; gap: 2px; }
+}

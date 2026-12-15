@@ -772,6 +772,23 @@ export class Arena {
     return { base: this.tapBase() };
   }
 
+  // A glass joins the same rush at pickup, but pays independently at impact.
+  countRush() {
+    const R = this.rush;
+    R.n = this.t - R.at <= RUSH_WINDOW ? R.n + 1 : 1;
+    R.at = this.t;
+    R.best = Math.max(R.best, R.n);
+    const previous = R.stage;
+    R.stage = rushStage(R.n);
+    return R.stage > previous;
+  }
+
+  announceRush(x, y) {
+    const { stage: s, n } = this.rush;
+    const st = RUSH[s];
+    this.celebrate(s, `${st.name}!`, { sub: `×${st.mult} Cr · ${t('arena.rush.hits', { n })}`, color: stepColor(s, this.t), rainbow: s >= 5, x, y, kind: s % 2 ? 'special' : 'money', drink: { rush: s } });
+  }
+
   // TAP RUSH: the shared part of every tap. Counts the rush, pays base × step multiplier × (5 on a crit), and gives
   // the hit its weight by step: hit-stop, a shake that knocks the screen back from the finger, an impact flash
   // (its shape never the same twice in a row), rings, sparks, coins, a number that grows with the rush, and a
@@ -781,12 +798,8 @@ export class Arena {
   // opts.mult: the scene's own multiplier (the CAST CHAIN)
   tapStrike(x, y, crit, base = 1, { at = null, fx = 'full', mult = 1 } = {}) {
     const R = this.rush;
-    R.n = this.t - R.at <= RUSH_WINDOW ? R.n + 1 : 1;
-    R.at = this.t;
-    R.best = Math.max(R.best, R.n);
-    const s = rushStage(R.n);
-    const up = s > R.stage;
-    R.stage = s;
+    const up = this.countRush();
+    const s = R.stage;
     const st = RUSH[s];
     const amount = Math.max(1, Math.round(Math.max(1, base) * st.mult * mult * (crit ? 5 : 1)));
     const col = crit ? C.lemon : stepColor(s, this.t);
@@ -821,7 +834,7 @@ export class Arena {
     this.pop(clamp(p.x, pad, this.w - pad), Math.max(size, p.y - 22), `+${fmt(amount)}${crit ? ' CRIT!' : ''}`, col, size, this.reduceMotion ? 0 : (Math.random() - 0.5) * 0.2, true);
     if (up) {
       // a new step: the slot machine's bigger win, at its level (the kinds alternate, so it is not the same twice)
-      this.celebrate(s, `${st.name}!`, { sub: `×${st.mult} Cr · ${t('arena.rush.hits', { n: R.n })}`, color: stepColor(s, this.t), rainbow: s >= 5, x, y, kind: s % 2 ? 'special' : 'money' });
+      this.announceRush(x, y);
       if (!this.reduceMotion) this.ring(this.w / 2, this.h / 2, Math.max(this.w, this.h) * 0.7, stepColor(s, this.t), 0.6, 6);
     }
     return { amount, stage: s };

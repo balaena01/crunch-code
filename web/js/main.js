@@ -491,6 +491,8 @@ const sesName = (id) => {
 // by: the session whose work raised it ('you': a tap on this or another page). Raised by a session you are not
 // looking at, it is quieter: half the sound, no くじら, no shaking, small sparks, and the band names that session.
 function colorUp(stage, { by = null } = {}) {
+  // A reconnect snapshot has no author. Heat still adopts its numbers.
+  if (arena.tavernFx && (!by || catchingUp || heat.view?.restore)) return;
   const tag = stageTag(stage);
   const soft = !!by && by !== 'you' && by !== focusId;
   const who = soft ? sesName(by) : '';
@@ -501,10 +503,12 @@ function colorUp(stage, { by = null } = {}) {
   void name.offsetWidth;
   name.classList.add('stage-pop');
   if (arena.tavernFx) {
-    const tier = Math.min(MAX_COLOR, stage);
-    const level = soft ? 1 : tier >= 5 ? 3 : 2;
+    const tier = lookStage(Math.min(MAX_COLOR, stage));
+    const level = soft ? 1 : stage >= 5 ? 3 : 2;
     arena.tavernFx(level, 'combo', pickStyles('combo', level, tier), tier);
-    showBanner(tag, { level, kind: 'combo', color: C.lemon, sub: `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}` });
+    const sub = `BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`;
+    if (!arena.tavernServe?.({ track: 'battle', stage, look: tier, title: tag, sub, soft }))
+      showBanner(tag, { level, kind: 'combo', color: C.lemon, sub });
     return;
   }
   if (stage >= 4 && !soft) setTimeout(() => cutin.show('peak', { stage: Math.min(MAX_COLOR, stage), text: tag }), 380);
@@ -711,7 +715,9 @@ const composer = new Composer({
   onLine: (combo) => arena.lineAttack(combo),
   onTierUp: ({ level, label, sub, color, rainbow, x, y, kind }) => {
     // the bursts in the colours the stage looks (OPTIONS → VISUAL: look.js), the words the stage's
-    celebrate(level, label, { sub, color, rainbow: rainbow && lookStage(level) >= 5, x, y: y - 40, kind, tier: lookStage(level) });
+    const tier = lookStage(level);
+    const drink = arena.tavernServe && { track: kind, stage: level, look: tier, title: label, sub };
+    celebrate(level, label, { sub, color, rainbow: rainbow && tier >= 5, x, y: y - 40, kind, tier, drink });
     if (level >= 5) cutin.show('peak', { stage: level });
   },
 });
@@ -2133,7 +2139,10 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   const { streak = 0, lostStreak = 0 } = res;
   heat.result({ rank, ok: cleared });
   const stats = { ...base, score, scoreBonus, dopa, rank };
-  if (!turn) arena.showResult({ ...stats, cleared }); // a new turn may have begun on this page meanwhile: its arena stays
+  if (!turn) {
+    arena.showResult({ ...stats, cleared });
+    tavern?.settleGlasses();
+  }
   T.view.finish(stats);
   const loot = arena.wr ? { jackpots: arena.wr.jackpots, cashouts: arena.wr.cashouts } : { jackpots: 0, cashouts: 0 };
   let finale = 0;
