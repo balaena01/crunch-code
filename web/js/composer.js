@@ -58,8 +58,9 @@ function caretXY(ta) {
 export class Composer {
   // onStage(stage): the colour stage the typing has reached (heat.js decides what the screen shows)
   // onLaunch(info): SEND, just before the composer empties: { power, mult, lines, stage }
-  // onSendBusy(text, { steer }): SEND while the AI works (steer: Ctrl+Shift+Enter or the TELL NOW button)
-  constructor({ el, sfx, fx, econ, ui, hudTarget, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage, onLaunch }) {
+  // steerOnEnter(): whether Ctrl+Enter also means TELL NOW in the focused session.
+  constructor({ el, sfx, fx, econ, ui, hudTarget, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage, onLaunch, steerOnEnter }) {
+    this.steerOnEnter = steerOnEnter;
     Object.assign(this, { el, sfx, fx, econ, ui, hudTarget, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage: onStage || (() => {}), onLaunch: onLaunch || (() => {}) });
     this.combo = 0;
     this.mult = 1;
@@ -112,8 +113,10 @@ export class Composer {
     }
     const ime = e.isComposing || e.keyCode === 229;
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !ime) {
+      if (e.defaultPrevented) return;
       e.preventDefault();
-      this.send({ steer: e.shiftKey });
+      if (e.repeat || this.el.disabled) return;
+      this.send({ steer: e.shiftKey || (e.ctrlKey && !e.altKey && this.steerOnEnter?.()) });
       return;
     }
     if (this.quiet()) return; // a draft while the AI works: the keys only type

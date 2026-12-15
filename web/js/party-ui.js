@@ -397,6 +397,7 @@ function paintCrew() {
     return;
   }
   crewView = v;
+  const shown = !!el && !el.hidden;
   if (!el) {
     el = document.createElement('button');
     el.type = 'button';
@@ -412,7 +413,6 @@ function paintCrew() {
     else return;
   }
   const key = `${crew.kind}|${text}`;
-  const shown = !el.hidden;
   el.hidden = false;
   if (el.dataset.key !== key) {
     el.dataset.key = key;

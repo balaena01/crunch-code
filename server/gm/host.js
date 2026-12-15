@@ -33,6 +33,8 @@ import { nearLimit } from '../usage.js';
 import { estimateTokens } from '../tokens.js';
 import { GmTodo } from './todo.js';
 import { GmInbox } from './inbox.js';
+import { GmObservation } from './observation.js';
+import { withdrawNotices } from './notice-steer.js';
 import { GmTimers } from './timers.js';
 import { GmDeferred, DEFERRED_MAX, DEFERRED_MS } from './deferred.js';
 import { noticeClass, inQuiet, cleanQuiet, quietAnswer, GmOutbox, LEVELS, DIGEST_MAX, LATE_PUSH_MS } from './notify.js';
@@ -304,10 +306,13 @@ export class GmHost {
     // its inbox (server/gm/inbox.js): the notices not yet told, and the counts that hold its waking (wakes, fails,
     // held, heldPct below), kept in the data folder across a restart; written at once when the process exits
     this.inbox = new GmInbox(path.join(DATA_DIR, 'gm-inbox.json'));
+    this.clearOffHold();
     this.flushInbox = () => this.inbox.flush();
     process.once('exit', this.flushInbox);
     this.timer = null;
-    this.stopped = new Set(); // sessions whose turn GameMaster stopped itself (their end is no notice)
+    this.stopped = new WeakSet(); // Only the exact turn GameMaster stopped.
+    this.observation = new GmObservation(this);
+    this.inputs = new WeakMap();
     this.seq = 0;
     // its TODO (server/gm/todo.js): in the data folder beside gm.json; a change is sent to the pages with its session
     this.todo = new GmTodo(path.join(DATA_DIR, 'gm-todo.json'), () => {
@@ -356,17 +361,19 @@ export class GmHost {
     this.flushDeferred = () => this.deferred.flush();
     process.once('exit', this.flushDeferred);
     // what it told and sent (server/gm/notify.js GmOutbox, DATA_DIR/gm-outbox.json); the BOSS pushes it holds back in
-    // "quiet" (session id → timer: sent after LATE_PUSH_MS if still waiting; tests: testLatePushMs)
+    // "quiet" (one timer per session, turn and card; tests: testLatePushMs)
     this.outbox = new GmOutbox(path.join(DATA_DIR, 'gm-outbox.json'));
     this.flushOutbox = () => this.outbox.flush();
     process.once('exit', this.flushOutbox);
     this.latePush = new Map();
+    this.lateCards = new WeakMap();
     this.testLatePushMs = null;
     // (the weekly look at what it told, docs/internal/gm-always-on.md 6: reviewTick, on the same look every 30 s)
     this.timerTick = setInterval(() => {
       this.fireTimers();
       this.expireDeferred();
       this.reviewTick();
+      if (this.held === 'usage' && this.queue.length) this.deliver();
     }, TIMER_TICK_MS);
     if (this.timerTick.unref) this.timerTick.unref();
     const first = setTimeout(() => {
@@ -792,6 +799,7 @@ export class GmHost {
     const now = wake !== undefined ? !!wake : this.noticeClassOf(event) === 'now';
     const item = this.inbox.add(now ? event : { ...event, digest: true });
     if (!item) return null;
+    if (now && (this.inbox.state.noticePaused || this.idleQueueBlock(gm))) this.store.broadcast(gm);
     if (!now) {
       this.store.broadcast(gm); // (its tab's count)
       if (this.digestFull()) {
@@ -863,6 +871,7 @@ export class GmHost {
       if (d === undefined) throw Object.assign(new Error('a list of kinds'), { status: 400, key: 'err.gm.digestKinds' });
       cur.digest = d;
     }
+    if (cur.level !== 'quiet') this.cancelLate();
     this.data.notify = cur;
     this.save();
   }
@@ -1024,33 +1033,54 @@ export class GmHost {
   //   - a session it watches: its end ("done", "failed") is GameMaster's to tell, while waking it is on and not held
   //     (otherwise it goes as before)
   //   - in "quiet": a BOSS / PARTY SELECT of a session it watches goes only after LATE_PUSH_MS with no answer
-  pushFor(s, kind, extra = {}, run = null) {
+  pushFor(s, kind, extra = {}, run = null, item = null) {
     const gm = this.session;
     if (!gm || !s || this.data.shown === false) return true;
     const own = s.id === gm.id;
     if (!own && !this.watching(s.id)) return true;
     if (this.quietNow()) return false;
     if (own) return !(kind === 'done' && run && (run.origin === 'notice' || quietAnswer(run.answer)));
-    if ((kind === 'done' || kind === 'fail') && this.data.wake.on && !this.held) return false;
+    if (kind === 'done' || kind === 'fail') {
+      // Keep the child's normal phone route when an idle GM cannot take
+      // another turn. The existing alert is the only phone send.
+      return !this.data.wake.on || !!this.held || this.inbox.state.noticePaused || !!this.idleQueueBlock(gm);
+    }
     if ((kind === 'boss' || kind === 'party') && this.level() === 'quiet' && !extra.late) {
-      this.pushLater(s, kind, extra);
+      this.pushLater(s.id, kind, extra, run, item);
       return false;
     }
     return true;
   }
 
-  // "quiet": the phone hears of a session's waiting item only if it still waits after LATE_PUSH_MS (one timer a session)
-  pushLater(s, kind, extra) {
-    if (this.latePush.has(s.id)) return;
+  // Each card has its own deadline. Repeated requests for the same item
+  // cannot move it, and answering a sibling never advances that deadline.
+  pushLater(id, kind, extra, run, item) {
+    const turn = run?.turnId;
+    if (!turn || !item || this.store.runs.get(id) !== run) return;
+    const key = JSON.stringify([id, turn, item]);
+    // A replay after the deadline or cancellation must not start a second wait.
+    const cards = this.lateCards.get(run) || new Set();
+    if (cards.has(item) || this.latePush.has(key)) return;
+    cards.add(item);
+    this.lateCards.set(run, cards);
+    const wait = { id, turn, item };
     const t = setTimeout(() => {
-      this.latePush.delete(s.id);
-      const now = this.store.sessions.get(s.id);
-      if (!now) return;
-      const waits = (this.store.meta(now).pendings || []).length > 0;
-      if (waits) this.store.alert(now, kind, { ...extra, late: true });
+      if (this.latePush.get(key)?.wait !== wait) return;
+      this.latePush.delete(key);
+      if (!this.session || this.data.shown === false || this.level() !== 'quiet' || this.quietNow()) return;
+      if (this.store.runs.get(id) !== run || run.turnId !== turn || run.ac.signal.aborted || !this.stillWaits(wait)) return;
+      this.store.alert(this.store.sessions.get(id), kind, { ...extra, late: true });
     }, this.testLatePushMs || LATE_PUSH_MS);
     if (t.unref) t.unref();
-    this.latePush.set(s.id, t);
+    this.latePush.set(key, { timer: t, wait });
+  }
+
+  cancelLate(id, turn, item) {
+    for (const [key, { timer, wait }] of this.latePush) {
+      if ((id && wait.id !== id) || (turn && wait.turn !== turn) || (item && wait.item !== item)) continue;
+      clearTimeout(timer);
+      this.latePush.delete(key);
+    }
   }
 
   // its tool notify_user: one message to the user's phone (push kind 'gm'; OPTIONS → ALERTS "GameMaster's choice").
@@ -1224,15 +1254,25 @@ export class GmHost {
     // card, the newest mismatches of its reports: reviewView)
     const now = Date.now();
     if (!this.notesSeen || now - this.notesSeen.at > NOTES_LOOK_MS) this.notesSeen = { at: now, v: this.notesState() };
-    return { review: this.reviewView(), dream: { on: !!(this.data.dream && this.data.dream.on), at: (this.data.dream && this.data.dream.at) || '03:00', last: (this.data.dream && this.data.dream.last) || null }, notes: { ...this.notesSeen.v, ...(this.lastSplit ? { backup: this.lastSplit } : {}) }, deferred: this.deferred ? this.deferredView() : [], timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, notify: { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, quietNow: this.quietNow() }, digest: this.queue.filter((q) => q.digest && q.kind !== 'skill').length, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.wakeWaits(), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
+    return {
+      observation: this.observation.view(),
+      noticePaused: this.inbox.state.noticePaused,
+      noticeQueue: this.idleQueueBlock(s),
+      noticeUnsaved: this.inbox.pauseUnsaved,
+      noticeUnknown: this.inbox.state.noticeUnknown,
+      review: this.reviewView(), dream: { on: !!(this.data.dream && this.data.dream.on), at: (this.data.dream && this.data.dream.at) || '03:00', last: (this.data.dream && this.data.dream.last) || null }, notes: { ...this.notesSeen.v, ...(this.lastSplit ? { backup: this.lastSplit } : {}) }, deferred: this.deferred ? this.deferredView() : [], timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, notify: { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, quietNow: this.quietNow() }, digest: this.queue.filter((q) => q.digest && q.kind !== 'skill').length, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.wakeWaits(), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
   }
 
   // a waiting item a notice tells of still waits (answered elsewhere before GameMaster read it: it is not told)
   stillWaits(q) {
     const kid = this.store.sessions.get(q.id);
-    if (!kid) return false;
+    if (!kid || kid.archived || !this.watching(kid.id)) return false;
     const list = this.store.meta(kid).pendings || [];
-    return q.item ? list.some((p) => p.id === q.item) : list.length > 0;
+    const run = this.store.runs.get(kid.id);
+    if (run && q.turn && q.turn !== run.turnId) return false;
+    if (q.item) return list.some((p) => p.id === q.item);
+    if (!q.turn || (run?.turnId || kid.turns?.at(-1)?.id) !== q.turn) return false;
+    return list.some((p) => p.kind === (q.wk === 'review' ? 'rules' : q.wk));
   }
 
   // GameMaster's work folder: one fixed place (GM_ROOT, DATA_DIR/gamemaster), made when it is needed. It is not one of
@@ -1282,10 +1322,13 @@ export class GmHost {
     if (modelRef && String(modelRef).startsWith('crunchserver/')) throw Object.assign(new Error('a partner'), { status: 400, key: 'err.gm.partnerModel' });
     s.messages = [];
     s.harnessSessions = {};
+    this.observation.clear();
     // (a new conversation on purpose: what came before is never given to it, carryFor)
     this.data.resetAt = Date.now();
     this.save();
     if (modelRef) this.store.patch(s.id, { modelRef, effort, quiet: true });
+    this.inputs = new WeakMap();
+    this.inbox.acknowledge();
     this.store.save(s, true);
     this.store.broadcast(s);
     return s;
@@ -1316,6 +1359,10 @@ export class GmHost {
     // (after the wake setting below is taken)
     const testNotice = process.env.CRUNCH_TEST_HOOKS === '1' && body.testNotice && typeof body.testNotice === 'object' ? body.testNotice : null;
     if (body.shown !== undefined) this.data.shown = body.shown !== false;
+    if (this.data.shown === false) {
+      if (this.observation.current) this.observation.clear();
+      this.cancelLate();
+    }
     if (body.wake && typeof body.wake === 'object') {
       if (body.wake.on !== undefined) this.data.wake.on = body.wake.on !== false;
       if (body.wake.overUsage !== undefined) this.data.wake.overUsage = body.wake.overUsage === true;
@@ -1325,6 +1372,7 @@ export class GmHost {
         this.data.wake.max = n;
       }
     }
+    this.clearOffHold();
     // morning: { on } the morning summary (D5); dream: { on } the nightly tidy of its notes (D9)
     if (body.morning && typeof body.morning === 'object') this.setMorning(body.morning);
     if (body.dream && typeof body.dream === 'object') this.setDream(body.dream);
@@ -1339,12 +1387,11 @@ export class GmHost {
       this.fireTimers();
       this.expireDeferred();
     }
-    if (this.data.wake.on) {
-      if (this.held !== 'max' || this.data.wake.max === 0 || this.wakes < this.data.wake.max) {
-        this.held = null;
-      }
-      this.deliver();
-    }
+    const running = this.session && this.store.runs.get(this.session.id);
+    // A settings edit with no unread or staged packet must not replace an
+    // unrelated hold. deliver() below checks the unread queue separately.
+    if (running && this.inbox.reserved.size && !this.canDeliver(this.session, running)) withdrawNotices(running);
+    this.deliver();
     const s = this.session;
     if (s) this.store.broadcast(s);
     return this.view();
@@ -1360,6 +1407,10 @@ export class GmHost {
 
   watch(id, on, { broadcast = true } = {}) {
     const s = this.store.sessions.get(id);
+    if (!on) {
+      this.unobserve(id);
+      this.cancelLate(id);
+    }
     this.data.watch = this.data.watch.filter((x) => x !== id && this.store.sessions.has(x));
     this.data.unwatch = this.data.unwatch.filter((x) => x !== id && this.store.sessions.has(x));
     if (s && s.kind !== 'gm') {
@@ -1387,8 +1438,16 @@ export class GmHost {
     this.watch(id, false);
   }
 
+  unobserve(id, turnId) {
+    if (this.observation.revoke(id, turnId) && this.session) this.store.broadcast(this.session);
+  }
+
   stoppedByMe(id) {
-    this.stopped.add(id);
+    const run = this.store.runs.get(id);
+    if (run) {
+      this.stopped.add(run);
+      this.unobserve(id, run.turnId);
+    }
   }
 
   // the user's standing instructions: instructions.md in its folder (GameMaster writes it with its file tools when the
@@ -1591,13 +1650,50 @@ export class GmHost {
     setImmediate(() => this.deliver());
   }
 
-  // a turn the user started (not a wake): the wake count starts again, and the held notices go in front of the prompt,
-  // then the TODO items the user put on it (picks: picked())
-  userTurn(content, picks = []) {
-    this.ensureFolder();
-    this.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
-    this.inbox.drop((q) => q.kind === 'boss' && !this.stillWaits(q)); // (answered meanwhile: not told)
-    const told = this.inbox.size ? noticeText(this.inbox.take(), this.deferredBrief()) : '';
+  // Only the interactive POST routes issue a receipt, before awaiting the body or model.
+  // Neither display.from nor a queued copy can mint one. A STOP invalidates earlier requests.
+  inputReceipt(id, request) {
+    if (this.session?.id !== id || this.inputs.has(request)) return null;
+    const receipt = { id, epoch: this.inbox.state.noticeEpoch };
+    this.inputs.set(request, receipt);
+    this.inputs.set(receipt, request);
+    return receipt;
+  }
+
+  freshInput(receipt) {
+    if (!receipt) return false;
+    const request = this.inputs.get(receipt);
+    // Once the full request has arrived, a lost response socket does not
+    // undo accepted input. A partial request cannot release STOP.
+    return !!request && (request.complete ?? (!request.aborted && !request.socket?.destroyed)) &&
+      receipt.id === this.session?.id && receipt.epoch === this.inbox.state.noticeEpoch;
+  }
+
+  acceptInput(receipt, by) {
+    if (!this.freshInput(receipt)) return false;
+    this.inputs.delete(receipt);
+    if (!this.inbox.acknowledge({ resume: true })) return false;
+    if (by === 'prompt') this.inbox.setState({ wakes: 0, fails: 0, held: null, heldPct: null });
+    this.userActed(by);
+    return true;
+  }
+
+  pauseNotices(run) {
+    withdrawNotices(run);
+    this.inbox.setPaused(true);
+    if (this.session) this.store.broadcast(this.session);
+  }
+
+  // Build the user's prompt only after validation. Queued prompts still carry their TODO tags.
+  userTurn(content, picks = [], receipt) {
+    let told = '';
+    if (this.freshInput(receipt)) {
+      this.inbox.drop((q) => q.kind === 'boss' && !this.stillWaits(q));
+      const items = this.inbox.take();
+      // A resume and the consumed keys belong in the same synchronous save.
+      if (!this.acceptInput(receipt, 'prompt')) this.inbox.putBack(items);
+      else if (items.length) told = noticeText(items, this.deferredBrief());
+    }
     this.markWorking(picks);
     return withHead(content, [told, this.pickText(picks)].filter(Boolean).join('\n\n'));
   }
@@ -1649,20 +1745,23 @@ export class GmHost {
   // ── notices (sessions.js onChild) ──
   // kind: end { outcome, ms, files, party? } · boss { what } · held { error } · skill { name } · party { pk, detail }
   // (party: a RAID's or a Swarm's problem, server/gm/party.js trackParty; party on an end: its result in numbers)
-  onChild(s, kind, info = {}) {
+  onChild(s, kind, info = {}, source) {
     const gm = this.session;
+    if (kind === 'end') {
+      const stopped = this.stopped.delete(source?.run);
+      if (info.turn && source?.run?.turnId === info.turn) this.cancelLate(s.id, info.turn);
+      if (this.observation.end(s, info, source) && gm) this.store.broadcast(gm);
+      if (stopped || !info.turn || (source && (source.run?.turnId !== info.turn || source.rec?.id !== info.turn || source.rec.outcome !== info.outcome))) return;
+      if (info.outcome !== 'ok' && info.outcome !== 'error') return;
+    }
     if (!gm || s.id === gm.id || this.data.shown === false || !this.watching(s.id)) return;
     // a skill session (its "install it?" is a card in its chat, web/js/gm-cards.js): no notice wakes GameMaster
     if (s.kind === 'skill') return;
-    if (kind === 'end') {
-      if (info.outcome === 'aborted' || this.stopped.delete(s.id)) return;
-      if (info.outcome !== 'ok' && info.outcome !== 'error') return;
-    }
     // (turn: the turn it happened in, for its key: an end says it; a BOSS, a PARTY problem or a skill candidate come
     // while the turn runs; a held queue comes after the last one)
     const run = this.store.runs.get(s.id);
     const last = Array.isArray(s.turns) && s.turns.length ? s.turns[s.turns.length - 1] : null;
-    const turn = info.turn || (run && run.turnId) || (last && last.id) || '';
+    const turn = kind === 'end' ? info.turn : info.turn || run?.turnId || last?.id || '';
     const item = { kind, id: s.id, seq: s.seq, title: short(s.title, 40), ...info, turn };
     if (kind === 'end' && info.ms != null) item.minutes = Math.round(info.ms / 6000) / 10;
     // the same item is told once (its key, server/gm/inbox.js: a BOSS by its item id when it has one — a second BOSS
@@ -1674,36 +1773,103 @@ export class GmHost {
     this.addNotice(item);
   }
 
-  // force: the user pressed "Read now" (wakeNow): no hold stops this one wake. → true when a turn started
+  // isNear and usedPct read existing usage data only. A missing reading does not clear a known hold.
+  usageHold(gm) {
+    if (this.data.wake.overUsage) return null;
+    if (this.testNear) return { pct: typeof this.testNear === 'number' ? this.testNear : null };
+    const previous = this.inbox.state.usageRef;
+    try {
+      if (previous) {
+        const stillNear = this.isNear(previous);
+        if (stillNear) return stillNear;
+        const pct = this.usedPct(previous);
+        if (pct == null || pct >= 90) return { pct: pct ?? this.heldPct };
+        this.inbox.setState({ usageRef: null });
+      }
+      const near = this.isNear(gm.modelRef);
+      if (near) this.inbox.setState({ usageRef: gm.modelRef });
+      return near;
+    } catch {
+      return { pct: this.heldPct };
+    }
+  }
+
+  clearOffHold() {
+    if (this.data.wake.on && this.held === 'off') this.inbox.setState({ held: null, heldPct: null });
+  }
+
+  // Read the live user queue. A held queue after a failed start or a
+  // restored prompt after restart needs the user, even with no active run.
+  queueBlock(gm) {
+    if (gm.queueHold) return 'held';
+    return gm.queue?.some((q) => q.display?.from !== 'notice') ? 'queued' : null;
+  }
+
+  idleQueueBlock(gm) {
+    return gm && !this.store.runs.has(gm.id) ? this.queueBlock(gm) : null;
+  }
+
+  canDeliver(gm, run, force = false) {
+    if (!gm || this.session !== gm || this.data.shown === false || this.store.frozen ||
+        this.store.runs.get(gm.id) !== run || run?.ac?.signal.aborted) return false;
+    if (!force) {
+      let reason = !this.data.wake.on ? 'off' :
+        this.data.wake.max > 0 && this.wakes >= this.data.wake.max ? 'max' : this.fails >= 2 ? 'fails' : null;
+      const near = reason ? null : this.usageHold(gm);
+      if (near) reason = 'usage';
+      if (reason) {
+        this.hold(reason, near?.pct);
+        return false;
+      }
+      if (this.held) this.hold(null);
+      if (this.inbox.state.noticePaused) return false;
+    }
+    if (this.queueBlock(gm) || run?.inbox?.hasInput) return false;
+    if (run?.pending?.size || run?.gate || pendingQuestions(gm.id).length) return false;
+    return true;
+  }
+
+  // The batch is private to the exact GM turn. No LOG entry until a runner can actually read it.
+  steerNotices(gm, run) {
+    const { noticeEpoch } = this.inbox.state;
+    const { turnId } = run;
+    const items = this.inbox.reserve();
+    const current = (q) => q.kind !== 'boss' || this.stillWaits(q);
+    this.store.tellNotice(gm, run, {
+      ready: () => {
+        if (this.inbox.state.noticeEpoch !== noticeEpoch || run.turnId !== turnId || run.inbox.closed || !this.canDeliver(gm, run)) return false;
+        const live = items.filter(current);
+        return live.some((q) => !q.digest && q.kind !== 'skill') ||
+          (this.level() !== 'quiet' && live.filter((q) => q.digest).length >= DIGEST_MAX);
+      },
+      prepare: () => {
+        const live = items.filter(current);
+        const packet = { text: noticeText(live, this.deferredBrief()), notices: noticeView(live) };
+        return this.inbox.beginDelivery(items) ? packet : null;
+      },
+      restore: () => {
+        this.inbox.release(items, true);
+        this.inbox.drop((q) => !current(q));
+        this.store.broadcast(gm);
+      },
+      complete: (accepted) => {
+        this.inbox.endDelivery(items, accepted);
+        if (!accepted) this.store.broadcast(gm);
+      },
+    });
+  }
+
+  // "Read now" is one manual wake. It never changes the STOP generation.
   deliver({ force = false } = {}) {
     const gm = this.session;
-    // a waiting item answered before GameMaster read its notice (in its session, on its card in the chat): not told
-    const dropped = this.inbox.drop((q) => q.kind === 'boss' && !this.stillWaits(q));
-    if (gm && dropped) this.store.broadcast(gm);
-    // (only kept notices: they wait for the next wake, the user's prompt or the morning summary, unless they piled up)
-    if (!gm || !(this.wakeWaits() || this.digestFull())) return;
+    if (!gm || this.store.frozen) return;
+    if (this.inbox.drop((q) => q.kind === 'boss' && !this.stillWaits(q))) this.store.broadcast(gm);
+    if (!(this.wakeWaits() || this.digestFull())) return;
     const run = this.store.runs.get(gm.id);
+    if (!this.canDeliver(gm, run, force)) return;
     if (run) {
-      // its own choice card waits: the notice waits for the answer (they are not mixed)
-      if (pendingQuestions(gm.id).length) {
-        clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.deliver(), BATCH_MS);
-        return;
-      }
-      // told to the running turn when it takes words mid-turn; otherwise after it (turnEnded)
-      if (run.inbox) {
-        const told = this.inbox.take();
-        this.store.tellNotice(gm, run, noticeText(told, this.deferredBrief()), noticeView(told));
-      }
+      if (run.inbox && !run.inbox.closed) this.steerNotices(gm, run);
       return;
-    }
-    if (!force) {
-      if (!this.data.wake.on) return this.hold('off');
-      if (this.data.wake.max > 0 && this.wakes >= this.data.wake.max) return this.hold('max');
-      if (this.fails >= 2) return this.hold('fails');
-      // (isNear: { pct } or null; the test hook: true, or a %)
-      const near = this.data.wake.overUsage ? null : this.testNear ? { pct: typeof this.testNear === 'number' ? this.testNear : null } : this.isNear(gm.modelRef);
-      if (near) return this.hold('usage', near.pct);
     }
     const items = this.inbox.take();
     const text = noticeText(items, this.deferredBrief());

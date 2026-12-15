@@ -27,6 +27,7 @@ import { estimateTokens, contentText } from '../tokens.js';
 import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
 import { turnGuard } from './turn-guard.js';
+import { beginSteer, isNotice, returnSteers, settleSteer } from '../gm/notice-steer.js';
 import { noteWrite } from '../written.js';
 import { PS_LOOK } from '../write-cmds.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
@@ -365,6 +366,35 @@ function historyText(messages) {
   }
   const all = lines.join('\n\n');
   return all.length > 8000 ? `…\n${all.slice(-8000)}` : all;
+}
+
+// A transport can reject or resolve with "cancelled". Neither outcome
+// proves that an automatic message was unread. Only user input can retry.
+export function sendAcpSteers({ inbox, previous, send, ended, close, emit }) {
+  const got = inbox.take({ pending: true }).filter(beginSteer);
+  if (!got.length) return previous;
+  const read = (items) => {
+    if (items.length) emit({ type: 'steer.read', ids: items.map((it) => it.id) });
+  };
+  let p;
+  try {
+    p = send(got);
+  } catch (err) {
+    p = Promise.reject(err);
+  }
+  read(got.filter((it) => !isNotice(it)));
+  return p.then((result) => {
+    const accepted = !ended() && !!result?.stopReason && result.stopReason !== 'cancelled';
+    const notices = got.filter((it) => settleSteer(it, accepted));
+    if (accepted) read(notices);
+    return result;
+  }, (err) => {
+    for (const it of got) settleSteer(it);
+    if (ended()) throw err;
+    close();
+    returnSteers(inbox, got);
+    return previous;
+  });
 }
 
 function toPrompt(content, { images }) {
@@ -870,21 +900,21 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     // instructions during the turn (cfg.steer): each goes in as one more session/prompt. The agent answers the prompt
     // before it at once and goes on (see cfg.steer), so the turn ends with the answer of the newest prompt
     const steerInbox = cfg.steer && inbox && !noTools && !compacting ? inbox : null;
+    if (!steerInbox) inbox?.closeNotices?.();
     let newest = null;
     const writeSteer = () => {
       if (!steerInbox || steerOff || !newest || !steerInbox.size) return;
-      const got = steerInbox.take();
-      const prev = newest;
-      const p = peer.request('session/prompt', { sessionId, prompt: got.flatMap((it) => toPrompt(it.content, { images })) }, 0);
-      // refused (1.5.23 never did): back to the inbox (sessions.js makes them the next turn); the prompt before goes on
-      newest = p.catch((err) => {
-        if (cancelled || steerOff) throw err;
-        steerOff = true;
-        for (const it of got) steerInbox.push(it);
-        return prev;
+      if (cancelled || !peer.child.stdin.writable) return;
+      newest = sendAcpSteers({
+        inbox: steerInbox, previous: newest, emit,
+        send: (got) => peer.request('session/prompt', { sessionId, prompt: got.flatMap((it) => toPrompt(it.content, { images })) }, 0),
+        ended: () => cancelled || steerOff,
+        close: () => {
+          steerOff = true;
+          steerInbox.closeNotices?.();
+        },
       });
       newest.catch(() => {});
-      emit({ type: 'steer.read', ids: got.map((it) => it.id) });
     };
     // words for the running turn that come from here (a choice card answered in the input box), the same way
     if (cfg.steer && !noTools && !compacting) {
@@ -933,6 +963,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       else throw cancelled ? new Error('aborted') : err;
     } finally {
       steerOff = true;
+      steerInbox?.closeNotices?.();
     }
     // the outcome guard's looks (and a warning still waiting) end before the turn does (stopped: once its processes
     // are gone, below)

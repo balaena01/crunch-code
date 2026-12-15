@@ -31,6 +31,18 @@ export async function gmRoute(req, res, url, p, m, { store, gm, readJson, sendJs
     const r = gm.timerCall(m, gti[1] || null);
     return sendJson(res, r.status, r.json);
   }
+  if (p === '/api/gm/observe') {
+    if (m === 'GET') {
+      const ref = gm.observation.reference({ generation: url.searchParams.get('generation'), check: url.searchParams.get('check') });
+      return sendJson(res, ref ? 200 : 409, ref || { error: 'observation-unavailable' });
+    }
+    if (m === 'POST') {
+      const input = await readJson(req, 4096);
+      if (!input || !gm.observation.select(input)) return sendJson(res, 409, { error: 'observation-unavailable' });
+      store.broadcast(gm.session);
+      return sendJson(res, 200, { gm: gm.view(), session: store.meta(gm.session) });
+    }
+  }
   if (p === '/api/gm' || p === '/api/gm/start' || p === '/api/gm/reset' || p === '/api/gm/wake') {
     const out = (status, more = {}) => sendJson(res, status, { gm: gm.view(), session: gm.session ? store.meta(gm.session) : null, ...more });
     const keyed = (fn) => {

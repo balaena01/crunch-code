@@ -10,7 +10,7 @@ import { SessionHub, SessionBar, Switcher, STATES, isRunning } from './sessions.
 import { GroupMenu } from './group-menu.js';
 import { OptionsMenu } from './settings.js';
 import { NewSessionDialog, ModelMenu } from './newsession.js';
-import { GmUi, kidsLine, heldLine } from './gm.js';
+import { GmUi, kidsLine, heldLine, noticeStatus } from './gm.js';
 import { CrewMenu } from './crew.js';
 import { Grimoire } from './grimoire.js';
 import { Guild } from './guild.js';
@@ -687,6 +687,7 @@ const composer = new Composer({
   ui: { combo: $('combo'), tier: $('tier'), mult: $('mult'), chain: $('chain-fill'), power: $('power'), box: $('combo-box'), stage: $('stage-name') },
   hudTarget,
   isBusy: () => busy,
+  steerOnEnter: () => gmEnterMode(hub.get(focusId)) === 'tell',
   hasAttachments: () => attachments.count > 0,
   canSend: () => checkSendable(),
   // the box is empty now: the session has no draft any more (a failed send puts the text back in the box)
@@ -1396,7 +1397,7 @@ async function joinElsewhere(id) {
 }
 
 // ── prompts sent while the AI works ───────────────────────────────────
-// A: SEND (Ctrl+Enter) while a turn runs queues the prompt on the server (POST /queue). When the turn ends (cleared
+// A: SEND while a turn runs queues the prompt on the server (POST /queue). When the turn ends (cleared
 //    or failed; after a BOSS has been answered), the server sends the first one as the next turn by itself. The
 //    queue is part of the session's meta (meta.queue), so a reload or another device shows the same list.
 // B: TELL NOW (Ctrl+Shift+Enter) adds the prompt to the running turn, for the AI's next step (POST /steer). Only an
@@ -1411,6 +1412,14 @@ const QUEUE_MAX = 3;
 let resumeTurnId = null; // a turn this page started from the queue: it goes on from the last battle (attachRun)
 // an AI's choice card waits in this session (server/questions.js): words sent now answer it, whichever button
 const questionWaiting = (s) => !!s && s.state === 'blocked' && Array.isArray(s.pendings) && s.pendings.some((p) => p.kind === 'question');
+const showSteer = (s) => busy && !REPLAY && !!s?.canSteer;
+// Only GameMaster's own input changes shortcuts. A pending question already routes both buttons to its answer.
+function gmEnterMode(s) {
+  if (!busy || REPLAY || s?.kind !== 'gm') return '';
+  if (questionWaiting(s)) return 'answer';
+  return showSteer(s) && s.steerKind !== 'desk' && s.steerKind !== 'board' ? 'tell' : '';
+}
+
 async function sendWhileBusy(text, { steer = false } = {}) {
   const id = focusId;
   if (!id || REPLAY) return;
@@ -1574,14 +1583,26 @@ function queueNote(text) {
   renderQueue();
 }
 
+function promptRowHeight(el) {
+  return el && !el.hidden ? el.offsetHeight + 6 : 0;
+}
+
+function gmLinesHeight() {
+  return promptRowHeight($('gmaster-kids')) + promptRowHeight($('gmaster-held'));
+}
+
+// A width or font change can rewrap the same text without a session update.
+let measuredGmHeight = 0;
+const gmResize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+  if (gmLinesHeight() !== measuredGmHeight) pushPrompt();
+});
+
 // the input's ">" stays beside the input when the list (and GameMaster's line of its sessions, or the line of a RAID's
 // crew) stands above it
 function pushPrompt() {
   const box = $('queue-list');
-  const kids = $('gmaster-kids');
-  const held = $('gmaster-held');
-  const crew = $('crew-line');
-  const h = (box && !box.hidden ? box.offsetHeight + 6 : 0) + (kids && !kids.hidden ? kids.offsetHeight + 6 : 0) + (held && !held.hidden ? held.offsetHeight + 6 : 0) + (crew && !crew.hidden ? crew.offsetHeight + 6 : 0);
+  measuredGmHeight = gmLinesHeight();
+  const h = promptRowHeight(box) + measuredGmHeight + promptRowHeight($('crew-line'));
   box.parentElement.style.setProperty('--ql-push', `${h}px`);
 }
 
@@ -3158,19 +3179,23 @@ $('transcript').addEventListener('keydown', (e) => {
 // middle of a turn (meta.canSteer); otherwise it is not shown (see sendWhileBusy).
 function paintSendBtn() {
   const send = $('btn-send');
+  const s = hub.get(focusId);
+  const mode = gmEnterMode(s);
+  const tell = mode === 'tell';
   const lv = Number(send.dataset.raid || 0);
-  const key = busy ? 'busy' : `idle:${lv}`;
-  if (send.dataset.shown !== key) {
+  const key = mode || (busy ? 'busy' : `idle:${lv}`);
+  const changed = send.dataset.shown !== key;
+  if (changed) {
     send.dataset.shown = key;
-    send.innerHTML = busy ? `<span></span><small class="kb-only">Ctrl + ⏎</small>` : `${lv === SWARM.id ? 'SWARM ▶' : lv ? 'RAID ▶' : 'SEND'}<small class="kb-only">Ctrl + ⏎</small>`;
+    const label = busy ? '<span></span>' : lv === SWARM.id ? 'SWARM ▶' : lv ? 'RAID ▶' : 'SEND';
+    send.innerHTML = tell ? label : `${label}<small class="kb-only">Ctrl + ⏎</small>`;
     if (busy) send.querySelector('span').textContent = t('main.queue.btn');
-    send.title = busy ? t('main.queue.btnTitle') : '';
+    send.title = busy ? t(mode === 'answer' ? 'ask.input.hint' : tell ? 'main.queue.gmTitle' : 'main.queue.btnTitle') : '';
     send.classList.toggle('queue', busy);
     send.classList.toggle('raid', !busy && !!lv);
   }
-  const s = hub.get(focusId);
   const steer = $('btn-steer');
-  const show = busy && !REPLAY && !!s && !!s.canSteer;
+  const show = showSteer(s);
   if (steer.hidden === show) steer.hidden = !show;
   // the agent has answered and only its background work runs (meta.phase 'bg': a long test, training a model): STOP
   // says what it stops. Nothing stops it by time (OPTIONS → MODELS can set a limit)
@@ -3185,10 +3210,12 @@ function paintSendBtn() {
   // during a RAID the button is ASK: the question goes to the session's own agent (the desk); during a Swarm it is
   // WRITE ON BOARD: "@B …" for agent B, no "@" for everyone (server/swarm/host.js post)
   const kind = s && (s.steerKind === 'desk' || s.steerKind === 'board') ? s.steerKind : 'steer';
-  if (steer.dataset.kind !== kind) {
+  if (changed || steer.dataset.kind !== kind) {
     steer.dataset.kind = kind;
     steer.querySelector('span').textContent = t(kind === 'desk' ? 'main.desk.btn' : kind === 'board' ? 'main.board.btn' : 'html.steer.label');
-    steer.title = t(kind === 'desk' ? 'main.desk.btnTitle' : kind === 'board' ? 'main.board.btnTitle' : 'html.steer.title');
+    steer.querySelector('small').textContent = tell ? 'Ctrl + ⏎' : 'Ctrl + ⇧ + ⏎';
+    const title = kind === 'desk' ? 'main.desk.btnTitle' : kind === 'board' ? 'main.board.btnTitle' : 'html.steer.title';
+    steer.title = t(mode === 'answer' ? 'ask.input.hint' : tell ? 'main.steer.gmTitle' : title);
   }
 }
 
@@ -3207,6 +3234,10 @@ function paintInputHint() {
     // a choice card waits: what is sent now answers it
     if (questionWaiting(s)) {
       $('input').placeholder = t(phone ? 'ask.input.hintTouch' : 'ask.input.hint');
+      return;
+    }
+    if (!phone && gmEnterMode(s) === 'tell') {
+      $('input').placeholder = t('main.input.busyGm');
       return;
     }
     $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : s.steerKind === 'board' ? 'Board' : 'Steer') : ''}`);
@@ -3422,15 +3453,17 @@ function onSessionChange(meta, prev, initial) {
 // GameMaster on screen: one line above its input, how the sessions it made or watches are doing ("子 3: 作業中 1 ·
 // 待ち 1"); pressing it opens SESSION SELECT. Elsewhere the line is not there
 function paintGmKids() {
-  paintGmHeld();
+  const heldChanged = paintGmHeld();
   const s = hub.get(focusId);
   let el = $('gmaster-kids');
   const text = s && s.kind === 'gm' ? kidsLine(hub) : '';
   if (!text) {
-    if (el && !el.hidden) {
+    const hide = el && !el.hidden;
+    if (hide) {
       el.hidden = true;
-      pushPrompt();
+      el.classList.remove('has-notice');
     }
+    if (hide || heldChanged) pushPrompt();
     return;
   }
   if (!el) {
@@ -3438,14 +3471,23 @@ function paintGmKids() {
     el.type = 'button';
     el.id = 'gmaster-kids';
     el.className = 'gmaster-kids';
+    el.innerHTML = `${ic('gm')}<span></span>`;
     el.addEventListener('click', () => switcher.open({ focusSearch: false }));
     const q = $('queue-list');
     if (q && q.parentNode) q.parentNode.insertBefore(el, q);
     else return;
+    gmResize?.observe(el);
+  }
+  const label = el.querySelector('span');
+  const notice = !!noticeStatus(s);
+  if (!el.hidden && label.textContent === text && el.classList.contains('has-notice') === notice) {
+    if (heldChanged) pushPrompt();
+    return;
   }
   el.hidden = false;
-  el.innerHTML = `${ic('gm')}<span></span>`;
-  el.querySelector('span').textContent = text;
+  if (label.textContent !== text) label.textContent = text;
+  // Measure the new text with its final wrapping in this same paint.
+  el.classList.toggle('has-notice', notice);
   pushPrompt();
 }
 
@@ -3457,11 +3499,9 @@ function paintGmHeld() {
   let el = $('gmaster-held');
   const text = s && s.kind === 'gm' ? heldLine(s) : '';
   if (!text) {
-    if (el && !el.hidden) {
-      el.hidden = true;
-      pushPrompt();
-    }
-    return;
+    if (!el || el.hidden) return false;
+    el.hidden = true;
+    return true;
   }
   if (!el) {
     el = document.createElement('div');
@@ -3487,19 +3527,23 @@ function paintGmHeld() {
     // (above the line of its sessions, which goes right above the queue's list)
     const q = $('gmaster-kids') || $('queue-list');
     if (q && q.parentNode) q.parentNode.insertBefore(el, q);
-    else return;
+    else return false;
+    gmResize?.observe(el);
   }
+  const go = el.querySelector('.gmaster-held-now');
+  const on = el.querySelector('.gmaster-held-on');
+  const hideOn = s.gm?.held !== 'usage';
+  if (!el.hidden && el.title === text && on.hidden === hideOn
+    && go.textContent === t('gmaster.held.now') && on.textContent === t('gmaster.held.turnOn')) return false;
   el.hidden = false;
   el.querySelector('.gmaster-held-txt').textContent = text;
   el.title = text;
-  const go = el.querySelector('.gmaster-held-now');
   go.textContent = t('gmaster.held.now');
   go.title = t('gmaster.held.nowTitle');
-  const on = el.querySelector('.gmaster-held-on');
-  on.hidden = !(s.gm && s.gm.held === 'usage');
+  on.hidden = hideOn;
   on.textContent = t('gmaster.held.turnOn');
   on.title = t('gmaster.held.turnOnTitle');
-  pushPrompt();
+  return true;
 }
 
 // The crew of the LOG's newest turn (a RAID's workers, a Swarm's agents): its line and its list. The line is drawn by

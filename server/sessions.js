@@ -66,6 +66,7 @@ import { userFolders } from './gm/tools.js';
 import { studioOf } from './gm/studio.js';
 import { trackParty, limitTimer, partyProgress, partyEnd } from './gm/party.js';
 import { quietAnswer } from './gm/notify.js';
+import { beginSteer, isNotice, settleSteer, stageNotice, waitingSteer, withdrawNotices } from './gm/notice-steer.js';
 import { reminder } from './prompt.js';
 import { noteHarnessSession } from './media.js';
 import { carryConversation } from './carry.js';
@@ -327,7 +328,7 @@ const queueView = (q) => ({ id: q.id, text: String(q.text || '').slice(0, 4000),
 
 // run.inbox: steers for the running turn. sessions.js pushes; the runner takes them right before it shows the
 // model something new (and emits steer.read with their ids); onPush is for a runner that writes them at once
-function makeInbox() {
+export function makeInbox() {
   let items = [];
   const subs = new Set();
   return {
@@ -341,13 +342,36 @@ function makeInbox() {
         }
       }
     },
-    take() {
-      const out = items;
-      items = [];
+    takeNotices() {
+      const out = items.filter(isNotice);
+      items = items.filter((item) => !isNotice(item));
       return out;
     },
+    closeNotices() {
+      this.closed = true;
+      for (const item of this.takeNotices()) settleSteer(item);
+    },
+    take({ pending = false, userOnly = false } = {}) {
+      const out = items;
+      if (userOnly) {
+        items = out.filter(isNotice);
+        return out.filter((item) => !isNotice(item));
+      }
+      items = [];
+      // Synchronous consumers (the mock) accept at take. Transports defer
+      // acceptance until the last check right before writing each item.
+      if (pending) return out;
+      return out.filter((item) => {
+        if (!beginSteer(item)) return false;
+        settleSteer(item, true);
+        return true;
+      });
+    },
+    get hasInput() {
+      return items.some((item) => !isNotice(item));
+    },
     get size() {
-      return items.length;
+      return items.filter(waitingSteer).length;
     },
     onPush(fn) {
       subs.add(fn);
@@ -971,6 +995,7 @@ export class SessionStore {
     if (typeof body.archived === 'boolean') {
       if (body.archived && this.runs.has(id)) throw httpError(409, 'err.archiveRunning');
       s.archived = body.archived;
+      if (s.archived) this.gm?.unobserve(id);
     }
     if (body.gmWatched !== undefined) {
       if (typeof body.gmWatched !== 'boolean') throw httpError(400, 'err.gm.watchValue');
@@ -1076,6 +1101,7 @@ export class SessionStore {
     if (s.partner) throw httpError(409, 'err.partnerSession.delete');
     if (this.runs.has(id)) throw httpError(409, 'err.deleteRunning');
     searchHost(this).forget(id);
+    this.gm?.unobserve(id);
     this.sessions.delete(id);
     clearTimeout(this.timers.get(id));
     this.timers.delete(id);
@@ -1131,7 +1157,7 @@ export class SessionStore {
     }
   }
 
-  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null, permission = null, modelRef = null } = {}) {
+  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null, permission = null, modelRef = null, receipt } = {}) {
     const s = this.get(id);
     if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
@@ -1149,8 +1175,6 @@ export class SessionStore {
       return PERM_RANK[permCap] < PERM_RANK[live] ? permCap : live;
     };
     if (content == null || (typeof content !== 'string' && !Array.isArray(content))) throw new HttpError(400, 'content must be a string or an array of parts');
-    // GameMaster (server/gm/host.js): a prompt of the user's starts the wake count again and carries the held notices.
-    // Notices are not the user's: a wake, or notices its last turn never read (they came back through the queue)
     const isGm = s.kind === 'gm' && !!this.gm;
     // /compact in a session (not GameMaster's, not a skill session): for our own loop and the mock, CRUNCH every earlier
     // turn into one summary at once, with no model answer (server/crunch.js crunchSession). A harness gets it as typed
@@ -1159,13 +1183,8 @@ export class SessionStore {
     // the backstage setting, for the model that writes a CRUNCH summary (server/crunch.js)
     if (this.rulesDeps) crunchDeps(this.rulesDeps);
     // (its TODO items the user put on the prompt: their words from the TODO, in front of the prompt and on the LOG's row)
-    let picks = null;
-    if (isGm && origin !== 'notice' && !(display && display.from === 'notice')) {
-      picks = this.gm.picked(display);
-      content = this.gm.userTurn(content, picks);
-      // (the user wrote to it now — not a queued prompt sent by itself after a turn: its review counts an answer)
-      if (!auto) this.gm.userActed('prompt');
-    }
+    const picks = isGm && origin !== 'notice' ? this.gm.picked(display) : null;
+    if (isGm) this.gm.ensureFolder();
     s.wsOk = dirOk(s.workspace);
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
     let model;
@@ -1223,6 +1242,7 @@ export class SessionStore {
     // prompt of a new session waits for the prohibition suggestions first (server/rules-suggest.js), so the items
     // the user adds there are in the reminders of this very turn
     let ctxEvent = null;
+    const prompt = { role: 'user', content };
     const addContext = () => {
       const ctx = model.provider === 'harness' ? { add: [], event: null } : contextUpdate(s.messages, s.workspace, new Date(), kit);
       // GameMaster on our loop: its rules once per conversation, as a reminder (a harness gets them as system text)
@@ -1234,7 +1254,7 @@ export class SessionStore {
       const lastInstr = isGm ? [...s.messages].reverse().find((m) => m._kind === 'gm-instructions') : null;
       const instrNow = isGm && model.provider !== 'harness' && (lastInstr ? lastInstr._key !== instrKey : !!instr);
       const instrMsg = instrNow ? [{ role: 'user', _kind: 'gm-instructions', _key: instrKey, content: reminder(instr ? instructionsText(instr) : INSTR_GONE) }] : [];
-      s.messages.push(...ctx.add, ...gmRulesMsg, ...instrMsg, { role: 'user', content });
+      s.messages.push(...ctx.add, ...gmRulesMsg, ...instrMsg, prompt);
       ctxEvent = ctx.event;
     };
     // (a skill session starts from words the server wrote: no prohibition suggestions there)
@@ -1298,10 +1318,19 @@ export class SessionStore {
     if (s.kind === 'skill' && this.smith) this.smith.beforeTurn(s); // its "install?" closes until this turn is over
     if (!auto && s.queueHold) s.queueHold = null;
     this.runs.set(id, run);
+    if (picks) {
+      // The turn has passed validation and owns the slot. A rejected POST,
+      // automatic dequeue or message on a card cannot resume notices.
+      const fresh = !auto && !disp.from && (contentText(content).trim() || disp.attachments.length || picks.length);
+      prompt.content = this.gm.userTurn(content, picks, fresh ? receipt : null);
+    }
     this.laneStart(s, run);
     s.updatedAt = now;
     this.turnStarted(s, run);
     this.broadcast(s);
+    // Once the queued prompt owns the turn, a waiting BOSS can use the normal
+    // delivery path. Dequeuing itself never resumes notifications.
+    if (isGm && origin === 'queue' && this.gm.queue.length) this.recheckNotices(s, run);
     // the context event (AGENTS.md loaded / date / branch) follows the runner's turn.start
     const emit = (ev) => {
       this.onEvent(s, run, { t: Date.now(), ...ev });
@@ -1500,10 +1529,14 @@ export class SessionStore {
 
   // reason: 'restart' when a restart's handover stops the turn (server/restart.js): a Swarm then keeps what it made so
   // the new server can continue it (server/swarm/run.js suspend); none for the user's STOP
-  abort(id, reason = null) {
-    this.get(id);
+  abort(id, reason = null, { user = false } = {}) {
+    const s = this.get(id);
     const run = this.runs.get(id);
-    if (!run) return false;
+    if (!run || (user && run.ac.signal.aborted)) return false;
+    if (user && this.gm) {
+      if (s.kind === 'gm') this.gm.pauseNotices(run);
+      else this.gm.unobserve(id, run.turnId);
+    }
     if (reason) run.abortReason = reason;
     run.ac.abort();
     return true;
@@ -1524,10 +1557,18 @@ export class SessionStore {
   // GameMaster's notices told to its running turn (server/gm/host.js deliver): a LOG line (a steer marked as a notice)
   // and the words in its inbox, read at its next step
   // notices: the same items as data (server/gm/prompts.js noticeView), worded by the page in its own language
-  tellNotice(s, run, text, notices = []) {
+  tellNotice(s, run, delivery) {
     const id = queueId();
-    this.onEvent(s, run, { t: Date.now(), type: 'steer', id, text: text.slice(0, 4000), from: 'notice', notices });
-    run.inbox.push({ id, content: text, text, display: { text, from: 'notice', notices, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, uiLang: run.uiLang || 'ja', createdAt: Date.now() });
+    stageNotice(run, { id }, {
+      ...delivery,
+      prepare: (item) => {
+        const packet = delivery.prepare();
+        if (!packet) return false;
+        item.content = item.text = packet.text;
+        this.onEvent(s, run, { t: Date.now(), type: 'steer', id, text: packet.text.slice(0, 4000), from: 'notice', notices: packet.notices });
+        return true;
+      },
+    });
   }
 
   // a line in GameMaster's LOG that is no turn of its own (a skill candidate's notice: server/gm/host.js onChild): into
@@ -1587,10 +1628,10 @@ export class SessionStore {
   }
 
   // what happened in a session, for GameMaster (it keeps the ones it made or watches)
-  childNote(s, kind, info) {
+  childNote(s, kind, info, source) {
     if (!this.gm) return;
     try {
-      this.gm.onChild(s, kind, info);
+      this.gm.onChild(s, kind, info, source);
     } catch (err) {
       console.warn(`  ! GameMaster notice: ${short(err && err.message, 200)}`);
     }
@@ -1642,15 +1683,19 @@ export class SessionStore {
   }
 
   // POST /api/sessions/:id/queue: kept while a turn runs; sent now when none runs (it may have just ended)
-  enqueue(id, body = {}, { uiLang = 'ja' } = {}) {
+  enqueue(id, body = {}, { uiLang = 'ja', receipt } = {}) {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
     if (s.kind === 'review') throw httpError(409, 'err.review.readOnly');
-    if (!this.runs.has(id)) return { mode: 'started', ...this.startTurn(id, { content: body.content, display: body.display, ...(body.mode ? { mode: body.mode } : {}) }, { uiLang, origin: 'queue' }) };
+    if (!this.runs.has(id)) return { mode: 'started', ...this.startTurn(id, { content: body.content, display: body.display, ...(body.mode ? { mode: body.mode } : {}) }, { uiLang, origin: 'queue', receipt }) };
     if (!Array.isArray(s.queue)) s.queue = [];
     if (s.queue.length >= QUEUE_MAX) throw httpError(409, 'err.queueFull', { n: QUEUE_MAX });
     const item = this.queueItem(body, uiLang);
     s.queue.push(item);
+    if (s.kind === 'gm' && this.gm) {
+      withdrawNotices(this.runs.get(id));
+      if (!item.display.from && (item.text.trim() || attachCount(item) || this.gm.picked(item.display).length)) this.gm.acceptInput(receipt, 'tell');
+    }
     this.save(s, true);
     this.broadcast(s);
     return { mode: 'queued', item: queueView(item) };
@@ -1698,6 +1743,7 @@ export class SessionStore {
     if (!s.queue.length) s.queueHold = null; // nothing left to hold
     this.save(s, true);
     this.broadcast(s);
+    if (s.kind === 'gm') this.gm?.deliver();
     return { ok: true };
   }
 
@@ -1751,12 +1797,16 @@ export class SessionStore {
   // (s.queueHold: a turn from the queue failed without a word)
   sendNext(s) {
     if (this.sessions.get(s.id) !== s || this.runs.has(s.id) || s.queueHold || !Array.isArray(s.queue) || !s.queue.length) return;
-    const q = s.queue.shift();
+    // Older builds could save an unread automatic steer as a regular prompt.
+    // Its original keys cannot be proved. Leave it visible for manual review.
+    const index = s.kind === 'gm' ? s.queue.findIndex((q) => q.display?.from !== 'notice') : 0;
+    if (index === -1) return;
+    const [q] = s.queue.splice(index, 1);
     try {
       // (sent with a form: it starts in that form, whatever the lever says now)
       this.startTurn(s.id, { content: q.content, display: q.display, ...(q.mode ? { mode: q.mode } : {}) }, { uiLang: q.uiLang, origin: 'queue', auto: true });
     } catch (err) {
-      s.queue.unshift(q);
+      s.queue.splice(index, 0, q);
       this.save(s, true);
       this.broadcast(s);
       const message = err && err.key ? msg(q.uiLang, err.key, err.vars || {}) : String((err && err.message) || err);
@@ -1781,19 +1831,17 @@ export class SessionStore {
 
   // POST /api/sessions/:id/steer: words for the running turn when it can read them; otherwise queued (A), or sent
   // now when no turn runs
-  steer(id, body = {}, { uiLang = 'ja' } = {}) {
+  steer(id, body = {}, { uiLang = 'ja', receipt } = {}) {
     const s = this.get(id);
     if (s.kind === 'character') throw httpError(409, 'err.queueCharacter');
     if (s.kind === 'review') throw httpError(409, 'err.review.readOnly');
-    // (words for GameMaster — told, queued or answering its card: its review counts an answer)
-    if (s.kind === 'gm' && this.gm) this.gm.userActed('tell');
     const run = this.runs.get(id);
     const item = this.queueItem(body, uiLang);
     const route = this.steerRoute(s, run, item.text.trim());
     if (route === 'question') return { mode: 'question', ...this.answerQuestion(id, { id: pendingQuestions(s.id)[0].id, chat: item.text.trim() }) };
     if (route === 'board') return this.swarm.post(s, body);
     if (route === 'desk') return this.askDesk(s, run, body, uiLang);
-    if (route !== 'steer') return this.enqueue(id, body, { uiLang });
+    if (route !== 'steer') return this.enqueue(id, body, { uiLang, receipt });
     // GameMaster's TODO items on the words: in front of them, from its TODO (server/gm/host.js steerPicks)
     if (s.kind === 'gm' && this.gm && item.display.todos) {
       const p = this.gm.steerPicks(item.content, item.display);
@@ -1804,7 +1852,14 @@ export class SessionStore {
     // the steer event first: a runner that writes at once (Claude Code) emits steer.read inside push, and the
     // log line has to exist by then
     this.onEvent(s, run, { t: Date.now(), type: 'steer', id: item.id, text: item.text.slice(0, 4000) });
+    if (s.kind === 'gm') withdrawNotices(run);
     run.inbox.push({ id: item.id, content: item.content, text: item.text, display: item.display, uiLang: item.uiLang, createdAt: item.createdAt });
+    if (s.kind === 'gm' && this.gm && !item.display.from && (item.text.trim() || attachCount(item))) {
+      if (this.gm.acceptInput(receipt, 'tell')) {
+        this.broadcast(s);
+        this.gm.deliver();
+      }
+    }
     return { mode: 'steer', id: item.id };
   }
 
@@ -1991,7 +2046,18 @@ export class SessionStore {
     return run && run.gate ? run.gate.public : null;
   }
 
+  recheckNotices(s, run) {
+    setImmediate(() => {
+      if (this.runs.get(s.id) === run) this.gm.deliver();
+    });
+  }
+
   onEvent(s, run, ev) {
+    const resolved = ev.type === 'question.resolved' || ev.type === 'approval.resolved' || ev.type === 'orch.party.resolved' || ev.type === 'rules.review.resolved';
+    if (resolved && (ev.id || ev.gateId)) this.gm?.cancelLate(s.id, run.turnId, ev.id || ev.gateId);
+    if (s.kind === 'gm' && this.gm?.queue.length && (ev.type === 'steer.read' || resolved)) {
+      this.recheckNotices(s, run);
+    }
     if (ev.type === 'turn.end') {
       run.newMessages = Array.isArray(ev.messages) ? ev.messages : [];
       ev = { type: 'turn.end', t: ev.t }; // the browser doesn't need the raw messages
@@ -2149,7 +2215,7 @@ export class SessionStore {
         });
         run.activity = `${warn ? '☣' : '☠'} ${ev.tool} ${short(ev.target, 40)}`.trim(); // the browser words it from meta.pending
         urgent = true;
-        if (!ev.again) this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40), ...(warn ? { prohibited: short((warn.hits[0] && warn.hits[0].text) || '', 80), builtin: warn.hits[0] && warn.hits[0].builtin ? warn.hits[0].id : null } : {}) });
+        if (!ev.again) this.alert(s, 'boss', { tool: String(ev.tool || '').replace(/^(use_equipment|mcp):/, ''), target: short(ev.target, 40), ...(warn ? { prohibited: short((warn.hits[0] && warn.hits[0].text) || '', 80), builtin: warn.hits[0] && warn.hits[0].builtin ? warn.hits[0].id : null } : {}) }, run, ev.id);
         if (!ev.again) {
           const detail = `${String(ev.tool || '').replace(/^(use_equipment|mcp):/, '')} ${short(ev.target, 60)}`.trim();
           this.childNote(s, 'boss', { what: `${warn ? 'a prohibition warning' : 'a BOSS (approval)'} for ${detail}`, wk: warn ? 'warning' : 'approval', detail, item: ev.id });
@@ -2187,7 +2253,7 @@ export class SessionStore {
         run.phase = 'question';
         run.activity = `? ${short(first, 60)}`.trim();
         urgent = true;
-        this.alert(s, 'boss', { tool: '?', target: short(first, 40), question: short(first, 80) });
+        this.alert(s, 'boss', { tool: '?', target: short(first, 40), question: short(first, 80) }, run, ev.id);
         this.childNote(s, 'boss', { what: `a choice card: "${short(first, 80)}"`, wk: 'card', detail: short(first, 80), item: ev.id });
         break;
       }
@@ -2235,8 +2301,8 @@ export class SessionStore {
         run.phase = 'party';
         run.activity = '⚑ PARTY SELECT';
         urgent = true;
-        this.alert(s, 'party', {});
-        this.childNote(s, 'boss', { what: 'PARTY SELECT (a RAID waits for the user to form its party)', wk: 'party' });
+        this.alert(s, 'party', {}, run, ev.gate?.gateId);
+        this.childNote(s, 'boss', { what: 'PARTY SELECT (a RAID waits for the user to form its party)', wk: 'party', item: ev.gate?.gateId });
         break;
       case 'orch.party.resolved':
       case 'orch.party':
@@ -2254,8 +2320,8 @@ export class SessionStore {
         run.activity = '📜 RULES REVIEW';
         urgent = true;
         // a phone notification with the BOSS switch, in its own words
-        this.alert(s, 'boss', { rules: ((ev.gate && ev.gate.candidates) || []).length });
-        this.childNote(s, 'boss', { what: 'the review of the prohibition suggestions', wk: 'review' });
+        this.alert(s, 'boss', { rules: ((ev.gate && ev.gate.candidates) || []).length }, run, ev.gate?.gateId);
+        this.childNote(s, 'boss', { what: 'the review of the prohibition suggestions', wk: 'review', item: ev.gate?.gateId });
         break;
       case 'rules.scan.end':
       case 'rules.review.resolved':
@@ -2315,8 +2381,10 @@ export class SessionStore {
     noteTurn(s.id, false);
     // a choice card still waiting (its AI went away without taking an answer) ends as aborted, in this turn
     forgetQuestions(s.id);
-    // B: steers the runner never read go to the front of the queue (all of them, even past QUEUE_MAX)
-    const unread = run.inbox ? run.inbox.take() : [];
+    // B: only the user's unread steers belong to the regular queue. Also settle
+    // outstanding deliveries already taken by an asynchronous writer.
+    withdrawNotices(run, true);
+    const unread = run.inbox ? run.inbox.take({ pending: true }).filter((item) => !isNotice(item)) : [];
     if (unread.length) {
       const back = unread.map((x) => ({ id: x.id, content: x.content, display: x.display || { text: x.text, info: { power: 0, mult: 1, lines: 0 }, attachments: [] }, text: x.text, uiLang: x.uiLang || 'ja', createdAt: x.createdAt || Date.now() }));
       s.queue = [...back, ...(Array.isArray(s.queue) ? s.queue : [])];
@@ -2435,7 +2503,7 @@ export class SessionStore {
       } catch (err) {
         console.warn(`  ! GameMaster: ${short(err && err.message, 200)}`);
       }
-    } else this.childNote(s, 'end', { outcome, ms: endedAt - run.startedAt, files: fileChanges(run.events), ...(run.kind === 'character' ? { studio: studioOf(run.events, run.display), error: run.error ? short(run.error, 160) : '' } : {}), ...(partyEnd(rec) ? { party: partyEnd(rec) } : {}) });
+    } else this.childNote(s, 'end', { turn: run.turnId, outcome, ms: endedAt - run.startedAt, files: fileChanges(run.events), ...(run.kind === 'character' ? { studio: studioOf(run.events, run.display), error: run.error ? short(run.error, 160) : '' } : {}), ...(partyEnd(rec) ? { party: partyEnd(rec) } : {}) }, { run, rec });
     // A: the next queued prompt, once everyone has heard this turn end. STOP keeps the queue as it is; so does a
     // hold (queueHold)
     if ((outcome === 'ok' || outcome === 'error') && !s.queueHold && Array.isArray(s.queue) && s.queue.length) setImmediate(() => this.sendNext(s));
@@ -2485,10 +2553,10 @@ export class SessionStore {
   // a phone notification for something worth coming back for (never blocks the turn)
   // run: the turn that ended (done, fail). GameMaster holds some back (server/gm/host.js pushFor: its quiet time, the
   // ends of the sessions it tells of itself, its woken turns' "done", a BOSS in "quiet")
-  alert(s, kind, extra, run = null) {
+  alert(s, kind, extra, run = null, item = null) {
     if (!this.notify) return;
     try {
-      if (this.gm && typeof this.gm.pushFor === 'function' && this.gm.pushFor(s, kind, extra || {}, run) === false) return;
+      if (this.gm && typeof this.gm.pushFor === 'function' && this.gm.pushFor(s, kind, extra || {}, run, item) === false) return;
       Promise.resolve(this.notify(kind, { id: s.id, title: s.title, sigil: s.sigil }, extra)).catch(() => {});
     } catch {
       // a notification is never worth a failed turn
@@ -2760,5 +2828,6 @@ export class SessionStore {
 
   thaw() {
     this.frozen = false;
+    this.gm?.deliver();
   }
 }

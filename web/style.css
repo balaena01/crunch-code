@@ -1320,7 +1320,9 @@ body.busy :is(.send, .steer, .stop) { font-size: 16px; gap: 2px; }
 body.busy .stop { font-size: 22px; }
 
 /* prompts queued while the AI works, above the input (main.js renderQueue): small, one line each */
-.queue-list { display: flex; flex-direction: column; gap: 2px; padding: 3px 6px; border: 1px dashed color-mix(in srgb, var(--cyan) 55%, var(--line)); font: 11px/1.5 var(--mono); color: var(--ink); min-width: 0; }
+/* pushPrompt measures before the iconizer runs. Keep 16px icons inside the same whole-pixel line. */
+.queue-list { display: flex; flex-direction: column; gap: 2px; padding: 3px 6px; border: 1px dashed color-mix(in srgb, var(--cyan) 55%, var(--line)); font: 11px/17px var(--mono); color: var(--ink); min-width: 0; }
+.queue-list .ic { vertical-align: top; }
 .queue-list[hidden] { display: none; }
 .ql-head { display: flex; gap: 8px; align-items: baseline; min-width: 0; color: var(--dim); }
 .ql-head b { flex: none; color: var(--cyan); font-weight: 700; }

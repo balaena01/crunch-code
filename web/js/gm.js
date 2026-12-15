@@ -173,20 +173,47 @@ export class GmUi {
   }
 }
 
+function heldReason(v) {
+  if (v.held === 'usage') {
+    return Number.isFinite(v.heldPct) ? t('gmaster.held.why.usage', { pct: v.heldPct }) : t('gmaster.held.why.usageNear');
+  }
+  return t(`gmaster.held.why.${v.held}`, { n: v.wake?.max ?? 10 });
+}
+
 // waking GameMaster is held while a notice that wakes it waits (server/gm/host.js view: held, heldPct, wakes, notices):
 // the line above its input (main.js paintGmHeld) and in its TODO's "waiting for you" (gm-todo.js), with "Read now".
 // "起こすのを止めています（理由: 使用量 91%）。届いた報告 3 件" → its words, or '' (nothing held or waiting; its turn runs)
 export function heldLine(g) {
   const v = g && g.kind === 'gm' ? g.gm : null;
-  if (!v || !v.held || !v.wakes || g.running) return '';
-  const why = v.held === 'usage' ? (Number.isFinite(v.heldPct) ? t('gmaster.held.why.usage', { pct: v.heldPct }) : t('gmaster.held.why.usageNear')) : t(`gmaster.held.why.${v.held}`, { n: v.wake ? v.wake.max : 10 });
-  return t('gmaster.held.line', { why, n: v.notices || 0 });
+  if (!v || !v.wakes || g.running || v.noticeQueue) return '';
+  if (!v.held) return v.noticePaused ? t('gmaster.notice.waiting', { n: v.notices }) : '';
+  return t('gmaster.held.line', { why: heldReason(v), n: v.notices || 0 });
+}
+
+// A pause has its own lifetime. The ordinary hold and "Read now" keep theirs.
+export function noticeStatus(g) {
+  const v = g?.gm;
+  if (!v) return '';
+  const parts = [];
+  if (v.noticeUnsaved) parts.push(t('gmaster.notice.unsaved'));
+  const queued = v.noticeQueue && v.notices > 0;
+  if (v.noticePaused) parts.push(t('gmaster.notice.paused'));
+  if (queued) parts.push(t(v.noticeQueue === 'held' ? 'gmaster.notice.queueHeld' : 'gmaster.notice.queued', { n: v.notices }));
+  if (v.noticePaused || queued) {
+    // A user queue hides "Read now". Keep the reason visible once, without its action.
+    const shown = heldLine(g) ? v.held : null;
+    if (v.held && v.held !== 'off' && !shown) parts.push(t('gmaster.notice.autoHeld', { why: heldReason(v) }));
+    if (v.wake?.on === false && shown !== 'off') parts.push(t('gmaster.held.why.off'));
+  }
+  if (v.noticeUnknown) parts.push(t('gmaster.notice.unknown', { n: v.noticeUnknown }));
+  return parts.join(' · ');
 }
 
 // how GameMaster's children are doing, for the line above its input: "子 3: 作業中 1 · 待ち 1 · 完了 1"
 export function kidsLine(hub) {
+  const status = noticeStatus(hub.gm());
   const kids = hub.all().filter((s) => s.kind !== 'gm' && !s.archived && s.gmWatched);
-  if (!kids.length) return '';
+  if (!kids.length) return status;
   const n = (st) => kids.filter((s) => s.state === st).length;
   const parts = [
     ['working', n('working')],
@@ -197,7 +224,7 @@ export function kidsLine(hub) {
   ]
     .filter(([, v]) => v > 0)
     .map(([k, v]) => t(`gmaster.kids.${k}`, { n: v }));
-  return t('gmaster.kids', { n: kids.length, parts: parts.join(' · ') });
+  return [status, t('gmaster.kids', { n: kids.length, parts: parts.join(' · ') })].filter(Boolean).join(' · ');
 }
 
 // one notice in the LOG, in the page's language (the items: server/gm/prompts.js noticeView)

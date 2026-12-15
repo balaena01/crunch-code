@@ -16,7 +16,7 @@ import { api } from './api.js';
 import { t } from './i18n.js';
 import { ic } from './icons.js';
 import { fmtBig } from './theme.js';
-import { heldLine } from './gm.js';
+import { heldLine, noticeStatus } from './gm.js';
 // the times on its rows: clockOf (a moment: "14:05", "12/04 14:05"), clock (how long: "4:05"); '' for what is not a
 // time
 import { clock, clockOf } from './gm-clock.js';
@@ -197,6 +197,7 @@ export class GmTodo {
   }
 
   render(g) {
+    const status = this.onGm && noticeStatus(g);
     const badge = this.tabsEl.querySelector('.qtab-n');
     if (!g) {
       this.stopClock();
@@ -243,9 +244,15 @@ export class GmTodo {
     if (!this.onGm) root.appendChild(none('hint', t(canPick ? 'gmaster.todo.shared' : 'gmaster.todo.locked')));
     // 1. waiting for you
     root.appendChild(this.head(t('gmaster.todo.waits'), n, n > 0, 'h:waits'));
+    if (status) {
+      const hint = none('notice:status', status);
+      hint.classList.add('gm-notice-status');
+      root.appendChild(hint);
+    }
     if (!n) root.appendChild(none('n:waits', t('gmaster.todo.none.waits')));
     for (const w of waits) root.appendChild(w.held ? this.heldRow(w.held) : this.row(w));
     for (const x of asks) root.appendChild(memo(x));
+    if (this.onGm && g.gm?.shown !== false && g.gm?.observation) root.appendChild(this.observation(g.gm.observation, kids));
     // 2. running
     if (this.onGm || run.length || ci.length) root.appendChild(this.head(t('gmaster.todo.running'), run.length + ci.length, false, 'h:running'));
     if (this.onGm && !run.length && !ci.length) root.appendChild(none('n:running', t('gmaster.todo.none.running')));
@@ -293,7 +300,96 @@ export class GmTodo {
     else this.stopClock();
   }
 
-  // the first item seen at the top of the list's view, and how far below the view's top it starts (px)
+  // One explicitly selected running turn. Never follow a session onto its next turn.
+  observation(o, kids) {
+    const box = el('section', 'gm-observe');
+    box.dataset.key = 'observation';
+    const header = el('div', 'gm-observe-top');
+    header.appendChild(el('strong', '', t('gmaster.obs.title')));
+    box.appendChild(header);
+    const button = (cls, label, fn) => {
+      const b = el('button', cls, label);
+      b.type = 'button';
+      b.addEventListener('click', fn);
+      return b;
+    };
+    const ordinary = kids.filter((s) => s.kind === 'chat' && !s.partner);
+    const chosen = ordinary.find((s) => s.id === o.sessionId);
+    const choices = ordinary.filter((s) => s.runKind === 'turn' && s.running?.turnId &&
+      (s.id !== o.sessionId || s.running.turnId !== o.turnId));
+    if (choices.length || !chosen) {
+      const scope = el('p', 'gm-observe-note gm-observe-scope', t('gmaster.obs.scope'));
+      scope.id = 'gm-observe-scope';
+      box.appendChild(scope);
+    }
+    const title = (s) => {
+      const name = el('span', 'gm-observe-name', `#${s.seq} ${s.title}`);
+      name.title = name.textContent;
+      return name;
+    };
+    if (o.sessionId) header.appendChild(button('gm-observe-clear', t('gmaster.obs.clear'), () => this.selectTurn(o, { clear: true })));
+    if (chosen) {
+      const line = el('div', 'gm-observe-line');
+      const awaitingEnd = o.state === 'watching' && chosen.running?.turnId !== o.turnId;
+      const state = awaitingEnd ? 'unconfirmed' : o.outcome === 'error' ? 'error' : o.state;
+      line.append(title(chosen), el('span', 'gm-observe-state', t(`gmaster.obs.${state}`, { n: o.number })));
+      if (o.state === 'end_seen') {
+        line.appendChild(button('gm-observe-log', 'LOG', () => this.openCheck(o)));
+        for (const check of o.noMatch ? [] : o.checks) {
+          const text = t(`gmaster.obs.check.${check.id}`) + ' · ' + t(`gmaster.obs.result.${check.state}`);
+          const tag = check.linked ? button('gm-observe-link', text, () => this.openCheck(o, check.id)) : el('span', 'gm-observe-value', text);
+          tag.dataset.result = check.state;
+          if (check.linked) tag.title = t('gmaster.obs.open');
+          line.appendChild(tag);
+        }
+        const gap = o.checks.some((x) => x.state !== 'success');
+        const note = o.noMatch ? 'gmaster.obs.noMatch' : gap ? 'gmaster.obs.incomplete' : 'gmaster.obs.record';
+        line.appendChild(el('span', 'gm-observe-note', t(note)));
+      }
+      box.appendChild(line);
+    } else if (!choices.length) {
+      box.appendChild(el('p', 'gm-observe-note', t('gmaster.obs.empty')));
+    }
+    for (const s of choices) {
+      const b = button('gm-observe-pick', '', () => this.selectTurn(o, { sessionId: s.id, turnId: s.running.turnId }));
+      b.setAttribute('aria-describedby', 'gm-observe-scope');
+      b.append(title(s), el('span', '', t(chosen ? 'gmaster.obs.change' : 'gmaster.obs.pick')));
+      box.appendChild(b);
+    }
+    return box;
+  }
+
+  async selectTurn(o, selection) {
+    try {
+      const result = await api('POST', '/api/gm/observe', { generation: o.generation, ...selection });
+      if (result.session && this.hub.gm()?.gm?.observation?.generation === o.generation) this.hub.upsert(result.session);
+    } catch {
+      this.toast(t('gmaster.obs.changed'));
+      const latest = await api('GET', '/api/gm').catch(() => null);
+      if (latest?.session) this.hub.upsert(latest.session);
+    }
+  }
+
+  async openCheck(o, check) {
+    const current = () => {
+      const g = this.hub.gm()?.gm;
+      const s = this.hub.get(o.sessionId);
+      return g?.shown !== false && g?.observation?.generation === o.generation && g.observation.state === 'end_seen' &&
+        s?.gmWatched && !s.archived && s.kind === 'chat' && !s.partner;
+    };
+    try {
+      const query = new URLSearchParams({ generation: o.generation });
+      if (check) query.set('check', check);
+      const ref = await api('GET', `/api/gm/observe?${query}`);
+      if (current() && this.onGm && ref.sessionId === o.sessionId && ref.turnId === o.turnId &&
+          (!check || ref.toolId) && await this.cards.openObservation(ref, current)) return;
+    } catch {
+      // An unavailable LOG must never fall through to a different turn.
+    }
+    this.toast(t('gmaster.obs.unavailable'));
+  }
+
+  // The first item seen at the top of the list and its offset in pixels.
   topItem(root) {
     const top = root.getBoundingClientRect().top;
     for (const c of root.children) {
