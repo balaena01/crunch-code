@@ -8,23 +8,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
 import { textChecks, gmMediaChecks } from './lib/media-checks.mjs';
 import { checkDataDir } from './lib/test-paths.mjs';
-import { keeper, request, startServer } from './lib/testserver.mjs';
+import { request, startServer } from './lib/testserver.mjs';
+import { featureWorld } from './lib/feature-world.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const port = Number(process.argv[2] || 3987);
 assert(Number.isInteger(port) && port > 0 && port <= 65535 && port !== 3939, 'Choose a test port');
-const scratch = process.env.CRUNCH_SCRATCH;
-assert(scratch && path.isAbsolute(scratch) && fs.statSync(scratch).isDirectory(), 'Set CRUNCH_SCRATCH to a test folder');
-const temp = path.join(scratch, 'file-view-temp');
-fs.mkdirSync(temp, { recursive: true });
-Object.assign(process.env, { TEMP: temp, TMP: temp, TMPDIR: temp, CRUNCH_BROWSER_PROFILES: path.join(scratch, 'file-view-profiles') });
-const world = fs.mkdtempSync(path.join(temp, 'view-'));
-const home = path.join(world, 'home');
-fs.mkdirSync(home);
-const dataDir = path.join(world, 'data');
-const isolated = { HOME: home, USERPROFILE: home, CRUNCH_DATA_DIR: dataDir, CRUNCH_KERNEL_FETCH: 'off', CRUNCH_UPDATE_CHECK: 'off', CRUNCH_TEST_GOALS: 'off' };
-const keep = keeper();
-keep.dirs.add(world);
+const { world, data: dataDir, keep, cleanup } = featureWorld('view');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A 287-line, 59 KiB design note. The narrow table is above the long words that used to move it.
@@ -128,7 +118,7 @@ const receiver = http.createServer((req, res) => {
 });
 let browser;
 try {
-  const { ws, base } = await startServer({ root, world, port, keep, env: isolated });
+  const { ws, base } = await startServer({ root, world, port, keep });
   await new Promise((resolve) => receiver.listen(0, '127.0.0.1', resolve));
   const target = `http://127.0.0.1:${receiver.address().port}/blocked`;
   const modelRef = 'mock/mock-agent';
@@ -230,8 +220,6 @@ try {
   assert.equal(calls, 0);
   await browser.close();
   browser = null;
-  // Keep the disposable home local to the mock server and the in-process route tests.
-  Object.assign(process.env, isolated);
   await checkDataDir();
   const wide = await request(port, 'POST', '/api/sessions', { workspace: world, modelRef });
   assert(wide.id);
@@ -255,6 +243,5 @@ try {
 } finally {
   if (browser) await browser.close();
   if (receiver.listening) await new Promise((resolve) => receiver.close(resolve));
-  for (const pid of [...keep.live.keys()]) await keep.stopAndWait(pid);
-  await keep.removeDir(world);
+  await cleanup();
 }

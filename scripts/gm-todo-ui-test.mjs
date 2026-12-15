@@ -6,17 +6,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './lib/cdp.mjs';
 import { testPath } from './lib/test-paths.mjs';
-import { DAILY_PORT, keeper, request, startServer } from './lib/testserver.mjs';
+import { DAILY_PORT, request, startServer } from './lib/testserver.mjs';
+import { featureWorld } from './lib/feature-world.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const port = Number(process.argv[2] || 4168);
 assert(Number.isInteger(port) && port > 0 && port <= 65535 && port !== DAILY_PORT);
-const scratch = process.env.CRUNCH_SCRATCH;
-assert(scratch && path.isAbsolute(scratch) && fs.statSync(scratch).isDirectory(), 'Set CRUNCH_SCRATCH');
-const world = fs.mkdtempSync(path.join(scratch, 'todo-'));
-Object.assign(process.env, { TEMP: world, TMP: world, TMPDIR: world });
-const keep = keeper();
-keep.dirs.add(world);
+const { world, keep, cleanup } = featureWorld('todo');
+const scratch = process.env.CI ? world : process.env.CRUNCH_SCRATCH;
 const api = (method, url, body) => request(port, method, url, body);
 const detail = (id) => api('GET', `/api/sessions/${id}`);
 const todos = async () => (await api('GET', '/api/gm/todo')).todo;
@@ -36,8 +33,6 @@ const finished = (id, count) => until(async () => {
 
 let browser;
 try {
-  const home = path.join(world, 'home');
-  fs.mkdirSync(home);
   const modelRef = 'mock/mock-agent';
   const review = 'a1b2c3d4e501';
   const sessions = testPath(path.join(world, 'data', 'sessions'));
@@ -47,11 +42,8 @@ try {
     modelRef, workspace: path.join(world, 'project'), permission: 'read', createdAt: Date.now(), updatedAt: Date.now(),
     review: { state: 'active', round: 1, maxRounds: 3 }, messages: [], turns: [],
   }));
-  const { base, ws } = await startServer({ root, world, port, keep, env: {
-    HOME: home, USERPROFILE: home, CRUNCH_KERNEL_FETCH: 'off', CRUNCH_UPDATE_CHECK: 'off',
-    CRUNCH_TEST_GOALS: 'off', CRUNCH_MOCK_SPEED: '30',
-  } });
-  browser = await launchBrowser({ group: true, profiles: path.join(scratch, 'todo-profiles') });
+  const { base, ws } = await startServer({ root, world, port, keep, env: { CRUNCH_MOCK_SPEED: '30' } });
+  browser = await launchBrowser({ group: true });
   assert(browser, 'Chrome or Edge required');
   const create = (title) => api('POST', '/api/sessions', { title, modelRef, workspace: ws, permission: 'read' });
   const linked = await create('Linked session');
@@ -332,6 +324,5 @@ try {
   }
 } finally {
   if (browser) await browser.close();
-  for (const pid of keep.live.keys()) await keep.stopAndWait(pid);
-  await keep.removeDir(world);
+  await cleanup();
 }
