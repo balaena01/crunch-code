@@ -127,7 +127,10 @@ html[data-tavern] :is(.xb-target,.gmc-target,.gmc-pre,.hz-cmd,.hz-diff,.bq-row c
 }
 html[data-tavern] :is(.xb-why,.xb-only,.xb-explain,.gmc-why,.gmc-explain) { font-size: 13px; line-height: 1.55; }
 html[data-tavern] :is(.xb-risk,.gmc-risk) { border-radius: 2px; padding: 3px 7px; font-size: 11px; }
-html[data-tavern] :is(.gmc,.bq-row,.ask-card,.swarm-card,.sp-gate,.raid-report,.rw-banner,.gmc-fold) {
+/* Closed, settled cards and their buttons keep the single-row layout from gmaster.css. */
+html[data-tavern] .gmc:where(:not(.folded), .open),
+html[data-tavern] :where(.gmc:not(.folded), .gmc.open) > .gmc-fold,
+html[data-tavern] :is(.bq-row,.ask-card,.swarm-card,.sp-gate,.raid-report,.rw-banner) {
   border-width: 1px 1px 1px 3px; border-radius: 2px 9px 2px 9px; box-shadow: inset 0 1px #8ef2ff10,0 4px 12px #0002;
   background: linear-gradient(112deg,#11313b,#071922 75%); padding: 12px;
 }
@@ -183,8 +186,6 @@ html[data-tavern] :is(.enc-btn,.gmc-btn,.xb-btn).deny {
   color: #bcfaff; background: linear-gradient(155deg,#15434e,#0a202c); border-color: #6ac5cf;
 }
 html[data-tavern] :is(.enc-btn.always,.enc-btn.turn) { color: #ffd698; background: linear-gradient(155deg,#43311e,#1c1715); }
-html[data-tavern] .hazard .hz-card { border-radius: 2px 13px 2px 13px; background: linear-gradient(120deg,#291a1f,#0a111b 64%); }
-html[data-tavern] .hazard .hz-title { font-family: var(--u-ui); font-weight: 800; }
 html[data-tavern-phone] #app:has(#encounter:not([hidden])) .arena-panel { bottom: max(8px,env(safe-area-inset-bottom)); }
 html[data-tavern-phone][data-tavern="log"] #app:has(#encounter:not([hidden])) .arena-panel {
   bottom: max(130px,calc(env(safe-area-inset-bottom) + 113px));
@@ -324,21 +325,9 @@ html[data-tavern] body #app .quest-panel, html[data-tavern] body #app .diff-pane
 html[data-tavern] #app :is(.diff-head,.quest-panel .panel-title,.arena-panel .panel-title) {
   background: linear-gradient(100deg,#13404d,#0c212a); border-bottom: 1px solid #47737d; color: var(--u-aqua);
 }
-html[data-tavern] :is(.todo-row,.quest-line,.diff-file,.diff-hunk,.ql-row,.log-img,.log-file) { border-radius: 3px; }
-html[data-tavern] :is(.quest,.todo-row) { line-height: 1.5; font-size: 13px; }
-html[data-tavern] #app .quest-panel #quest:not([hidden]) {
-  display: block; flex: 1; overflow: auto; padding: 12px; min-height: 0; touch-action: pan-y pinch-zoom;
-}
-html[data-tavern] #app #quest:empty::before {
-  content: attr(data-empty); margin: 6px; display: block; padding: 16px 13px;
-  background: var(--u-tile); border: 1px dashed #51808a; color: #b8d4dd; font: 550 14px/1.6 var(--u-ui);
-}
-html[data-tavern] #app #quest li {
-  border-bottom: 1px solid #57878d4d; border-radius: 0; padding: 9px 5px; gap: 10px;
-}
-html[data-tavern] #app #quest li.link { min-height: 44px; align-items: center; }
-html[data-tavern] #app #quest li:last-child { background: var(--u-active); }
-html[data-tavern] :is(.gms-body,.gd-body,.us-body,.ns-body,.opt-body,.sw-list,.quest,.enc-body) {
+html[data-tavern] :is(.todo-row,.diff-file,.diff-hunk,.ql-row,.log-img,.log-file) { border-radius: 3px; }
+html[data-tavern] .todo-row { line-height: 1.5; font-size: 13px; }
+html[data-tavern] :is(.gms-body,.gd-body,.us-body,.ns-body,.opt-body,.sw-list,.enc-body) {
   scrollbar-color: #487986 #05101b; overscroll-behavior: contain;
 }
 html[data-tavern] #shop .modal-head, html[data-tavern] #records .modal-head {

@@ -3770,9 +3770,11 @@ const gmTodo = new GmTodo({
     if (r === 'removed') toast(t('gmaster.todo.tag.removed'), C.cyan);
     else if (r === 'full') toast(t('gmaster.todo.tag.full'), C.red);
     else if (r === 'added') {
-      // Stay in the current session. Focus during the tap so mobile keyboards can open.
-      gmTodo.toLog();
-      backToInput();
+      // Keep the tavern's progress panel or TODO page open for more picks.
+      if (!root.hasAttribute('data-tavern-status')) {
+        gmTodo.toLog();
+        backToInput();
+      }
       const chips = $('chips');
       chips.scrollLeft = chips.scrollWidth;
     }

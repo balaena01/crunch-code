@@ -26,6 +26,14 @@ const button = (cls, label, fn) => {
   return b;
 };
 
+// Keep the retro card in 2D. The tavern draws its own emblem, even if
+// the mode changed while this review was waiting.
+function markCard(node) {
+  const label = node.textContent;
+  if (label.startsWith('🃏 ')) node.replaceChildren(el('span', 'retro-mark', '🃏 '), label.slice('🃏 '.length));
+  return node;
+}
+
 // the model a skill session will use, from the session it starts in (server/skills/smith.js open: the same model,
 // effort medium when the model has it). '' for a session that has no model of its own (a character's)
 export function makerLine(meta) {
@@ -52,6 +60,7 @@ export class SkillSmithUI {
     document.body.appendChild(this.root);
     // the way back after "close": a button at the bottom of the screen while the session waits
     this.reopenBtn = button('sm-reopen', `🃏 ${t('skills.smith.reopen')}`, () => this.sessionId && this.open(this.sessionId));
+    markCard(this.reopenBtn);
     this.reopenBtn.hidden = true;
     document.body.appendChild(this.reopenBtn);
     this.sessionId = null; // the session the screen is for
@@ -125,9 +134,11 @@ export class SkillSmithUI {
 
   // skill.installed (every page hears it): the card joins the deck
   installed(ev, focusId) {
+    if (ev?.sessionId && ev.sessionId === this.sessionId) this.close(true);
     if (!ev || (focusId !== ev.sessionId && focusId !== ev.parent)) return;
     const plus = ev.mode === 'fix' && ev.plus > 0;
-    if (this.celebrate) this.celebrate(3, plus ? `+${ev.plus} UPGRADE!` : 'NEW CARD!', { kind: 'level', color: '#ffe14f', sub: plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }) });
+    const kind = document.documentElement.hasAttribute('data-tavern') ? 'card' : 'level';
+    if (this.celebrate) this.celebrate(3, plus ? `+${ev.plus} UPGRADE!` : 'NEW CARD!', { kind, color: '#ffe14f', sub: plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }) });
     if (this.quest) this.quest(skillGlyph(ev.look && ev.look.icon), plus ? t('skills.smith.plusCard', { name: ev.name, plus: ev.plus }) : t('skills.smith.newCard', { name: ev.name }), '#ffe14f');
     // the skill session is deleted right after (server/skills/smith.js install): a page on it goes to its parent now,
     // before session.removed would send it to the first session in the list
@@ -202,7 +213,7 @@ export class SkillSmithUI {
     root.appendChild(card);
     const d = this.data;
     const head = el('div', 'sm-head');
-    head.appendChild(el('b', 'sm-title', d && d.mode === 'fix' ? t('skills.smith.title.fix') : t('skills.smith.title.make')));
+    head.appendChild(markCard(el('b', 'sm-title', d && d.mode === 'fix' ? t('skills.smith.title.fix') : t('skills.smith.title.make'))));
     head.appendChild(el('span', 'sm-q', t('skills.smith.question')));
     head.appendChild(button('sm-x', '×', () => this.close()));
     head.lastChild.title = t('skills.smith.close');
@@ -378,6 +389,7 @@ export class SkillSmithUI {
     const foot = el('div', 'sm-foot');
     const blocked = (d.problems || []).length > 0 || (this.ui.place === 'repo' && (here.prohibited || []).length && !this.ui.confirm) || (here.exists && !this.ui.replace);
     const go = button('chip go sm-install', `🃏 ${t('skills.smith.install')}`, () => this.install());
+    markCard(go);
     go.disabled = !!blocked;
     foot.appendChild(go);
     foot.appendChild(button(`chip${this.ui.asking ? ' on' : ''}`, t('skills.smith.ask'), () => ((this.ui.asking = !this.ui.asking), (this.ui.cancelling = false), this.render())));

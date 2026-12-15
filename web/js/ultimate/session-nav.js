@@ -2,6 +2,7 @@
 // with the tab bar. Only IDs are stored. History belongs to this tab.
 import { t } from '../i18n.js';
 import { bindContext, STATES } from '../sessions.js';
+import { matchesTag, paintTags, sessionTags, tagText } from '../session-tags.js';
 import { openPopover } from '../popover.js';
 import { groupHue } from '../group-menu.js';
 import { sessionDrag } from './session-drag.js';
@@ -52,11 +53,12 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
     describe(el,label(key));
     return el;
   };
-  const current=button('ult-current','sessions','switch','<b></b>'+icon('down'));
+  const tabBody='<span class="ult-tab-body"><span class="ult-tab-name"><small></small><b></b></span><span class="ult-tags"></span></span>';
+  const current=button('ult-current','sessions','switch',tabBody+icon('down'));
   const more=button('ult-session-more','more','sessionActions');
   more.setAttribute('aria-haspopup','menu');
   const toggle=button('ult-toggle','swap','switch','<b>'+label('switch')+'</b>');
-  const last=button('ult-last','back','last','<strong>'+label('last')+'</strong><b></b>');
+  const last=button('ult-last','back','last','<strong>'+label('last')+'</strong>'+tabBody);
   const quick=node('section','ult-quick');
   quick.id='ult-quick';
   quick.hidden=true;
@@ -130,11 +132,23 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
     else groupMenu.openSession(id,anchor,{pin:action,rename:renameSession});
   }
   function fillTab(tab,s) {
-    tab.dataset.sessionId=s.id;
-    tab.querySelector('b').textContent=name(s);
-    tab.style.setProperty('--signal',state(s).color);
-    const title=[s.seq?'#'+s.seq:'',name(s),group(s)?.name,state(s).label].filter(Boolean).join(' · ');
-    describe(tab,tab===last?label('last')+' · '+title:title);
+    tab.dataset.sessionId=s?.id || '';
+    const title=s?name(s):label('switch');
+    const code=s?.seq?'#'+s.seq:'';
+    const number=tab.querySelector('small');
+    if (number.textContent!==code) number.textContent=code;
+    const heading=tab.querySelector('b');
+    if (heading.textContent!==title) heading.textContent=title;
+    if (s?.kind==='gm') heading.dataset.short=label('gmShort');
+    else delete heading.dataset.short;
+    if (s) tab.style.setProperty('--signal',state(s).color);
+    const tags=sessionTags(s,s && hasDraft(s.id));
+    paintTags(tab.querySelector('.ult-tags'),tags);
+    const prefix=tab===last?label('last'):tab===current?label('switch'):'';
+    describe(tab,[prefix,code,s && title,...tags.map(tagText),group(s)?.name,
+      tab===current?s?.folder:s && state(s).label].filter(Boolean).join(' · '));
+    const hints=tags.map(tag=>tag.hint).filter(Boolean);
+    if (hints.length) tab.title+='\n'+hints.join('\n');
   }
   function refresh() {
     const s=getSession();
@@ -149,11 +163,10 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
       recent=updated;
       save(HISTORY,recent);
     }
-    current.querySelector('b').textContent=s?name(s):label('switch');
-    describe(current,[label('switch'),s && name(s),s?.seq && '#'+s.seq,group(s)?.name,s?.folder].filter(Boolean).join(' · '));
+    fillTab(current,s);
     if (original.title) current.title+='\n'+original.title;
     more.hidden=!s || s.archived;
-    current.dataset.sessionId=more.dataset.sessionId=s?.id || '';
+    more.dataset.sessionId=s?.id || '';
     const previous=hub.get(recent.find(id=>id!==s?.id));
     last.hidden=!previous;
     if (previous) fillTab(last,previous);
@@ -162,7 +175,7 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
     pinned.forEach((id,i)=>{
       const item=hub.get(id);
       let tab=[...pins.children].find(b=>b.dataset.sessionId===id);
-      if (!tab) tab=button('ult-pin-tab','pin','pin','<b></b>');
+      if (!tab) tab=button('ult-pin-tab','pin','pin',tabBody);
       fillTab(tab,item);
       if (id===s?.id) tab.setAttribute('aria-current','true');
       else tab.removeAttribute('aria-current');
@@ -185,30 +198,27 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
     const folder=group(s)?.name || (s.kind==='gm'?label('gm'):t('grp.sw.ungrouped'));
     const pinnedHere=pinned.includes(s.id);
     const previous=s.id===last.dataset.sessionId && !last.hidden;
-    const key=JSON.stringify([s.seq,name(s),s.state,folder,s.gmWatched,hasDraft(s.id),pinnedHere,previous]);
+    const tags=sessionTags(s,hasDraft(s.id));
+    const key=JSON.stringify([s.seq,name(s),s.state,folder,tags,pinnedHere,previous]);
     if (old && rowKeys.get(old)===key) return old;
     const el=old || node('div','ult-choice');
     if (!old) {
       el.dataset.sessionId=s.id;
-      const pick=node('button','ult-pick','<strong></strong><div><b></b><small></small></div><em></em>');
+      const pick=node('button','ult-pick','<strong></strong><div><b></b><small><span class="ult-tags"></span><span class="ult-pick-folder"></span></small></div><em></em>');
       pick.type='button';
       el.append(pick,button('ult-quick-pin','pin','pin'));
     }
     rowKeys.set(el,key);
     const [pick,mark]=el.children;
     el.style.setProperty('--signal',state(s).color);
-    pick.querySelector('strong').textContent=s.kind==='gm'?label('gmShort'):'#'+s.seq;
-    pick.querySelector('b').textContent=name(s);
-    const detail=pick.querySelector('small');
-    detail.textContent=folder;
-    if (hasDraft(s.id)) {
-      const draft=node('i','ult-draft',icon('draft'));
-      describe(draft,t('ses.tab.draft'));
-      detail.prepend(draft);
-    }
-    if (s.gmWatched) detail.prepend(node('i','ult-watched',icon('brand')));
+    const code=s.seq?'#'+s.seq:s.kind==='gm'?label('gmShort'):'';
+    pick.querySelector('strong').textContent=code;
+    const title=pick.querySelector('b');
+    if (title.textContent!==name(s)) title.textContent=name(s);
+    pick.querySelector('.ult-pick-folder').textContent=folder;
+    paintTags(pick.querySelector('.ult-tags'),tags);
     pick.querySelector('em').textContent=state(s).label;
-    pick.title=[name(s),folder,state(s).label].join(' · ');
+    describe(pick,[code,name(s),...tags.map(tagText),folder,state(s).label].filter(Boolean).join(' · '));
     describe(mark,label(pinnedHere?'unpin':'pin'));
     mark.setAttribute('aria-pressed',String(pinnedHere));
     el.classList.toggle('previous',previous);
@@ -260,8 +270,9 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
   function render() {
     const active=getSession();
     const filter=query.value.trim().normalize('NFKC').toLowerCase();
-    const matches=s=>!filter || '#'+s.seq===filter || String(s.seq)===filter ||
-      [name(s),group(s)?.name].some(str=>str?.normalize('NFKC').toLowerCase().includes(filter));
+    const matches=s=>!filter || (s.seq && ('#'+s.seq===filter || String(s.seq)===filter)) ||
+      [name(s),group(s)?.name].some(str=>str?.normalize('NFKC').toLowerCase().includes(filter)) ||
+      matchesTag(s,filter,hasDraft(s.id));
     const oldTop=list.scrollTop;
     const focused=document.activeElement;
     const hadFocus=list.contains(focused);

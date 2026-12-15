@@ -7,7 +7,7 @@ import { buildHall } from './hall.js';
 import { signs } from './architecture.js';
 import { lightCoordinates, lightSize } from './light-uv.js';
 import { lookAround } from './look.js';
-import { swipePages } from './swipe.js';
+import { swipeBoard } from './swipe.js';
 import { bindContext } from '../sessions.js';
 import { settings, catchingUp } from '../app-state.js';
 import { fmtBig } from '../theme.js';
@@ -190,11 +190,12 @@ export async function createRoom(host, options) {
     canvas,pick,clear:options.allowLook,signal:navigation.signal,redraw:games.redraw,
   });
   const board=new NoticeBoard({
-    scene,uniforms,defines,lightweight,redraw:games.redraw,clear:options.allowLook,...options.bulletin,
+    scene,moving:lensPass.moving,uniforms,defines,lightweight,redraw:games.redraw,clear:options.allowLook,...options.bulletin,
   });
-  const cancelPageSwipe=swipePages(canvas,{
-    enabled:()=>board.open && !source && options.bulletin.phone.matches && options.allowLook(),
-    preview:dx=>board.preview(dx),turn:delta=>board.turn(delta),signal:navigation.signal,
+  const cancelBoardSwipe=swipeBoard(canvas,{
+    active:()=>board.open,
+    enabled:()=>board.open && !source && options.allowLook(),
+    scroll:dy=>board.scrollBy(dy),resume:options.bulletin.resume,signal:navigation.signal,
   });
   let gaming=false;
 
@@ -388,7 +389,8 @@ export async function createRoom(host, options) {
     if (view==='music') return source ? null : ray.intersectObjects(turntable.groups,true)[0]?.object.userData.action;
     if (view==='board') {
       if (source) return null;
-      return ray.intersectObjects(board.kit.targets,false).find(hit=>hit.object.visible)?.object.userData.action;
+      return ray.intersectObjects(board.kit.targets,false).find(hit=>hit.object.visible &&
+        Math.abs(hit.point.y-board.bounds.x)<=board.bounds.y)?.object.userData.action;
     }
     const props=[slot,gong.group,...turntable.groups,...targets,...board.kit.targets];
     if (gong.rack.group.visible) props.push(gong.rack.group);
@@ -610,7 +612,7 @@ export async function createRoom(host, options) {
       const phone = next === 'phone' || view === 'phone';
       gong.release();
       rewards.clear();
-      cancelPageSwipe();
+      cancelBoardSwipe();
       view = next;
       board.setView(next);
       games.viewAt(view,aspect);

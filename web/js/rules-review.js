@@ -181,7 +181,9 @@ export class RulesReview {
     R.textContent = '';
     const card = el('div', 'rv-card');
     const head = el('div', 'rv-head');
-    head.appendChild(el('h2', 'rv-title', `📜 ${t('rules.rv.title')}`));
+    const title = el('h2', 'rv-title');
+    title.append(el('span', 'retro-mark', '📜 '), t('rules.rv.title'));
+    head.appendChild(title);
     head.appendChild(el('span', 'rv-count', t('rules.rv.from', { files: fileNames(g.files), n: (g.candidates || []).length })));
     card.appendChild(head);
     const sub = el('div', 'rv-sub');

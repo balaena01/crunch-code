@@ -104,10 +104,8 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
         <button type="button" hidden title="${label('currentGroup')}" aria-label="${label('groupActions')}" aria-haspopup="menu">${icon('more')}</button>
       </div>
       <div class="ult-notes"></div>
-      <div class="ult-empty" hidden></div>
+      <div class="ult-scroll" hidden aria-hidden="true"></div>
       <div class="ult-index">
-        ${button('groups')}
-        <div class="ult-pages" hidden>${button('previous')}<span class="ult-page" role="status"></span>${button('next')}</div>
         ${button('search')}${button('create')}
       </div>
     </div>
@@ -322,11 +320,18 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     const parent = !phone.matches ? top :
       view === 'board' ? index : view === 'music' ? music.controls : view === 'todo' ? todoNav :
       view === 'log' ? app.querySelector('.composer') : top;
-    if (home.parentElement !== parent) parent.prepend(home);
+    if (home.parentElement === parent) return;
+    if (parent === todoNav) parent.append(home);
+    else parent.prepend(home);
   }
   function layout() {
     html.toggleAttribute('data-tavern-phone',phone.matches);
     if (!phone.matches && view === 'todo') return change('log');
+    if (phone.matches && view === 'log') {
+      // Close any desktop popover or progress panel with a now hidden opener.
+      showMore(false);
+      status(false);
+    }
     placeHome();
     clearNotice();
     camera();
@@ -363,7 +368,9 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     if (open && view !== 'todo') requestAnimationFrame(() => arena.resize());
   }
 
+  let boardReturn=null;
   function change(next) {
+    if (next==='board' && view!=='board') boardReturn=getSession()?.id;
     resetSwipe();
     navigation.dismissMenus();
     clearNotice();
@@ -397,7 +404,8 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     resume.hidden = !session;
     resume.title = title || label('resume');
     const name = resume.querySelector('span');
-    const caption = title ? label('resume')+'  ·  '+title : label('resume');
+    const verb = label(session?.kind==='character' ? 'backStudio' : 'resume');
+    const caption = title ? verb+'  ·  '+title : verb;
     if (name.textContent !== caption) name.textContent = caption;
     resume.setAttribute('aria-label',caption);
     resume.classList.toggle('waiting',session?.state === 'blocked');
@@ -450,8 +458,6 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     else if (key === 'turnLeft' || key === 'turnRight') room?.turn(key === 'turnLeft' ? -1 : 1);
     else if (key === 'visit') facing === 'desk' ? room?.turn(0) : find(facing).click();
     else if (key === 'sessions') openBoard();
-    else if (key === 'groups') room?.board.back();
-    else if (key === 'previous' || key === 'next') room?.board.turn(key==='next'?1:-1);
     else if (key === 'search') sessions();
     else if (key === 'create') newSession({group:room?.board.selected || ''});
     else if (key === 'talk') gm.open();
@@ -481,6 +487,12 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   },{signal:signal.signal});
   const unobstructed = () => !navigation.isOpen && more.hidden && (view === 'todo' || !html.hasAttribute('data-tavern-status'))
     && !document.querySelector('.modal:not([hidden]),.lightbox,.diff-panel:not([hidden]),.model-menu:not([hidden]),#encounter:not([hidden])');
+  function resumeBoard() {
+    const s=boardReturn && hub.get(boardReturn);
+    if (view!=='board' || !s || s.archived || s.id!==getSession()?.id ||
+        (s.kind==='gm' && s.gm?.shown===false) || !unobstructed()) return;
+    change('log');
+  }
   const resetSwipe = swipeLog(panel,{
     todoPanel,showTodo,restoreTodo:() => leaveTodo('log'),
     enabled:page => phone.matches && view === page && unobstructed(),
@@ -505,7 +517,8 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   import('./room.js').then(async ({createRoom}) => {
     if (startup.signal.aborted) return;
     const result = await createRoom(stage,{
-      bulletin:{hub,getSession,focusSession,phone,controls:board,context:navigation.context,enter:()=>change('board')},
+      bulletin:{hub,getSession,focusSession,phone,hasDraft:sessionTools.hasDraft,controls:board,
+        context:navigation.context,enter:()=>change('board'),resume:resumeBoard},
       tapButton:tap,hostHint:label('hostTap'),guide,soft:()=>!!settings.lowFlash,lost:flat,activate:key=>find(key).click(),
       direction,allowLook:unobstructed,casino,arena,music,signal:startup.signal,loading:loading.update,
     });

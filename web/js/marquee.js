@@ -13,14 +13,16 @@
 // scrolling are watched by an IntersectionObserver, which stops them when they leave the screen (no layout is read
 // on each frame). Watching every candidate (hundreds of LOG rows after a long turn) made the browser compute them
 // all again on every frame that changed the page.
-// Runs only while html.is-mobile is on and the page is visible; never with prefers-reduced-motion.
+// Slide only in visible phone and foldable layouts. Respect reduced motion.
 //
 // Text cut after a few lines (-webkit-line-clamp, e.g. a task type's role): on every screen size, it waits,
 // scrolls up slowly to its last line, waits, and goes back to the top. While the pointer is on it, it stops.
 // The clamp is lifted while it scrolls (the box keeps its height), so the hidden lines are really there. Only this
 // scrolling uses a frame loop, and the loop runs only while such a text is on screen.
-const SPEED = 26; // px per second
-const WAIT = 1.6; // seconds at each end
+// The tavern's printed session titles use the same horizontal timing.
+export const SPEED = 26; // px per second
+export const BACK_SPEED = SPEED * 2;
+export const WAIT = 1.6; // seconds at each end
 const V_SPEED = 11; // px per second, up (about one line in 1.6 s)
 const V_WAIT = 2.4; // seconds at the top and at the bottom
 const SCAN_MS = 1500;
@@ -39,17 +41,19 @@ function collectSelectors(clamped = false) {
   const hit = (st) => (clamped ? Number(st.getPropertyValue('-webkit-line-clamp')) > 0 : st.textOverflow === 'ellipsis');
   const walk = (rules) => {
     for (const r of rules) {
-      if (r.cssRules && !r.selectorText) walk(r.cssRules); // @media and friends
-      else if (r.style && r.selectorText && hit(r.style)) for (const s of r.selectorText.split(',')) found.add(s.trim());
+      if (r.styleSheet) read(r.styleSheet); // @import, including the tavern's session list
+      else if (r.cssRules && !r.selectorText) walk(r.cssRules); // @media and friends
+      else if (r.style && r.selectorText && hit(r.style)) found.add(r.selectorText); // keep commas inside :is()
     }
   };
-  for (const sheet of document.styleSheets) {
+  function read(sheet) {
     try {
       walk(sheet.cssRules);
     } catch {
       // a cross-origin sheet (web fonts): not ours to read
     }
   }
+  for (const sheet of document.styleSheets) read(sheet);
   return [...found].filter((s) => !/::?(before|after|placeholder)/.test(s)).join(', ');
 }
 
@@ -140,7 +144,7 @@ function go(el, s) {
 
 function back(el, s) {
   if (!s.span) return stop(el);
-  const dur = s.dist / (SPEED * 2);
+  const dur = s.dist / BACK_SPEED;
   slideTo(s, 0, dur);
   s.phase = 'back';
   later(el, s, dur + 0.05, rest);
@@ -262,7 +266,8 @@ function frame(now) {
 function scan() {
   scanClamped();
   const cl = document.documentElement.classList;
-  if ((!cl.contains('is-mobile') && !cl.contains('is-duo')) || document.hidden) return;
+  if (document.hidden || (!cl.contains('is-mobile') && !cl.contains('is-duo') &&
+      !document.documentElement.hasAttribute('data-tavern-phone'))) return;
   if (!selector) selector = collectSelectors();
   if (!selector) return;
   let list;
