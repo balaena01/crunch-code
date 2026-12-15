@@ -60,6 +60,7 @@ import { toolDiff } from './diffs.js';
 import { msg } from './i18n.js';
 import { reviewView, REVIEW_DEFAULT_MAX_ROUNDS } from './gm/review-session.js';
 import { resolveReplyLang } from './languages.js';
+import { heroWork } from './hero-activity.js';
 import { askUser, answerQuestion, pendingQuestions, forgetQuestions } from './questions.js';
 import { gmRules, noticeView, instructionsText, INSTR_GONE } from './gm/prompts.js';
 import { userFolders } from './gm/tools.js';
@@ -688,6 +689,7 @@ export class SessionStore {
       equipWeight: this.equipWeight(s),
       runKind: run ? run.kind || 'turn' : null,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
+      heroWork: heroWork(s, run, state, this.swarm),
       // a running RAID or Swarm in numbers (server/gm/party.js: the same counts as GameMaster's party_read; its TODO's
       // "running" line, web/js/gm-todo.js)
       ...((p) => (p ? { party: p } : {}))(run && (run.kind === 'orch' || run.kind === 'swarm') ? partyProgress(this, s, run) : null),

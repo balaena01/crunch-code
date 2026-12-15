@@ -9,6 +9,7 @@ import { PERMS } from './permission.js';
 import { icEl } from './icons.js';
 import { faceCanvas, castFor } from './faces.js';
 import { windowName as usageWindow, fmtWhen as usageWhen } from './usage.js';
+import { mountActivity } from './guild-activity.js';
 import { API, DRAWERS, NEEDS, MEDALS, RANK_ORDER, BENCH_COLOR, clone, fmtK, pct, fmtMs, rankCls, provOf, onBench, benchToggle, h, select, sec, rankBadge, typeLabel, bucketOf, levelOf, totalOf, averages, recentOf } from './guild-common.js';
 
 export class GuildHeroes {
@@ -237,6 +238,35 @@ export class GuildHeroes {
     });
   }
 
+  stopActivity() {
+    this.activity?.stop();
+    this.activity = null;
+  }
+
+  openHero(hero, fromWork = false) {
+    this.ui.detail = {
+      kind: hero.kind, key: hero.key, fromWork, top: this.body.scrollTop,
+      workTop: this.body.querySelector('.gd-work-list')?.scrollTop || 0,
+    };
+    this.sound('equip');
+    this.rerender();
+    this.body.scrollTop = 0;
+    this.body.querySelector('.gd-back')?.focus({ preventScroll: true });
+  }
+
+  backToHeroes() {
+    const prev = this.ui.detail;
+    this.ui.detail = null;
+    this.rerender();
+    const work = this.body.querySelector('.gd-work-list');
+    if (work) work.scrollTop = prev.workTop;
+    this.body.scrollTop = prev.top;
+    const target = prev.fromWork
+      ? [...this.body.querySelectorAll('button.gd-work-row')].find((e) => e.dataset.model === prev.key)
+      : [...this.body.querySelectorAll('.gd-hero')].find((e) => e.dataset.hk === `${prev.kind}:${prev.key}`);
+    target?.focus({ preventScroll: true });
+  }
+
   renderHeroes() {
     const all = this.heroes();
     if (this.ui.detail) {
@@ -244,6 +274,10 @@ export class GuildHeroes {
       const hero = pool.find((x) => x.key === this.ui.detail.key);
       if (hero) return this.renderHeroDetail(hero);
       this.ui.detail = null;
+    }
+    if (!this.demo && this.getSessionHub) {
+      this.activity = mountActivity({ getHub: this.getSessionHub, models: all.models, open: (hero) => this.openHero(hero, true) });
+      this.body.append(this.activity.root);
     }
     const types = this.types();
     if (this.ui.sort === 'type' && !types.some((x) => x.id === this.ui.sortType)) this.ui.sortType = types[0] ? types[0].id : null;
@@ -273,7 +307,7 @@ export class GuildHeroes {
         this.rerender();
       },
     );
-    this.body.append(h('div.gd-toolbar', h('span.gd-tlabel', t('guild.heroes.sort')), sortSeg, typeSel, h('span.gd-spacer'), h('span.gd-count', t('guild.heroes.count', { models: all.models.length, profiles: all.profiles.length }))));
+    this.body.append(h('div.gd-toolbar', h('b.gd-raid-label', t('guild.work.raid')), h('span.gd-tlabel', t('guild.heroes.sort')), sortSeg, typeSel, h('span.gd-spacer'), h('span.gd-count', t('guild.heroes.count', { models: all.models.length, profiles: all.profiles.length }))));
 
     if (!all.models.length && !all.profiles.length) this.body.append(h('div.gd-empty', t('guild.heroes.empty')));
     this.oldGroups = this.foldGroups(all.models);
@@ -351,12 +385,7 @@ export class GuildHeroes {
     const overall = bucketOf(total);
     const rc = RANK_COLORS[overall.rank];
     const focus = this.ui.sort === 'type' && this.ui.sortType ? this.typeOf(this.ui.sortType) : null;
-    const open = () => {
-      this.ui.detail = { kind: hero.kind, key: hero.key };
-      this.sound('equip');
-      this.rerender();
-      this.body.scrollTop = 0;
-    };
+    const open = () => this.openHero(hero);
     const card = h('div.gd-hero', {
       class: `rk-${rankCls(overall.rank)}${hero.ready ? '' : ' off'}${hero.kind === 'profile' ? ' prof' : ''}${hero.benched ? ' benched' : ''}${old ? ' old' : ''}`,
       role: 'button',
@@ -467,14 +496,18 @@ export class GuildHeroes {
     const rc = RANK_COLORS[overall.rank];
     const avg = averages(st);
     const back = () => {
-      this.ui.detail = null;
       this.tick();
-      this.rerender();
+      this.backToHeroes();
     };
     const stat = (label, value, cls = '') => h(`div.gd-dstat${cls ? `.${cls}` : ''}`, h('small', label), h('b', value));
     const wrap = h('div.gd-detail', { style: { '--rc': rc } });
+    wrap.append(h('div.gd-dbar', h('button.chip.gd-back', { type: 'button', on: { click: back } }, `← ${t('guild.heroes.back')}`), h('span.gd-hint', t('guild.heroes.backHint'))));
+    if (hero.kind === 'model' && !this.demo && this.getSessionHub) {
+      this.activity = mountActivity({ getHub: this.getSessionHub, detail: hero });
+      wrap.append(this.activity.root);
+    }
     wrap.append(
-      h('div.gd-dbar', h('button.chip.gd-back', { type: 'button', on: { click: back } }, `← ${t('guild.heroes.back')}`), h('span.gd-hint', t('guild.heroes.backHint'))),
+      h('b.gd-raid-label', t('guild.work.raid')),
       h(
         'div.gd-dhead',
         rankBadge(overall.rank, 'xl', t('guild.heroes.overall', { rank: overall.rank })),
