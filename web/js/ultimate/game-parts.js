@@ -4,6 +4,7 @@ import * as T from '../../vendor/three/three.module.min.js';
 import { Parts } from './furniture.js';
 import { lighting, exposure } from './shaders.js';
 import { shadowCode } from './game-shadows.js';
+import { machineFinish } from './machine-finish.js';
 
 export const brass = [0xd99a4f,.29,.74], iron = [0x293239,.36,.55], rubber = [0x100f17,.59,.05];
 export const gold = [0xffb642,0,0,2.4], teal = [0x23dee1,0,0,1.85], red = [0xd43325,0,0,2.25];
@@ -15,6 +16,9 @@ attribute vec3 albedo;
 attribute vec3 finish;
 attribute float control;
 uniform float highlight;
+#ifdef COUNTERTOP
+varying vec3 part;
+#endif
 varying vec3 N;
 varying vec3 world;
 varying vec2 tex;
@@ -23,6 +27,9 @@ varying vec3 prop;
 varying float focusLight;
 void main() {
   vec4 p = modelMatrix*vec4(position,1.);
+  #ifdef COUNTERTOP
+    part=position;
+  #endif
   N = mat3(modelMatrix)*normal;
   world = p.xyz;
   tex = uv;
@@ -38,14 +45,26 @@ const fragment = lighting + shadowCode + exposure + /* glsl */ `
 uniform highp sampler2D distanceBuffer;
 uniform vec2 depthStep;
 uniform vec2 spindle;
+uniform vec3 stylus;
 #endif
 uniform sampler2D prints;
+#ifdef BOARD_SLIPS
+uniform vec2 boardBounds;
+#endif
 uniform sampler2D salvaged;
+#ifdef COUNTERTOP
+varying vec3 part;
+uniform sampler2D walnut;
+${machineFinish}
+#endif
 varying vec3 N;
 varying vec3 pigment;
 varying vec3 prop;
 varying float focusLight;
 void main() {
+  #ifdef BOARD_SLIPS
+    if (abs(world.y-boardBounds.x)>boardBounds.y) discard;
+  #endif
   #ifdef VINYL
     if (gl_FragCoord.z > texture2D(distanceBuffer,gl_FragCoord.xy*depthStep).r+.0000004) discard;
   #endif
@@ -59,6 +78,14 @@ void main() {
     float bias=world.x < -3. ? -.55 : 0.;
     base=linearRGB(texture2D(prints,tex,bias).rgb);
   }
+  #ifdef COUNTERTOP
+  if (kind==.25) {
+    vec2 grain=vec2(part.x+part.z,part.y)*vec2(1.87,5.4)+vec2(.5,.31);
+    base=linearRGB(texture2D(walnut,grain).rgb)*vec3(1.74,1.48,1.19);
+  } else if (kind==0. && metal>.1) {
+    wornMetal(part,world,n,base,rough,metal);
+  }
+  #else
   if (kind==0. && metal>.1) {
     vec2 q=abs(n.x)>.6 ? world.zy : abs(n.y)>.6 ? world.xz : world.xy;
     vec2 st=abs(mod(q*1.89+1.,2.)-1.);
@@ -67,6 +94,7 @@ void main() {
     base *= .51+oxide*1.02+.17*speck;
     rough=clamp(rough+.24*(.5-oxide.r),.16,.82);
   }
+  #endif
   vec3 c;
   if (kind>.5) {
     c = base*kind;
@@ -91,6 +119,15 @@ void main() {
     float strip = smoothstep(.93,.997,abs(r.x))+.76*smoothstep(.925,.996,abs(r.y));
     c += (vec3(.076)+.53*strip)*mix(vec3(.1),base,metal)*(1.-rough);
     c += (.03+.27*metal)*vec3(1.,.77,.41)*pow(1.-nv,4.);
+    #ifdef COUNTERTOP
+      if (metal>.35) {
+        // Warm filaments overhead and the cold edge of the bar behind it.
+        vec3 env=textureLod(wall,vec2(.5)+vec2(.485,.46)*r.xy,1.+rough*4.).rgb;
+        vec3 band=vec3(.036,.29,.32)*smoothstep(.81,.995,-r.z);
+        band+=vec3(1.,.51,.22)*smoothstep(.86,.998,dot(r,vec3(.41,.79,.45)));
+        c+=(env*env*.74+band)*metal*(1.-rough)*(.26+base);
+      }
+    #endif
     c *= 1.-.62*occlusion(world,n);
     if (kind<-.5) c=mix(c,base*1.15,clamp(-kind-.9,.0,.92));
   }
@@ -106,9 +143,17 @@ void main() {
       vec2 ray=world.xz-spindle;
       float radius=length(ray);
       float streak=abs(dot(ray/max(.001,radius),normalize(vec2(.84,.52)+v.xz*.61)));
-      float bands=.68+.25*sin(radius*3680.)+.07*cos(radius*2300.);
-      c+=(vec3(.19,.23,.28)*pow(streak,25.)+vec3(.58,.32,.13)*pow(streak,160.))
-        *bands*smoothstep(.045,.049,radius);
+      float grooves=1.-smoothstep(.0003,.0012,fwidth(radius));
+      float bands=.57+grooves*(.26*sin(radius*3680.)+.12*cos(radius*2300.));
+      float blue=abs(dot(ray/max(.001,radius),normalize(vec2(-.81,.57)+v.xz*.71)));
+      c+=(vec3(.159,.19,.24)*pow(streak,23.)+vec3(.55,.31,.136)*pow(streak,158.)
+        +vec3(.055,.138,.168)*pow(blue,64.))*bands*smoothstep(.045,.049,radius);
+      // The arm casts a soft shadow over the record even while seeking.
+      vec2 start=vec2(.192,-.105), axis=stylus.xy-start;
+      float along=clamp(dot(ray-start,axis)/dot(axis,axis),0.,1.);
+      float d=length(ray-start-axis*along+vec2(.005,.003));
+      float size=mix(.012,.027,smoothstep(.82,.96,along));
+      c*=1.-(.23+.35*stylus.z)*(1.-smoothstep(size*.14,size+.01,d));
     }
     c=expose(c);
   #elif !defined(FLOAT_LIGHT)

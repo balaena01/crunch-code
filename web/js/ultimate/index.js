@@ -1,6 +1,7 @@
 // The room owns the camera and navigation. The existing chat, composer, approval
 // controls and viewers stay mounted. Games share the casino's move handlers.
 import { t } from '../i18n.js';
+import { openTavernLoading } from '../ultimate-loading.js';
 import { swipeLog, toolPages } from './swipe.js';
 import { sessionNavigation } from './session-nav.js';
 import { createMusic } from './music.js';
@@ -66,7 +67,10 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   ui.setAttribute('aria-label',label('name'));
   ui.innerHTML = `
     <div class="ult-top">
-      <div class="ult-mark">${icon('brand')}<b>${label('brand')}<small>${label('sub')}</small></b></div>
+      <picture class="ult-mark">
+        <source media="(max-width: 369px)" srcset="/assets/branding/icon/icon-128.png">
+        <img src="/assets/branding/logo/crunch-logo.png" alt="${label('brand')}" draggable="false">
+      </picture>
       ${button('back')}
       <div class="ult-nav">
         ${button('sessions')}${button('guild')}${button('status')}${button('options')}
@@ -107,10 +111,11 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
         ${button('search')}${button('create')}
       </div>
     </div>
-    <div class="ult-footer"><div class="ult-cr"></div>${button('music')}${button('resume')}<span class="ult-loading" role="status">${label('loading')}</span></div>`;
+    <div class="ult-footer"><div class="ult-cr"></div>${button('music')}${button('resume')}</div>`;
   const find = (key) => ui.querySelector('[data-action="'+key+'"]');
   const more = ui.querySelector('.ult-more');
-  const loading = ui.querySelector('.ult-loading');
+  const loading = openTavernLoading(settings,exit);
+  const startup = new AbortController();
   const credits = ui.querySelector('.ult-cr');
   const resume = find('resume');
   const orbit = ui.querySelector('.ult-orbit');
@@ -169,6 +174,28 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   indicatorWatch.observe(network,{attributeFilter:['hidden','class']});
   indicators();
   let room = null, disposed = false;
+  let hostChoice=null;
+  async function setHost(character) {
+    const custom=character && /^\/assets\/characters\/[a-z0-9-]+\/ultimate\.png\?v=\d+$/.test(character.ultimate);
+    const url=custom ? character.ultimate : '';
+    hostChoice=character;
+    try {
+      await room?.setHost(url, custom ? character.hostProps : undefined);
+      if (disposed || hostChoice!==character) return;
+      const name=ui.querySelector('.ult-name b');
+      name.textContent=custom ? character.name : label('host');
+      name.title=name.textContent;
+      room?.setHostName(name.textContent);
+      const flatHost=stage.querySelector('.ult-flat > div');
+      flatHost.style.backgroundImage=url ? 'url("'+url+'")' : '';
+      flatHost.classList.toggle('custom',!!url);
+    } catch {
+      if (!disposed && hostChoice===character && custom) {
+        message(label('hostError'));
+        setHost(null);
+      }
+    }
+  }
   const cue = tavernSound(sfx,signal.signal,document,point=>room?.pan(point));
   const recordKey = find('music');
   const waiting = find('waiting');
@@ -308,16 +335,19 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   const dialogs = new MutationObserver(camera);
   for (const key of ['options','switcher','guild','encounter']) dialogs.observe($(key),{attributeFilter:['hidden']});
   function flat() {
-    if (disposed) return;
+    if (disposed || startup.signal.aborted) return;
+    clearTimeout(deadline);
+    startup.abort();
     room?.dispose();
     room = null;
     direction('desk',false);
     orbit.hidden = true;
     stage.removeAttribute('data-travelling');
     stage.dataset.renderer = 'flat';
+    delete stage.dataset.dynamics;
     if (playing(view) || view==='board') change('desk');
     sync();
-    loading.hidden = true;
+    loading.close();
     message(label('flat'));
   }
 
@@ -471,24 +501,35 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   watch.observe(casino.tabs,{subtree:true,attributeFilter:['hidden','class']});
   watch.observe(casino.panel,{attributeFilter:['data-game']});
   watch.observe(html,{attributeFilter:['class']});
+  const deadline=setTimeout(flat,20000);
   import('./room.js').then(async ({createRoom}) => {
-    if (disposed) return;
+    if (startup.signal.aborted) return;
     const result = await createRoom(stage,{
       bulletin:{hub,getSession,focusSession,phone,controls:board,context:navigation.context,enter:()=>change('board')},
       tapButton:tap,hostHint:label('hostTap'),guide,soft:()=>!!settings.lowFlash,lost:flat,activate:key=>find(key).click(),
-      direction,allowLook:unobstructed,casino,arena,music,signal:signal.signal,
+      direction,allowLook:unobstructed,casino,arena,music,signal:startup.signal,loading:loading.update,
     });
-    if (disposed) return result.dispose();
+    if (startup.signal.aborted) return result.dispose();
     room = result;
+    await setHost(hostChoice);
+    if (startup.signal.aborted) return;
+    clearTimeout(deadline);
     stage.dataset.renderer = 'webgl2';
     orbit.hidden = false;
-    loading.hidden = true;
     sync();
     camera();
+    // Give the compositor the first room frame before lifting the cover.
+    requestAnimationFrame(()=>requestAnimationFrame(loading.reveal));
   }).catch(flat);
 
   return {
     back,
+    setHost,
+    previewHost() {
+      if (!room) return;
+      if (phone.matches) change('desk');
+      room.previewHost();
+    },
     rename:navigation.rename,
     updateBoard() {
       room?.board.invalidate();
@@ -508,6 +549,9 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     },
     dispose() {
       disposed = true;
+      clearTimeout(deadline);
+      startup.abort();
+      loading.close();
       if (arena.tavernFx===celebrate) delete arena.tavernFx;
       signal.abort();
       restoreTodo();

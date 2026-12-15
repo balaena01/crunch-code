@@ -163,9 +163,10 @@ export function framing(aspect, view, portrait, heading = 0, elevation = 0) {
   if (atTable(view)) {
     const width = tableWidth(aspect);
     const wide=ease((aspect-.81)/.51);
-    const lens = Math.max(.9,(width+.045)/(aspect*1.17));
+    // Frame the standing host and the near row of controls together.
+    const lens = Math.max(1.3,(width+.045)/(aspect*1.17));
     return { ...base, x:table.x-.078*wide, y:1.91-.128*wide, z:1.42,
-      pitch:-.824+.082*wide, yaw:.094*wide, lens, seat:1 };
+      pitch:-.712+.102*wide, yaw:.094*wide, lens, seat:1 };
   }
   if (view === 'board') {
     const height = Math.max(1.62,.66/aspect);

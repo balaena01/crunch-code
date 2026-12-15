@@ -5,7 +5,8 @@ import { Section, iron, brass, charcoal, wire, light, aqua, red, paint, linen,
   bronze, steel, concrete, fractured, pavement, rust, skyline, bottles, plank, parquet,
   faceUp, faceOut, sample, mains } from './architecture.js';
 import { quarter } from './motion.js';
-import { arcade, dispatch, archive, workshop, doorway, radioDesk } from './stations.js';
+import { arcade, dispatch, archive, workshop, doorway, radioDesk, barStep, stools } from './stations.js';
+import { barMounts } from './ventilation.js';
 
 // The floor and pipe fittings behind the bar are visible from the card seats.
 function serviceBay(b,s) {
@@ -44,6 +45,7 @@ function serviceBay(b,s) {
 }
 
 function reception(b) {
+  barMounts(b,steel,bronze);
   const opening = new T.Path();
   opening.absarc(0,-.37,.9,0,2*Math.PI);
   b.opening(0,1.75,0,8.4,3.5,opening);
@@ -158,9 +160,11 @@ function sideWall(b,s) {
 function shell(b) {
   b.face([0,0,2.2],8.42,8.42,pavement,faceUp,3.52);
   b.face([0,3.5,2.2],8.44,8.44,concrete,faceOut,3);
-  b.block([0,.028,1.31],[5.82,.055,.56],plank);
-  b.face([0,.057,1.31],5.76,.51,parquet,faceUp,3.8);
-  for (const z of [1.055,1.554]) b.block([0,.058,z],[5.81,.009,.025],bronze);
+  const {start,end,top}=barStep;
+  const centre=(start+end)/2;
+  b.block([0,.028,centre],[5.82,.055,end-start],plank);
+  b.face([0,top,centre],5.76,end-start-.05,parquet,faceUp,3.8);
+  for (const z of [start+.025,end-.035]) b.block([0,top+.001,z],[5.81,.009,.025],bronze);
   for (const z of [-1.68,.22,2.2,4.39,6.21]) {
     b.block([0,3.29,z],[8.37,.32,.18],steel);
     b.block([0,3.13,z],[8.33,.03,.3],rust);
@@ -199,18 +203,30 @@ function shell(b) {
 
 function countertop(b) {
   // A few personal effects stay at the bar after the arcade moved east.
+  b.block([.575,.864,.47],[.379,.008,.24],charcoal);
   b.block([.575,.88,.47],[.39,.025,.252],steel);
-  b.block([.611,.91,.498],[.14,.052,.177],plank,[0,.18,0]);
-  b.block([.608,.935,.501],[.127,.017,.168],linen,[0,.18,0]);
-  b.block([.611,.946,.498],[.143,.008,.181],rust,[0,.18,0]);
+  const tilt=[0,.18,0];
+  b.block([.612,.897,.494],[.143,.009,.181],plank,tilt);
+  b.block([.612,.922,.494],[.135,.041,.172],linen,tilt);
+  for (let i=0;i<5;i++) b.block([.612,.905+.008*i,.494],[.136,.001,.174],paint,tilt);
+  b.block([.612,.947,.494],[.143,.009,.181],rust,tilt);
+  b.block([.546,.923,.506],[.013,.058,.182],bronze,tilt);
+  for (const z of [.446,.481,.538,.572]) {
+    b.block([.546+(z-.506)*.18,.95,z],[.018,.005,.008],brass,tilt);
+  }
   b.round([.484,.949,.54],.049,.117,[0xffffff,.33,.15,-23],[0,Math.PI-.31,0],.057);
   b.ring([.484,1.007,.54],.054,.004,bronze,faceUp);
   b.round([.484,1.008,.54],.05,.003,[0x1a1011,.16,.02]);
-  b.ring([.544,.951,.54],.033,.007,steel);
-  b.bottle(.666,.893,.372,.272,true);
-  b.bottle(.77,.86,.41,.321,false);
+  b.ring([.484,1.01,.54],.046,.0009,[0x804523,.22,.05],faceUp);
+  b.ring([.424,.951,.54],.033,.007,steel);
+  b.bottle(.713,.893,.382,.272,true);
+  b.bottle(.827,.86,.41,.321,false);
   b.round([.41,.867,.532],.037,.011,bronze);
-  for (let i=0;i<3;i++) b.block([.581+i*.008,.954+.003*i,.526],[.094,.003,.065],linen,[0,i*.14,0]);
+  for (let i=0;i<3;i++) b.block([.608+i*.008,.953+.003*i,.526],[.094,.003,.065],linen,[0,i*.14,0]);
+  b.label([.624,.9607,.526],.094,.065,7,[-Math.PI/2,0,.28]);
+  b.rod([.563,.956,.469],[.654,.956,.45],.004,paint,6);
+  b.rod([.654,.956,.45],[.667,.956,.447],.002,linen,6);
+  b.rod([.561,.956,.469],[.575,.956,.466],.0045,bronze,8);
   for (const s of [-1,1]) {
     b.bottle(s*1.316,.86,.51,.31,s<0);
     b.bottle(s*1.41,.86,.43,.264,s>0);
@@ -225,6 +241,7 @@ export function buildHall(surface) {
     const b = new Section();
     fill(b);
     const mesh = b.build(surface);
+    if (fill===stools) mesh.name='stools';
     if (fill===countertop) mesh.layers.enable(2);
     mesh.rotation.y = angle;
     mesh.position.set(x,0,z);
@@ -237,6 +254,7 @@ export function buildHall(surface) {
   add(shell,0,0,0);
   add(reception,0,-2,0);
   add(countertop,0,0,0);
+  add(stools,0,0,0);
   add(b => sideWall(b,1),4.2,2.2,-quarter);
   add(b => sideWall(b,-1),-4.2,2.2,quarter);
   add(arcade,4.2,2.2,-quarter);

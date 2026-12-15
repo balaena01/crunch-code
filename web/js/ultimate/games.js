@@ -30,6 +30,7 @@ export class Games {
   constructor({scene,slot,lever,host,canvas,uniforms,defines,casino,lightweight,clear,redraw,signal}) {
     Object.assign(this,{scene,slot,arm:lever,host,canvas,uniforms,defines,casino,lightweight,clear,redraw});
     this.controls=casino.body;
+    this.hostName=label('host');
     this.wheels=drums(slot,uniforms,defines);
     this.epoch=null;
     this.view='desk';
@@ -170,7 +171,7 @@ export class Games {
     const summary=document.createElement('div');
     summary.setAttribute('role','status');
     const controls=[...c.querySelectorAll('.cz-head,.cz-msg,.cz-count,.cz-pot,.cz-potbig,.cz-stack,.cz-hand,.cz-note,.sl-info,.sl-left,.sl-total,.sl-tip')];
-    const state=controls.map(linesOf);
+    const state=controls.map(node=>node.matches('.cz-msg')?this.tableMessage():linesOf(node));
     if (this.edit) state.unshift(this.edit.value+' Cr');
     if (this.help) state.push(...this.rules());
     if (this.view==='slot' && c.querySelector('.sl-run') && !this.spinning) {
@@ -209,9 +210,19 @@ export class Games {
     this.redraw();
   }
 
+  // The shared 2D controls describe the mascot. Only the tavern deals against the host.
+  tableMessage() {
+    const result=this.casino.S?.holdem?.result;
+    const msg=this.controls.querySelector('.cz-msg');
+    if (this.view!=='holdem' || result?.folded!=='cpu' || !msg?.querySelector('.cz-how')) return linesOf(msg);
+    const copy=msg.cloneNode(true);
+    copy.querySelector('.cz-how').textContent=' '+t('casino.holdem.theyFold',{name:this.hostName});
+    return linesOf(copy);
+  }
+
   rules() {
     if (this.view==='double') return [t('casino.double.rule'),t('casino.double.won')];
-    const out=['rule1','rule2','rule3'].map(k=>t('casino.'+this.view+'.'+k,{name:this.casino.name}));
+    const out=['rule1','rule2','rule3'].map(k=>t('casino.'+this.view+'.'+k,{name:this.hostName}));
     const bonus=read(this.controls,'.sl-favline');
     if (bonus) out.push(bonus);
     return out;

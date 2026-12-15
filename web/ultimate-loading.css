@@ -1,0 +1,102 @@
+/* The brass ring and progress bar work before either the logo or WebGL is ready. */
+#ult-arrival {
+  --port-ink: #88f5ff;
+  position: fixed; inset: 0; margin: 0; padding: 0; border: 0; outline: none;
+  width: 100%; height: 100%; max-width: none; max-height: none;
+  background:
+    linear-gradient(90deg, #01070ca3, transparent 32% 68%, #01070ca3),
+    radial-gradient(ellipse at 50% 42%,#113342 0%,#081b27 39%,#050e16 72%);
+  color: var(--port-ink); text-align: center; overflow: hidden;
+  font: 600 14px/1.4 system-ui, "Yu Gothic UI", sans-serif;
+  color-scheme: dark;
+}
+#ult-arrival[open] { display: grid; place-items: center; }
+#ult-arrival:not([open]) { display: none; }
+#ult-arrival::backdrop { background: transparent; }
+#ult-arrival::before, #ult-arrival::after {
+  content: ""; position: absolute; pointer-events: none;
+}
+#ult-arrival::before {
+  inset: 0;
+  background:
+    repeating-linear-gradient(0deg, transparent 0 3px,#040b112e 3px 4px),
+    linear-gradient(90deg,#589cb612 1px,transparent 1px) center / 46px 46px,
+    linear-gradient(0deg,#589cb612 1px,transparent 1px) center / 46px 46px;
+}
+#ult-arrival::after {
+  inset: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+         max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  border: 1px solid #6caaba30;
+  background:
+    linear-gradient(#6fcdd2 0 0) left top,linear-gradient(#6fcdd2 0 0) left top,
+    linear-gradient(#6fcdd2 0 0) right top,linear-gradient(#6fcdd2 0 0) right top,
+    linear-gradient(#6fcdd2 0 0) left bottom,linear-gradient(#6fcdd2 0 0) left bottom,
+    linear-gradient(#6fcdd2 0 0) right bottom,linear-gradient(#6fcdd2 0 0) right bottom;
+  background-size: 18px 2px,2px 18px; background-repeat: no-repeat;
+}
+#ult-arrival section {
+  --port-size: min(66vw,36vh,326px);
+  position: relative; width: min(74vw, 356px); padding-bottom: 4vh;
+}
+.ult-port {
+  display: block; width: var(--port-size); margin: 0 auto clamp(10px,2.6vh,26px);
+  filter: drop-shadow(0 8px 15px #000a);
+}
+.ult-sweep { filter: drop-shadow(0 0 5px #3addefb0); }
+.ult-sweep { transform-origin: center; animation: ult-beacon 5s linear infinite; }
+@keyframes ult-beacon { to { transform: rotate(360deg); } }
+#ult-arrival h1 {
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  width: min(91vw,73vh,660px); height: var(--port-size); display: grid; place-items: center;
+  color: #f0faf9; margin: 0; letter-spacing: .09em; white-space: nowrap;
+  font: 900 clamp(20px, 7.5vw, 34px)/1.1 system-ui,sans-serif;
+  text-shadow: 0 3px #174e5d, 0 0 26px #6fdde633;
+}
+#ult-arrival-title > * { grid-area: 1/1; }
+#ult-arrival-title img {
+  width: 100%; height: auto; opacity: 0; transform: translateY(-14%);
+  filter: drop-shadow(0 5px 5px #02090edb) drop-shadow(0 0 14px #69eaf550);
+}
+#ult-arrival-title img.ready { opacity: 1; }
+#ult-arrival-title:has(.ready) span { opacity: 0; }
+.ult-port-name {
+  display: flex; gap: 12px; align-items: center; justify-content: center;
+  margin-top: 9px; font: 700 12px/1.3 var(--body); letter-spacing: .29em; color: #ffc27c;
+}
+.ult-port-name::before, .ult-port-name::after {
+  content: ""; width: 28px; height: 5px; transform: skew(-32deg);
+  background: repeating-linear-gradient(to right,#dfa264 0 5px,transparent 5px 8px);
+}
+.ult-arrival-meter {
+  height: 8px; margin: clamp(16px,4.4vh,44px) 0 11px;
+  background: #1c3c48; mask: repeating-linear-gradient(to right,#000 0 9px,transparent 9px 12px);
+  overflow: hidden;
+}
+.ult-arrival-meter i { display: block; height: 100%; background: var(--port-ink); }
+#ult-arrival:not([data-stage]) .ult-arrival-meter i {
+  width: 35%; animation: ult-seek 1.35s ease-in-out infinite alternate;
+}
+#ult-arrival[data-stage] .ult-arrival-meter i {
+  transform: scaleX(var(--progress)); transform-origin: left; transition: transform .14s ease;
+}
+@keyframes ult-seek { to { transform: translateX(185%); } }
+.ult-arrival-line { display: flex; align-items: center; min-height: 22px; gap: 12px; color: #c1e4ec; }
+.ult-arrival-count { margin-left: auto; font: bold 15px var(--body); color: var(--port-ink); }
+#ult-arrival button {
+  position: absolute; bottom: max(5vh,calc(env(safe-area-inset-bottom) + 22px)); padding: 0 22px;
+  min-height: 44px; color: #ffc98d; font: 600 13px var(--body); cursor: pointer;
+  background: linear-gradient(110deg, #4a321e, #251e18); border: 1px solid #a37949;
+  clip-path: polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);
+}
+#ult-arrival button:focus-visible, #ult-arrival button:hover { box-shadow: inset 0 0 0 2px #ffd591; }
+@media (max-height: 470px) {
+  #ult-arrival section { --port-size: min(44vh,184px); width: min(50vw,310px); padding: 0; }
+  .ult-port { margin-bottom: 8px; }
+  #ult-arrival h1 { width: min(77vw,100vh,420px); font-size: clamp(19px,6.8vh,30px); }
+  .ult-arrival-meter { margin-top: 14px; }
+  #ult-arrival button { right: max(26px,env(safe-area-inset-right)); padding: 0 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #ult-arrival .ult-sweep, #ult-arrival:not([data-stage]) .ult-arrival-meter i { animation: none; }
+  #ult-arrival[data-stage] .ult-arrival-meter i { transition: none; }
+}

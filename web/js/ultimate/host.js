@@ -26,17 +26,65 @@ export function eyelids(t) {
   return blink;
 }
 
+// Rows from the top of a 1024 px workshop pose. Allow a full mesh row
+// below the jaw even on older, larger heads leaning toward the printer.
+export const customNeck = { rigid:344, end:440 };
+const pixel = 1.7/1024;
+
+// A single rigid transform for the whole face, shared with pointer picking.
+// Roll about the base of the head, then yaw, sway, dip and inhale.
+export function setCustomHead({customHead,head,face,breath}) {
+  const {x:roll,y:side}=head.value;
+  const pivot=(512-320)*pixel;
+  const c=Math.cos(roll), s=Math.sin(roll);
+  const u=Math.cos(side*3.2), v=Math.sin(side*3.2);
+  customHead.value.set(
+    u*c, -u*s, v, side+u*s*pivot,
+    s,    c,   0, breath.value-face.value.w+(1-c)*pivot,
+   -v*c,  v*s, u, .008+.014*face.value.y-v*s*pivot,
+    0,    0,   0, 1,
+  );
+}
+
+// Follow the eye ray through the moving plane in actor space. Iteratively
+// subtract the small displacement used by actorVertex, including depth.
+function customPoint(ray,{customHead,breath}) {
+  const {origin:o,direction:d}=ray;
+  const sx=d.x/d.z, sy=d.y/d.z;
+  const x0=o.x-sx*o.z, y0=o.y-sy*o.z;
+  const m=customHead.value.elements;
+  let x=x0,y=y0;
+  for (let i=0;i<5;i++) {
+    const row=512-y/pixel;
+    const w=ease((customNeck.end-row)/(customNeck.end-customNeck.rigid));
+    const air=breath.value*ease((1-row/1024-.36)/.43)*(1-w);
+    const dx=w*((m[0]-1)*x+m[4]*y+m[12])+.88*x*air;
+    const dy=w*(m[1]*x+(m[5]-1)*y+m[13])+air;
+    const dz=w*(m[2]*x+m[6]*y+m[14])+.48*air;
+    x=x0+sx*dz-dx;
+    y=y0+sy*dz-dy;
+  }
+  return [x,y+.85];
+}
+
 // The relief map already has zero depth outside the drawing. Sample it on
 // the CPU so a click between the locks or beside a sleeve misses the host.
-// Undo the main head and breathing motions from actorVertex in world units.
-export function touchesHost(p,{relief,head,face,breath,frame}) {
-  if (!p || p.y<.86 || p.y>1.73 || Math.abs(p.x)>.42) return false;
-  const neck=ease((p.y-1.198)/.132);
-  const tilt=head.value.x*neck;
-  const x=p.x-head.value.y*neck+tilt*(p.y-1.315);
-  const y=p.y-breath.value*ease((p.y/1.7-.36)/.43)+face.value.w*neck-tilt*p.x;
+export function touchesHost(p,uniforms,localRay) {
+  if (!p || p.y<.86) return false;
+  const {relief,head,face,breath,frame,customHost}=uniforms;
+  let x,y;
+  if (customHost?.value) {
+    [x,y]=customPoint(localRay,uniforms);
+  } else {
+    if (p.y>1.73 || Math.abs(p.x)>.42) return false;
+    const neck=ease((p.y-1.198)/.132);
+    const tilt=head.value.x*neck;
+    x=p.x-head.value.y*neck+tilt*(p.y-1.315);
+    y=p.y-breath.value*ease((p.y/1.7-.36)/.43)+face.value.w*neck-tilt*p.x;
+  }
   const {data,width,height}=relief.value.image;
-  const {left,center,right}=hostFrames[frame.value];
+  const base=512*frame.value;
+  const {left,center,right}=customHost?.value ? {left:base+1,center:base+256,right:base+511} : hostFrames[frame.value];
   const pixel=center+x*1024/1.7;
   if (pixel<left || pixel>right) return false;
   const col=Math.floor(pixel*width/1536),row=Math.floor(y*height/1.7);
@@ -94,7 +142,7 @@ export class HostMotion {
     }
     const inhale=Math.sin(1.84*elapsed+.18*Math.sin(.84*elapsed));
     const air=inhale+.19*Math.cos(3.68*elapsed);
-    const blink=action.frame===1?0:eyelids(elapsed);
+    const blink=action.frame===1 && !uniforms.eyeMap?.value?0:eyelids(elapsed);
     const tilt=.017*Math.sin(elapsed*1.49)-.052*this.turn;
     const side=.0061*Math.sin(elapsed*1.92)+.0115*this.turn;
     const dip=.012*nod+.009*(action.lean || 0);

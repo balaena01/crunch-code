@@ -7,6 +7,7 @@
 import { api } from './api.js';
 import { FolderBrowser } from './newsession.js';
 import { t, LANGS, lang, langPref, setLang } from './i18n.js';
+import { openTavernLoading } from './ultimate-loading.js';
 import { PERMS } from './permission.js';
 import { pushState, enablePush, disablePush } from './push.js';
 import { savePointList } from './savepoint.js';
@@ -80,6 +81,25 @@ export class OptionsMenu {
       this.nav.appendChild(b);
     }
     this.current = 'sound';
+    const shortcut = document.getElementById('btn-ultimate');
+    const query = new URLSearchParams(location.search);
+    this.canEnterTavern = !query.has('replay') && !query.has('raid');
+    if (shortcut && this.canEnterTavern) {
+      shortcut.hidden = false;
+      shortcut.addEventListener('click', () => {
+        if (prefs.ultimate) return;
+        sfx.init();
+        this.set('ultimate', true);
+      });
+    }
+    // Attach the early exit while session restoration is still pending.
+    if (prefs.ultimate && document.getElementById('ult-arrival')?.open) this.loadTavern();
+  }
+
+  loadTavern() {
+    if (this.canEnterTavern) {
+      openTavernLoading(this.prefs, () => this.set('ultimate', false));
+    }
   }
 
   get isOpen() {
@@ -130,6 +150,10 @@ export class OptionsMenu {
     this.prefs[key] = value;
     this.onPref(key, value);
     this.tick();
+    if (key === 'ultimate') {
+      this.close();
+      if (value) this.loadTavern();
+    }
   }
 
   toggle(key, { invert = false, onChange } = {}) {
@@ -284,7 +308,7 @@ export class OptionsMenu {
   }
 
   buildVisual() {
-    const ultimate = this.toggle('ultimate', { onChange: () => this.close() });
+    const ultimate = this.toggle('ultimate');
     ultimate.id = 'opt-ultimate';
     ultimate.setAttribute('aria-label', t('ult.name'));
     this.row(t('ult.name'), t('ult.help'), ultimate);

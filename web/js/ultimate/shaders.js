@@ -1,5 +1,5 @@
 import { celWidth, characterWidth, printer, letter, bell, phonograph } from './motion.js';
-import { hostFrames } from './host.js';
+import { customNeck, hostFrames } from './host.js';
 import { hallMaterials } from './materials.js';
 import { shadowCode } from './game-shadows.js';
 
@@ -15,51 +15,13 @@ vec3 expose(vec3 x) {
 }
 `;
 
-export const lighting = /* glsl */ `
-uniform sampler2D wall;
-uniform sampler2D figures;
+// The room and the moving mechanisms share the same irradiance and BRDF.
+export const surfaceLight = /* glsl */ `
 uniform highp sampler3D volume;
-uniform float time;
-uniform float frame;
-uniform float hologram;
-uniform float printing;
-uniform int hazeSteps;
-uniform vec3 seal;
-varying vec3 world;
-varying vec2 tex;
 const float PI = 3.14159265;
-const vec3 leftPendant = vec3(-.87,1.84,-.45);
-const vec3 rightPendant = vec3(.87,1.84,-.45);
-const vec3 warm = vec3(4.,1.7,.72);
-const vec3 keyPos = vec3(.8,1.56,1.08);
-const vec3 keyPower = vec3(1.82,.61,.24);
-const vec3 fillPos = vec3(-.56,1.48,.96);
-const vec3 fillPower = vec3(.33,1.28,1.79);
-const vec3 printerPos = vec3(${printer.x},${printer.y},${printer.z});
-const vec3 panelPower = vec3(.034,.55,.79);
-vec3 panelPos() { return vec3(sign(hologram)*.56,1.17,.84); }
-vec3 linearRGB(vec3 s) { return s * s; }
 vec3 bounce(vec3 p) {
   vec3 q = texture(volume, (p + vec3(4.2, 0., 2.)) / vec3(8.4, 3.5, 8.4)).rgb;
   return q * q;
-}
-float hash(vec2 p) {
-  vec3 h = fract(p.xyx * vec3(.1031, .103, .0973));
-  h += dot(h, h.yzx + 33.33);
-  return fract((h.x + h.y) * h.z);
-}
-vec2 wallUV(vec3 p) { return (p.xy - vec2(0., 1.23)) / vec2(5.95, 3.35) + .5; }
-const vec2 celSize = vec2(${celWidth}.0,1024.);
-vec2 atlasUV(vec2 uv) {
-  float x = frame < .5 ? ${idle.center}. : frame < 1.5 ? ${reach.center}. : ${give.center}.;
-  return vec2((x + (uv.x - .5)*celSize.x)/1536.,uv.y);
-}
-vec4 character(vec2 uv) {
-  // The atlas has uneven gutters. Anchor each frame at the centre of the coat.
-  vec2 coord = atlasUV(uv);
-  vec2 range = frame < .5 ? ${bounds(idle)} : frame < 1.5 ? ${bounds(reach)} : ${bounds(give)};
-  if (coord.x*1536. < range.x || coord.x*1536. > range.y || uv.y < 0. || uv.y > 1.) return vec4(0.);
-  return texture2D(figures,coord);
 }
 // GGX distribution, Schlick Fresnel and Smith masking. The illustrated surfaces
 // share the scene's lights and exposure, with broader diffuse response in fabric.
@@ -76,6 +38,54 @@ vec3 brdf(vec3 dir, vec3 intensity, vec3 v, vec3 n, vec3 base, float rough, floa
   vec3 diffuse = (1.-F)*(1.-metal)*base/PI;
   float diffuseCos = max(0.,(dot(n,l)+wrap)/(1.+wrap));
   return (diffuse*diffuseCos + F*ggx*mask*nl)*intensity / (.28+dot(dir,dir));
+}
+`;
+
+export const lighting = surfaceLight + /* glsl */ `
+uniform sampler2D wall;
+uniform sampler2D figures;
+uniform bool customHost;
+uniform float time;
+uniform float frame;
+uniform float hologram;
+uniform float printing;
+uniform int hazeSteps;
+uniform vec3 seal;
+#ifdef VINYL
+uniform vec2 musicLight;
+#endif
+varying vec3 world;
+varying vec2 tex;
+const vec3 leftPendant = vec3(-.87,1.84,-.45);
+const vec3 rightPendant = vec3(.87,1.84,-.45);
+const vec3 warm = vec3(4.,1.7,.72);
+const vec3 keyPos = vec3(.8,1.56,1.08);
+const vec3 keyPower = vec3(1.82,.61,.24);
+const vec3 fillPos = vec3(-.56,1.48,.96);
+const vec3 fillPower = vec3(.33,1.28,1.79);
+const vec3 printerPos = vec3(${printer.x},${printer.y},${printer.z});
+const vec3 panelPower = vec3(.034,.55,.79);
+vec3 panelPos() { return vec3(sign(hologram)*.56,1.17,.84); }
+vec3 linearRGB(vec3 s) { return s * s; }
+float hash(vec2 p) {
+  vec3 h = fract(p.xyx * vec3(.1031, .103, .0973));
+  h += dot(h, h.yzx + 33.33);
+  return fract((h.x + h.y) * h.z);
+}
+vec2 wallUV(vec3 p) { return (p.xy - vec2(0., 1.23)) / vec2(5.95, 3.35) + .5; }
+const vec2 celSize = vec2(${celWidth}.0,1024.);
+vec2 atlasUV(vec2 uv) {
+  float x = frame < .5 ? ${idle.center}. : frame < 1.5 ? ${reach.center}. : ${give.center}.;
+  if (customHost) x = 256. + 512.*frame;
+  return vec2((x + (uv.x - .5)*celSize.x)/1536.,uv.y);
+}
+vec4 character(vec2 uv) {
+  // The atlas has uneven gutters. Anchor each frame at the centre of the coat.
+  vec2 coord = atlasUV(uv);
+  vec2 range = frame < .5 ? ${bounds(idle)} : frame < 1.5 ? ${bounds(reach)} : ${bounds(give)};
+  if (customHost) range = vec2(1.,511.) + 512.*frame;
+  if (coord.x*1536. < range.x || coord.x*1536. > range.y || uv.y < 0. || uv.y > 1.) return vec4(0.);
+  return texture2D(figures,coord);
 }
 float noise(vec2 p) {
   vec2 a = floor(p), f = fract(p);
@@ -120,6 +130,20 @@ vec3 scatter(vec3 pos) {
   east -= dir*clamp(dot(east,dir),0.,len);
   west -= dir*clamp(dot(west,dir),0.,len);
   lamps += vec3(.52,.058,.015)*exp(-26.*dot(east,east)) + vec3(.49,.269,.064)*exp(-26.*dot(west,west));
+  #ifdef VINYL
+    // The platter is drawn after the cached counter. Catch the pendant in
+    // the grooves along the half-vector, independent of the label rotation.
+    if (musicLight.x>0.) {
+      vec3 centre=vec3(${phonograph.x}-.036,${phonograph.y}+.083,${phonograph.z});
+      vec2 groove=pos.xz-centre.xz;
+      float radius=length(groove);
+      vec2 halfDir=normalize(rightPendant-centre).xz+normalize(cameraPosition-centre).xz;
+      float glint=abs(dot(halfDir,groove))/max(radius*length(halfDir),.0001);
+      float band=smoothstep(.045,.051,radius)*(1.-smoothstep(.133,.14,radius));
+      band*=1.-smoothstep(.003,.009,abs(pos.y-centre.y));
+      lamps+=vec3(.106,.048,.013)*musicLight.x*band*pow(glint,38.);
+    }
+  #endif
   return sum * (len*stepSize) + lamps;
 }
 `;
@@ -139,6 +163,9 @@ void main() {
   world = p.xyz;
   bakedUV = lightUV;
   tex = uv;
+  // The top of decal 5 is fixed at V=.495. Reveal the stock through the
+  // rollers instead of shrinking all of the printed lines into the slit.
+  if (finish.z==-4. && finish.y<0.) tex.y=mix(.495,uv.y,length(modelMatrix[1].xyz));
   N = mat3(modelMatrix) * normal;
   pigment = albedo;
   prop = finish;
@@ -186,7 +213,7 @@ void main() {
 
   } else if (kind > .5) {
     c *= kind;
-    if (kind > 6.) c *= .38 + printing;
+    if (kind > 6.) c *= .15 + .32*printing;
     if (prop.x < 0.) {
       float centre = pow(max(0.,dot(n,v)),2.);
       float age = .65+.35*smoothstep(.0,.143,min(tex.y,1.-tex.y));
@@ -292,7 +319,7 @@ void main() {
   if (kind==0. && playRadius>0.) c *= 1.-.64*occlusion(world,n);
   vec3 hot = printerPos-world;
   hot.x *= .55;
-  c += vec3(.03,.64,.8)*(.065+printing)*exp(-390.*dot(hot,hot));
+  c += vec3(.03,.64,.8)*(.044+.34*printing)*exp(-790.*dot(hot,hot));
   vec3 light = max(c+scatter(world),vec3(0.));
   #ifndef FLOAT_LIGHT
     light = sqrt(light)*.5;
@@ -303,6 +330,8 @@ void main() {
 `;
 
 export const actorVertex = /* glsl */ `
+uniform bool customHost;
+uniform mat4 customHead;
 uniform float breath;
 uniform float time;
 uniform vec3 head;
@@ -343,6 +372,18 @@ void main() {
   // Raise the shoulders with the head. The feet stay planted.
   vec4 q = modelMatrix * vec4(p,1.);
   advance = 0.;
+  // Workshop poses have no separate hair or sleeve layers. Blend only
+  // below the jaw, including the lift from breathing in the rigid motion.
+  if (customHost) {
+    float row = (1.-uv.y)*1024.;
+    float w = 1.-smoothstep(${customNeck.rigid}.,${customNeck.end}.,row);
+    vec3 body = p+vec3(.88*p.x,1.,.48)*breath*smoothstep(.36,.79,uv.y);
+    vec3 skull = (customHead*vec4(p,1.)).xyz;
+    basis *= mat3(1.)+w*(mat3(customHead)-mat3(1.));
+    world = (modelMatrix*vec4(mix(body,skull,w),1.)).xyz;
+    gl_Position = projectionMatrix*viewMatrix*vec4(world,1.);
+    return;
+  }
   // Skin the painted arm to the solved elbow and grip. The diagonal feather
   // lies in the transparent gap under the sleeve, clear of the pocket.
   if (frame > .5 && frame < 1.5) {
@@ -407,13 +448,24 @@ void main() {
 }
 `;
 
-export const actorFragment = lighting + exposure + /* glsl */ `
+// Apply moving diffuse light after caching the room, and directly to the
+// foreground host. The baked irradiance volume stays immutable.
+export const indirect = /* glsl */ `
+uniform highp sampler3D reflectedField;
+vec3 liveBounce(vec3 p) {
+  vec3 q = texture(reflectedField, (p + vec3(4.2,0.,2.)) / vec3(8.4,3.5,8.4)).rgb;
+  return q*q;
+}
+`;
+
+export const actorFragment = lighting + exposure + indirect + /* glsl */ `
 uniform vec3 dealer;
 uniform vec4 face;
 uniform vec4 lamps;
 uniform vec4 sweep;
 uniform vec4 flair;
 uniform sampler2D relief;
+uniform highp sampler2D eyeMap;
 uniform highp sampler2D distanceBuffer;
 uniform vec2 depthStep;
 uniform float printSheet;
@@ -433,6 +485,83 @@ float outline(float alpha) {
   float offset = 1.65 + (noise(pos)-.5)*6.7+(noise(pos*2.6)-.5)*1.7;
   // Explicit LOD avoids a dotted seam where the UV offset meets solid ink.
   return textureLod(figures,atlasUV(tex+normalize(grad)*px*offset),0.).a;
+}
+
+// Workshop eyes stay in atlas space, before any head or neck motion.
+// Slide the original lash over the iris and expose the local cheek colour.
+vec3 workshopEyes(vec3 rgb,vec2 at) {
+  vec2 p=vec2(at.x*1536.,(1.-at.y)*1024.);
+  if (p.y>344. || all(equal(face.xyz,vec3(0.))) || any(notEqual(textureSize(eyeMap,0),ivec2(1536,4)))) return rgb;
+  int x=int(p.x);
+  vec4 span=texelFetch(eyeMap,ivec2(x,0),0);
+  if (p.y<span.x || p.y>=span.w) return rgb;
+  vec4 skin=texelFetch(eyeMap,ivec2(x,1),0);
+  vec4 travel=texelFetch(eyeMap,ivec2(x,2),0);
+  vec4 clip=texelFetch(eyeMap,ivec2(x,3),0);
+  if (p.y<clip.x) return rgb;
+  float blink=clamp(face.z,0.,1.);
+  if (clip.y>0.) return mix(rgb,skin.rgb,smoothstep(0.,.8,blink));
+  if (clip.z>0.) {
+    // Thick straight lashes can touch both the pupil and the fringe.
+    // Use clean ink from the lash centre for the closing arc.
+    float u=(p.x-travel.x)/(travel.y+1.-travel.x);
+    float arch=4.*u*(1.-u);
+    float thickness=span.y-span.x-2.;
+    float lid=span.y+blink*(travel.w*(2.5+3.*arch));
+    if (blink>0.) {
+      vec3 ink=textureLod(figures,vec2(clip.z/1536.,1.-clip.w/1024.),0.).rgb;
+      float band=thickness*mix(1.,.44+.3*arch,blink);
+      float fade=smoothstep(0.,.45,blink);
+      vec3 base=mix(rgb,skin.rgb,fade);
+      if (p.y<lid-band) return base;
+      if (p.y<lid+1.) {
+        float alpha=smoothstep(lid-band,lid-band+1.,p.y)*(1.-smoothstep(lid-1.,lid+1.,p.y));
+        return mix(p.y<lid ? base : mix(rgb,skin.rgb,smoothstep(.55,1.,blink)),ink,alpha);
+      }
+      if (p.y>=span.z) return mix(rgb,skin.rgb,smoothstep(.55,.9,blink));
+    }
+    // The pupil meets a sloping lash. Carry its horizontal motion into
+    // the ink and ease vertical motion in below it. Clamping to a single
+    // source row here cuts a horizontal step through the pupil.
+    float below=p.y-span.y;
+    float overlap=thickness*.4;
+    if (below<=-overlap || p.y>=span.z) return rgb;
+    vec2 delta=clamp(face.xy,-1.,1.)*travel.zw*vec2(.72,.52)*skin.a;
+    float sx=p.x-delta.x*smoothstep(-overlap,0.,below);
+    vec4 limits=texelFetch(eyeMap,ivec2(int(sx),0),0);
+    float sy=min(p.y+delta.y*smoothstep(0.,thickness*.6,below),limits.z-.5);
+    float fade=smoothstep(0.,2.,min(span.z-p.y,limits.z-p.y));
+    vec3 gaze=textureLod(figures,vec2(sx/1536.,1.-sy/1024.),0.).rgb;
+    if (abs(sx-clip.z)>.23*(travel.y-travel.x)) fade*=smoothstep(.38,.75,max(max(gaze.r,gaze.g),gaze.b));
+    return mix(mix(rgb,gaze,fade),skin.rgb,smoothstep(.65,1.,blink));
+  }
+  float fold=mix(span.y,span.z,.78);
+  float lid=mix(span.y,fold,blink);
+  float bottom=mix(span.z,fold,blink*blink);
+  float slide=lid-span.y;
+  vec3 color=rgb;
+  if (blink==0. && (p.y<span.y || p.y>=span.z)) return rgb;
+  if (p.y<lid) {
+    float source=clamp(p.y-slide,span.x+2.,max(span.x+2.,span.y-2.));
+    color=mix(skin.rgb,textureLod(figures,vec2(at.x,1.-source/1024.),0.).rgb,
+              smoothstep(span.x+.5,span.x+1.5,p.y-slide));
+  } else if (p.y>=bottom) {
+    color=mix(rgb,skin.rgb,smoothstep(.0,.8,blink));
+  } else {
+    // Pin the outline. Move highlights, pupils and iris together within
+    // the aperture, using the source column's own upper and lower limits.
+    vec2 delta=clamp(face.xy,-1.,1.)*travel.zw;
+    float sx=clamp(p.x-delta.x*skin.a,travel.x+.5,travel.y+.5);
+    vec4 limits=texelFetch(eyeMap,ivec2(int(sx),0),0);
+    float cut=texelFetch(eyeMap,ivec2(int(sx),3),0).x;
+    if (p.y<cut) return rgb;
+    if (limits.z>limits.y) {
+      float taper=smoothstep(0.,5.,min(p.y-span.y,span.z-p.y));
+      float sy=clamp(p.y+delta.y*taper,limits.y+.5,limits.z-.5);
+      color=textureLod(figures,vec2(sx/1536.,1.-sy/1024.),0.).rgb;
+    }
+  }
+  return color;
 }
 
 // Cel coordinates are in source pixels, positive y up. Use the original
@@ -477,6 +606,7 @@ vec3 relight(vec4 shape, vec3 paint, float border) {
   // Diffuse bounce and occlusion under bangs, the scarf, and between the
   // sleeves and torso. Both key lights and pendants also shade the furniture.
   vec3 ambient = vec3(.235,.235,.302)+2.15*bounce(p+n*.09);
+  ambient += 1.45*liveBounce(p+n*.09);
   ambient *= (.8+.2*n.y)*shape.a;
   vec3 lit = paint*ambient;
   lit += brdf(keyPos-p,keyPower,v,n,paint,rough,0.,.18);
@@ -513,7 +643,7 @@ void main() {
   if (gl_FragCoord.z > texture2D(distanceBuffer,gl_FragCoord.xy*depthStep).r+.0000004) discard;
   vec4 a = character(tex);
   vec2 at = atlasUV(tex);
-  if (frame > 1.5) {
+  if (!customHost && frame > 1.5) {
     // Trace the inside seam, the cuffs and the envelope in the third cel.
     // Positive y runs down from the top of the drawing.
     vec2 p = vec2((tex.x-.5)*celSize.x,(1.-tex.y)*celSize.y);
@@ -536,7 +666,7 @@ void main() {
     }
   }
   // The printer owns the slip until its top edge meets the fingers.
-  if (frame > .5 && frame < 1.5 && printSheet > .5) {
+  if (!customHost && frame > .5 && frame < 1.5 && printSheet > .5) {
     vec2 pt = vec2(at.x*1536.,(1.-at.y)*1024.);
     if (pt.x < 533. && pt.y > 439.+.19*(pt.x-512.)) discard;
   }
@@ -545,7 +675,11 @@ void main() {
   if (alpha < .02) discard;
   vec4 shape = texture2D(relief,at);
   vec2 eye = (tex-.5)*celSize;
-  if (frame>.5 && frame<1.5) eye -= eye.x < -42. ? vec2(-66.,302.) : vec2(-20.,318.);
+  if (customHost) {
+    eye=vec2(1024.);
+    a.rgb=workshopEyes(a.rgb,at);
+  }
+  else if (frame>.5 && frame<1.5) eye -= eye.x < -42. ? vec2(-66.,302.) : vec2(-20.,318.);
   else {
     float side=sign(eye.x);
     eye-=vec2(side*(frame<.5?30.05:29.95)+(frame<.5?1.25:.54),335.28+.82*side);
@@ -559,7 +693,7 @@ void main() {
   // Keep deep navy ink even under bright sources. The spirals emit light
   // independently of the skin so they remain legible under the fringe.
   float teal = smoothstep(.32,.71,a.g-a.r)*smoothstep(.5,.93,a.b);
-  col += vec3(.002,.55,.75)*teal*(.39+smoothstep(1.32,1.43,world.y-dealer.y));
+  if (!customHost) col += vec3(.002,.55,.75)*teal*(.39+smoothstep(1.32,1.43,world.y-dealer.y));
   // Reflected light around the luminous eyes follows the change of pose.
   col += vec3(.002,.082,.113)*exp(-dot(eye,eye)/426.)*(1.-face.z);
   vec3 line = vec3(.001,.003,.013) + border*mix(vec3(.002,.015,.022),vec3(.025,.011,.003),smoothstep(.38,.62,tex.x));

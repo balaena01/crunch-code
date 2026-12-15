@@ -1,5 +1,6 @@
 import * as T from '../../vendor/three/three.module.min.js';
-import { exposure } from './shaders.js';
+import { exposure, indirect } from './shaders.js';
+import { meter } from './music-light.js';
 import { gameShadows } from './game-shadows.js';
 import { counterReflection } from './reflections.js';
 import { machinery } from './industry.js';
@@ -43,7 +44,7 @@ void main() {
 
 // Apply moving light to the cached color using the same world position as
 // the original BRDF pass. The perspective camera uses .04 and 24 m clips.
-const atmosphere = /* glsl */ `
+const atmosphere = indirect + /* glsl */ `
 uniform mat4 inverseLens;
 uniform mat3 orientation;
 uniform float time;
@@ -53,6 +54,7 @@ uniform vec4 lamps;
 uniform vec4 sweep;
 uniform vec4 motor;
 uniform vec4 flair;
+uniform vec2 musicLight;
 
 vec3 glass(vec3 sky,vec3 ray) {
   float tx = (4.2-sign(ray.x)*cameraPosition.x)/max(.00001,abs(ray.x));
@@ -75,7 +77,29 @@ vec3 glass(vec3 sky,vec3 ray) {
   vec3 wet=sky*sky*hue*vec3(.82,.76,.84)*clouds;
   wet+=color*(.014+.28*amount+cone*(.039+.13*lamps.w)+.17*sweep.z);
   wet+=lamps.w*lamps.rgb*vec3(.22,.047,.04)+.063*flair.rgb*flair.a;
+  if (musicLight.y>0. && tz<tx) {
+    // Light reflected in the wet inner edge of the round brass aperture.
+    vec2 rim=p-vec2(0.,1.38);
+    float edge=smoothstep(.12,.68,dot(rim,rim));
+    wet+=color*musicLight.y*(.016+.14*edge)*(.82+amount)*max(1.-wet,0.);
+  }
   return sqrt(max(wet,vec3(0.)));
+}
+
+// Pair the shades and the long ceiling tubes with their pools on the floor.
+// The tubes are line sources: measure from the nearest point on each one.
+vec3 aisleLight(vec3 p) {
+  vec2 station=vec2(abs(p.x)-2.49,p.z-2.2);
+  vec2 rail=vec2(abs(p.x)-.8,max(0.,abs(p.z-2.145)-1.215));
+  vec3 bulb=p.x>0. ? vec3(.099,.023,.009) : vec3(.074,.045,.014);
+  vec3 tube=vec3(.003,.047,.055);
+  if (p.y<.12) {
+    vec3 floorLight=bulb/(1.+2.7*dot(station,station))+tube/(1.+7.*dot(rail,rail));
+    return floorLight*(1.-smoothstep(.06,.12,p.y));
+  }
+  vec3 shade=vec3(station,p.y-2.34), strip=vec3(rail,p.y-2.94);
+  vec3 ceiling=5.*bulb/(1.+24.*dot(shade,shade))+7.*tube/(1.+52.*dot(strip,strip));
+  return ceiling*smoothstep(2.,2.25,p.y);
 }
 
 vec3 dynamicLight(vec3 c,float surface,vec2 uv) {
@@ -83,8 +107,12 @@ vec3 dynamicLight(vec3 c,float surface,vec2 uv) {
   if (surface<.5) return glass(c,ray);
   float d=texture2D(distanceBuffer,gl_FragCoord.xy*depthStep).r;
   vec3 p=cameraPosition+ray*(.96/(24.-23.96*d));
-  if (p.z>1.4 || abs(p.x)>3.) return c;
   vec3 lit=c*c;
+  lit+=(lit+.035)*liveBounce(p);
+  if (musicLight.y>0. && (p.y<.12 || p.y>2.)) {
+    lit+=musicLight.y*aisleLight(p)*(.32+lit)*max(1.-lit,0.);
+  }
+  if (p.z>1.4 || abs(p.x)>3.) return sqrt(lit);
   // The passing lamp, the pendant regulators and the brass bell illuminate
   // different parts of the room. The falloff is in metres, not screen space.
   vec3 lamp=p-vec3(.79*sweep.x,1.38+.79*sweep.y,-1.59);
@@ -104,6 +132,29 @@ vec3 dynamicLight(vec3 c,float surface,vec2 uv) {
   float cone=abs(abs(beam.x)-.87)/(.1+span*.23);
   float shaft=clamp(1.-cone*cone,0.,1.)*clamp(1.-abs(beam.z+.45)*4.,0.,1.);
   lit+=vec3(.086,.043,.016)*shaft*shaft*span*(1.-span)*(1.+.54*sweep.w);
+  if (musicLight.y>0.) {
+    // The warmer, faster response stays close to the filaments. Roll it
+    // off in the highlights instead of clipping the glass or the brass.
+    float amber=.084*glow+.064*rack+1.4*shaft*shaft*span*(1.-span);
+    vec3 spill=vec3(1.,.49,.16)*musicLight.x*amber;
+    // The inner brass ring remains visible even when the phone crops both pendants.
+    vec2 port=p.xy-vec2(0.,1.38);
+    vec2 rim=vec2(dot(port,port)-.68,p.z+1.91);
+    spill+=lamps.rgb*musicLight.y*(.083*light+.91/(1.+32.*dot(rim,rim)));
+    if (p.z>.32 && p.y>.85 && p.y<.96) {
+      vec3 led=(p-vec3(${meter.x},${meter.y},${meter.z}))*vec3(9.,22.,18.);
+      float reach=1.-smoothstep(.039,.05,abs(p.y-${meter.y}));
+      spill+=vec3(.016,.61,.57)*musicLight.x*reach/(1.+dot(led,led));
+      // Follow the reflected view ray from the varnish to the rear window.
+      vec2 image=(p.xz+ray.xz*(.52/max(.08,-ray.y))+vec2(0.,1.91))*vec2(1.6,.78);
+      float varnish=1.-smoothstep(.003,.01,abs(p.y-.86));
+      spill+=lamps.rgb*musicLight.y*.39*varnish/(1.+dot(image,image));
+    }
+    // Fade before the fast exit at the edge of the bar, including on pans
+    // across the floorboards and the foot rail.
+    float edge=max(p.z-1.4,abs(p.x)-3.);
+    lit+=spill*(.095+lit)*max(1.-lit,0.)*(1.-smoothstep(-.36,0.,edge));
+  }
   vec3 bell=p-vec3(.27,.96,.78);
   lit+=(lit+.11)*vec3(1.,.45,.083)*sweep.z*.069/(.029+dot(bell,bell));
   // The suspended equipment casts light on the wood and the bottle rack.
@@ -178,8 +229,8 @@ export function optics(renderer,camera,scene,actor,uniforms,defines) {
     lightBuffer:{ value:light.texture },background:{ value:image.texture },glare:{ value:blur.texture },cache:{ value:false },
     pixel:{ value:new T.Vector2() },extent:{ value:new T.Vector2() },inverseLens:{ value:camera.projectionMatrixInverse },
     orientation:{ value:new T.Matrix3() },time:uniforms.time,hazeSteps:uniforms.hazeSteps,
-    lamps:uniforms.lamps,sweep:uniforms.sweep,motor:uniforms.motor,flair:uniforms.flair,
-    distanceBuffer:uniforms.distanceBuffer,depthStep:uniforms.depthStep,
+    lamps:uniforms.lamps,sweep:uniforms.sweep,motor:uniforms.motor,flair:uniforms.flair,musicLight:uniforms.musicLight,
+    distanceBuffer:uniforms.distanceBuffer,depthStep:uniforms.depthStep,reflectedField:uniforms.reflectedField,
   };
   const pass = fragmentShader => new T.ShaderMaterial({defines,uniforms:values,vertexShader,fragmentShader,depthTest:false,depthWrite:false});
   const prefilter=pass(downsample), compose=pass(finish), cached=pass(still);
@@ -193,6 +244,18 @@ export function optics(renderer,camera,scene,actor,uniforms,defines) {
   renderer.autoClear=false;
   return {
     moving,
+    prepare() {
+      // Include the off-camera reels and board with the same render target
+      // as their first visible frame. Keep polling out of the render loop.
+      const pending=[renderer.compileAsync(moving,camera),renderer.compileAsync(actor,camera)];
+      renderer.setRenderTarget(light);
+      try {
+        pending.push(renderer.compileAsync(scene,camera));
+      } finally {
+        renderer.setRenderTarget(null);
+      }
+      return Promise.all(pending);
+    },
     invalidate() { dirty=true; },
     resize(w,h) {
       light.setSize(w,h);

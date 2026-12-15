@@ -41,6 +41,57 @@
   <link rel="stylesheet" href="/monitor.css">
 </head>
 <body>
+  <dialog id="ult-arrival" aria-labelledby="ult-arrival-title" aria-describedby="ult-arrival-status">
+    <section>
+      <svg class="ult-port" viewBox="0 0 260 260" fill="none" aria-hidden="true">
+        <defs>
+          <radialGradient id="ult-glass" cx=".4" cy=".33" r=".67">
+            <stop stop-color="#226175"/><stop offset=".72" stop-color="#0b3040"/><stop offset="1" stop-color="#04131e"/>
+          </radialGradient>
+          <linearGradient id="ult-metal" x2=".9" y2="1">
+            <stop stop-color="#cab797"/><stop offset=".23" stop-color="#605246"/>
+            <stop offset=".52" stop-color="#211e21"/><stop offset=".83" stop-color="#986340"/><stop offset="1" stop-color="#e4b46e"/>
+          </linearGradient>
+        </defs>
+        <circle cx="130" cy="130" r="118" stroke="#477782" stroke-dasharray="1 5.18"/>
+        <path d="M130 1v17m0 224v17M1 130h17m224 0h17" stroke="#ffa44e" stroke-width="2"/>
+        <circle cx="130" cy="130" r="103" fill="#101922" stroke="url(#ult-metal)" stroke-width="8"/>
+        <circle cx="130" cy="130" r="95" stroke="#ddaa6d" stroke-width="4" stroke-linecap="round" stroke-dasharray=".5 36.806"/>
+        <circle cx="130" cy="130" r="89" fill="url(#ult-glass)" stroke="#41646d"/>
+        <circle class="ult-sweep" cx="130" cy="130" r="81" stroke="currentColor" stroke-width="2" stroke-dasharray="93 12 18 131.47"/>
+        <path d="M63 107h134M57 121h146M57 135h146M60 149h140M65 163h130M83 85h94M83 178h94" stroke="#85dce7" stroke-opacity=".12"/>
+      </svg>
+      <h1 id="ult-arrival-title">
+        <span data-i18n="ult.brand">CRUNCH CODE</span>
+        <img src="/assets/branding/logo/crunch-logo.png" alt="" loading="lazy" fetchpriority="high" decoding="async">
+      </h1>
+      <div class="ult-port-name" data-i18n="ult.sub">GUILD TAVERN</div>
+      <div class="ult-arrival-meter" aria-hidden="true"><i></i></div>
+      <div class="ult-arrival-line">
+        <span id="ult-arrival-status" role="status" data-i18n="ult.loading"></span>
+        <span class="ult-arrival-count" aria-hidden="true"></span>
+      </div>
+    </section>
+    <button type="button" hidden data-i18n="ult.load.exit"></button>
+  </dialog>
+  <script>
+    // Cover a saved tavern before the 2D layout or its module graph can paint.
+    try {
+      const logo = document.querySelector('#ult-arrival-title img');
+      const showLogo = () => logo.classList.toggle('ready', logo.naturalWidth > 0);
+      logo.addEventListener('load', showLogo, { once: true });
+      if (logo.complete) showLogo();
+      const query = new URLSearchParams(location.search);
+      if (!query.has('replay') && !query.has('raid') && JSON.parse(localStorage.getItem('adhd-herness:settings:v1'))?.ultimate) {
+        const gate = document.getElementById('ult-arrival');
+        const keepOpen = event => event.preventDefault();
+        gate.oncancel = keepOpen;
+        gate.showModal();
+        // Recover if the application scripts never take over this dialog.
+        setTimeout(() => { if (gate.open && gate.oncancel === keepOpen) gate.close(); }, 12000);
+      }
+    } catch { /* Storage may be disabled. The normal startup still runs. */ }
+  </script>
   <div id="app">
     <header class="hud">
       <div class="brand">
@@ -60,7 +111,10 @@
       <button class="chip music-entry" id="btn-music" type="button" aria-haspopup="dialog" data-i18n-aria-label="ult.musicTitle" data-i18n-title="ult.musicTitle" hidden></button>
       <button class="chip icon" id="btn-sound" aria-label="Sound on/off" title="Mute on/off" data-i18n-aria-label="html.sound.aria" data-i18n-title="html.sound.title">🔊</button>
       <button class="chip tailnet-btn" id="btn-tailnet" hidden title="Open from your own devices over Tailscale" data-i18n-title="html.tailnet.title"><i class="tn-dot" aria-hidden="true"></i><span>TAILNET</span></button>
-      <button class="chip" id="btn-options" title="OPTIONS (Ctrl+,)">⚙ OPTIONS</button>
+      <div id="hud-options">
+        <button class="chip" id="btn-ultimate" type="button" data-i18n-title="ult.enter" data-i18n-aria-label="ult.enter" hidden>3D</button>
+        <button class="chip" id="btn-options" title="OPTIONS (Ctrl+,)">⚙ OPTIONS</button>
+      </div>
     </header>
 
     <nav id="sessions" class="sessions" aria-label="Sessions" data-i18n-aria-label="html.sessions.aria"></nav>

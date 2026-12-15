@@ -6,41 +6,77 @@ import { ease, watch as watchPoint } from './motion.js';
 const tau=Math.PI*2;
 const sides=[-1,1];
 const cross=[0,Math.PI/2,0];
-const sail=[0x915532,.73,.24];
+const sail=[0xc98044,.65,.24,-3];
 
 export function skyline({Metal,root,add,iron,brass,zinc,copper,rubber,signal,amber,red,lit}) {
   const ferry=new T.Group();
   root.add(ferry);
   const ship=new Metal();
-  ship.put(new T.SphereGeometry(.134,24,14).scale(2.83,1,1),[0,0,0],sail);
+  // The skin bulges between retaining bands. Use a lathe with the same
+  // axial stations as the straps, including the narrower nose and tail.
+  const skin=[];
+  for (let i=-24;i<=24;i++) {
+    const x=Math.min(.379,Math.max(-.379,i*.081/5));
+    const r=.134*Math.sqrt(1-(x/.379)**2);
+    skin.push(new T.Vector2(r*(1+.038*Math.sin(i*Math.PI/5)**2),x));
+  }
+  ship.put(new T.LatheGeometry(skin,28),[0,0,0],sail,[0,0,-Math.PI/2]);
   for (let i=-4;i<=4;i++) {
     const x=i*.081, r=.135*Math.sqrt(1-(x/.38)**2);
     ship.put(new T.TorusGeometry(r,.005,5,19),[x,0,0],i%2?iron:brass,cross);
-    for (const s of sides) ship.box([x,0,s*r],[.059,.021,.011],i%2?amber:iron);
+    for (const s of sides) {
+      ship.box([x,0,s*r],[.054,.026,.019],iron);
+      ship.box([x,0,s*(r+.011)],[.042,.012,.006],i%2?amber:brass);
+      ship.box([x,.019,s*(r+.006)],[.018,.01,.007],copper);
+    }
   }
   ship.box([0,.134,0],[.34,.013,.029],iron);
   ship.box([.15,.165,0],[.007,.072,.007],zinc);
   ship.disc([.15,.204,0],.011,.013,red);
   ship.box([-.037,-.166,0],[.396,.068,.113],iron);
+  ship.box([-.037,-.137,0],[.416,.009,.126],brass);
+  ship.box([-.037,-.201,0],[.414,.012,.128],rubber);
   for (const s of sides) {
     ship.box([-.354,s*.084,0],[.132,.069,.018],zinc,[0,0,-s*.67]);
-    ship.box([-.354,s*.088,.011],[.079,.022,.009],red,[0,0,-s*.67]);
+    ship.box([-.358,.002,s*.087],[.127,.015,.078],iron,[0,s*.58,0]);
+    for (const side of sides) {
+      ship.box([-.354,s*.088,side*.011],[.079,.014,.009],red,[0,0,-s*.67]);
+      ship.strut([side*.242,-.051,s*.09],[side*.127,-.138,s*.059],.005,zinc);
+      ship.strut([side*.162,-.081,s*.086],[side*.042,-.138,s*.059],.004,iron);
+    }
     ship.box([s*.14,-.124,0],[.019,.077,.044],copper,[0,0,s*.22]);
-    ship.box([-.211,-.125,s*.096],[.153,.044,.044],rubber);
-    ship.box([-.284,-.125,s*.096],[.039,.031,.038],signal);
+    ship.put(new T.CylinderGeometry(.03,.025,.138,12),[-.211,-.125,s*.096],iron,[0,0,-Math.PI/2]);
+    for (let i=0;i<4;i++) {
+      ship.put(new T.CylinderGeometry(.032,.032,.007,12),[-.27+i*.024,-.125,s*.096],brass,[0,0,-Math.PI/2]);
+    }
+    ship.put(new T.CylinderGeometry(.018,.024,.035,12),[-.289,-.125,s*.096],signal,[0,0,-Math.PI/2]);
+    ship.strut([-.15,-.153,s*.055],[-.193,-.124,s*.096],.013,iron);
     ship.box([0,-.192,s*.056],[.336,.011,.009],brass);
-    for (let i=-2;i<=2;i++) ship.box([i*.046+.021,-.155,s*.057],[.036,.026,.008],lit);
+    for (let i=-2;i<=2;i++) {
+      const x=i*.046+.021;
+      ship.box([x,-.158,s*.057],[.036,.026,.008],i%3?lit:amber);
+      ship.box([x,-.158,s*.062],[.003,.027,.004],iron);
+    }
+    ship.box([.144,-.162,s*.057],[.02,.035,.008],signal);
+    ship.box([.354,.002,s*.052],[.049,.042,.026],iron,[0,s*.48,0]);
+    ship.disc([.363,.003,s*.066],.017,.01,lit);
   }
-  ship.disc([.363,.009,.036],.026,.031,lit);
   add(ship,0,0,0,ferry);
   const crate=new Metal();
   for (const s of sides) {
     crate.box([s*.112,-.087,0],[.006,.18,.006],rubber);
     crate.box([s*.116,-.209,0],[.014,.132,.142],brass);
+    crate.box([0,-.213+s*.061,0],[.25,.009,.154],iron);
+    for (const side of sides) {
+      crate.strut([s*.109,-.16,side*.074],[0,-.242,side*.074],.009,zinc);
+    }
   }
   crate.box([0,-.216,0],[.244,.128,.137],copper);
-  for (let i=-4;i<=4;i++) crate.box([i*.025,-.215,.068],[.009,.113,.007],iron);
-  crate.box([0,-.236,.075],[.081,.021,.008],signal);
+  for (const side of sides) {
+    for (let i=-4;i<=4;i++) crate.box([i*.025,-.215,side*.068],[.009,.113,.007],iron);
+    crate.box([0,-.236,side*.08],[.087,.028,.008],rubber);
+    crate.box([0,-.236,side*.085],[.064,.011,.004],signal);
+  }
   const freight=add(crate,-.026,-.17,0,ferry);
 
   // Folded wings and underslung lamps read at a distance. Reuse the same

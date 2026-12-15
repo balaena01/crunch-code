@@ -139,6 +139,8 @@ const guild = new Guild($('guild'), {
   openSession: (id) => focusSession(id),
   getMascot: () => settings.mascot || 'kujira',
   setMascot: (id) => setMascot(id),
+  getHost: () => settings.tavernHost || 'kujira',
+  setHost: setTavernHost,
   getCast: () => settings.cast || {},
   setCast: (key, id) => setCast(key, id),
   onChanged: (kind, value) => {
@@ -334,8 +336,12 @@ const studio = new Studio($('studio'), {
   toast: (m) => toast(m, C.orange),
   getMascot: () => settings.mascot || 'kujira',
   onMascot: (id) => setMascot(id),
+  getHost: () => settings.tavernHost || 'kujira',
+  onHost: setTavernHost,
+  previewHost: () => tavern?.previewHost(),
   // a studio action finished: its pictures may be new, so load that character again wherever it shows
   onUpdated: (id) => {
+    delete guild.cache.characters;
     loadCharList();
     arena.spriteFor(id, { fresh: true });
     if (id === (settings.mascot || 'kujira')) {
@@ -2334,10 +2340,20 @@ function setMascot(id) {
   casino.setMascot(tavern ? 'kujira' : id);
 }
 
+// The tavern host and the 2D mascot can be different characters on this device.
+function setTavernHost(character) {
+  settings.tavernHost = character.id;
+  saveSettings();
+  tavern?.setHost(character);
+}
+
 // the characters (for their faces in PARTY SELECT): a summary list, loaded at start and after changes
 function loadCharList() {
   api('GET', '/api/characters')
-    .then((d) => setCharList((d && d.characters) || []))
+    .then((d) => {
+      setCharList((d && d.characters) || []);
+      tavern?.setHost(charList.find((c) => c.id === settings.tavernHost));
+    })
     .catch(() => {});
 }
 
@@ -4002,6 +4018,7 @@ async function applyUltimate(openLog = false) {
         applyPref('ultimate');
       },
     });
+    tavern.setHost(charList.find((c) => c.id === settings.tavernHost));
     casino.setMascot('kujira');
     applyArenaOff();
   } catch {

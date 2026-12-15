@@ -17,17 +17,29 @@ export function workbench({Metal,add,root,iron,brass,zinc,copper,rubber,ivory,si
     b.box([x,.129,0],[.029,.077,.038],iron);
     b.disc([x,.149,.023],.018,.022,brass);
     b.disc([x,.149,.035],.008,.004,rubber);
+    b.rim([x,.149,.033],.014,.002,copper);
+    b.put(new T.CylinderGeometry(.005,.006,.004,6),[x,.149,.037],zinc,[Math.PI/2,0,0]);
+    b.strut([x,.132,.021],[x*.64,.093,.021],.012,iron);
+    b.box([x,.18,.001],[.018,.019,.023],copper);
+    const wire=new T.CatmullRomCurve3([[.097,.138,-.009],[.153,.139,-.01],
+      [.17,.068,.013],[.147,.017,.018]].map(([x,y,z])=>new T.Vector3(x*s,y,z)));
+    b.put(new T.TubeGeometry(wire,12,.004,6),[0,0,0],rubber);
     b.box([s*.146,-.006,.013],[.026,.092,.055],iron);
     for (let i=0;i<3;i++) b.box([s*.147,i*.018-.026,.042],[.014,.006,.006],i===0?amber:zinc);
   }
   b.disc([0,0,0],.153,.055,iron);
   b.rim([0,0,.026],.148,.008,brass);
-  b.disc([0,0,.033],.134,.021,rubber);
+  b.disc([0,0,.033],.134,.021,[0x112b30,.38,.46,-5]);
   b.rim([0,0,.044],.114,.004,copper);
+  b.rim([0,0,.03],.143,.002,iron);
   for (let i=0;i<24;i++) {
     const a=i*tau/24;
     b.tooth(a,.14,.031,.011,.012,.008,i%3?zinc:rubber);
-    if (i%3===0) b.arc(0,0,.044,.112,.005,a,.69,signal);
+    if (i%3===0) {
+      b.arc(0,0,.044,.112,.005,a,.69,signal);
+      b.put(new T.CylinderGeometry(.004,.005,.005,6),
+        [.14*Math.cos(a),.14*Math.sin(a),.037],brass,[Math.PI/2,0,0]);
+    }
   }
   add(b,0,0,0,lift);
   const gauge=new Metal();
@@ -47,14 +59,21 @@ export function workbench({Metal,add,root,iron,brass,zinc,copper,rubber,ivory,si
     // One dotted, graduated scope and a revolving brass sweep arm.
     function scan() {
       const face=new Metal(),arm=new Metal();
+      for (let i=0;i<48;i++) {
+        face.tooth(tau*i/48,.097,.006,i%4?.005:.009,.0019,.003,i%4?iron:brass);
+      }
       for (const r of [.031,.06,.092]) face.rim([0,0,.005],r,.002,zinc);
       for (let i=0;i<8;i++) {
         face.tooth(tau*i/8,.05,.002,.1,.002,.002,brass);
-        face.disc([.074*Math.cos(i*8),.054*Math.sin(i*9),.009],i%3?.005:.009,.004,i%3?amber:lit);
+        const p=[.074*Math.cos(i*8),.054*Math.sin(i*9),.009];
+        const size=i%3?.005:.009;
+        face.disc(p,size+.002,.004,copper);
+        face.disc([p[0],p[1],.012],size,.003,i%3?amber:lit);
       }
       arm.disc([0,0,.019],.014,.018,brass);
       arm.disc([0,0,.031],.007,.008,lit);
-      arm.box([.045,0,.018],[.098,.007,.008],signal);
+      arm.box([.045,0,.018],[.098,.009,.008],iron);
+      arm.box([.053,0,.023],[.077,.004,.003],signal);
       arm.arc(0,0,.019,.099,.013,0,.33,signal);
       build(face);
       const sweep=build(arm);

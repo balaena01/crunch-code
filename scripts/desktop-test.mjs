@@ -440,6 +440,11 @@ try {
     check(resources['staged/'] === 'staged/' && fs.existsSync(path.join(stagedDir, locale)) &&
       fs.readFileSync(path.join(ROOT, locale)).equals(fs.readFileSync(path.join(stagedDir, locale))),
       'Tauri bundles the current Search locale in staged resources');
+    const wasm = 'web/assets/ultimate/dynamics.wasm';
+    const stagedWasm = path.join(stagedDir, wasm);
+    check(fs.existsSync(path.join(ROOT, wasm)) && fs.existsSync(stagedWasm) &&
+      fs.readFileSync(path.join(ROOT, wasm)).equals(fs.readFileSync(stagedWasm)),
+      'staged ULTIMATE dynamics.wasm matches the source file byte for byte');
     check(fs.existsSync(path.join(stagedDir, 'art', 'characters', 'prompts', 'cutin.txt')), 'staged bundle contains character prompt templates');
     check(fs.existsSync(path.join(stagedDir, 'binaries', nodeName)), `staged bundle contains binaries/${nodeName}`);
     if (isCrunchShAvailable()) {

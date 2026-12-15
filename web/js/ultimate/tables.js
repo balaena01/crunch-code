@@ -1,6 +1,5 @@
 // Both card games are dealt on the same folding baize at the bar.
 import { fmtBig } from '../theme.js';
-import { t } from '../i18n.js';
 import { Piece, gold, brass, rubber, iron, teal, cream, ice, rose, words, flat, inscription } from './game-parts.js';
 import { bank, label, link, plaque, pokerChip, stake, keypad, keycap, linesOf, read } from './game-controls.js';
 import { layCard } from './cards.js';
@@ -118,7 +117,7 @@ function coins(game,w) {
   const controls=game.controls;
   const alert=read(controls,'.cz-note');
   const balance=label('balance')+'  '+fmtBig(game.casino.econ.dopa)+' Cr';
-  const rules=game.view==='double'?t('casino.double.rule'):read(controls,'.cz-rules li');
+  const rules=game.rules()[0];
   const msg=new Piece();
   plaque(msg,[0,.03,.399],w*.883,.064,-.987,alert?[[alert,rose]]:[rules,[balance,ice]],{scale:.94});
   game.kit.add(msg);
@@ -132,7 +131,7 @@ function doubleUp(game,w,put,picker) {
   const pot=read(controls,'.cz-potbig b');
   const title=label('double');
   const after=read(controls,'.cz-msg');
-  const status=game.locked?label('reveal'):d?after:label('host')+'   '+label('vs')+'   '+label('you');
+  const status=game.locked?label('reveal'):d?after:game.hostName+'   '+label('vs')+'   '+label('you');
   const color=game.locked?cream:d?.phase==='lost'?rose:ice;
   markers(game,w,[[title+'     '+read(controls,'.cz-head'),cream,.93],[status,color,.89]]);
   const b=new Piece();
@@ -142,7 +141,7 @@ function doubleUp(game,w,put,picker) {
     const x=(i-.5)*w*.445;
     const node=controls.querySelector(i?'.cz-dealer.you .cz-card':'.cz-dealer:not(.you) .cz-card');
     const won=!game.locked && (i?d?.phase==='won':d?.phase==='lost');
-    const who=label(i?'you':'host');
+    const who=i?label('you'):game.hostName;
     const z=picker ? .207:.232;
     const y=picker?z-height/2-.031:z-height/2-.042;
     b.face([x,.002,y],width*1.146,.041,flat,inscription(width,.041,[who],{bg:'#112b27',color:won?ice:cream,edge:won?ice:trim}),.58);
@@ -182,7 +181,7 @@ function holdem(game,w,put,picker) {
   const info=read(c,'.cz-head')+'    '+read(c,'.cz-street .now');
   const result=h?.result;
   const done=!game.locked;
-  const outcome=done?read(c,'.cz-msg'):label('cards');
+  const outcome=done?game.tableMessage():label('cards');
   const color=done && result?.winner==='cpu'?rose:ice;
   markers(game,w,[[info,cream,.86],[outcome,color,.91]]);
   const cw=Math.min(w*.158,.096);
@@ -209,7 +208,7 @@ function holdem(game,w,put,picker) {
       put(names[i],x,z,handw,handh,-a,{node,won,flip:node?.classList.contains('flip'),peek:n?i:null});
     }
     const handName=done?read(seat,'.cz-hand'):'';
-    const whoName=label(n?'you':'host')+(h.button===who?'   ◉ D':'');
+    const whoName=(n?label('you'):game.hostName)+(h.button===who?'   ◉ D':'');
     const stats=game.locked && result ? '···' : [read(seat,'.cz-stack'),read(seat,'.cz-bet')].filter(Boolean).join('  ');
     const width=w*.295;
     const l=[whoName,stats];

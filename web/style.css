@@ -211,6 +211,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .xpbar i { display: block; height: 100%; background: var(--mint); transform: scaleX(0); transform-origin: left; transition: transform 0.25s ease-out; }
 
 .hud-spacer { flex: 1; }
+#hud-options { display: flex; gap: 6px; white-space: nowrap; }
+#btn-ultimate { color: var(--cyan); }
+#btn-ultimate:active { color: var(--on); }
+.m-menu-btns #btn-options { flex: 1; }
 .provider {
   font-family: var(--mono);
   font-size: 11px;
