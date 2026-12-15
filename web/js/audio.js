@@ -3,6 +3,7 @@
 // + sine/triangle partials on a major pentatonic scale (so it never clashes).
 // The Swarm's music and sounds are in audio-swarm.js (sfx.swarm).
 import { SwarmSfx } from './audio-swarm.js';
+import { readingMusic } from './music-signal.js';
 
 const PENTA = [0, 2, 4, 7, 9];
 const BASE = 261.63; // C4
@@ -68,7 +69,7 @@ export class Sfx {
     const ctx = this.ctx;
     if (ctx && this.nap === 'asleep' && ctx.state === 'running') this.nap = 'awake'; // resumed by a tap (init) or the sound test
     if (!ctx || this.nap !== 'awake' || ctx.state !== 'running' || typeof ctx.suspend !== 'function') return;
-    if (this.hum || this.drone || this.music) return;
+    if (readingMusic() || this.hum || this.drone || this.music) return;
     if (performance.now() - this.lastSoundAt < NAP_AFTER * 1000 || !this.napOk()) return;
     this.nap = 'asleep';
     this.clockMark = null; // the clock stops on purpose: not a stuck clock (clockStuck)
