@@ -1,12 +1,12 @@
-// Only a resolved move or a paid tap can start a shower. The casino and
+// A resolved move, paid tap or manual glass impact can start a shower. The casino and
 // ARENA still own the balance, the sounds and the timing of each reveal.
 import * as T from '../../vendor/three/three.module.min.js';
 import { fmtBig } from '../theme.js';
 import { t } from '../i18n.js';
-import { bell, ease, machine, table } from './motion.js';
+import { bell, ease, machine, table, tableWidth } from './motion.js';
+import { coinCapacity as capacity } from './dynamics.js';
 import { lighting, exposure } from './shaders.js';
 
-const capacity=80;
 const tau=Math.PI*2;
 const random=(a,b)=>a+(b-a)*Math.random();
 const depth=/* glsl */ `
@@ -82,7 +82,8 @@ function glints(uniforms) {
 }
 
 export class Rewards {
-  constructor(root,uniforms,button,lightweight,soft) {
+  constructor(root,uniforms,button,lightweight,soft,dynamics) {
+    this.dynamics=dynamics;
     this.button=button;
     this.lightweight=lightweight;
     this.soft=soft;
@@ -111,6 +112,7 @@ export class Rewards {
   get active() { return this.particles.length>0; }
   clear() {
     this.particles.length=0;
+    this.glow=0;
     this.coins.visible=this.stars.visible=false;
     this.coins.count=0;
     this.score.hidden=true;
@@ -163,23 +165,38 @@ export class Rewards {
     }
     this.emit(origin,2+stage+(crit?5:0),camera.aspect,'tap',crit?2:1);
   }
-  emit(origin,count,aspect,kind,level) {
+  glass(target,aspect,ms) {
+    this.emit(target,14,aspect,'glass',1,ms);
+  }
+  emit(origin,count,aspect,kind,level,start=performance.now()) {
     const lite=this.lightweight(), soft=this.soft();
     const limit=soft?14:lite?42:capacity;
-    const tap=kind==='tap', slot=kind==='slot';
+    const tap=kind==='tap', slot=kind==='slot', glass=kind==='glass';
     count=Math.min(limit,Math.ceil(count*(soft ? .28 : lite && !tap ? .68 : 1)));
     const spread=tap ? .68 : slot ? 1.78 : Math.min(1.62,aspect*1.25);
-    const start=performance.now();
     // Stagger launches in opposing pairs. Reuse the two GPU buffers even
     // when a new win arrives during another shower or the bell is held.
     while (this.particles.length+count>limit) this.particles.shift();
     for (let i=0;i<count;i++) {
+      if (glass) {
+        // Portrait has a narrow gap left of the nameplate. On a wide
+        // counter spread mostly to the right, away from the printer.
+        const phone=aspect<1;
+        const side=phone ? random(-.32,.13) : (i%3===0 ? -1 : 1)*random(.11,.73);
+        this.particles.push({
+          origin,kind,side,forward:phone?random(.09,.45):random(.22,.84),up:random(1.42,2.28),
+          radius:random(.013,.021),shine:!soft,phase:random(0,tau),halfWidth:0,
+          start:start+(i<5?0:random(0,55)),spin:random(14,28)*Math.sign(side),
+        });
+        continue;
+      }
       const side=spread*random(.25,1.12)*(i%2?1:-1);
       const forward=slot?random(.19,.77):tap?random(.03,.32):random(-.35,.36);
       const up=(tap?random(1.04,1.63):slot?random(2.45,3.64):random(1.81,2.72)+level*.086)*(soft ? .82 : 1);
       const radius=(tap ? .016 : slot ? .037 : lite ? .019 : .026)*random(.72,1.3);
       this.particles.push({
         origin,kind,forward,side,up,radius,shine:!soft,phase:random(0,tau),
+        halfWidth:kind==='table'?tableWidth(aspect)*.5:0,
         start:start+(i<2?0:random(0,tap?60:130+level*48)),
         spin:random(10,23)*Math.sign(side),
       });
@@ -189,19 +206,23 @@ export class Rewards {
     if (!this.active) return;
     const {coins,stars,transform:m,particles}=this;
     const {position,shine}=stars.geometry.attributes;
+    this.dynamics?.simulate(particles,ms);
     let n=0,s=0,kept=0;
     for (const p of particles) {
       const age=(ms-p.start)/1000;
-      const flight=2*p.up/9.81;
-      const bounce=p.kind==='table';
-      const life=flight*(bounce?1.4:1.12);
-      if (age>=life) continue;
+      if (!this.dynamics) {
+        const flight=2*p.up/9.81;
+        const bounce=p.kind==='table';
+        const after=bounce && age>flight;
+        const t=after?age-flight:age, speed=after?p.up*.4:p.up;
+        p.life=flight*(bounce?1.4:1.12);
+        p.height=t*(speed-4.905*t);
+        p.travel=after ? flight+t*.52 : t;
+      }
+      if (age>=p.life) continue;
       particles[kept++]=p;
       if (age<0) continue;
-      const after=bounce && age>flight;
-      const t=after?age-flight:age, speed=after?p.up*.4:p.up;
-      const h=t*(speed-4.905*t);
-      const travel=after ? flight+t*.52 : t;
+      const {height:h,travel,life}=p;
       const side=p.side*travel, front=p.forward*travel;
       const size=p.radius*ease((life-age)/.156);
       const slot=p.kind==='slot';
@@ -217,6 +238,7 @@ export class Rewards {
       }
     }
     particles.length=kept;
+    this.glow=Math.min(1,n/32)*(this.soft() ? .25 : 1);
     coins.visible=n>0;
     coins.count=n;
     if (n) coins.instanceMatrix.needsUpdate=true;

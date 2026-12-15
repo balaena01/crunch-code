@@ -1,20 +1,67 @@
 // Repurposed equipment and furniture. Coordinates are local to each wall.
 import * as T from '../../vendor/three/three.module.min.js';
+import { arcadeDuct, exhaustMounts } from './ventilation.js';
 import { iron, brass, charcoal, wire, light, aqua, red, paint, linen, bronze, leather, steel,
   concrete, fractured, rust, chart, radio, gate, mains, plank, faceOut, faceUp, sample } from './architecture.js';
 
-function stool(b,x,z,h) {
-  b.round([x,.038,z],.229,.066,steel,[],.175);
-  b.rod([x,.05,z],[x,h-.025,z],.062,iron);
-  b.rod([x,.1,z],[x,.23,z],.084,bronze);
-  b.ring([x,.2,z],.17,.014,bronze,faceUp);
+// The hide wraps around the sides and lies flat across the padded top.
+// Separate the two UV charts under the brass piping.
+function cushion(b,x,y,z) {
+  function turn(profile,top) {
+    const g=new T.LatheGeometry(profile.map(p=>new T.Vector2(...p)),40);
+    const {position,uv}=g.attributes;
+    for (let i=0;i<uv.count;i++) {
+      if (top) uv.setXY(i,.5+position.getX(i)*2.08,.5+position.getZ(i)*2.08);
+      else uv.setXY(i,uv.getX(i)*4,.53+position.getY(i)*2.45);
+    }
+    b.put(g,[x,y,z],leather);
+  }
+  turn([[.215,-.023],[.234,-.018],[.237,-.004],[.235,.021],[.221,.04]],false);
+  turn([[.221,.04],[.184,.05],[.1,.054],[0,.055]],true);
+}
+
+// The seat height is in world space. Raising the base shortens the
+// column instead of pushing the seat up against the counter.
+function stool(b,x,z,h,floor=0) {
+  b.round([x,floor+.005,z],.228,.01,charcoal);
+  b.round([x,floor+.028,z],.229,.041,steel,[],.182);
+  b.round([x,floor+.05,z],.182,.007,bronze);
+  b.rod([x,floor+.052,z],[x,h-.025,z],.059,steel,18);
+  b.rod([x,floor+.054,z],[x,floor+.214,z],.081,bronze,16);
+  b.rod([x,floor+.21,z],[x,floor+.232,z],.087,steel,16);
+  const rest=floor+.18;
+  for (let i=0;i<4;i++) {
+    const a=Math.PI*(.25+i*.5);
+    const at=(r,y)=>[x+r*Math.cos(a),y,z+r*Math.sin(a)];
+    b.rod(at(.072,rest-.022),at(.169,rest),.012,steel,8);
+    b.rod(at(.134,floor+.053),at(.134,floor+.062),.012,brass,6);
+  }
+  b.ring([x,rest,z],.17,.014,bronze,faceUp);
+  b.round([x,h-.081,z],.076,.059,iron,[],.14);
   b.round([x,h-.039,z],.23,.062,bronze);
-  b.round([x,h+.012,z],.237,.07,leather,[],.22);
-  b.ring([x,h+.04,z],.219,.01,bronze,faceUp);
+  cushion(b,x,h,z);
+  b.ring([x,h+.04,z],.221,.006,bronze,faceUp,40);
+  b.ring([x,h-.019,z],.235,.004,steel,faceUp);
+  for (let i=0;i<16;i++) {
+    const a=i*Math.PI/8;
+    const pos=[x+.231*Math.sin(a),h-.047,z+.231*Math.cos(a)];
+    b.put(new T.CylinderGeometry(.006,.007,.006,6),pos,brass,[Math.PI/2,a,0,'YXZ']);
+  }
+}
+
+// Place the seats in the same coordinate system as the raised floor,
+// the foot rail (Z=1.21) and the two cable covers (X=±1.91).
+export const barStep={start:1.03,end:1.79,top:.057};
+export function stools(b) {
+  stool(b,2.439,1.5,.597,barStep.top);
+  stool(b,-2.754,2.1,.568);
+  stool(b,1.03,5.144,.565);
+  stool(b,2.366,4.731,.485);
+  stool(b,-2.366,4.7,.485);
 }
 
 function booth(b,x) {
-  // A salvaged club settee, a low drinks table and an unmatched stool.
+  // A salvaged club settee and a low drinks table.
   b.block([x,.21,.576],[1.759,.42,.738],plank);
   b.block([x,.699,.314],[1.75,.74,.172],leather,[-.16,0,0]);
   for (const s of [-1,1]) {
@@ -31,7 +78,6 @@ function booth(b,x) {
   b.bottle(x+.055,.65,1.244,.22);
   b.round([x+.163,.706,1.4],.047,.114,bronze);
   b.block([x-.105,.655,1.446],[.217,.01,.132],linen,[0,.34,0]);
-  stool(b,x-.46,1.834,.485);
 }
 
 export function arcade(b) {
@@ -49,12 +95,7 @@ export function arcade(b) {
     b.rod([s*.854,.056,.528],[s*.854,2.47,.528],.082,steel);
     b.tube(s*.798,.08,2.183,.623,red,.021);
     for (let j=0;j<4;++j) b.rod([s*.854,.18+j*.698,.528],[s*.854,.27+j*.698,.528],.091,bronze);
-    b.ring([s*1.236,2.23,.174],.228,.042,steel);
-    b.round([s*1.236,2.23,.155],.21,.04,charcoal,faceOut);
-    for (let i=-3;i<=3;i++) {
-      const len=Math.sqrt(.208*.208-(i*.05)**2);
-      b.block([s*1.236,2.23+i*.05,.205],[2*len,.018,.025],bronze);
-    }
+    arcadeDuct(b,s,steel,bronze,charcoal);
     b.rod([s*1.528,.1,.44],[s*1.528,2.44,.44],.058,rust);
     b.tube(s*1.523,.717,1.803,.525,light,.016);
   }
@@ -70,7 +111,6 @@ export function arcade(b) {
     b.put(new T.SphereGeometry(.028,8,6),[x,2.61+.084*x*x,.723],i%3===1?red:light);
   }
   b.cable([[-1.458,2.791,.72],[0,2.61,.72],[1.458,2.791,.72]],.012);
-  stool(b,-1.015,1.761,.597);
   booth(b,2.991);
 }
 
@@ -119,7 +159,6 @@ export function archive(b) {
   b.crate(-1.61,.478,.635,.56);
   b.cable([[1.658,1.943,.184],[1.306,1.032,.223],[1.642,.93,.339],[1.893,1.756,.349]],.018,wire);
   b.rod([-1.677,.082,.183],[-1.677,2.616,.183],.047,rust);
-  stool(b,.495,1.446,.568);
   booth(b,-2.96);
 }
 
@@ -174,6 +213,7 @@ export function workshop(b) {
     b.rod([x+.083,.031,.258],[x+.083,3.29,.258],.055,steel);
   }
   b.rod([-4.2,2.956,.479],[4.2,2.963,.479],.1,rust);
+  exhaustMounts(b,steel,bronze);
   b.cable([[-3.869,3.227,.367],[-1.799,2.536,.524],[.125,3.1,.425],[1.741,2.916,.34],[3.64,2.671,.646]],.036);
   b.cable([[-3.68,3.243,.613],[-2.474,2.352,.662],[-1.884,2.467,.668],[-1.469,3.194,.594]],.018,wire);
   b.crate(-2.746,0,.614,.733);
@@ -183,5 +223,4 @@ export function workshop(b) {
   b.panel(3.168,1.301,.111,.655,1.396,mains);
   b.panel(-3.15,1.854,.084,.82,1.369,fractured);
   b.rod([-3.453,.847,.583],[-3.116,2.437,.549],.029,aqua);
-  stool(b,-1.625,1.256,.565);
 }

@@ -1,6 +1,8 @@
 import * as T from '../../vendor/three/three.module.min.js';
 import { t } from '../i18n.js';
-import { printer as slit, ticketHeight, letter, machine, quarter, handle } from './motion.js';
+import { machine, quarter, handle } from './motion.js';
+import { cards, printer } from './counter-machines.js';
+import { makePaper, paperPrints, paperStock } from './stationery.js';
 
 // One small atlas for the physical signs, playing cards and paper. No session data goes into textures.
 export function makeDecals() {
@@ -21,45 +23,52 @@ export function makeDecals() {
     ctx.fillText(word, x, y, 474);
     ctx.shadowBlur = 0;
   }
-  tile(2, '#061b24');
-  text(t('ult.ticket'),256,125,82,'#77fffd',17);
+  tile(2, '#04171d');
+  for (let y=0;y<256;y+=7) {
+    ctx.fillStyle='#113238';
+    ctx.fillRect(0,y,512,2);
+  }
+  ctx.strokeStyle='#bb8e53';
+  ctx.lineWidth=4;
+  ctx.strokeRect(10,13,492,230);
+  for (const x of [31,451]) for (let i=0;i<5;i++) {
+    ctx.fillStyle=i===3?'#ffc077':'#5f9185';
+    ctx.fillRect(x,59+i*31,30,10);
+  }
+  text(t('ult.ticket'),256,125,93,'#97ffed',14);
   for (let i=0; i<2; ++i) {
     const ink = i ? '#c73336' : '#1b2131';
     const suit = i ? '♦' : '♠';
     tile(3+i, '#fae7c8');
+    paperStock(ctx,512,256,'#f6e5c4',23+i);
+    ctx.strokeStyle='#98602f';
+    ctx.lineWidth=2;
+    ctx.strokeRect(29,14,454,228);
+    for (let k=0;k<17;k++) {
+      ctx.fillStyle='#a06d4066';
+      ctx.fillRect(86+k*20,23,8,2);
+      ctx.fillRect(86+k*20,231,8,2);
+    }
     ctx.strokeStyle = ink;
     ctx.lineWidth = 5;
     ctx.strokeRect(16,9,480,238);
     ctx.save();
     ctx.scale(2.9,1);
+    for (const r of [54,58]) {
+      ctx.strokeStyle='#a8643859';
+      ctx.lineWidth=.66;
+      ctx.beginPath(); ctx.arc(88,128,r,0,Math.PI*2); ctx.stroke();
+    }
     text('A',24,36,37,ink);
     text(suit,24,65,24,ink);
-    text(suit,88,116,100,ink);
+    text(suit,88,124,91,ink);
+    ctx.translate(176,256);
+    ctx.rotate(Math.PI);
+    text('A',24,36,37,ink);
+    text(suit,24,65,24,ink);
     ctx.restore();
   }
-  // Match the outlined slip and wax seal in the hand-drawn pickup poses.
-  const outline = '#0d1529';
-  tile(5,outline);
-  ctx.fillStyle = '#f6faff';
-  ctx.fillRect(34,12,444,228);
-  ctx.fillStyle = outline;
-  for (let i=0;i<6;i++) ctx.fillRect(110,36+i*30,i===5?205:296,10);
-  tile(6,outline);
-  ctx.fillStyle = '#fff2d6';
-  ctx.fillRect(19,18,474,220);
-  ctx.strokeStyle = outline;
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.moveTo(32,221); ctx.lineTo(214,122); ctx.lineTo(15,59);
-  ctx.moveTo(480,221); ctx.lineTo(298,122); ctx.lineTo(497,59);
-  ctx.stroke();
-  for (const r of [56,32,8]) {
-    ctx.fillStyle = r === 8 ? outline : '#00c1d5';
-    ctx.beginPath();
-    ctx.arc(256,128,r,0,Math.PI*2);
-    ctx.fill();
-    ctx.stroke();
-  }
+  paperPrints(ctx,tile);
   const map = new T.CanvasTexture(c);
   map.anisotropy = 2;
   return map;
@@ -138,7 +147,7 @@ export class Parts {
   box(pos, dims, mat, rot) { this.put(casework(dims),pos,mat,rot); }
   round(pos,r,h,mat,rot,top = r) { this.put(new T.CylinderGeometry(top,r,h,32),pos,mat,rot); }
   label(pos,w,h,id,rot) {
-    const material = id >= 5 ? [0xffffff,.78,0,-4] : [0x858585,0,0,-1];
+    const material = id >= 3 ? [0xffffff,.78,0,-4] : [0x858585,0,0,-1];
     this.put(new T.PlaneGeometry(w,h),pos,material,rot,id);
   }
   build(shader) {
@@ -154,42 +163,8 @@ export class Parts {
 
 const brass = [0xe6a85b,.26,.85], dark = [0x272331,.48,.62], black = [0x0e151d,.38,.25];
 const gold = [0xffa444,0,0,3.1], blue = [0x35edff,0,0,2.2], red = [0xe12643,0,0,1.6];
-const wine = [0x91293a,.27,.55], white = [0xefe8d7,.53,.08];
+const wine = [0x91293a,.27,.55];
 const forward = [Math.PI/2,0,0];
-
-function printer(b) {
-  const x = slit.x;
-  b.box([x,.883,.50],[.24,.041,.185],black);
-  b.box([x,.921,.49],[.228,.068,.17],dark);
-  b.box([x,.953,.49],[.222,.012,.163],brass);
-  b.box([x,.961,.49],[.208,.006,.153],black);
-  for (const s of [-1,1]) {
-    b.box([x+s*.107,.921,.49],[.013,.069,.175],brass);
-    b.box([x+s*.093,.913,.577],[.003,.04,.003],blue);
-    b.round([x+s*.095,.967,.55],.004,.006,brass);
-  }
-  b.box([x,.964,slit.z],[.139,.008,.025],dark);
-  b.box([x,slit.y-.002,slit.z],[.123,.004,.009],[0x30ecff,0,0,7]);
-  b.label([x,.921,.576],.154,.043,2);
-  for (let i=0; i<7; i++) b.box([x-.068+.021*i,.965,.526],[.014,.004,.01],i===0?blue:dark);
-}
-
-function cards(b) {
-  const x = 0;
-  b.round([x,.867,.54],.164,.014,brass);
-  b.round([x,.879,.54],.157,.012,black);
-  b.round([x,.887,.54],.141,.006,blue);
-  b.round([x,.891,.54],.135,.006,dark);
-  for (let i=0; i<2; ++i) {
-    const pos = [x-.03+i*.06,1.008,.519+.016*i];
-    const rot = [-.18,0,.26-i*.52];
-    b.box(pos,[.142,.212,.005],white,rot);
-    b.label([pos[0],pos[1],pos[2]+.004],.141,.211,3+i,rot);
-  }
-  for (let i=0;i<3;++i) for (let j=0;j<4+i*2;++j) {
-    b.round([x+.04+i*.055,.866+j*.009,.645-i*.011],.027,.009,j%2 ? brass : i%2 ? wine : dark);
-  }
-}
 
 // A separate cabinet lets the camera dock squarely with the SHIP IT display.
 function cabinet(shader) {
@@ -251,9 +226,7 @@ export function furniture(shader) {
   const deck = new Parts();
   cards(deck);
   const {slot,lever} = cabinet(shader);
-  const ticket = new Parts();
-  ticket.label([0,ticketHeight/2,0],.069,ticketHeight,5);
-  const report = new Parts();
-  report.label([0,0,0],letter.width,letter.height,6);
+  const ticket = new Parts(), report = new Parts();
+  makePaper(ticket,report);
   return { room:b.build(shader), slot, lever, deck:deck.build(shader), ticket:ticket.build(shader), report:report.build(shader) };
 }

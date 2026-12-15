@@ -2,6 +2,7 @@
 @import url("./ultimate-panels.css");
 @import url("./ultimate-studio.css");
 @import url("./ultimate-sessions.css");
+@import url("./ultimate-loading.css");
 /* Opt-in guild tavern. Chat, the composer and inspectors stay in the DOM. */
 html[data-tavern] {
   --u-edge: clamp(14px, 2.7vw, 54px);
@@ -75,8 +76,8 @@ html[data-tavern="desk"] #ult-room:has(+ #ult-ui [data-rail])::after {
   background: radial-gradient(ellipse 80% 120% at 50% 58%, transparent 50%, #04070c4f 86%, #02080bea),
     linear-gradient(#020810d9, transparent 18%, transparent 93%, #030c1499);
 }
-.ult-flat { position: absolute; inset: 0; background: #07182928; }
-#ult-room[data-renderer="webgl2"] .ult-flat { display: none; }
+.ult-flat { display: none; position: absolute; inset: 0; background: #07182928; }
+#ult-room[data-renderer="flat"] .ult-flat { display: block; }
 .ult-flat::after {
   content: ""; position: absolute; inset: 79% 0 0;
   background: linear-gradient(#147481, #46312722 2%, #59372855 27%, #120e11), url(/assets/ultimate/walnut.webp) center/cover;
@@ -87,6 +88,7 @@ html[data-tavern="desk"] #ult-room:has(+ #ult-ui [data-rail])::after {
   background: url(/assets/ultimate/kujira.webp) 6.8% 0 / auto 100% no-repeat;
   transition: left .55s ease;
 }
+.ult-flat > div.custom { width: 62vh; background-position: 0 0; }
 html[data-tavern="log"] .ult-flat > div { left: 78%; }
 
 /* Navigation and the interaction points on the bar. */
@@ -195,7 +197,6 @@ html[data-tavern="desk"] #ult-ui:not([data-roaming]) [data-action="back"], html:
 #ult-ui .ult-footer button { margin-left: auto; font-size: 13px; min-width: 0; max-width: min(430px, 68vw); flex-direction: row-reverse; }
 .ult-footer button span { overflow: hidden; text-overflow: ellipsis; }
 .ult-footer button svg { box-sizing: content-box; padding-left: 9px; border-left: 1px dashed #97dfe899; }
-.ult-loading { position: absolute; left: 50%; transform: translateX(-50%); color: var(--u-aqua); }
 #ult-ui #ult-gm {
   position: absolute; inset: 14% auto auto 50%; transform: translateX(-50%); height: 67%; width: min(39vw, 47vh);
   display: flex; justify-content: center; align-items: flex-end; pointer-events: none;
@@ -350,6 +351,7 @@ html:not([data-tavern="desk"]) .ult-orbit, html[data-tavern-status] .ult-orbit,
 html[data-tavern]:has(#encounter:not([hidden])) .ult-orbit,
 #ult-ui:not([data-roaming]) [data-action="visit"], #ult-ui[data-roaming] :is(.ult-tables,#ult-gm,.ult-look-tip) { display: none; }
 html[data-tavern="desk"] #ult-room[data-travelling] + #ult-ui :is(#ult-gm button,.ult-tables,[data-action="visit"]) { opacity: 0; pointer-events: none; }
+html[data-tavern="desk"] #ult-room[data-host-preview] + #ult-ui :is(#ult-gm,.ult-tables,.ult-orbit,.ult-look-tip) { display: none; }
 @media (max-width: 970px) {
   .ult-look-tip { top: calc(var(--u-top) + 3px); left: 50%; font-size: 11px; }
 }
@@ -674,7 +676,6 @@ html[data-tavern] #app .msg { border-radius: 4px !important; }
   #ult-ui .ult-tables [data-action="tap"] { flex: .56; }
   #ult-ui .ult-tables button { flex-direction: column; gap: 3px; min-height: 55px; }
   #ult-ui .ult-tables button svg { width: 19px; height: 19px; }
-  .ult-loading { bottom: 15vh; }
   html[data-tavern] body #app { gap: 7px; }
   html[data-tavern] #app :is(.diff-panel,.quest-panel,.arena-panel) { width: var(--u-log); }
   html[data-tavern] #banner { left: 27%; top: 14%; white-space: normal; max-width: 44vw; }
