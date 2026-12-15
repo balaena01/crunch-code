@@ -1242,6 +1242,17 @@ async function runTurn(text, info) {
   const id = focusId || (await ensureSession());
   if (!id) return;
   const content = attachments.buildContent(text);
+  // A delayed history response must never replace or follow the new live turn.
+  if (focusLoading === id || focusFailed) {
+    cancelHistoryLoad();
+    focusFailed = false;
+    focusRetryCount = 0;
+    const from = hub.get(id)?.turns;
+    if (!logPage && from > 0) {
+      setLogPage({ id, from });
+      historyMore();
+    }
+  }
   // Clear the submitted draft before thumbnail generation can yield to a session switch.
   const display = { text, info, ...todoTagsOf(sent) };
   transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
@@ -1798,7 +1809,10 @@ async function endedWhileAway(T, id) {
 }
 
 // the box in the ARENA and the line in the LOG: null hides both
-function showLink(state, n = 1) {
+function showLink(state, n = 1, historyError = '') {
+  const failed = state === 'failed';
+  let title = failed ? t('main.link.failedTitle') : t('main.link.lost');
+  if (historyError) title = failed ? t('main.history.failed') : t('main.history.retrying', { n, max: LINK_TRIES });
   for (const id of ['arena-conn', 'log-conn']) {
     const el = $(id);
     if (!el) continue;
@@ -1807,17 +1821,24 @@ function showLink(state, n = 1) {
       continue;
     }
     el.hidden = false;
-    el.classList.toggle('failed', state === 'failed');
-    el.querySelector('b').textContent = state === 'failed' ? t('main.link.failedTitle') : t('main.link.lost');
-    el.querySelector('span').textContent = state === 'failed' ? t('main.link.failed', { n: LINK_TRIES }) : t('main.link.retrying', { n });
-    el.querySelector('button').hidden = state !== 'failed';
+    el.classList.toggle('failed', failed);
+    el.querySelector('b').textContent = title;
+    el.querySelector('span').textContent = historyError || (failed ? t('main.link.failed', { n: LINK_TRIES }) : t('main.link.retrying', { n }));
+    const button = el.querySelector('button');
+    button.textContent = historyError ? t('main.history.reload') : t('html.conn.retry');
+    button.hidden = !failed && !historyError;
   }
-  if (state && mobile.on) mobile.ticker('⚠', state === 'failed' ? t('main.link.failedTitle') : t('main.link.lost'));
+  if (state && mobile.on) mobile.ticker('⚠', title);
+  progress.sync();
 }
 for (const id of ['arena-conn', 'log-conn']) {
   const b = $(id) && $(id).querySelector('button');
   if (b)
     b.addEventListener('click', () => {
+      if (focusFailed && focusId && !turn) {
+        if (sendingTo !== focusId) focusSession(focusId, { force: true, keepFocus: true, silent: true });
+        return;
+      }
       hub.reconnect({ force: true });
       if (turn && turn.link) linkRetry(true, { force: true });
       else if (focusId) focusSession(focusId, { force: true, keepFocus: true, silent: !focusFailed });
@@ -2212,13 +2233,17 @@ function renderHistory(d) {
     div.classList.add('empty-hint');
     return;
   }
+  const quiet = transcript.quiet;
   transcript.quiet = true; // old turns: their pictures don't make くじら call out, and nothing is measured
-  drawTurns(d.turns, canRewindSession(s));
-  for (const rw of Array.isArray(s.rewinds) ? s.rewinds : []) {
-    transcript.addRewindBanner(rewindBanner(rw));
+  try {
+    drawTurns(d.turns, canRewindSession(s));
+    for (const rw of Array.isArray(s.rewinds) ? s.rewinds : []) {
+      transcript.addRewindBanner(rewindBanner(rw));
+    }
+    flushText(); // the turns' text drawn now: the LOG is laid out once, with it, for the scroll below
+  } finally {
+    transcript.quiet = quiet;
   }
-  flushText(); // the turns' text drawn now: the LOG is laid out once, with it, for the scroll below
-  transcript.quiet = false;
   setLogPage({ id: s.id, from: d.turnsFrom || 0 });
   historyMore();
   transcript.scroll(true);
@@ -2249,7 +2274,7 @@ function drawTurns(turns, canRewind = false) {
 // session lays out every row of the turns it draws, and on a phone six long turns took about 1.4 s, three 0.85 s
 const HISTORY_PAGE = 3;
 let moreObserver = null;
-let loadingOlder = false;
+let loadingOlder = null;
 
 function historyMore() {
   const el = $('transcript');
@@ -2274,27 +2299,29 @@ function historyMore() {
 }
 
 async function loadOlder() {
-  if (!logPage || !logPage.from || loadingOlder) return;
-  const { id, from } = logPage;
-  loadingOlder = true;
+  const page = logPage;
+  if (!page?.from || loadingOlder === page) return;
+  const { id, from } = page;
+  loadingOlder = page;
   const row = $('transcript').querySelector(':scope > .history-more');
   if (row) row.textContent = t('main.history.loading');
   let more = false;
   try {
     const d = await api('GET', `/api/sessions/${id}/turns?before=${from}&limit=${HISTORY_PAGE}&lean=1`);
-    if (!logPage || logPage.id !== id || focusId !== id) return;
+    if (logPage !== page || focusId !== id) return;
+    if (!Array.isArray(d?.turns)) throw new Error(t('main.history.incomplete'));
     transcript.prepend(() => drawTurns(d.turns, canRewindSession(hub.get(id))));
     logPage.from = d.from;
     // a short page may leave the line still in view (no new intersection to wake the observer): go on
     const r = $('transcript').querySelector(':scope > .history-more');
     more = !!(r && logPage.from && r.getBoundingClientRect().bottom > $('transcript').getBoundingClientRect().top - 400);
   } catch (err) {
-    toast(err.message, C.red);
+    if (logPage === page) toast(err.message, C.red);
   } finally {
-    loadingOlder = false;
-    if (logPage && logPage.id === id) historyMore();
+    if (loadingOlder === page) loadingOlder = null;
+    if (logPage === page) historyMore();
   }
-  if (more) loadOlder();
+  if (more && logPage === page) loadOlder();
 }
 
 // the mascot (GUILD → CHARACTERS): its cut-ins, its face next to the input, the arena heroes
@@ -2470,7 +2497,7 @@ function recordLoadedState(session, turns) {
 function isFocusedStale(meta) {
   if (!meta || meta.id !== focusId) return false;
   if (REPLAY || turn || sendingTo === focusId || focusLoading === focusId) return false;
-  if (focusFailed || !loadedState || loadedState.id !== meta.id) return true;
+  if (focusFailed || !loadedState || loadedState.id !== meta.id || !transcript.el.childElementCount) return true;
   if (isRunning(meta)) return true;
   if ((meta.turns || 0) !== loadedState.turns) return true;
   if ((meta.rewindSeq || 0) !== loadedState.rewindSeq) return true;
@@ -2481,10 +2508,31 @@ function isFocusedStale(meta) {
 
 function syncFocused({ force = false } = {}) {
   if (REPLAY || !focusId || focusLoading === focusId || sendingTo === focusId || turn) return;
+  if (focusFailed && !force) return; // history retries have their own timer
   const m = hub.get(focusId);
   if (force || (m && isFocusedStale(m))) {
-    focusSession(focusId, { force: true, keepFocus: true, silent: !focusFailed });
+    focusSession(focusId, { force: true, keepFocus: true, silent: true });
   }
+}
+
+function resetSessionLog(id) {
+  setLogPage(null);
+  moreObserver?.disconnect();
+  transcript.clear();
+  transcript.sid = id;
+  arena.resetTurn();
+  arena.encounterDismiss();
+}
+
+function cancelHistoryLoad() {
+  focusSeq++;
+  clearTimeout(focusRetryTimer);
+  focusRetryTimer = 0;
+  focusAbortCtl?.abort();
+  focusAbortCtl = null;
+  focusLoading = null;
+  transcript.pendingHistory?.remove();
+  if (focusFailed) showLink(null);
 }
 
 // keepFocus: the focus stays where it is (the model menu stays open while its levels are picked: newsession.js)
@@ -2494,14 +2542,10 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   const same = id === focusId;
   if (!silent) tavern?.open(!same);
   if (same && !force && !focusFailed && !isFocusedStale(hub.get(id))) return;
-  const my = ++focusSeq;
+  const retrying = same && (focusFailed || focusLoading === id);
+  cancelHistoryLoad();
+  const my = focusSeq;
   const prevId = focusId;
-  clearTimeout(focusRetryTimer);
-  focusRetryTimer = 0;
-  if (focusAbortCtl) {
-    focusAbortCtl.abort();
-    focusAbortCtl = null;
-  }
   const reqCtl = (focusAbortCtl = new AbortController());
   const keepView = silent && same && loadedState && loadedState.id === id;
   // the input's draft stays with the session it was typed for; this session's own draft comes into the box
@@ -2529,62 +2573,80 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   bar.render();
   xboss.sync({ quiet: !prevId || silent }); // this session's items leave the cards; the one you left joins them
   gmTodo.sync(); // mark the items on this session's draft
-  if (!keepView) {
-    setLogPage(null);
-    if (moreObserver) moreObserver.disconnect();
-    transcript.clear();
-    transcript.sid = id;
-    arena.resetTurn();
-    arena.encounterDismiss();
-  }
-  if (!silent && prevId && prevId !== id) {
-    sfx.sessionSwitch(meta ? meta.hue : 0);
-    switchFx(meta);
-    if (meta) quest('⇄', `${meta.sigil} ${meta.title}`, hueColor(meta));
-  }
   let d;
+  let pending;
+  let drawing = false;
   focusLoading = id;
+  progress.session(meta?.seq);
   try {
-    // lean: without what the LOG shows only when a row is opened (a tool's output comes then: transcript.js)
-    d = await api('GET', `/api/sessions/${id}?last=${HISTORY_PAGE}&lean=1`, undefined, { signal: reqCtl.signal, timeout: 12000 });
+    if (!keepView) {
+      resetSessionLog(id);
+      pending = transcript.opening(() => {
+        if (my === focusSeq && id === focusId && !turn && sendingTo !== id) {
+          focusSession(id, { force: true, keepFocus: true, silent: true });
+        }
+      });
+    }
+    if (!silent && prevId && !same) {
+      try {
+        sfx.sessionSwitch(meta ? meta.hue : 0);
+        switchFx(meta);
+      } catch {
+        // A suspended audio context or unavailable animation must not block the LOG.
+      }
+    }
+    // On a weak connection get the latest turn first. historyMore still offers all older turns.
+    const last = retrying ? 1 : HISTORY_PAGE;
+    d = await api('GET', `/api/sessions/${id}?last=${last}&lean=1`, undefined, { signal: reqCtl.signal, timeout: 12000 });
+    if (my !== focusSeq || id !== focusId) return;
+    // A successful HTTP status does not mean the body made it to the phone.
+    if (d?.session?.id !== id || !Array.isArray(d.turns)) throw new Error(t('main.history.incomplete'));
+    drawing = true;
+    pending?.remove();
+    hub.upsert(d.session);
+    if (keepView) resetSessionLog(id);
+    renderHistory(d);
+    progress.recover(id, d.turns);
+    recordLoadedState(d.session, d.turns);
   } catch (err) {
-    if (focusLoading === id) focusLoading = null;
-    if (focusAbortCtl === reqCtl) focusAbortCtl = null;
-    if (my !== focusSeq) return;
+    if (my !== focusSeq || id !== focusId) return;
+    pending?.remove();
     focusFailed = true;
     focusRetryCount++;
-    showLink(focusRetryCount > LINK_TRIES ? 'failed' : 'retry', focusRetryCount);
-    if (!keepView && !transcript.el.children.length) transcript.addSystem(t('main.sys.openFailed', { error: escHtml(err.message) }));
+    const reason = drawing ? t('main.history.drawFailed') : (err?.status && err.message) || t('main.history.incomplete');
+    showLink(focusRetryCount > LINK_TRIES ? 'failed' : 'retry', focusRetryCount, reason);
+    if (drawing && !turn && sendingTo !== id) {
+      loadedState = null;
+      setLogPage(null);
+      moreObserver?.disconnect();
+      transcript.clear();
+    }
     if (focusRetryCount <= LINK_TRIES) {
       const wait = LINK_WAIT[Math.min(focusRetryCount - 1, LINK_WAIT.length - 1)];
       focusRetryTimer = setTimeout(() => {
         focusRetryTimer = 0;
-        if (focusId === id && focusFailed && !turn) focusSession(id, { force: true, keepFocus: true, silent: true });
+        if (my === focusSeq && focusId === id && focusFailed && !turn && sendingTo !== id) {
+          focusSession(id, { force: true, keepFocus: true, silent: true });
+        }
       }, wait);
     }
     return;
+  } finally {
+    // A cancelled request for A may finish after A → B → A. Only the latest
+    // request owns the loading flag, even if the two session IDs are equal.
+    if (focusAbortCtl === reqCtl) {
+      focusAbortCtl = null;
+      focusLoading = null;
+    }
+    pending?.remove();
   }
-  if (focusAbortCtl === reqCtl) focusAbortCtl = null;
-  if (my !== focusSeq) return;
   focusFailed = false;
   focusRetryCount = 0;
   showLink(null);
-  if (keepView) {
-    setLogPage(null);
-    if (moreObserver) moreObserver.disconnect();
-    transcript.clear();
-    transcript.sid = id;
-    arena.resetTurn();
-    arena.encounterDismiss();
-  }
-  recordLoadedState(d.session, d.turns);
-  hub.upsert(d.session);
   if (d.session.archived && !(d.session.kind === 'review' && d.session.review && d.session.review.state === 'closed')) {
     api('PATCH', `/api/sessions/${id}`, { archived: false }).then((m) => hub.upsert(m)).catch(() => {});
   }
-  renderHistory(d);
   paintCrewSoon(); // its newest turn a RAID or a Swarm: the line of its crew
-  focusLoading = null;
   restoreWorkflowRuns(id, my);
   gmCards.sync({ quiet: true }); // GameMaster's chat: the cards of what its sessions wait for, under its LOG
   gmTodo.sync();
@@ -3247,18 +3309,27 @@ function sessionAlert(kind, meta) {
   }
 }
 
-function onSessionChange(meta, prev, initial) {
+function boardEntryChanged(meta, prev) {
+  return !prev || ['state', 'title', 'group', 'archived', 'seq', 'folder', 'gmWatched', 'partner', 'kind', 'permission', 'runKind'].some(key => prev[key] !== meta[key])
+    || !!prev.gmBy !== !!meta.gmBy
+    || ['round', 'maxRounds', 'state', 'verdict'].some(key => prev.review?.[key] !== meta.review?.[key])
+    || prev.gm?.shown !== meta.gm?.shown;
+}
+
+function refreshSessionViews({ boardChanged, initial = false, meta, prev }) {
   bar.render();
   switcher.refresh();
-  if (!prev || ['state', 'title', 'group', 'archived', 'seq', 'folder', 'gmWatched', 'partner'].some(key => prev[key] !== meta[key])
-    || prev.gm?.shown !== meta.gm?.shown) tavern?.updateBoard();
-  updateBadge();
-  paintGmKids(); // GameMaster on screen: the line of how its sessions are doing
-  paintGmButton();
-  if (meta.id === focusId) paintCrewSoon(); // a new turn on screen leaves the RAID's line behind
+  if (boardChanged) tavern?.updateBoard();
+  // applySessionIdentity also paints these when the change includes the focused session.
+  if (!meta || meta.id !== focusId) {
+    updateBadge();
+    paintGmKids();
+    paintGmButton();
+  }
   xboss.sync({ quiet: initial }); // before the alert below: a card takes the place of its toast and sound
   gmCards.sync({ quiet: initial }); // GameMaster's chat on screen: its sessions' waiting items as cards there
   gmTodo.sync(); // its TODO tab: what waits, what runs, what is put off
+  if (!meta) return;
   if (meta.id === focusId) applySessionIdentity(meta);
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
   if (meta.id === focusId) paintGmNote(); // GameMaster's lines on this session's BOSS (boss_note)
@@ -3270,7 +3341,7 @@ function onSessionChange(meta, prev, initial) {
     if (ml) ml.innerHTML = `🤖 <b>${escHtml(meta.modelLabel)}</b>${meta.modelReady ? '' : ` <span class="c-red">${t('main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button>`;
   }
   // the session on screen runs a turn this page does not follow, or finished turns while this page was away
-  if (meta.id === focusId && !REPLAY && !turn && sendingTo !== meta.id && focusLoading !== meta.id) {
+  if (meta.id === focusId && !REPLAY && !turn && sendingTo !== meta.id && focusLoading !== meta.id && !focusFailed) {
     if (isRunning(meta)) joinElsewhere(meta.id);
     else if (isFocusedStale(meta)) focusSession(meta.id, { force: true, keepFocus: true, silent: true });
   }
@@ -3490,28 +3561,41 @@ async function exportSession(id) {
   toast(t('main.toast.exported', { file: a.download }), C.mint);
 }
 
+function replaceRemovedFocus() {
+  setFocusId(null);
+  progress.session(); // refreshSessionViews already cleared the missing session's TODO.
+  const next = hub.open()[0];
+  if (next) focusSession(next.id);
+}
+
 const hub = new SessionHub({
-  onChange: (meta, prev, initial) => onSessionChange(meta, prev, initial),
-  onSync: () => syncFocused(),
+  onChange: (meta, prev, initial) => {
+    if (initial) return; // onSync sees the entire replacement map, including removals.
+    guild.activity?.refresh(meta, prev);
+    refreshSessionViews({ boardChanged: boardEntryChanged(meta, prev), meta, prev });
+  },
+  onSync: (sessions, previous) => {
+    guild.activity?.refresh();
+    const active = hub.get(focusId);
+    const boardChanged = previous.size !== sessions.length || sessions.some(s => boardEntryChanged(s, previous.get(s.id)));
+    refreshSessionViews({ boardChanged, initial: true, meta: active, prev: previous.get(focusId) });
+    if (!active && previous.has(focusId)) replaceRemovedFocus();
+    syncFocused();
+  },
   onGroups: () => {
     bar.render();
     switcher.refresh();
     tavern?.updateBoard();
   },
   onBattle: (v) => onBattle(v),
-  onRemove: (id) => {
-    bar.render();
-    switcher.refresh();
-    tavern?.updateBoard();
-    updateBadge();
-    xboss.sync();
-    if (id === focusId) {
-      setFocusId(null);
-      const next = hub.open()[0];
-      if (next) focusSession(next.id);
-    }
+  onRemove: (id, initial) => {
+    if (initial) return;
+    guild.activity?.refresh();
+    refreshSessionViews({ boardChanged: true });
+    if (id === focusId) replaceRemovedFocus();
   },
   onStatus: (online) => {
+    guild.activity?.refresh();
     bar.setOnline(online);
     // the server out of reach: the battle numbers stop where they were (dimmed, OFFLINE); taps still pay Cr here and
     // are sent when it is back (economy.js); the SHOP cannot buy meanwhile

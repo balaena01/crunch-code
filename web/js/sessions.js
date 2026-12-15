@@ -11,7 +11,7 @@ import { ic } from './icons.js';
 import { waitCount } from './gm-todo.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { groupHue } from './group-menu.js';
-import { reviewVerdictKey, reviewVerdictLabel, reviewVerdictShort } from './review-lock.js';
+import { matchesTag, paintTags, reviewBadge, sessionTags, tagText } from './session-tags.js';
 
 function paintReviewChip(chipEl, s) {
   if (!chipEl) return;
@@ -23,13 +23,9 @@ function paintReviewChip(chipEl, s) {
     }
     return;
   }
-  const rev = s.review || {};
-  const closed = rev.state === 'closed';
-  const round = Number(rev.round) || 1;
-  const max = Number(rev.maxRounds) || 4;
-  const sub = closed ? reviewVerdictShort(rev.verdict) : `${round}/${max}`;
-  const label = `${t('ses.review.badge.short')} ${sub}`;
-  const cls = closed ? `stab-review-chip closed v-${reviewVerdictKey(rev.verdict)}` : 'stab-review-chip';
+  const badge = reviewBadge(s.review || {});
+  const label = tagText(badge);
+  const cls = badge.verdict ? `stab-review-chip closed v-${badge.verdict}` : 'stab-review-chip';
   if (chipEl.hidden) chipEl.hidden = false;
   if (chipEl.textContent !== label) chipEl.textContent = label;
   if (chipEl.className !== cls) chipEl.className = cls;
@@ -38,11 +34,8 @@ function paintReviewChip(chipEl, s) {
 function reviewTooltipLine(s) {
   if (!s || s.kind !== 'review') return '';
   const rev = s.review || {};
-  if (rev.state === 'closed') {
-    const verdict = reviewVerdictLabel(rev.verdict);
-    return `\n🔒 ${t('ses.review.tab.tooltipClosed', { verdict })}${rev.summary ? `\n${rev.summary}` : ''}`;
-  }
-  return `\n🔒 ${t('ses.review.tab.tooltip', { round: Number(rev.round) || 1, max: Number(rev.maxRounds) || 4 })}`;
+  const badge = reviewBadge(rev);
+  return `\n🔒 ${badge.hint}${badge.verdict && rev.summary ? `\n${rev.summary}` : ''}`;
 }
 
 export const STATES = {
@@ -110,7 +103,7 @@ export class SessionHub {
   // onBattle(view): the shared battle of every session (server/battle.js), on connecting and as it changes.
   // onProgress(view): Cr, levels, the SHOP, STREAK (server/progress.js), on connecting and as it changes.
   // onGoal(goal): a GOAL step reached ({ id, step, threshold, next, reward })
-  // onSync(sessions): called on every full 'sessions' snapshot from /api/events (initial and every reconnect)
+  // onSync(sessions, previous): called once after all initial changes and removals, including empty snapshots.
   constructor({ onChange, onRemove, onStatus, onNote, onBattle, onProgress, onGoal, onGroups, onSync }) {
     this.map = new Map();
     this.groups = [];
@@ -234,8 +227,8 @@ export class SessionHub {
         this.onStatus(true);
       }
       for (const s of ev.sessions) this.onChange(s, prev.get(s.id) || null, true);
-      for (const id of prev.keys()) if (!this.map.has(id)) this.onRemove(id);
-      this.onSync(ev.sessions);
+      for (const id of prev.keys()) if (!this.map.has(id)) this.onRemove(id, true);
+      this.onSync(ev.sessions, prev);
       this.resolveReady();
     } else if (ev.type === 'session') {
       this.upsert(ev.session);
@@ -1093,9 +1086,10 @@ export class Switcher {
     return !this.el.hidden;
   }
 
-  open({ focusSearch = true } = {}) {
+  open({ focusSearch = !document.documentElement.hasAttribute('data-tavern-phone') } = {}) {
     this.el.hidden = false;
     this.q.value = '';
+    this.q.placeholder = document.documentElement.hasAttribute('data-tavern') ? t('ult.findAll') : t('ses.sw.search');
     const att = this.hub.attention()[0];
     this.layout = null; // made fresh, from the top
     this.render();
@@ -1122,7 +1116,11 @@ export class Switcher {
     const q = this.q.value.trim().toLowerCase();
     // "34" or "#34": the session numbered 34 (the number GameMaster writes), besides any whose words have it
     const num = /^#?(\d+)$/.exec(q);
-    const match = (s) => !q || (num && String(s.seq) === num[1]) || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel} ${s.kind === 'review' ? 'audit review' : ''} ${this.hub.groupName(s.group) || ''}`.toLowerCase().includes(q);
+    const tavern = document.documentElement.hasAttribute('data-tavern');
+    const tagQuery = tavern && q.normalize('NFKC');
+    const match = (s) => !q || (num && String(s.seq) === num[1])
+      || `${s.title} ${s.preview} ${s.activity} ${s.folder} ${s.modelLabel} ${s.kind === 'review' ? 'audit review' : ''} ${this.hub.groupName(s.group) || ''}`.toLowerCase().includes(q)
+      || (tagQuery && matchesTag(s, tagQuery, this.hasDraft(s.id)));
     const all = this.hub.all();
     const openIds = this.hub.open().map((s) => s.id);
     const g = this.hub.gm();
@@ -1163,6 +1161,11 @@ export class Switcher {
       row.className = 'sw-row sw-gmaster';
       row.innerHTML = `<span class="sw-key">0</span><span class="stab-sigil gmaster-sigil">${ic('gm')}</span><span class="sw-body"><span class="sw-title"></span><span class="sw-act"></span></span><span class="sw-meta"></span><span class="stab-state"></span>`;
       row.querySelector('.sw-title').textContent = t('gmaster.sw.row');
+      if (tavern) {
+        const number = document.createElement('b');
+        number.className = 'sw-no';
+        row.querySelector('.sw-title').before(number);
+      }
       row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
       row.addEventListener('click', () => {
         this.close();
@@ -1196,7 +1199,9 @@ export class Switcher {
         // (a CrunchServer partner's own session: no rename, no archive: it is named as the partner and stays)
         const acts = s.partner ? `<span class="sw-pinned" title="${t('ses.tab.partner')}">${t('ses.sw.partner')}</span>` : `<button class="sw-btn ren" title="${t('ses.sw.renameBtn')}">✎</button>${s.archived ? `<button class="sw-btn arc" title="${t('ses.sw.unarchive')}">↶</button><button class="sw-btn del${armed ? ' armed' : ''}" title="${t('ses.sw.delete')}">${armed ? t('ses.sw.confirmDelete') : '🗑'}</button>` : `<button class="sw-btn arc" title="${t('ses.sw.archive')}">🗄</button>`}`;
         row.innerHTML = `<span class="sw-key"></span><span class="stab-sigil"></span><i class="stab-draft" title="${t('ses.tab.draft')}">${ic('✎')}</i><span class="sw-body"><span class="sw-title"></span><span class="sw-line"><b class="sw-no"></b><span class="stab-review-chip" hidden></span><span class="sw-act"></span></span></span><span class="sw-meta"></span><span class="stab-state"></span><span class="sw-actions">${acts}</span>`;
-        row.querySelector('.sw-title').dataset.current = t('ses.sw.current');
+        const title = row.querySelector('.sw-title');
+        title.dataset.current = t('ses.sw.current');
+        if (tavern) title.before(row.querySelector('.sw-no'));
         // (what the buttons act on is read when they are pressed: the row is rewritten in place)
         const now = () => this.hub.get(id) || s;
         row.addEventListener('click', (e) => {
@@ -1233,7 +1238,20 @@ export class Switcher {
     row.classList.toggle('has-draft', !!this.hasDraft(s.id));
     row.classList.toggle('sw-review', s.kind === 'review');
     row.dataset.state = s.state;
-    paintReviewChip(row.querySelector('.stab-review-chip'), s);
+    const tavern = document.documentElement.hasAttribute('data-tavern');
+    paintReviewChip(row.querySelector('.stab-review-chip'), tavern ? null : s);
+    const tags = tavern ? sessionTags(s, this.hasDraft(s.id)) : [];
+    if (tags.length) {
+      if (!r.tags) {
+        r.tags = document.createElement('span');
+        r.tags.className = 'ult-tags';
+        row.querySelector('.sw-line').prepend(r.tags);
+      }
+      paintTags(r.tags, tags);
+    } else if (r.tags) {
+      r.tags.remove();
+      r.tags = null;
+    }
     const node = stateNode(s);
     if (r.node !== node) {
       r.node = node;
@@ -1259,6 +1277,8 @@ export class Switcher {
   fillGm(r, g) {
     const row = r.el;
     r.s = g;
+    const number = row.querySelector('.sw-no');
+    if (number) number.textContent = g?.seq ? '#' + g.seq : '';
     row.classList.toggle('current', !!g && g.id === this.focused());
     row.dataset.state = g ? g.state : 'idle';
     const node = g ? stateNode(g) : '';
