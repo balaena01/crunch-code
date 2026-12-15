@@ -1,0 +1,209 @@
+/* TODO and the monitor share the existing progress panel, including the tavern's phone page. */
+/* The normal 62% arena row has a 260px minimum. Share short desktop panels
+   between both views, except while an approval needs the arena. */
+html:not(:is(.is-mobile,.is-duo,.is-narrow,.arena-off,[data-tavern])) .side:has(> .quest-panel):not(:has(.encounter:not([hidden]))) {
+  grid-template-rows: minmax(0, 1fr) max(min(50%, 146px), calc(38% - 14px));
+}
+/* Leave room for the GPU reading on short portrait screens, except during approvals. */
+@media (orientation: portrait) and (max-height: 640px) {
+  html.is-mobile:not(.arena-off,[data-tavern]) .m-side:has(.monitor:not([hidden])) > .arena-panel:not(:has(.encounter:not([hidden]))) {
+    flex-basis: 32%;
+  }
+}
+#qtabs .qtab { white-space: nowrap; }
+#qtabs #monitor-tab { letter-spacing: .025em; }
+#qtabs [data-warning]::after {
+  content: "! " attr(data-warning); padding-inline: 4px; font: bold 12px var(--mono); background: var(--orange); color: var(--on);
+}
+html:is(.is-mobile,.is-duo) #qtabs .qtab { min-height: 32px; }
+html[data-tavern] #app #qtabs { gap: 5px; background: none; }
+html[data-tavern] #app #qtabs .qtab {
+  min-height: 36px; padding: 2px 11px; color: #c4d9dd; border: 1px solid #51707b; border-radius: 2px;
+  font: 700 14px/1.2 var(--u-ui); background: #071621; letter-spacing: .025em;
+}
+html[data-tavern] #app #qtabs .qtab.on {
+  color: var(--u-aqua); background: var(--u-active); border-color: var(--u-aqua);
+}
+html[data-tavern-phone] #app #qtabs .qtab { min-height: 44px; touch-action: pinch-zoom; }
+.monitor:not([hidden]) {
+  --mon-paper: var(--bg2); --mon-rule: var(--line); --mon-ink: var(--ink); --mon-hint: var(--ink2);
+  --mon-speed: var(--cyan); --mon-cpu: var(--mint); --mon-memory: var(--grape); --mon-free: var(--lemon);
+  --mon-font: var(--body); --mon-top: 17px; --mon-unit: 12px;
+  container: monitor / size; display: block; position: relative; min-width: 0; min-height: 0;
+  flex: 1; overflow: hidden; padding: 0;
+}
+html:is(.is-mobile,.is-duo) .monitor:not([hidden]) { --mon-top: 24px; }
+html[data-tavern] .monitor:not([hidden]) {
+  --mon-paper: #04131d; --mon-rule: #375867; --mon-ink: #f2f4e6; --mon-hint: #bad5db;
+  --mon-speed: var(--u-aqua); --mon-cpu: #86e4bf; --mon-memory: #8fc5fb; --mon-free: var(--u-amber);
+  --mon-top: 12px; --mon-unit: 14px; --mon-font: var(--u-ui);
+}
+.mon-empty {
+  margin: 0; padding: var(--mon-top) 12px 0; color: var(--mon-hint);
+  font: 550 var(--mon-unit)/1.5 var(--mon-font);
+}
+.mon-scroll[hidden] { display: none; }
+.mon-scroll {
+  height: 100%; overflow: auto; overscroll-behavior: contain; touch-action: pan-y pinch-zoom;
+  padding: var(--mon-top) 12px 7px; scrollbar-width: thin; scrollbar-color: var(--mon-rule) transparent;
+  color: var(--mon-ink); font: 550 var(--mon-unit)/1.25 var(--mon-font); font-variant-numeric: tabular-nums;
+}
+.mon-scroll:focus-visible, .mon-scroll button:focus-visible { outline: 2px solid var(--mon-speed); outline-offset: -2px; }
+.mon-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; }
+.mon-grid h3 {
+  display: flex; align-items: center; gap: 6px; margin: 0; font: 700 1em/1.2 var(--mon-font); color: var(--mon-ink);
+}
+.mon-grid h3 .ic { width: 16px; height: 16px; color: var(--mon-speed); }
+.mon-session { font-family: var(--mono); color: var(--mon-hint); }
+.mon-output { display: flex; flex-direction: column; min-width: 0; gap: 3px; }
+.mon-reading { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; color: var(--mon-speed); }
+.mon-reading strong { font: 700 clamp(30px, 18cqh, 54px)/1.06 var(--display); letter-spacing: -.01em; }
+.mon-reading span { font: 700 1.04em var(--mono); }
+.mon-reading small {
+  align-self: center; color: var(--mon-hint); font: 600 .88em/1.35 var(--mon-font);
+  padding-inline: 4px; border: 1px solid var(--mon-rule); white-space: nowrap;
+}
+.mon-status, .mon-axis, .mon-gauge > div {
+  display: flex; gap: 4px; align-items: baseline; justify-content: space-between; flex-wrap: wrap; color: var(--mon-hint);
+}
+.mon-axis, .mon-status { font-size: max(11px, .88em); }
+.mon-status span::before {
+  content: ""; display: inline-block; vertical-align: .1em; width: 6px; height: 6px; margin-right: 5px;
+  outline: 1px solid var(--mon-hint); outline-offset: -1px;
+}
+.mon-output[data-state="live"] .mon-status span { color: var(--mon-speed); }
+.mon-output[data-state="live"] .mon-status span::before { background: currentColor; outline: 0; }
+.mon-output[data-state="unavailable"] .mon-status span { color: var(--mon-free); }
+.mon-status b { font-weight: 500; }
+.mon-plot {
+  --grid: color-mix(in srgb, var(--mon-rule) 72%, transparent);
+  background:
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 16.6667% 100%,
+    linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 100% 25%, var(--mon-paper);
+  border: 1px solid var(--mon-rule); color: var(--mon-speed); position: relative; min-height: 32px; flex: 1;
+}
+.mon-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.mon-area { fill: currentColor; fill-opacity: .18; }
+.mon-line { stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: square; }
+.mon-host {
+  display: flex; flex-direction: column; min-width: 0; justify-content: space-between;
+  border-left: 1px solid var(--mon-rule); padding-left: 14px; gap: 5px;
+}
+.mon-host h3 .ic { color: var(--mon-free); }
+.mon-gauge { --meter: var(--mon-cpu); }
+.mon-gauge[hidden] { display: none; }
+.mon-gauge[data-gauge="gpu"], .mon-gauge[data-gauge="vram"] { --meter: var(--mon-free); }
+.mon-gauge[data-gauge="memory"] { --meter: var(--mon-memory); }
+.mon-gauge[data-gauge="disk"] { --meter: var(--mon-hint); }
+.mon-gauge b { color: var(--mon-ink); font: 700 1em/1.2 var(--mono); white-space: nowrap; }
+.mon-gauge i {
+  display: block; margin-top: 3px; height: clamp(6px, 4cqh, 12px); background: var(--mon-rule);
+  mask-image: repeating-linear-gradient(to right, black 0 calc(5% - 2px), transparent calc(5% - 2px) 5%);
+}
+.mon-gauge i::before { content: ""; display: block; height: 100%; width: var(--fill); background: var(--meter); }
+.mon-gauge.missing b { font: 550 .95em var(--mon-font); color: var(--mon-hint); }
+.mon-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 7px; }
+.mon-instructions { flex-basis: 100%; color: var(--mon-hint); overflow-wrap: anywhere; }
+.mon-scroll button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 23px;
+  font: 600 .94em/1.3 var(--mon-font); color: var(--mon-hint); background: var(--mon-paper);
+  border: 1px solid var(--mon-rule); padding: 2px 8px; cursor: pointer;
+}
+.mon-actions button::after { content: "↗"; font-family: var(--sym); color: var(--mon-speed); }
+.mon-scroll button:hover { border-color: var(--mon-speed); color: var(--mon-speed); }
+.mon-message:not([hidden]) {
+  display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; margin-bottom: 6px;
+  padding: 5px 8px; background: var(--mon-paper); border-left: 3px solid var(--mon-free);
+  color: var(--mon-free); overflow-wrap: anywhere;
+}
+.mon-message span { max-height: 4em; overflow: auto; }
+.mon-message button { flex: none; }
+html:is(.is-mobile,.is-duo,[data-tavern-phone]) .mon-scroll button { min-height: 34px; }
+
+/* The drive is supplemental. Keep CPU, GPU and RAM above VRAM on every screen. */
+@container monitor (max-height: 659px) {
+  .mon-gauge[data-gauge="disk"] { display: none; }
+}
+
+/* Taller panels can give the chart a full row. The scroll area stays inside the tab. */
+@container monitor (min-height: 330px) {
+  .mon-scroll { padding-inline: clamp(10px, 4cqw, 20px); }
+  .mon-grid { grid-template-columns: minmax(0, 1fr); gap: clamp(9px, 3cqh, 24px); }
+  .mon-output { gap: clamp(3px, 1cqh, 8px); }
+  .mon-reading strong { font-size: clamp(36px, 9cqh, 58px); }
+  .mon-plot { flex: none; height: clamp(66px, 25cqh, 216px); }
+  .mon-host { border: 0; border-top: 1px solid var(--mon-rule); padding: 2cqh 0 0; gap: clamp(6px, 1.6cqh, 14px); }
+  .mon-gauge i { margin-top: 5px; height: clamp(8px, 2cqh, 15px); }
+  .mon-actions { padding-top: 3cqh; }
+}
+@container monitor (min-height: 330px) and (max-height: 480px) {
+  .mon-plot { height: clamp(64px, calc(100cqh - 382px), 124px); }
+  .mon-host { gap: 6px; padding-top: 7px; }
+  .mon-actions { padding-top: 8px; }
+}
+@container monitor (max-height: 329px) and (min-width: 451px) {
+  .mon-scroll {
+    display: grid; grid-template: "alert alert" auto "out host" 1fr "out actions" auto / minmax(0,1fr) minmax(0,1fr);
+    column-gap: 12px;
+  }
+  .mon-message { grid-area: alert; }
+  .mon-grid { display: contents; }
+  .mon-output { grid-area: out; }
+  .mon-host { grid-area: host; }
+  .mon-actions { grid-area: actions; border-left: 1px solid var(--mon-rule); padding-left: 14px; }
+}
+@container monitor (max-height: 208px) {
+  .mon-scroll { padding-inline: 8px; }
+  .mon-host { gap: 3px; padding-left: 9px; }
+  .mon-grid { gap: 9px; }
+  .mon-output { gap: 2px; }
+  .mon-reading strong { font-size: 26px; }
+  .mon-gauge i { margin-top: 2px; height: 6px; }
+  .mon-actions { padding-top: 4px; }
+  .mon-scroll { column-gap: 9px; }
+  .mon-actions { padding-left: 9px; }
+}
+@container monitor (max-height: 208px) or ((max-width: 450px) and (max-height: 329px)) {
+  .mon-gauge {
+    display: grid; grid-template-columns: 7.5em 1fr 9.1em; gap: 5px; align-items: center;
+  }
+  .mon-gauge > div { display: contents; }
+  .mon-gauge i {
+    grid-row: 1; grid-column: 2; margin: 0; height: 8px;
+    mask-image: repeating-linear-gradient(to right, black 0 calc(10% - 1px), transparent calc(10% - 1px) 10%);
+  }
+  .mon-gauge b { grid-column: 3; text-align: right; }
+}
+@container monitor (max-height: 208px) and (min-width: 451px) {
+  .mon-scroll { padding-bottom: 4px; }
+  .mon-gauge { grid-template-columns: 6.4em 1fr minmax(4em, max-content); }
+}
+@container monitor (max-width: 450px) and (max-height: 329px) {
+  .mon-scroll { padding-inline: 9px; }
+  .mon-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .mon-output { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 9px; }
+  .mon-reading strong { font-size: 28px; }
+  .mon-plot { grid-row: 1 / span 2; grid-column: 2; }
+  .mon-axis { grid-row: 3; grid-column: 2; }
+  .mon-host { border: 0; border-top: 1px solid var(--mon-rule); padding: 7px 0 0; gap: 6px; }
+}
+@container monitor (min-width: 289px) and (max-width: 450px) and (max-height: 255px) {
+  .mon-scroll { padding-bottom: 3px; }
+  .mon-output { row-gap: 2px; }
+  .mon-grid { gap: 4px; }
+  .mon-host { gap: 3px; padding-top: 4px; }
+  .mon-actions { padding: 3px 0 0; }
+}
+@container monitor (min-width: 289px) and (max-width: 450px) and (max-height: 222px) {
+  .mon-grid h3 .ic { width: 14px; height: 14px; }
+  .mon-output { row-gap: 0; }
+  .mon-reading strong { font-size: 23px; }
+  .mon-grid { gap: 3px; }
+  .mon-host { gap: 1px; padding-top: 2px; }
+}
+@container monitor (max-width: 288px) and (max-height: 329px) {
+  .mon-output { display: flex; }
+  .mon-gauge { display: block; }
+  .mon-gauge > div { display: flex; }
+  .mon-gauge i { margin-top: 3px; }
+}

@@ -195,13 +195,11 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     html.style.setProperty('--u-note-size',toast.offsetHeight+'px');
   });
   noticeSize.observe(toast);
-  const quest=$('quest');
-  quest.dataset.empty=label('emptyLog');
-  const music = createMusic({ui,sfx,icon,recordKey,signal:signal.signal});
+  const music = createMusic({ui,sfx,recordKey,signal:signal.signal});
   let musicReturn = 'desk';
   const app = $('app');
   const panel = app.querySelector('.log-panel');
-  const todoPanel = quest.closest('.quest-panel');
+  const todoPanel = $('todo').closest('.quest-panel');
   const todoNav = document.createElement('div');
   todoNav.className = 'ult-todo-nav';
   todoNav.innerHTML = button('returnLog','next');
@@ -332,10 +330,7 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     if (open && view !== 'todo') restoreTodo();
     html.toggleAttribute('data-tavern-status',open);
     find('status').setAttribute('aria-pressed',String(open));
-    if (open && view !== 'todo') requestAnimationFrame(() => {
-      arena.resize();
-      quest.scrollTop=quest.scrollHeight;
-    });
+    if (open && view !== 'todo') requestAnimationFrame(() => arena.resize());
   }
 
   function change(next) {
@@ -527,7 +522,6 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
       queueWatch.disconnect();
       noticeSize.disconnect();
       html.style.removeProperty('--u-note-size');
-      delete quest.dataset.empty;
       toast.removeAttribute('tabindex');
       toast.removeAttribute('data-live');
       toast.removeAttribute('role');

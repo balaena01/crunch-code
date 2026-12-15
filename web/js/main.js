@@ -27,7 +27,7 @@ import { PartySelect, PARTY_DEMO } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
 import { OrchMenu, WorkerLog, SWARM } from './orch.js';
 import './radar.js';
-import { startIconizer, plain, skillGlyph, ic } from './icons.js';
+import { startIconizer, plain, ic } from './icons.js';
 import { Kujira } from './kujira.js';
 import { Mobile } from './mobile.js';
 import { DiffView } from './diffview.js';
@@ -66,7 +66,7 @@ import { Splitter } from './split.js';
 import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, setLastCelebration, logPage, setLogPage, recPage, setRecPage, setLastScore, queueEditId, setQueueEditId, catchingUp, setCatchingUpState } from './app-state.js';
 import { $ } from './dom.js';
 import { toast } from './toast.js';
-import { initQuestLog, questToBottom, quest } from './quest-log.js';
+import { initProgress, quest } from './quest-log.js';
 import { initShopPanel, renderShop, refreshShopBadge, openShop } from './shop-panel.js';
 import { initRecordsPanel, onGoal, goalsAway, goalNudge, renderRecords, openRecords } from './records-panel.js';
 import { initComposerExtras, attachments, voice, studioLocked, stashDraft, restoreDraft, dropDraft, finishBusyDraft, composerRest } from './composer-extras.js';
@@ -109,7 +109,6 @@ const party = new PartySelect($('party'), {
   faceOf: (ref) => charList.find((c) => c.id === castFor(settings.cast, settings.mascot, ref)) || null,
   equipInfo: () => ({ list: equipStore.list, max: equipStore.max, session: (hub.get(focusId) || {}).equipments || [] }),
   onStarted: ({ tasks }) => {
-    quest('⚔', `RAID START · ${tasks} tasks`, C.lemon);
     celebrate(3, 'RAID START!', { kind: 'raid', color: C.lemon, sub: t('party.start.sub', { n: tasks }) });
   },
 });
@@ -234,9 +233,13 @@ econ.on('levelup', (lv) => {
   refreshShopBadge();
 });
 
-// ── quest log: quest-log.js ───────────────────────────────────────────
-// (#quest, its IntersectionObserver and its scroll handler start here, as they did when this code was here)
-initQuestLog();
+// The progress panel shares its tabs with GmTodo.
+const progress = initProgress({ openGrimoire, isLoading: () => focusLoading === focusId });
+function clearProgress() {
+  // A removal event can leave no open session. Do not keep its TODO tab on screen.
+  gmTodo.sync();
+  progress.session();
+}
 
 // ── arena / composer ──────────────────────────────────────────────────
 const phaseEl = $('phase');
@@ -416,7 +419,6 @@ const mobile = new Mobile({
   onLayout: () => {
     arena.resize();
     paintInputHint(); // phone / duo ↔ computer: the input's hint with or without the keys
-    questToBottom(); // a computer's / duo's QUEST LOG scrolls again: to its newest line (a phone's does not scroll)
     setTimeout(() => {
       composerRest(); // a phone's / duo's composer rests; the computer's never (after this file has run)
       pushPrompt(); // the queued prompts' list may have another height now
@@ -486,7 +488,6 @@ function colorUp(stage, { by = null } = {}) {
   const tag = stageTag(stage);
   const soft = !!by && by !== 'you' && by !== focusId;
   const who = soft ? sesName(by) : '';
-  quest('✦', `COLOR UP · ${tag} · BATTLE ×${fmtMult(heat.battle)}${who ? ` · ${who}` : ''}`, C.lemon);
   if (document.hidden) return;
   sfx.colorUp(stage, { soft });
   const name = $('stage-name');
@@ -546,13 +547,11 @@ function onBattle(v) {
   goalNudge(v);
   heat.setBattle(v, v.upBy || null);
   if (v.hitsBy && !document.hidden && !calmFx()) for (const id of Object.keys(v.hitsBy)) if (id !== focusId) bar.hit(id);
-  if (v.broke && v.broke.combo >= 2) quest('✗', `${sesName(v.broke.sid) || 'TURN'} · COMBO ${fmt(v.broke.combo)} → 0`, C.red);
   if (v.ended) {
     const e = v.ended;
     const sec = Math.round((e.ms || 0) / 1000);
     const time = `${Math.floor(sec / 3600)}:${String(Math.floor(sec / 60) % 60).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
     const line = `PEAK ×${fmtMult(e.peak)} · COMBO ${fmt(e.maxCombo)} · ${fmt(e.turns)} TURNS · ${fmt(e.sessions)} SESSIONS · ${time}`;
-    quest('⚑', `BATTLE END · ${line}`, C.cyan);
     if (!document.hidden) {
       sfx.sparkle({ vol: 0.025 });
       // no RESULT on this page right now (the last turn to end was not the one shown here): a small band
@@ -569,10 +568,8 @@ function onBattle(v) {
 // the count-up with half the sound, no banner.
 function playBonus(r) {
   const here = r.sid === focusId;
-  const who = here ? '' : sesName(r.sid);
   const title = r.decision === 'deny' ? 'DODGE BONUS!' : 'BOSS DEFEAT BONUS!';
   const sub = `×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${t('main.bonus.waited', { n: r.waited || 0 })}`;
-  quest('⚔', `${title.replace('!', '')} · ${who ? `${who} · ` : ''}×${fmtMult(r.from.mult)} → ×${fmtMult(r.to.mult)} · COMBO ${fmt(r.from.combo)} → ${fmt(r.to.combo)} · ${r.waited || 0}s${r.cr ? ` · +${fmtBig(r.cr)} ◆` : ''}`, C.lemon);
   // Boss Bounty (SHOP): the server paid Cr for the stages that came back; the coins fly to the counter
   if (r.cr > 0 && !document.hidden) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(r.cr + 1))), here ? arenaCenter() : hudTarget(), C.lemon), 600);
   if (document.hidden || (!arena.tavernFx && calmFx())) {
@@ -734,7 +731,7 @@ function reward(amount, source, burst = false) {
   if (n) flyCoins(n, arenaCenter(), source === 'think' ? C.grape : C.lemon);
 }
 
-// the notices of a CrunchServer partner that its 'partner' event draws in the LOG (the QUEST LOG keeps them)
+// Partner events already render these notices in the chat.
 const PARTNER_LINES = new Set(['srv.notice.partner.wait', 'srv.notice.partner.lost', 'srv.notice.partner.file']);
 
 // transcript rendering of one event — shared by live turns and stored history
@@ -955,19 +952,11 @@ function liveLine(T, ev) {
   }
 }
 
-// FIRST TOKEN: the first thing the model sends that can be shown (thinking text, reply text or a tool call),
-// once per step, timed from that step's prefill.start on the server's clock (events carry t; a phone in the
-// background gets them in a burst, so its own clock could say 0.00 s). The end of the prefill does not count:
-// a thinking block may start there and send no text for a long time (Opus 5.5).
-// A turn without a prefill (a RAID's report in the session stream) has no FIRST TOKEN, as before.
+// The result panel measures time to first content from server timestamps, including after a rejoin.
 function firstContent(T, ev) {
   if (T.prefillWall == null) return;
   if (T.firstWall == null) T.firstWall = ev.t || Date.now();
   if (T.firstAt == null) T.firstAt = performance.now();
-  if (T.stepFirst) return;
-  T.stepFirst = true;
-  const secs = ev.t && T.prefillWall ? (ev.t - T.prefillWall) / 1000 : (performance.now() - T.prefillAt) / 1000;
-  quest('✦', `FIRST TOKEN ${Math.max(0, secs).toFixed(2)}s`, C.lemon);
 }
 
 function handle(ev) {
@@ -980,29 +969,9 @@ function handle(ev) {
   // has no server turn and counts it here
   if (REPLAY) heat.localEvent(ev);
   switch (ev.type) {
-    case 'step.start':
-      if (ev.step > 1) quest('↻', `STEP ${ev.step}`, C.dim);
-      break;
-    case 'steer.read':
-      quest('↪', t('main.steer.readQuest'), C.cyan);
-      break;
-    case 'steer.queued':
-      quest('⏭', t('main.steer.queuedQuest'), C.cyan);
-      break;
-    case 'queue.held':
-      quest('⏸', t('main.queue.heldQuest', { n: ev.n || 0 }), C.orange);
-      break;
     case 'prefill.start': {
-      const tok = ev.segments.reduce((a, s) => a + s.tokens, 0);
-      const glass = ev.segments.filter((s) => s.cached).reduce((a, s) => a + s.tokens, 0);
-      T.prefillAt = performance.now();
       T.prefillWall = ev.t || Date.now();
-      T.stepFirst = false;
       arena.startPrefill(ev.segments, T.info.power);
-      const li = quest('⛏', `PREFILL ${fmt(tok)} tok${glass ? ` · glass ${fmt(glass)}` : ''}`, C.orange);
-      li.classList.add('link');
-      li.title = t('main.quest.prefillTitle');
-      li.addEventListener('click', () => openGrimoire('system'));
       break;
     }
     case 'prefill.end':
@@ -1012,33 +981,18 @@ function handle(ev) {
       // a thinking block began; its text may never come (Opus 5.5): the arena counts the seconds instead
       arena.request('think');
       arena.thinkStart();
-      T.thinkAt = ev.t || Date.now();
-      T.thinkText = false;
-      if (!T.inThink) {
-        T.inThink = true;
-        quest('◎', 'THINKING', C.grape);
-      }
       break;
     case 'thinking.delta': {
       arena.request('think');
       const tok = estimateTokens(ev.text);
       arena.thinkDelta(ev.text, tok);
       T.tokThink += tok;
-      T.thinkText = true;
       firstContent(T, ev);
       reward(tok * econ.effect('dividend') * econ.effect('insight') * 0.5, 'think');
-      if (!T.inThink) {
-        T.inThink = true;
-        quest('◎', 'THINKING', C.grape);
-      }
       break;
     }
     case 'thinking.end':
-      T.inThink = false;
       arena.thinkEnd();
-      // a block that sent no text: say how long it thought, and that its text did not come
-      if (T.thinkAt && !T.thinkText) quest('◎', t('main.quest.thinkHidden', { s: (Math.max(0, (ev.t || Date.now()) - T.thinkAt) / 1000).toFixed(1) }), C.grape);
-      T.thinkAt = null;
       break;
     case 'text.delta': {
       arena.request('write');
@@ -1060,20 +1014,11 @@ function handle(ev) {
       arena.request('tool');
       arena.toolCall(ev, card);
       T.tools++;
-      const r = rarityOf(ev.name);
-      quest(r.icon, `${ev.name} ${argsLabel(ev.args)}`, r.color);
-      if (card.isNew) quest('★', `NEW CARD: ${ev.name} (${r.label})`, C.lemon);
-      else if (card.levelUp) quest('★', `${ev.name} CARD LV ${card.level}`, C.mint);
-      // a skill's use (server/skills/): once per turn, and its level when it went up
-      if (ev.skill && ev.skill.name && !ev.skill.again) quest(skillGlyph(ev.skill.look && ev.skill.look.icon), t(ev.skill.levelUp ? 'skills.log.levelUp' : 'skills.log.use', { name: ev.skill.name, lv: ev.skill.level }), ev.skill.levelUp ? C.mint : C.lemon);
-      // the first use since a skill session installed it or changed it (server/skills/usage.js fresh)
-      if (ev.skill && ev.skill.fresh && !ev.skill.again) quest('🃏', t(ev.skill.fresh === 'fixed' ? 'skills.log.freshFixed' : 'skills.log.freshMade', { name: ev.skill.name }), C.mint);
       break;
     }
     case 'tool.result':
       // loot for tools is paid by the arena when the card releases (charge / chain aware)
       arena.toolResult(ev); // the card's ✓ / ✗ and the TOOLS count are the server's (server/progress.js)
-      quest(ev.ok ? '✓' : '✗', ev.summary || '', ev.ok ? C.mint : C.red);
       if (!ev.ok && !/denied/.test(ev.summary || '')) {
         // the same call failing the same way again: the model is going round in circles
         const sig = `${T.toolNames[ev.id]}|${(T.toolArgs || {})[ev.id] || ''}`;
@@ -1087,20 +1032,15 @@ function handle(ev) {
       arena.workflowStart(ev.workflow);
       T.raid = true;
       (ev.workflow.phases || []).forEach((p) => (p.members || []).forEach((m) => (T.members[m.id] = m.label)));
-      quest('⚑', `WORKFLOW ${ev.workflow.title}`, C.pink);
       break;
     case 'workflow.update':
       arena.workflowUpdate(ev);
       if (ev.memberId && ev.status === 'done') {
-        quest('·', `${T.members[ev.memberId] || ev.memberId} ✓`, C.mint);
         if (!arena.pm) reward(3 * econ.effect('dividend'), 'raid', true); // party mode: the loot drops from the lane
-      } else if (ev.memberId && ev.status === 'failed') {
-        quest('·', `${T.members[ev.memberId] || ev.memberId} ✗`, C.red);
       }
       break;
     case 'workflow.end':
       arena.workflowEnd(ev);
-      quest('★', 'RAID CLEAR', C.lemon);
       reward(20 * econ.effect('dividend'), 'raid', true);
       break;
     case 'approval.request':
@@ -1117,30 +1057,25 @@ function handle(ev) {
       if (arena.pm) arena.orchEvent(ev);
       autoEncounter(ev);
       break;
-    // a choice card waits in the LOG: the QUEST LOG says so, the input box answers it (paintInputHint)
+    // A choice card in the chat can be answered in the input box.
     case 'question.request':
-      quest('❓', ((ev.questions || [])[0] || {}).question || '', C.cyan);
       sfx.tick();
       paintInputHint();
       break;
     case 'question.resolved':
       paintInputHint();
       break;
-    case 'notice':
-      quest('⚠', ev.key ? t(ev.key, ev.vars) : ev.message, C.lemon);
-      break;
     case 'limit':
       limitFx(ev);
       break;
     case 'context':
-      onContextEvent(ev);
+      if (ev.instructions && ev.instructions.status !== 'cleared') sfx.scroll('equip');
       break;
     case 'usage':
       T.usage.push(ev);
       break;
     case 'error':
       T.failed = true;
-      quest('✗', ev.message, C.red);
       break;
     case 'dev.planner': // a replay carries the planner's transcript (live: tapPlanner)
       if (ev.ev) arena.plannerDelta(ev.ev.text);
@@ -1151,9 +1086,6 @@ function handle(ev) {
       break;
     case 'rules.review.resolved':
       rulesReview.resolved(ev.gateId);
-      break;
-    case 'rules.scan.skip':
-      if (ev.reason === 'noModel') quest('📜', t('rules.scan.skip.noModel'), C.dim);
       break;
     default:
       if (ev.type.startsWith('orch.')) {
@@ -1166,7 +1098,6 @@ function handle(ev) {
       } else if (ev.type.startsWith('swarm.')) swarmEvent(T, ev);
       // the SAVE POINT check waits for the user (a folder with more to record than the limits; a Swarm or a RAID)
       else if (ev.type === 'savepoint.gate') {
-        quest('💾', t('main.sp.gate', { files: (ev.files || 0).toLocaleString() }), C.lemon);
         toast(t('main.sp.gate', { files: (ev.files || 0).toLocaleString() }), C.lemon);
       }
       break;
@@ -1182,7 +1113,7 @@ const swarmHooks = () => ({
   onPayout: (total, tier) => payoutFinale(total, tier),
 });
 
-// a live Swarm turn (server/swarm/run.js): its board takes the arena, the moments go to the QUEST LOG
+// A live Swarm turn uses the arena board and reports failures in the progress panel.
 function swarmEvent(T, ev) {
   if (ev.type === 'swarm.start') {
     T.swarm = { id: ev.id, agents: (ev.agents || []).map((a) => a.id) };
@@ -1191,7 +1122,6 @@ function swarmEvent(T, ev) {
     arena.setScene('swarm');
     T.swarmBoard = board;
     mobile.showStatus();
-    quest('🐝', t('main.swarm.goal', { goal: ev.goal, n: (ev.agents || []).length }), C.mint);
     cutin.show('go', { stage: Number(root.dataset.tier || 0), text: 'SWARM START' });
   }
   if (T.swarmBoard) {
@@ -1204,43 +1134,13 @@ function swarmEvent(T, ev) {
   }
   switch (ev.type) {
     case 'swarm.msg':
-      quest('›', `#${ev.n} ${ev.from === 'you' ? 'YOU' : ev.from} → ${ev.to === 'all' ? t('orch.sw.all') : ev.to === 'you' ? 'YOU' : ev.to}: ${ev.text}`, ev.to === 'you' ? C.lemon : C.ink);
       if (ev.to === 'you') toast(`${ev.from} → YOU: ${ev.text}`, C.lemon);
-      break;
-    case 'swarm.post':
-      quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
       break;
     case 'swarm.status':
       if (ev.status === 'met') {
-        quest('✓', `${ev.agent} · t${ev.task}${ev.summary ? ` · ${ev.summary}` : ''}`, C.mint);
         reward(3 * econ.effect('dividend'), 'raid', true);
-      } else if (ev.status === 'failed') quest('✗', `${ev.agent} · t${ev.task}`, C.red);
-      break;
-    case 'swarm.expired':
-      quest('⏱', t('main.swarm.expired', { task: ev.task, from: ev.from, by: ev.by }), C.orange);
-      break;
-    case 'swarm.mergefail':
-      quest('✗', t('main.swarm.mergeFail', { agent: ev.agent, task: ev.task, why: ev.why }), C.red);
-      break;
-    case 'swarm.refused':
-      // the board shows the kernel's hexagon shield (swarm.js hex)
-      quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why: refusalText(ev.error) }), C.mint);
-      break;
-    case 'swarm.agent':
-      if (ev.state === 'error') quest('✗', t('main.swarm.error', { agent: ev.agent, message: ev.why || '?' }), C.red);
-      break;
-    case 'swarm.end': {
-      const k = ev.tasks || {};
-      // (the SWARM CLEAR cut-in comes from the board after its count-up: swarmHooks onWin)
-      if (ev.status === 'done') {
-        quest('★', t('main.swarm.clear', { moves: (ev.counts || {}).moves || 0, refused: (ev.counts || {}).refused || 0 }), C.mint);
-      } else if (ev.status === 'stopped') quest('■', t('main.swarm.stopped', { moves: (ev.counts || {}).moves || 0 }), C.dim);
-      else {
-        const failed = ev.status === 'failed' || ev.status === 'kernel-down';
-        quest(failed ? '✗' : '◎', `SWARM · ${t(`orch.sw.status.${ev.status}`)} · ✓${k.done || 0} ✗${k.failed || 0}`, failed ? C.red : C.lemon);
       }
       break;
-    }
     default:
       break;
   }
@@ -1282,12 +1182,8 @@ function newTurn({ view, info, startWall, turnId = null, sessionId = null, live 
     startWall: startWall || Date.now(),
     firstAt: null,
     firstWall: null, // the first shown content's server time (the result screen's TTFT)
-    prefillAt: performance.now(),
     prefillWall: null, // the server time of this step's prefill.start (null: no prefill seen yet)
-    stepFirst: false, // this step's FIRST TOKEN is logged
     lastEvAt: performance.now(), // when the last event arrived (the waiting check in loop)
-    thinkAt: null,
-    thinkText: false,
     tokThink: 0,
     tokOut: 0,
     tools: 0,
@@ -1310,6 +1206,7 @@ function newTurn({ view, info, startWall, turnId = null, sessionId = null, live 
 function setBusy(on) {
   const was = busy;
   setBusyState(on);
+  progress.sync();
   document.body.classList.toggle('busy', on);
   // the battle has the HUD while the AI works; the typing numbers start again from 0 after the turn (composer.js)
   if (on && !was) composer.hold();
@@ -1339,7 +1236,6 @@ async function runTurn(text, info) {
   const files = sent.filter((a) => a.kind !== 'todo').length; // (GameMaster's TODO tags give no ITEM BONUS)
   if (files) {
     info.power += files * 40;
-    quest('◆', `ITEM BONUS · ${files} attachment(s) +${files * 40} POWER`, C.lemon);
   }
   if (REPLAY) return runReplay(text, info, sent);
 
@@ -1354,7 +1250,6 @@ async function runTurn(text, info) {
   setBusy(true);
   if (!tavern && !settings.arenaOff) mobile.turnStarted({ auto: !!settings.autoArena }); // a phone points at the arena (or goes there)
   mobile.ticker('▶', text ? lastLine(text) || text : t('main.m.sent'));
-  quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
   let r;
   sendingTo = id; // its "working" update may come before the answer: this page attaches its own turn below
   try {
@@ -1443,15 +1338,11 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   finishBusyDraft(id, submitted);
   sfx.scroll('equip');
   if (id === focusId) tavern?.play('ticket');
-  // the list above the input, the LOG and the QUEST LOG say what happened; a toast only when it is not what the
-  // button said (told → queued, queued → started at once)
-  if (toldQuest(r)) {
-    // told to the running turn (its LOG line comes with the turn's own events)
-  } else if (r.mode === 'queued') {
+  // The chat shows messages delivered during a turn. Show a toast if the queue action changed.
+  if (r.mode === 'queued') {
     localQueue(id, (q) => (q.some((x) => x.id === r.item.id) ? q : [...q, r.item]));
     if (focusId === id) renderQueue(hub.get(id), r.item);
     const n = queueOf(hub.get(id), r.item).length;
-    quest('⏭', t('main.queue.quest', { n, max: QUEUE_MAX }), C.cyan);
     if (steer) toast(t('main.steer.queuedInstead', { n, max: QUEUE_MAX }), C.cyan);
   } else if (r.mode === 'started') {
     // the turn had already ended: the prompt started the next one (this page joins it when the session says it runs)
@@ -1460,31 +1351,11 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   }
 }
 
-// words that reached the running turn (POST /steer, or a queued row's TELL NOW): the QUEST LOG line for the way they
-// went. false: they did not (queued, started)
-function toldQuest(r) {
-  if (r.mode === 'steer') {
-    // the LOG line comes with the turn's own `steer` event
-    quest('↪', t('main.steer.quest'), C.cyan);
-  } else if (r.mode === 'question') {
-    // the words answered the choice card (its LOG lines come with question.resolved)
-    quest('❓', t('ask.done.chat'), C.cyan);
-  } else if (r.mode === 'desk') {
-    // a RAID works: the session's own agent answers (the LOG block comes with the turn's desk.* events)
-    quest('🛎', t('main.desk.quest'), C.cyan);
-  } else if (r.mode === 'board') {
-    // a Swarm works: the words are on its board (the LOG line comes with the turn's swarm.msg event)
-    quest('🐝', t('main.board.quest', { n: (r.ns || [r.n]).map((n) => `#${n}`).join(', ') }), C.cyan);
-  } else return false;
-  return true;
-}
-
 // a turn that began from a queued prompt: it goes on from the session's last turn in the shared battle (the server's
 // lane: its POWER and MULT), so the arena's drill uses those, not the typing's
 function startFromQueue(T, lane) {
   if (resumeTurnId === T.turnId) resumeTurnId = null;
   if (lane && lane.resumed) T.info = { power: lane.power, mult: lane.mult, lines: 0 };
-  quest('⏭', t('main.queue.startedQuest'), C.cyan);
 }
 
 // the session's queued prompts (meta.queue), with one just queued here that the meta does not carry yet
@@ -1679,7 +1550,7 @@ async function queueAct(row, act) {
       await api('DELETE', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}`);
       localQueue(id, (q) => q.filter((x) => x.id !== qid));
       if (focusId === id) renderQueue();
-      quest('⏭', t('main.queue.cancelled'), C.dim);
+      toast(t('main.queue.cancelled'), C.dim);
     } else if (act === 'send') {
       const r = await api('POST', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}/send`, {});
       if (r && r.turnId) resumeTurnId = r.turnId;
@@ -1687,11 +1558,10 @@ async function queueAct(row, act) {
     } else if (act === 'steer') {
       // the row's buttons wait for the answer (a second tap would find the prompt gone)
       for (const b of row.querySelectorAll('.ql-btn')) b.disabled = true;
-      const r = await api('POST', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}/steer`, {});
+      await api('POST', `/api/sessions/${id}/queue/${encodeURIComponent(qid)}/steer`, {});
       localQueue(id, (q) => q.filter((x) => x.id !== qid));
       if (focusId === id) renderQueue();
       sfx.scroll('equip');
-      toldQuest(r);
     }
   } catch (err) {
     // it stays queued (no turn, a turn that takes no words mid-turn, attachments the way cannot carry): the reason
@@ -1711,7 +1581,6 @@ async function runReplay(text, info, sent) {
   setBusy(true);
   arena.resetTurn();
   setTurn(newTurn({ view: transcript.startAssistant(model), info }));
-  quest('▶', `SEND · POWER ${fmt(info.power)} · x${info.mult.toFixed(2)}`, C.pink);
   setAbortCtl(new AbortController());
   try {
     const seek = Number(params.get('seek')) || 0;
@@ -1759,10 +1628,6 @@ function attachRun(id, run, { own = false, info = null } = {}) {
   setBusy(true);
   // the shared battle goes on as it is (the server's); a turn from the queue takes the last turn's POWER and MULT
   if (fromQueue) startFromQueue(T, run.lane || null);
-  if (!own) {
-    const s = hub.get(id);
-    quest('↻', t('main.quest.join', { name: s ? `${s.sigil} ${s.title}` : id }), C.cyan);
-  }
   const ctl = new AbortController();
   setStreamCtl(ctl);
   // events: the turn so far, kept until the live edge and then drawn at once (drawBacklog)
@@ -1778,6 +1643,8 @@ function attachRun(id, run, { own = false, info = null } = {}) {
     if (L.sub) L.sub.abort(); // a connection still hanging is replaced
     const sub = new AbortController();
     L.sub = sub;
+    // Local sends also start with T.live set. Only stream.live marks the end of buffered output.
+    L.atLiveEdge = false;
     ctl.signal.addEventListener('abort', () => sub.abort(), { once: true });
     L.chunkAt = performance.now();
     L.chunkWall = Date.now();
@@ -1818,12 +1685,16 @@ function attachRun(id, run, { own = false, info = null } = {}) {
             drawBacklog(T, back);
             catchUp(back);
           }
+          L.atLiveEdge = true;
+          progress.live(T);
+          progress.sync();
           return;
         }
         if (ev.type === 'stream.end' || ev.type === 'stream.idle') {
           end = ev;
           return;
         }
+        progress.event(T, ev);
         if (T.live) handle(ev);
         else backlog(T, back, ev);
       },
@@ -1872,10 +1743,8 @@ function setCatchingUp(on) {
 function linkLost(T) {
   const L = T.link;
   if (!L || turn !== T) return;
-  const first = !L.cut;
   L.cut = true;
   L.tries++;
-  if (first) quest('⚠', t('main.link.lostQuest'), C.orange);
   clearTimeout(L.timer);
   showLink(L.tries > LINK_TRIES ? 'failed' : 'retry', L.tries);
   if (L.tries <= LINK_TRIES) L.timer = setTimeout(() => L.connect(), LINK_WAIT[Math.min(L.tries - 1, LINK_WAIT.length - 1)]);
@@ -1886,7 +1755,6 @@ function linkUp(T) {
   if (!L) return;
   clearTimeout(L.timer);
   setCatchingUp(false);
-  if (L.cut) quest('↻', t('main.link.backQuest'), C.mint);
   L.cut = false;
   L.tries = 0;
   showLink(null);
@@ -1917,13 +1785,14 @@ async function endedWhileAway(T, id) {
   try {
     const d = await api('GET', `/api/sessions/${id}?last=1`, undefined, { timeout: 12000 });
     const rec = (d.turns || []).find((r) => r.id === T.turnId);
+    if (rec && turn === T) progress.recover(id, [rec]);
     outcome = rec ? (rec.outcome === 'ok' ? 'ok' : rec.outcome === 'aborted' ? 'aborted' : 'error') : d.session && d.session.lastOutcome === 'error' ? 'error' : 'ok';
     battle = (rec && rec.battle) || null;
   } catch {
     /* the outcome stays unknown: shown as cleared, the stored turn below says the rest */
   }
   if (turn !== T) return;
-  quest('↻', t('main.link.endedAway'), C.cyan);
+  toast(t('main.link.endedAway'), C.cyan);
   finishTurn({ outcome, battle });
   if (focusId === id) focusSession(id, { force: true, keepFocus: true, silent: true }); // the LOG gets the whole stored turn
 }
@@ -1982,13 +1851,11 @@ setInterval(() => {
 // all but the newest TURN_SHOW away
 function backlog(T, back, ev) {
   back.events.push(ev);
-  // FIRST TOKEN / TTFT as firstContent() keeps them live: the first shown content after a prefill
+  // Match firstContent() when reconstructing the result panel's timing.
   if (ev.type === 'prefill.start') {
     T.prefillWall = ev.t || Date.now();
-    T.stepFirst = false;
   } else if ((ev.type === 'thinking.delta' || ev.type === 'text.delta' || ev.type === 'tool.call') && T.prefillWall != null) {
     if (T.firstWall == null) T.firstWall = ev.t;
-    T.stepFirst = true;
   }
   switch (ev.type) {
     case 'tool.call':
@@ -2107,11 +1974,6 @@ function catchUp(back) {
       // a thinking block still open: the THINK scene counts from when it began (and says if no text came)
       arena.request('think');
       arena.thinkStart({ since: Math.min(3600, Math.max(0, (Date.now() - back.think.at) / 1000)), text: back.think.text });
-      if (turn) {
-        turn.thinkAt = back.think.at;
-        turn.thinkText = back.think.text;
-        turn.inThink = true;
-      }
     } else if (back.last === 'thinking.delta') arena.request('think');
     else if (back.last === 'text.delta') arena.request('write');
   }
@@ -2188,7 +2050,6 @@ function finishTurn(end = {}) {
   if (outcome === 'aborted') {
     T.aborted = true;
     T.view.error('aborted');
-    quest('■', 'ABORTED', C.red);
   } else if (outcome !== 'ok') T.failed = true;
 
   const time = (Date.now() - T.startWall) / 1000;
@@ -2242,7 +2103,7 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   const ratio = res.ratio || 0;
   const score = res.score || null;
   const scoreBonus = res.scoreBonus || 0;
-  const { streak = 0, bestBefore = 0, lostStreak = 0 } = res;
+  const { streak = 0, lostStreak = 0 } = res;
   heat.result({ rank, ok: cleared });
   const stats = { ...base, score, scoreBonus, dopa, rank };
   if (!turn) arena.showResult({ ...stats, cleared }); // a new turn may have begun on this page meanwhile: its arena stays
@@ -2257,28 +2118,21 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   }
   if (!cleared) sfx.fail();
   else if (finale) {
-    quest('★', `CLEAR · RANK ${rank} · ${['', 'BIG WIN', 'MEGA WIN', 'GRAND JACKPOT'][finale]} +${fmt(dopa)} ◆`, C.lemon);
     setTimeout(() => payoutFinale(dopa, finale, rank), 600 + (T.holdFinale || 0)); // let a RAID rank-up banner finish first
-  } else if (T.swarmFinale || T.partyFinale) quest('★', `CLEAR · RANK ${rank} · +${fmt(dopa)} ◆`, C.lemon);
-  else {
+  } else if (!T.swarmFinale && !T.partyFinale) {
     sfx.clear(rank);
-    quest('★', `CLEAR · RANK ${rank} · +${fmt(dopa)} ◆`, C.lemon);
     if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank' });
     else if (rank === 'A') celebrate(2, 'A RANK!', { sub: `+${fmt(dopa)} ◆`, color: C.pink, kind: 'rank' });
   }
   if (score && score.score) {
     setLastScore(score.score);
     if (scoreBonus) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(scoreBonus + 1))), arenaCenter(), C.lemon), 1900);
-    quest('✖', `SCORE ${fmt(score.power)} × ${score.mult.toFixed(2)} × BATTLE ${score.resumed ? '+' : ''}${fmtMult(score.battle)} ×${score.rank} ${score.rankMult}${score.streakMult > 1 ? ` × STREAK ${score.streakMult.toFixed(1)}` : ''} = ${fmtBig(score.score)}${scoreBonus ? ` · +${fmtBig(scoreBonus)} ◆` : ''}`, C.lemon);
   }
   if (streak >= 2) {
-    quest('🔥', `STREAK ${streak} · SCORE ×${streakMult(streak).toFixed(1)} · NEXT ×${streakMult(streak + 1).toFixed(1)}`, C.orange);
-    if (streak > bestBefore && streak >= 3) quest('★', `NEW BEST STREAK ${streak} · OLD ${bestBefore}`, C.lemon);
     setTimeout(() => sfx.streakUp(streak), 1500);
     if (STREAK_MARKS.includes(streak)) setTimeout(() => celebrate(streak >= 10 ? 3 : 2, `STREAK ${streak}!`, { sub: `SCORE ×${streakMult(streak).toFixed(1)}${streakFloor(streak) > streakFloor(streak - 1) ? ` · FLOOR ${STAGE_TAG[streakFloor(streak)]}` : ''}`, color: C.orange, kind: 'rank' }), 2600 + (T.holdFinale || 0));
   }
   if (lostStreak >= 2) {
-    quest('✗', `STREAK ${lostStreak} → 0`, C.red);
     setTimeout(() => sfx.streakBreak(), 700);
   }
   renderStreak();
@@ -2325,7 +2179,7 @@ function turnStats(t) {
   const promptSum = usage.reduce((a, u) => a + (u.prompt || 0), 0);
   const cacheKnown = usage.filter((u) => u.cacheHit != null);
   const promptKnown = cacheKnown.reduce((a, u) => a + (u.prompt || 0), 0);
-  // TTFT: the first content that could be shown (as FIRST TOKEN in the quest log), not the end of the prefill
+  // TTFT uses the first content that could be shown after prefill.
   const pi = t.events.findIndex((e) => e.type === 'prefill.start');
   const pe = pi < 0 ? null : t.events.slice(pi).find((e) => e.type === 'thinking.delta' || e.type === 'text.delta' || e.type === 'tool.call');
   const cs = t.clientStats || {};
@@ -2531,21 +2385,6 @@ async function refreshCtxChip(id) {
   const lines = used.length ? used.map((f) => t(f.scope === 'global' ? 'main.ctx.fileGlobal' : 'main.ctx.fileFolder', { path: f.path })) : [t('main.ctx.noneHint')];
   if (d.instructions.pending && used.length) lines.push(t('main.ctx.pending'));
   b.title = [t('main.ctx.title'), ...lines].join('\n');
-}
-
-// AGENTS.md (re)loaded / date or branch changed — announced once, before the agent starts
-function onContextEvent(ev) {
-  const ins = ev.instructions;
-  if (ins && ins.status !== 'cleared') {
-    const n = ins.files.filter((f) => !f.omitted).length;
-    const li = quest('📜', ins.status === 'updated' ? t('main.quest.insUpdated', { n, tokens: fmt(ev.tokens) }) : t('main.quest.insEquipped', { n, tokens: fmt(ev.tokens) }), C.lemon);
-    li.classList.add('link');
-    li.addEventListener('click', () => openGrimoire('agents'));
-    sfx.scroll('equip');
-  } else if (ins) {
-    quest('📜', t('main.quest.insCleared'), C.dim);
-  }
-  if (ev.runtime) quest('📅', `${ev.runtime.date}${ev.runtime.branch ? ` · ⎇ ${ev.runtime.branch}` : ''}`, C.dim);
 }
 
 // the folder + model chips under the chat input
@@ -2777,9 +2616,7 @@ function collect(meta) {
     .catch(() => {});
 }
 
-// LOOT COLLECTED on this page: the coins fly from `from` (a rect; none: the ARENA) to the Cr counter, the chest
-// opens, the celebration, a QUEST LOG line per session. list: [{ meta, loot }] — several (GameMaster's "open all",
-// web/js/gm-cards.js): one celebration with the total
+// Collecting one or more sessions' loot plays one celebration for the total.
 function lootEffect(list, from) {
   const paid = list.filter((x) => x && x.loot && x.loot.amount > 0);
   if (!paid.length) return;
@@ -2789,7 +2626,6 @@ function lootEffect(list, from) {
   sfx.chestOpen();
   const sub = paid.length === 1 ? t('main.loot.idleSub', { amount: fmtBig(total) }) + stageOf(paid[0].loot) : t('gmaster.loot.allSub', { amount: fmtBig(total), n: paid.length });
   celebrate(2, 'LOOT COLLECTED!', { kind: 'money', color: C.cyan, sub });
-  for (const { meta, loot } of paid) quest('🎁', `LOOT · ${meta.sigil} ${meta.title} +${fmtBig(loot.amount)} ◆${stageOf(loot)}`, C.cyan);
 }
 
 async function createSession() {
@@ -2843,7 +2679,6 @@ async function newSession({ group } = {}) {
     }
     sfx.sessionNew();
     bar.ping(meta.id);
-    quest('＋', `NEW SESSION · 📁 ${meta.folder} · 🤖 ${meta.modelLabel}`, hueColor(meta));
     focusInput();
   } catch (err) {
     toast(err.message, C.red);
@@ -2868,8 +2703,7 @@ async function setupSession() {
   }
 }
 
-// a switch made while the model menu stays open for its levels: its toast and QUEST LOG line wait until the menu
-// closes (on a phone the toast would cover the level buttons), then settleEquip tells it once
+// Defer the toast while the menu is open so it does not cover the level buttons on phones.
 let quietEquip = null;
 
 // stay: the model menu is still open (its levels are open under the row that was pressed): the focus stays in it
@@ -2895,7 +2729,6 @@ async function pickModel(ref, effort, { stay = false } = {}) {
 
 function tellEquip(meta) {
   toast(t(busy ? 'main.toast.equipNextTurn' : 'main.toast.equipNextSend', { model: `${meta.modelLabel}${meta.effort ? ` · ◎${meta.effort}` : ''}` }), C.mint);
-  quest('🤖', `EQUIP ${meta.modelLabel}${meta.effort ? ` ◎${meta.effort}` : ''}`, C.mint);
 }
 
 // the model menu closed after a switch made while it was open: tell that switch now (once)
@@ -2919,8 +2752,6 @@ function autoEncounter(ev) {
   const boss = bossOf(ev);
   const deny = ev.decision === 'deny';
   const label = deny ? 'AUTO-DODGE' : ev.reason === 'always' ? 'TRUSTED PARRY' : 'AUTO-PARRY';
-  const why = ev.reason === 'task:read' ? ` (${t('main.auto.taskRead')})` : ev.reason === 'role:read' ? ` (${t('main.auto.roleRead')})` : /^swarm:/.test(ev.reason || '') ? ` (${t('main.auto.swarmFence')})` : ev.reason === 'gm:turn' ? ` (${t('main.enc.turnQuest')})` : '';
-  quest(deny ? '↯' : '⚡', `${label}${why} · ${ev.worker && ev.worker.label ? `${ev.worker.label} · ` : ''}${boss.name} · ${toolAndTarget(ev)}`.trim(), deny ? C.cyan : C.lemon);
   if (encounter.active) return; // a real decision is on screen: don't cover it
   arena.encounterStart({ tool: ev.tool, name: boss.name, color: ev.risk === 'high' ? '#ff3b5c' : boss.color, risk: ev.risk, target: ev.target, auto: true, worker: ev.worker || null, id: ev.id, equip: ev.equip || null });
   setTimeout(() => {
@@ -2983,9 +2814,7 @@ function equipFx({ id, on }) {
   }
 }
 
-// STUCK: a dull double buzz, the arena jolts, "STUCK ×n" over it and a red line in the quest log, so a model
-// a harness says during the turn that a plan window is nearly or fully used up (server/harness/claude.js,
-// codex.js): the ARENA, the quest log and a toast say it at once, and the USAGE button reads again
+// A usage warning is shown in the arena and a toast that opens the usage panel.
 function limitText(ev) {
   const win = usageWindow({ minutes: ev.minutes, scope: ev.scope, label: '' });
   const when = ev.resetsAt ? t('main.limit.resets', { when: usageWhen(ev.resetsAt) }) : '';
@@ -2998,7 +2827,6 @@ function limitFx(ev) {
   if (reached) sfx.stuck();
   else sfx.tick();
   arena.limit(reached ? 'LIMIT!' : `LIMIT ${ev.usedPercent == null ? '' : `${Math.round(ev.usedPercent)}%`}`.trim(), reached);
-  quest(reached ? '⛔' : '◔', text, reached ? C.red : C.orange);
   toast(text, reached ? C.red : C.orange, () => usage.open());
   if (mobile.on) mobile.ticker('◔', text);
   usage.refreshBadge(true);
@@ -3008,7 +2836,7 @@ function limitFx(ev) {
 function stuckFx(name, n) {
   sfx.stuck();
   arena.stuck(n);
-  quest('↻', `STUCK ×${n} · ${name}`, C.red);
+  progress.warn(t('main.monitor.stuck', { n, tool: name }));
   // the third time: the mascot cuts in and says to try another way
   if (n === 3) setTimeout(() => cutin.show('oops', { stage: Number(root.dataset.tier || 0), text: t('arena.stuckCutin') }), 260);
 }
@@ -3312,6 +3140,7 @@ async function closeSession(id) {
     if (next && next.id !== id) focusSession(next.id);
     else {
       setFocusId(null);
+      clearProgress();
       ensureSession();
     }
   }
@@ -3361,6 +3190,7 @@ async function deleteSession(id) {
   tavern?.updateBoard();
   if (id === focusId) {
     setFocusId(null);
+    clearProgress();
     const next = hub.open()[0];
     if (next) focusSession(next.id);
     else ensureSession();
@@ -3403,7 +3233,6 @@ function sessionAlert(kind, meta) {
   const carded = kind === 'blocked' && xboss.covers(meta.id);
   if (settings.alertToast && !carded) toast(t('main.alert.toast', { msg }), st.color, () => focusSession(meta.id));
   if (settings.alertSound && !carded) sfx.sessionAlert(kind);
-  quest(st.glyph || '•', msg, st.color);
   if (settings.alertOS && document.hidden && 'Notification' in window && Notification.permission === 'granted') {
     try {
       const n = new Notification(plain(msg), { body: plain(meta.activity || ''), tag: `crunch-${meta.id}` });
@@ -3892,7 +3721,7 @@ initShopPanel({ econ, sfx, fx, hub, calmFx, params, focusInput });
 async function importOldSave() {
   const r = await econ.importOld();
   if (!r) return;
-  quest('◆', t(r.used ? 'main.progress.imported' : 'main.progress.notUsed', { lv: r.level || 1, cr: fmtBig(r.dopa || 0) }), r.used ? C.lemon : C.dim);
+  toast(t(r.used ? 'main.progress.imported' : 'main.progress.notUsed', { lv: r.level || 1, cr: fmtBig(r.dopa || 0) }), r.used ? C.lemon : C.dim);
 }
 
 // ── demo / attract mode: celebrate.js ─────────────────────────────────
@@ -4608,9 +4437,7 @@ if (params.has('shop')) setTimeout(() => openShop(true), 300);
 if (params.has('records')) setTimeout(() => openRecords(true, params.get('records') || ''), 300);
 // dev: ?stuck plays the STUCK ×3 moment (buzz, STUCK pop, the mascot's cut-in)
 if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
-// the Swarm's scripted demo (dev: ?swarm; mock agents, every move through the enforced kernel;
-// server/swarm/index.js): its board takes the arena, its words and the kernel's answers go to the quest log. The real
-// Swarm is a session turn (⚔ PARTY → SWARM; swarmEvent)
+// Scripted Swarm demo. The real Swarm is handled by swarmEvent.
 let swarmRun = null;
 async function startSwarm() {
   if (swarmRun) swarmRun.abort();
@@ -4628,7 +4455,6 @@ async function startSwarm() {
   mobile.showStatus();
   const ac = new AbortController();
   swarmRun = ac;
-  quest('▶', t('main.swarm.start'), C.mint);
   // STOP on the arena: the demo just stops showing
   document.querySelectorAll('.swarm-stop').forEach((b) => b.remove());
   const stopBtn = document.createElement('button');
@@ -4639,7 +4465,6 @@ async function startSwarm() {
     stopBtn.disabled = true;
     stopBtn.textContent = t('main.swarm.stopping');
     ac.abort();
-    quest('■', t('main.swarm.failed', { why: 'stopped' }), C.dim);
   });
   (document.querySelector('.arena-wrap') || document.body).append(stopBtn);
   try {
@@ -4647,14 +4472,11 @@ async function startSwarm() {
       signal: ac.signal,
       onEvent: (ev) => {
         board.onEvent(ev);
-        if (ev.type === 'swarm.say') quest('›', `${ev.agent}: ${ev.text}`, C.ink);
-        else if (ev.type === 'swarm.post') quest('+', `${ev.agent} → t${ev.task} ${ev.title}`, C.lemon);
-        else if (ev.type === 'swarm.refused') quest('✗', t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why: refusalText(ev.error) }), C.mint);
+        if (ev.type === 'swarm.refused') toast(t('main.kernel.refusedBy', { agent: ev.agent, op: ev.move, why: refusalText(ev.error) }), C.orange);
         else if (ev.type === 'swarm.end') {
           // (the board shows the shield, counts the checklist up and brings the SWARM CLEAR cut-in: swarmHooks)
           stopBtn.remove();
-          if (ev.status === 'done') quest('★', t('main.swarm.clear', { moves: ev.moves, refused: ev.refused }), C.mint);
-          else quest('✗', t('main.swarm.failed', { why: ev.status }), C.red);
+          if (ev.status !== 'done') toast(t('main.swarm.failed', { why: ev.status }), C.red);
         }
       },
     });
