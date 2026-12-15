@@ -1,4 +1,4 @@
-/* The deck is on the counter. Its sleeve sits beside it or below it. */
+/* The counter remains accessible alongside the shared player. */
 html[data-tavern="music"] :is(.ult-nav,.ult-footer,#banner),
 html[data-tavern="music"]:has(#encounter:not([hidden])) #ult-ui { display: none; }
 #ult-ui .ult-footer [data-action="music"] {
@@ -9,21 +9,36 @@ html[data-tavern="music"]:has(#encounter:not([hidden])) #ult-ui { display: none;
 #ult-ui [data-action="music"][data-playing], #ult-room[data-point="music"] + #ult-ui [data-action="music"] {
   --lit: #fff; --rim: #ffcd85; filter: drop-shadow(0 0 6px #ffac4988);
 }
-#ult-ui [data-action="music"][data-playing] svg, #ult-ui .ult-player[data-playing] header svg {
-  animation: ult-spin 1.8s linear infinite; color: var(--u-amber);
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.calm) #ult-ui [data-action="music"][data-playing] svg { animation: ult-spin 2s linear infinite; color: var(--u-amber); }
 }
 @keyframes ult-spin { to { transform: rotate(360deg); } }
 html[data-tavern-phone] #ult-ui .ult-footer { gap: 7px; }
 html[data-tavern-phone] #ult-ui .ult-footer [data-action="music"] span { display: none; }
 html[data-tavern-phone] #ult-ui .ult-cr { overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 34vw; }
 html[data-tavern-phone] #ult-ui[data-roaming] .ult-cr { max-width: 26vw; }
-
-#ult-ui .ult-player {
-  display: flex; flex-direction: column; gap: 12px; pointer-events: auto;
-  position: absolute; right: max(env(safe-area-inset-right),var(--u-edge)); width: min(570px,44vw);
-  top: max(4%,env(safe-area-inset-top)); bottom: max(4%,env(safe-area-inset-bottom)); max-height: 820px;
-  margin-block: auto; padding: clamp(10px,1.4vw,23px); isolation: isolate; border: var(--u-border);
-  color: #f6fcff; font: 600 14px/1.45 var(--u-ui); font-variant-numeric: tabular-nums;
+#ult-ui .ult-footer #music-mini {
+  flex: 1; min-width: 195px; max-width: 310px; border: 1px solid var(--trim); background-color: #051922f2;
+}
+#ult-ui .ult-footer #music-mini button {
+  flex-direction: row; position: relative; inset: auto; margin: 0; max-width: none;
+  min-width: 38px; min-height: 38px; padding: 0 6px;
+}
+#ult-ui .ult-footer #music-mini svg { padding: 0; border: none; }
+#ult-ui .ult-footer #music-mini .mc-disc { display: none; }
+#ult-ui[data-roaming] .ult-footer #music-mini { display: none; }
+@media (max-width: 960px) and (min-height: 520px) {
+  #ult-ui .ult-footer #music-mini { position: absolute; left: 0; bottom: calc(100% + 6px); width: min(100%,310px); }
+}
+html[data-tavern] :is(#music-panel,#music-mini) {
+  --accent: var(--u-aqua); --label: var(--u-amber); --muted: #b3d4de; --trim: #47809380;
+  --well: #04131bd9; --key: #11313d; --press: #1a434e; --corner: 4px;
+}
+#ult-ui #music-panel {
+  position: absolute; right: max(env(safe-area-inset-right),var(--u-edge)); width: min(615px,46vw);
+  top: max(4%,env(safe-area-inset-top)); bottom: max(4%,env(safe-area-inset-bottom));
+  max-height: 820px; height: auto; margin-block: auto; padding: clamp(10px,1.3vw,20px);
+  border: var(--u-border); color: #f6fcff;
   background:
     linear-gradient(90deg,#abffff 0 18%,transparent 18% 78%,#c88e54 78%) 0 0/100% 3px no-repeat,
     radial-gradient(ellipse at 95% 0,#bd844b22,transparent 45%),
@@ -31,131 +46,37 @@ html[data-tavern-phone] #ult-ui[data-roaming] .ult-cr { max-width: 26vw; }
   box-shadow: inset 0 0 0 4px #08171c8c,inset 0 0 0 5px #6eb9bd28,0 17px 50px #010508aa;
   border-radius: 2px 16px 2px 16px;
 }
-#ult-ui .ult-player header { display: flex; align-items: center; gap: 10px; color: var(--u-amber); }
-#ult-ui .ult-player header svg { height: 29px; width: 29px; }
-#ult-ui .ult-player h2 { margin: 0; font: 760 clamp(16px,1.35vw,22px)/1.4 var(--u-ui); letter-spacing: .045em; }
-.record-count { color: var(--u-aqua); margin-left: auto; font-size: 13px; }
-.record-library, .record-controls, .record-line, .record-controls label { display: flex; gap: 7px; align-items: center; }
-#ult-ui .ult-player .ult-key { flex: none; min-width: 44px; padding: 0 10px; }
-#ult-ui .ult-player [data-record="folder"] { flex: 1; min-width: 0; justify-content: start; padding-left: 15px; }
-#ult-ui .ult-player [data-record="folder"] span, .record-tracks strong, .record-tracks small, .record-now :is(strong,small) {
-  display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+#ult-ui #music-panel .record-controls [data-record=play] {
+  color: #201710; border-color: #ffe8af; background: linear-gradient(#ffdf9c,#db904a);
 }
-#ult-ui .ult-player button:disabled { opacity: .48; }
-.record-notice, .record-dialog p, .record-empty p { margin: 0; line-height: 1.6; font-size: 13px; color: #c1dfeb; }
-.record-notice[data-error] { color: #ffb19a; }
-.record-tracks, .record-dialog {
-  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y pinch-zoom;
-  border-block: 1px solid #74bcc847; background: #010a1277; scrollbar-color: #4c9ca6 #08121b;
+#ult-ui #music-panel .record-controls .ult-home { margin-right: auto; }
+#ult-ui #music-panel .record-controls .ult-home span { display: none; }
+html[data-tavern-phone] #ult-ui #music-panel [data-record=cancel],
+#ult-ui #music-panel[data-picking] [data-record=expand] { display: none; }
+#ult-ui #music-panel[data-empty] .music-deck { display: flex; }
+#ult-ui #music-panel[data-empty] .music-deck :is(.record-now,.music-mix,.record-line,.record-controls > :not(.ult-home,[data-record=cancel])) { display: none; }
+#ult-ui #music-panel[data-expanded], #ult-ui #music-panel[data-picking] {
+  width: min(720px,96vw); top: max(4%,env(safe-area-inset-top)); bottom: max(4%,env(safe-area-inset-bottom));
 }
-.record-empty {
-  display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center;
-  gap: 16px; min-height: 100%; max-width: 330px; margin: auto; padding: 14px;
+@media (max-width: 960px), (max-height: 680px) {
+  #ult-ui #music-panel { gap: 5px; padding: 8px; width: max(48vw,350px); }
 }
-#ult-ui .record-empty svg { width: clamp(48px,9vh,100px); height: auto; stroke-width: .7; color: #ffc47add; }
-#ult-ui .record-tracks button {
-  width: 100%; justify-content: start; gap: 12px; border-radius: 0; min-height: 52px; padding: 9px 12px;
-  text-align: start; background: linear-gradient(90deg,#42788177,transparent) center bottom/100% 1px no-repeat;
-}
-#ult-ui .record-tracks button i { font: 600 12px var(--mono); color: #9cb8c5; min-width: 2ch; }
-#ult-ui .record-tracks button b { font: 600 11px var(--mono); color: #94b2bb; margin-left: auto; }
-#ult-ui .record-tracks button span { min-width: 0; }
-#ult-ui .record-tracks button[data-record] { justify-content: center; color: #fcd49b; background-color: #42291899; }
-#ult-ui .record-tracks small { font-size: 12px; font-weight: 500; color: #aed0da; }
-#ult-ui .record-tracks button:is(:hover,:focus-visible), #ult-ui .ult-player .fb-row:hover { background-color: #1b3f51; }
-#ult-ui .record-tracks [aria-current] {
-  background: linear-gradient(95deg,#17515b,#11303aad 80%); color: #acffff; box-shadow: inset 3px 0 var(--u-aqua);
-}
-#ult-ui .ult-player[data-playing] .record-tracks [aria-current] i {
-  font-size: 0; min-width: 15px; height: 16px; background:
-    linear-gradient(#ffcb85 0 0) left bottom/3px 70% no-repeat,
-    linear-gradient(#ffcb85 0 0) center bottom/3px 100% no-repeat,
-    linear-gradient(#ffcb85 0 0) right bottom/3px 45% no-repeat;
-  animation: ult-meter .8s steps(4) infinite alternate;
-}
-@keyframes ult-meter { to { background-size: 3px 40%,3px 65%,3px 100%; } }
-.record-now small { color: #a0c6d3; font: 500 12px/1.6 var(--u-ui); }
-.record-now strong { font-size: clamp(16px,1.4vw,22px); color: #ffda9d; }
-.record-line time { color: #ccedf5; font-size: 12px; }
-#ult-ui .ult-player input[type="range"] {
-  --bar: var(--u-amber); --fill: 0%; appearance: none; -webkit-appearance: none;
-  flex: 1; min-width: 0; width: 100%; margin: 0; height: 36px; cursor: pointer; border: 0; padding: 0;
-  background:
-    repeating-linear-gradient(90deg,#03152066 0 1px,transparent 1px 6px) center/100% 5px no-repeat,
-    linear-gradient(90deg,var(--bar) var(--fill),#2b4652 var(--fill)) center/100% 5px no-repeat,
-    linear-gradient(#041014,#56818d) center/100% 8px no-repeat;
-  touch-action: pan-y;
-}
-#ult-ui .ult-player .record-line input[type="range"] { --bar: var(--u-aqua); }
-#ult-ui .ult-player input[type="range"]::-webkit-slider-thumb {
-  appearance: none; -webkit-appearance: none; width: 15px; height: 20px; border: 1px solid #e8f6ff;
-  background: linear-gradient(90deg,transparent 41%,#062128 42% 58%,transparent 59%),linear-gradient(145deg,white,var(--bar) 50%,#52616a);
-  border-radius: 2px; box-shadow: 0 1px 3px #010910;
-}
-#ult-ui .ult-player input[type="range"]::-moz-range-thumb {
-  width: 14px; height: 19px; border: 1px solid #e8f6ff;
-  background: linear-gradient(90deg,transparent 41%,#062128 42% 58%,transparent 59%),linear-gradient(145deg,white,var(--bar) 50%,#52616a);
-  border-radius: 2px; box-shadow: 0 1px 3px #010910;
-}
-#ult-ui .ult-player input[type="range"]:disabled { opacity: .38; cursor: default; }
-.record-controls { justify-content: center; }
-#ult-ui .record-controls [data-record="play"] {
-  --face: linear-gradient(#ffdf9c,#db904a); --rim: #ffe8af; --lit:#231810; width: clamp(62px,6vw,88px); min-height: 50px;
-}
-#ult-ui .record-controls [data-record="play"] svg { fill: currentColor; width: 24px; height: 24px; }
-.record-controls label { margin-left: auto; color: #a5bec7; width: 31%; min-width: 0; }
-#ult-ui .record-controls [data-record="unmute"] { color: var(--u-amber); --lit: var(--u-amber); }
-#ult-ui .ult-player[data-picking] .record-controls > :not(.ult-home,[data-record="cancel"]),
-html[data-tavern-phone] #ult-ui .record-controls [data-record="cancel"],
-html[data-tavern-phone] #ult-ui .record-controls .ult-home span,
-#ult-ui .ult-player .fb-warn { display: none; }
-.record-dialog > div { height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 9px; }
-#ult-ui .record-dialog .fb { flex: 1; min-height: 162px; border: none; background: none; padding: 0; }
-#ult-ui .record-dialog .fb-list { max-height: none; flex: 1; min-height: 45px; }
-#ult-ui .record-dialog .fb-roots { flex-wrap: nowrap; overflow-x: auto; }
-#ult-ui .record-dialog .fb button { border-radius: 2px; padding: 0 10px; background-color: #13415469; }
-#ult-ui .record-dialog .fb .fb-row { justify-content: start; font: 600 14px var(--u-ui); }
-#ult-ui .record-dialog .fb-root { min-height: 34px; font: 600 13px var(--u-ui); }
-#ult-ui .record-dialog .fb-choose { color: #ffdc9a; background-color: #5d391c; border: 1px solid #f3bf80; }
-#ult-ui .record-dialog .fb-path { font-size: 16px; border-radius: 2px; border-width: 1px; }
-#ult-ui .record-dialog .fb-cur { font-size: 13px; }
-#ult-ui .record-dialog [data-record="forget"] { --rim: #f4b67c; --lit: #ffcd87; color: #ffcd87; }
-
 @media (max-aspect-ratio: 9/10), (max-width:740px) and (max-aspect-ratio:7/6) {
-  #ult-ui .ult-player {
-    top: 43%; right: max(6px,env(safe-area-inset-right)); left: max(6px,env(safe-area-inset-left));
+  #ult-ui #music-panel, #ult-ui #music-panel:is([data-expanded],[data-picking]) {
+    top: 31%; right: max(6px,env(safe-area-inset-right)); left: max(6px,env(safe-area-inset-left));
     bottom: max(7px,env(safe-area-inset-bottom)); margin: 0; width: auto; max-height: none;
   }
-  #ult-ui .ult-player[data-picking] { top: max(12%,env(safe-area-inset-top)); }
+  #ult-ui #music-panel:is([data-expanded],[data-picking]) { top: max(2%,env(safe-area-inset-top)); }
+  #ult-ui #music-panel:focus-within:has(input[type=search]:focus) { top: max(2%,env(safe-area-inset-top)); }
 }
-@media (max-width:960px), (max-height:660px) {
-  #ult-ui .ult-player { gap: 6px; padding: 10px; }
-  #ult-ui .ult-player header svg { width: 22px; height: 22px; }
-  #ult-ui .ult-player .ult-key { padding: 0 7px; }
-  #ult-ui .record-tracks button { min-height: 45px; padding: 6px 9px; }
-  .record-now small { font-size: 11px; }
-  .record-controls { gap: 4px; }
-  #ult-ui .record-controls [data-record="play"] { min-height: 46px; }
-  #ult-ui .record-controls .ult-home { margin-right: auto; }
-  .record-controls label { width: 26%; }
-  #ult-ui .record-controls [data-record="unmute"] span { display: none; }
-  #ult-ui .record-tracks button b { font-size: 10px; }
-  #ult-ui .record-dialog > div { padding: 3px; gap: 5px; }
+@media (max-height: 700px) and (max-aspect-ratio: 9/10) {
+  #ult-ui #music-panel { top: 14%; }
 }
-@media (max-height:510px) and (min-aspect-ratio:7/6) {
-  #ult-ui .ult-player { top: max(5px,env(safe-area-inset-top)); bottom: max(5px,env(safe-area-inset-bottom)); width: max(46vw,316px); right: max(5px,env(safe-area-inset-right)); }
-  #ult-ui .ult-player[data-picking] { left: max(5px,env(safe-area-inset-left)); width: auto; }
-  #ult-ui .record-dialog p { line-height: 1.35; }
-}
-@media (max-height:650px) {
-  #ult-ui .ult-player { gap: 4px; }
-  #ult-ui .ult-player:not([data-empty]) header, #ult-ui .record-now small { display: none; }
-  #ult-ui .record-notice { font-size: 12px; line-height: 1.35; }
-  #ult-ui .record-empty svg { width: 36px; }
-  #ult-ui .record-empty { gap: 7px; padding: 8px; }
-}
-@media (max-width: 360px) {
-  #ult-ui .record-controls label svg { display: none; }
-  #ult-ui .record-controls label { width: 21%; }
-  #ult-ui .ult-player .record-count { font-size: 12px; }
+@media (max-height: 490px) {
+  #ult-ui #music-panel, #ult-ui #music-panel:is([data-expanded],[data-picking]) {
+    top: max(5px,env(safe-area-inset-top)); bottom: max(5px,env(safe-area-inset-bottom));
+    right: max(5px,env(safe-area-inset-right)); width: min(98vw,760px); max-width: calc(100vw - 76px);
+    gap: 3px; padding: 6px; --hit: 33px;
+  }
+  #ult-ui #music-panel header { display: none; }
 }

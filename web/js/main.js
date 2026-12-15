@@ -1,5 +1,6 @@
 import { toVar } from './theme.js';
 import { Sfx } from './audio.js';
+import { initMusic } from './music.js';
 import { FX } from './fx.js';
 import { Economy, cardLevel, streakMult, streakFloor } from './economy.js';
 import { Composer } from './composer.js';
@@ -4337,6 +4338,7 @@ econ.start((path, body) => api('POST', path, body));
 
 sfx.setVolume(settings.volume);
 sfx.setMuted(settings.muted);
+if (!REPLAY) initMusic(sfx);
 sfx.typingOff = !settings.typingSound;
 voice.lang = settings.voiceLang;
 paintSound();

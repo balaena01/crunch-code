@@ -118,6 +118,8 @@ body::after {
   inset: 0;
   pointer-events: none;
   z-index: 50;
+}
+body::after, #music-dialog[open]::after {
   background:
     repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 3px),
     radial-gradient(125% 95% at 50% 50%, transparent 62%, rgba(0, 0, 0, 0.45) 100%);
