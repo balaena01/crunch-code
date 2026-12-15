@@ -17,7 +17,8 @@
 // (tokenUsage.last.totalTokens, of modelContextWindow). One CRUNCH line in the LOG (server/crunch.js crunchEvent).
 
 import fs from 'node:fs';
-import { searchEvents } from '../search/events.js';
+import { searchEvents, searchKitActive } from '../search/events.js';
+import { searchInstructions } from '../search/kit.js';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -916,7 +917,10 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       if (skillCall && skillCall.name && skillCall.path) input.unshift({ type: 'skill', name: String(skillCall.name), path: String(skillCall.path) });
       const earlier = carryHistory?.(resumed);
       if (earlier) input.unshift({ type: 'text', text: earlier });
-      const reminder = notice?.text ?? notice;
+      // A resumed thread can predate enabling search. Its developer instructions
+      // are reused until compaction, so name the current server in this turn too.
+      const search = resumed && searchKitActive(equipKit) && cx?.ids.includes('crunch_search');
+      const reminder = [notice?.text ?? notice, search && searchInstructions(ID)].filter(Boolean).join('\n');
       if (reminder) input.unshift({ type: 'text', text: `<system-reminder>\n${reminder}\n</system-reminder>` });
       const started = await s.request('turn/start', {
         threadId,

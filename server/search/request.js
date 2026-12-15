@@ -1,13 +1,44 @@
-import { SearchFault, bibliographic, fail, MiB, pageUrl, sourceOf } from './policy.js';
+import { SearchFault, bibliographic, diagnosticOf, fail, MiB, pageUrl, refusePage, sourceOf } from './policy.js';
 import { limits, pinnedGet, siteQueue, unpack } from './transport.js';
-import { parseRobots } from './robots.js';
+import { parseRobots, textPolicy } from './robots.js';
 
 const transfers = new Set([301, 302, 303, 307, 308]);
-const confidential = (h) => h['set-cookie'] || h['www-authenticate'] || h['content-disposition'] ||
+const confidential = (h) => h['www-authenticate'] != null || h['proxy-authenticate'] != null ||
+  h['authentication-info'] != null || h['proxy-authentication-info'] != null || h['set-cookie2'] != null ||
+  h['content-disposition'] != null || h['cf-mitigated'] === 'challenge' ||
   /(?:^|,)\s*private\b/i.test(h['cache-control'] || '') || /(?:cookie|authorization)/i.test(h.vary || '');
+const noStore = (h) => /\bno-store\b/i.test(h['cache-control'] || '');
 // Only replay responses varying on headers we send identically on every request.
-const cacheable = (h) => !confidential(h) && !/\bno-store\b/i.test(h['cache-control'] || '') &&
-  (!h.vary || h.vary.split(',').every((key) => /^(?:accept|accept-encoding|user-agent)$/i.test(key.trim())));
+const supportedVary = (h) => !h.vary || h.vary.split(',').every((key) => /^(?:accept|accept-encoding|user-agent)$/i.test(key.trim()));
+const cacheable = (h) => !confidential(h) && h['set-cookie'] == null && !noStore(h) && supportedVary(h);
+
+// Describe the local decision only after the standard index has lost snippet access.
+// A positive limit here means the extra index check rejected a capped preview.
+function excerptTagRules(tag, policy) {
+  if (policy.shareLimit > 0) return Object.freeze(['limit']);
+  const rules = [];
+  if ((policy.denied && /\bnosnippet\b/i.test(tag)) || /\bmax-snippet\s*:\s*0+(?=,|\s|$)/i.test(tag)) rules.push('snippet');
+  if (policy.denied && /\bnoindex\b/i.test(tag)) rules.push('index');
+  if (policy.denied && /\bnoai\b/i.test(tag)) rules.push('ai_use');
+  if (policy.noarchive) rules.push('archive');
+  return Object.freeze(rules.length ? rules : ['other']);
+}
+
+// A public first response may set a language or theme. Do not accept identifiers, combined
+// headers, HttpOnly cookies or unknown attributes as evidence of a display preference.
+function publicPreferences(headers, cookies) {
+  const control = headers['cache-control'] || '';
+  if (!/(?:^|,)\s*public\s*(?:,|$)/i.test(control) || /\bno-cache\b/i.test(control)) return false;
+  const list = Array.isArray(cookies) ? cookies : [cookies];
+  return list.length > 0 && list.every((value) => {
+    if (typeof value !== 'string') return false;
+    const [pair, ...attributes] = value.split(';').map((part) => part.trim());
+    if (!/^(?:(?:lang|language|locale)=[a-z]{2}(?:[-_][a-z]{2})?|theme=(?:light|dark|system))$/i.test(pair)) return false;
+    return attributes.every((part) =>
+      /^(?:secure|path=\/|domain=[a-z0-9.-]+|samesite=(?:strict|lax|none)|max-age=-?\d+)$/i.test(part) ||
+      /^expires=[a-z]{3}, \d{2} [a-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/i.test(part));
+  });
+}
 
 function expiry(h, now, max = 86400000) {
   const control = h['cache-control'] || '';
@@ -27,72 +58,103 @@ function validators(previous) {
   return {};
 }
 
+// Abort must release the site slot and finish its audit even when a transport
+// or decompressor stops responding. Late completions cannot be used.
+async function interruptible(work, signal) {
+  let abort;
+  const stopped = new Promise((_, reject) => {
+    abort = () => reject(new SearchFault('cancelled'));
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  try { return await Promise.race([work, stopped]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+
 export class Request {
-  constructor({ transport = pinnedGet, queue = siteQueue, now = Date.now, signal, guard, audit, host, path, ttl, library }) {
-    Object.assign(this, { transport, queue, now, signal, guard, audit, host, path, library });
-    this.deadline = now() + ttl;
+  constructor({ transport = pinnedGet, queue = siteQueue, now = Date.now, signal, guard, audit, excerptRules,
+    host, path, ttl, deadline = now() + ttl, interactive = false, readAudit, library }) {
+    Object.assign(this, { transport, queue, now, signal, guard, audit, excerptRules, host, path, library, deadline, interactive, readAudit });
     this.requests = this.bytes = this.hits = 0;
     this.rules = null;
   }
 
   check() {
-    if (this.signal.aborted) fail('cancelled');
+    if (this.signal.aborted) fail(this.signal.reason === 'timeout' ? 'timeout' : 'cancelled');
     if (this.now() >= this.deadline) fail('timeout');
     this.guard();
   }
 
-  async get(u, type, old) {
+  async get(u, type, old, oneOff = false) {
     this.check();
     if (u.hostname !== this.host) fail('redirect_denied');
-    if (this.requests >= 100 || this.deadline - this.now() <= 3000) fail('limit');
+    if (this.requests >= 100) fail('limit');
+    if (this.deadline - this.now() <= 3000) fail(this.interactive ? 'timeout' : 'limit');
     const [limit, inflated] = limits(type);
-    const start = this.now();
+    const until = Math.min(this.deadline, this.now() + 30000);
     const ac = new AbortController();
     const abort = () => ac.abort();
     this.signal.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(abort, Math.min(30000, Math.max(1, this.deadline - start)));
+    const timer = setTimeout(abort, Math.max(1, until - this.now()));
+    const check = () => {
+      this.check();
+      if (ac.signal.aborted || this.now() >= until) fail('timeout');
+    };
     const site = u.hostname.split('.').slice(-2).join('.');
-    let finish, received = 0, outcome = 'ok';
+    let finish, received = 0, outcome = 'ok', diagnostic;
     try {
-      const reply = await this.queue.run(site, this.rules?.delay || 1000, ac.signal, () => {
-        this.check();
-        if (ac.signal.aborted) fail('timeout');
-      }, async () => {
-        this.check();
+      const reply = await this.queue.run(site, this.rules?.delay || 1000, ac.signal, check, async () => {
+        check();
         this.requests++;
         finish = this.audit({ host: u.hostname, type });
-        const out = await this.transport(u, { signal: ac.signal, limit, type, validators: validators(old), check: () => this.check() });
+        const work = this.transport(u, { signal: ac.signal, limit, type, validators: validators(old), check,
+          interactive: this.interactive });
+        const out = await interruptible(work, ac.signal);
         received = out.raw?.length || 0;
         return out;
       }, u.hostname);
-      this.check();
-      if (ac.signal.aborted) fail('timeout');
-      const { status, headers } = reply;
+      check();
+      const { status } = reply;
+      const { 'set-cookie': cookies, ...headers } = reply.headers;
+      const issuedCookie = cookies != null;
       if (status === 404 || status === 410) outcome = 'not_found';
       if (/(?:search|ai-input)\s*=\s*no/i.test(headers['content-signal'] || '')) fail('use_denied');
-      if (transfers.has(status) || status === 304 || status === 404 || status === 410) return { status, headers };
-      if (status === 401 || status === 403 || status === 407 || confidential(headers)) fail('not_public');
+      // Only an unsaved page GET can produce this diagnostic, never its robots check.
+      if (status === 403 && type === 'page' && oneOff && !old) refusePage();
+      const rejectHeaders = () => {
+        if (status === 200 && type === 'page' && oneOff && this.readAudit) this.readAudit.publicCheck = 'headers';
+        fail('not_public');
+      };
+      if (status === 401 || status === 403 || status === 407 || confidential(headers)) rejectHeaders();
+      if (status === 404 || status === 410) return { status, headers, transient: issuedCookie };
+      // An anonymous 200 may set a cookie without requiring it. Never replay it or reuse the response.
+      // Keep crawls, managed APIs, redirects and revalidation outside this one-off exception.
+      if (issuedCookie && !(oneOff && !old && status === 200 && (type === 'page' || type === 'robots') &&
+          !/\*/.test(headers.vary || ''))) rejectHeaders();
+      if (transfers.has(status) || status === 304) return { status, headers };
       if (status !== 200) fail('unavailable');
       if (reply.raw.length > limit) fail('too_large');
-      const body = await unpack(reply, Math.min(inflated, 100 * MiB - this.bytes));
+      const body = await interruptible(unpack(reply, Math.min(inflated, 100 * MiB - this.bytes)), ac.signal);
       this.bytes += body.bytes;
-      this.check();
-      return { status, headers, ...body };
+      check();
+      const excerptAllowed = cacheable(headers) && (!issuedCookie || publicPreferences(headers, cookies));
+      return { status, headers, ...body, transient: issuedCookie, excerptAllowed };
     } catch (err) {
-      outcome = this.signal.aborted ? 'cancelled' : ac.signal.aborted ? 'timeout' :
+      outcome = this.signal.aborted && this.signal.reason !== 'timeout' ? 'cancelled' :
+        ac.signal.aborted || this.now() >= until ? 'timeout' :
         err instanceof SearchFault ? err.message : 'unavailable';
-      this.check();
-      if (ac.signal.aborted) fail('timeout');
+      check();
+      diagnostic = diagnosticOf(err);
       if (err instanceof SearchFault) throw err;
       fail('unavailable');
     } finally {
-      finish?.(outcome, received);
+      finish?.(outcome, received, diagnostic);
       clearTimeout(timer);
       this.signal.removeEventListener('abort', abort);
     }
   }
 
-  async robots(u, previous) {
+  async robots(u, previous, oneOff) {
     if (this.rules) return this.rules;
     if (previous?.rules?.until > this.now()) {
       this.rules = previous.rules;
@@ -100,7 +162,7 @@ export class Request {
     }
     let file = new URL('/robots.txt', u);
     for (let i = 0; i <= 5; i++) {
-      const result = await this.get(file, 'robots');
+      const result = await this.get(file, 'robots', null, oneOff);
       if (transfers.has(result.status)) {
         file = pageUrl(result.headers.location, file);
         if (file.origin !== u.origin || file.pathname !== '/robots.txt') fail('robots_unavailable');
@@ -116,17 +178,17 @@ export class Request {
         throw error;
       }
       this.library?.applyRobots(u.origin, this.rules);
-      this.rules.until = expiry(result.headers, this.now());
+      this.rules.until = result.transient ? 0 : expiry(result.headers, this.now());
       return this.rules;
     }
     fail('robots_unavailable');
   }
 
-  async page(value, type = 'page', previous = null, latest = false) {
+  async page(value, type = 'page', previous = null, latest = false, { oneOff = false } = {}) {
     const first = pageUrl(value);
     first.hash = '';
     if (first.hostname !== this.host || !first.pathname.startsWith(this.path)) fail('url_denied');
-    const rules = await this.robots(first, latest ? null : previous);
+    const rules = await this.robots(first, latest ? null : previous, oneOff);
     const redirects = [];
     let u = first;
     for (let i = 0; i <= 5; i++) {
@@ -137,7 +199,7 @@ export class Request {
         this.hits++;
         return { ...old, cached: true };
       }
-      const reply = await this.get(u, type, old);
+      const reply = await this.get(u, type, old, oneOff);
       if (transfers.has(reply.status)) {
         const next = pageUrl(reply.headers.location, u);
         next.hash = '';
@@ -163,18 +225,45 @@ export class Request {
       }
       if (type === 'sitemap' ? !/^(?:text|application)\/xml$/.test(reply.contentType) :
         !/^(?:text\/(?:html|markdown|plain|x-markdown)|application\/xhtml\+xml)$/.test(reply.contentType)) fail('invalid_document');
-      if (!cacheable(reply.headers)) this.library?.revoke(u.href);
+      const storable = !reply.transient && cacheable(reply.headers);
+      if (!storable) this.library?.revoke(u.href);
+      const excerptAllowed = reply.excerptAllowed && (!reply.transient || redirects.length === 0);
+      if (this.readAudit && !excerptAllowed) {
+        // Report the applied rule, never a header value or the presence of a cookie.
+        this.readAudit.rule = noStore(reply.headers) ? 'no_store' : !supportedVary(reply.headers) ? 'vary' : 'response_policy';
+      }
       return {
-        ...reply, url: u.href, requested: first.href, redirects, rules, fetched: now, checked: now,
-        until: expiry(reply.headers, now), storable: cacheable(reply.headers),
+        ...reply, url: u.href, requested: first.href, redirects, rules, fetched: now, checked: now, excerptAllowed,
+        until: storable ? expiry(reply.headers, now) : 0, storable,
       };
     }
     fail('redirect_denied');
   }
 
   async bibliography(q) {
-    const r = await this.get(bibliographic(q), 'api');
+    return this.searchJson(bibliographic(q));
+  }
+
+  async searchJson(u, { withPolicy = false } = {}) {
+    const r = await this.get(u, 'api');
+    if (transfers.has(r.status)) fail('redirect_denied');
     if (r.status !== 200 || !/^application\/(?:[\w.-]+\+)?json$/i.test(r.contentType)) fail('invalid_document');
-    try { return JSON.parse(r.text); } catch { fail('invalid_document'); }
+    let data;
+    try { data = JSON.parse(r.text); } catch { fail('invalid_document'); }
+    if (!withPolicy) return data;
+    const tag = r.headers['x-robots-tag'] || '';
+    const policy = textPolicy(tag);
+    const tagAllows = policy.shareLimit > 0 && !/\bmax-snippet\s*:\s*(?!-1\b)\S/i.test(tag);
+    const excerptsAllowed = r.excerptAllowed && tagAllows;
+    // The host supplies this list only for the standard index. Never inspect snippets for diagnostics.
+    if (!excerptsAllowed && this.excerptRules) {
+      if (noStore(r.headers)) this.excerptRules.push('no_store');
+      if (!supportedVary(r.headers)) this.excerptRules.push('vary');
+      if (!tagAllows) {
+        this.excerptRules.push('robots_tag');
+        this.excerptTagRules = excerptTagRules(tag, policy);
+      }
+    }
+    return { data, excerptsAllowed };
   }
 }

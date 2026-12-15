@@ -1029,6 +1029,7 @@ export class SessionStore {
       const m = this.settings.resolve(body.modelRef);
       if (!m) throw httpError(400, 'err.modelUnknown', { ref: body.modelRef });
       s.modelRef = body.modelRef;
+      searchHost(this).changed(s);
       s.effort = m.efforts && m.efforts.includes(body.effort) ? body.effort : null;
       if (!quiet) this.settings.setDefaultModel(s.modelRef, s.effort);
     } else if (body.effort !== undefined) {
@@ -1068,6 +1069,7 @@ export class SessionStore {
     if (typeof body.permission === 'string') {
       if (!PERMISSION_MODES.includes(body.permission)) throw httpError(400, 'err.permission');
       s.permission = body.permission;
+      searchHost(this).changed(s);
       if (!quiet) this.settings.setDefaultPermission(body.permission); // FULL is not remembered
       applyMode(id, body.permission); // a waiting boss that the new mode decides is answered now
     }

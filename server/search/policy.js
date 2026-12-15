@@ -5,6 +5,11 @@ import { isIP } from 'node:net';
 export class SearchFault extends Error {}
 export const fail = (code) => { throw new SearchFault(code); };
 export const codeOf = (e) => e instanceof SearchFault ? e.message : 'unavailable';
+// Keep the existing denial code for cache revocation and older clients.
+export const PAGE_HTTP_403 = 'page_http_403';
+class PageForbidden extends SearchFault {}
+export const refusePage = () => { throw new PageForbidden('not_public'); };
+export const diagnosticOf = (error) => error instanceof PageForbidden ? PAGE_HTTP_403 : undefined;
 export const id = () => randomBytes(12).toString('hex');
 export const hash = (text) => createHash('sha256').update(text).digest('hex');
 export const MiB = 1024 * 1024;
@@ -57,6 +62,22 @@ const PRIVATE_NAME = /(?:^|\.)(?:local|localhost|localdomain|invalid|internal|in
 const BLOCKED_SITE = /(?:^|\.)(?:qiita\.com|google\.[a-z.]+|bing\.com|duckduckgo\.com|search\.yahoo\.[a-z.]+|api\.crossref\.org|api\.github\.com|tavily\.com)$/;
 const ACTION = /(?:^|\/)(?:api|graphql|search|admin|account|auth|login|logout|signin|signout|oauth|consent|unsubscribe|reset|checkout|callback|delete|\.git|\.env|\.well-known)(?:[./_-]|$)/i;
 
+function publicHost(h) {
+  return /^[a-z\d.-]+\.[a-z]{2,63}$/.test(h) && h.length <= 253 && !isIP(h) &&
+    !h.split('.').some((x) => !x || x.length > 63 || /^-|-$|^xn--/.test(x)) &&
+    !PRIVATE_NAME.test(h) && !BLOCKED_SITE.test(h) && !/^(?:api|admin|login|auth|sso|vpn|private|mail)\./.test(h);
+}
+
+// A user-managed index may live on search.*. Only the adapter can add the fixed /search path.
+export function indexOrigin(input) {
+  const value = plain(input, 262);
+  if (!/^https:\/\/[a-z0-9.-]+\/?$/i.test(value)) fail('url_denied');
+  let u;
+  try { u = new URL(value); } catch { fail('url_denied'); }
+  if (!publicHost(u.hostname) || /(?:^|\.)(?:wiby\.(?:me|org)|mwmbl\.org|freeserp\.ai)$/i.test(u.hostname)) fail('url_denied');
+  return u.origin;
+}
+
 export function pageUrl(input, base = undefined) {
   // A Sphinx anchor is stripped before the request. Keep all host, path and unrelated fragment checks strict.
   const chapter = typeof input === 'string' && input.endsWith(THREAD_FRAGMENT);
@@ -72,9 +93,7 @@ export function pageUrl(input, base = undefined) {
   const h = u.hostname;
   if (chapter && (u.hash !== THREAD_FRAGMENT || !threadPage(u.origin + u.pathname))) fail('url_denied');
   if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search ||
-      !/^[a-z\d.-]+\.[a-z]{2,63}$/.test(h) || h.length > 253 || isIP(h) ||
-      h.split('.').some((x) => !x || x.length > 63 || /^-|-$|^xn--/.test(x)) ||
-      PRIVATE_NAME.test(h) || BLOCKED_SITE.test(h) || /^(?:api|search|admin|login|auth|sso|vpn|private|mail)\./.test(h) ||
+      !publicHost(h) || /^search\./.test(h) ||
       (ACTION.test(decoded) && u.href !== ABORT_ARTICLE) ||
       CONTROL.test(decoded) || sensitive(decoded) || /[?@\\=]/.test(decoded) || u.href.length > 2048) fail('url_denied');
   return u;

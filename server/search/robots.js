@@ -4,9 +4,16 @@ import { fail } from './policy.js';
 // Apply the same rules to the original response and a later 304. A preview size is not a standalone "none".
 export function textPolicy(value) {
   const rules = String(value || '').replace(/\bmax-(?:image|video)-preview\s*:\s*none\b/gi, ' ');
+  const denied = /\b(?:none|nosnippet|noindex|noai|max-snippet\s*:\s*0)\b/i.test(rules);
+  const noarchive = /\bnoarchive\b/i.test(rules);
+  let shareLimit = denied || noarchive ? 0 : 160;
+  // Apply the tightest limit across all headers and meta tags. A malformed cap never grants a preview.
+  for (const m of rules.matchAll(/\bmax-snippet\b(?:\s*:\s*([^,\s]*))?/gi)) {
+    if (m[1] === '-1') continue;
+    shareLimit = /^\d+$/.test(m[1]) ? Math.min(shareLimit, Number(m[1])) : 0;
+  }
   return {
-    denied: /\b(?:none|nosnippet|noindex|noai|max-snippet\s*:\s*0)\b/i.test(rules),
-    noarchive: /\bnoarchive\b/i.test(rules),
+    denied, noarchive, shareLimit,
     nofollow: /\bnofollow\b/i.test(rules),
   };
 }

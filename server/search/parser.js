@@ -39,8 +39,9 @@ export async function parsePage(page, signal, via = 'http') {
 }
 
 async function parseLarge(page, signal, via) {
-  const { url, requested, redirects, text, contentType, checked, fetched, storable, headers } = page;
-  const input = { url, requested, redirects, text, contentType, checked, fetched, storable, headers: { 'x-robots-tag': headers['x-robots-tag'] } };
+  const { url, requested, redirects, text, contentType, checked, fetched, storable, excerptAllowed, headers } = page;
+  const input = { url, requested, redirects, text, contentType, checked, fetched, storable, excerptAllowed,
+    headers: { 'x-robots-tag': headers['x-robots-tag'] } };
   const worker = new Worker(new URL(import.meta.url), {
     workerData: { input, via }, env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 96 },
   });

@@ -435,6 +435,11 @@ try {
     check(fs.existsSync(path.join(stagedDir, 'package.json')), 'staged bundle contains package.json');
     check(fs.existsSync(path.join(stagedDir, 'server', 'index.js')), 'staged bundle contains server/index.js');
     check(fs.existsSync(path.join(stagedDir, 'web', 'index.html')), 'staged bundle contains web/index.html');
+    const locale = 'web/js/locales/extensions.js';
+    const resources = JSON.parse(fs.readFileSync(path.join(ROOT, 'desktop', 'tauri.conf.json'), 'utf8')).bundle.resources;
+    check(resources['staged/'] === 'staged/' && fs.existsSync(path.join(stagedDir, locale)) &&
+      fs.readFileSync(path.join(ROOT, locale)).equals(fs.readFileSync(path.join(stagedDir, locale))),
+      'Tauri bundles the current Search locale in staged resources');
     check(fs.existsSync(path.join(stagedDir, 'art', 'characters', 'prompts', 'cutin.txt')), 'staged bundle contains character prompt templates');
     check(fs.existsSync(path.join(stagedDir, 'binaries', nodeName)), `staged bundle contains binaries/${nodeName}`);
     if (isCrunchShAvailable()) {

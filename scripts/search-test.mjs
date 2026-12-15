@@ -91,7 +91,10 @@ test('no-key bilingual discovery with no prior URLs and no HTTP', async () => {
     assert.equal((await run('read', { candidate: r.items[0].id })).status, 'confirmation_required');
   }
   assert.equal((await run('search', { q: 'zzzNever', source: 'docs' })).status, 'no_match_in_scope');
-  assert.equal((await run('search', { q: 'example', source: 'web' })).status, 'provider_not_configured');
+  const web = await run('search', { q: 'example', source: 'web' });
+  assert.equal(web.status, 'confirmation_required');
+  assert.equal(web.notice.query, 'example');
+  assert.equal(web.sent_query, false);
   assert.equal(calls.length, 0);
 });
 
@@ -336,7 +339,7 @@ test('AI cannot distinguish saved text, missing words or invalid references usin
 test('each channel retains confirmation and execution slots even when AI requests pile up', async () => {
   const { host, s, run, decide, routes, calls } = setup();
   const ask = syntheticActor(host, s);
-  const jobs = Array.from({ length: 4 }, () => ask('read', { url: path }));
+  const jobs = Array.from({ length: 4 }, () => ask('read', { url: path, q: 'Windows' }));
   assert.equal((await host.page(s, { action: 'pending' })).count, 4);
   const extra = ask('read', { url: path });
   assert.equal(host.state(s).pending.size, 4);
@@ -359,6 +362,13 @@ test('each channel retains confirmation and execution slots even when AI request
     assert.equal((await first).status, 'ok');
     assert.equal((await second).status, 'ok');
   } finally { release(response(doc)); }
+  const reviews = (await host.page(s, { action: 'status' })).pending;
+  assert.equal(reviews.length, 2);
+  assert.notEqual(reviews[0].ticket, reviews[1].ticket);
+  for (const review of reviews) {
+    assert.ok(review.share && review.items[0].verified_body);
+    await host.page(s, { action: 'decide', ticket: review.ticket, allowShare: false });
+  }
   assert.deepEqual((await Promise.all(jobs)).map((x) => x.status), ['local_only', 'local_only', 'busy', 'declined']);
   assert.equal(host.state(s).active.size, 0);
 });
@@ -614,7 +624,7 @@ test('source selection is explicit and related terms do not trigger another prov
 });
 
 test('declining a paper query, rate limits and unknown providers never trigger a fallback', async () => {
-  const { run, approve, decide, calls, routes } = setup();
+  const { run, approve, decide, calls, routes, host, s } = setup();
   const query = { q: 'paper concurrency' };
   const prompt = await run('search', query);
   assert.equal(prompt.sent_query, false);
@@ -629,6 +639,7 @@ test('declining a paper query, rate limits and unknown providers never trigger a
   const retry = await approve('search', query);
   assert.equal(retry.status, 'rate_limited');
   assert.equal(retry.network, false);
+  assert.equal((await host.page(s, { action: 'webProvider', provider: 'off' })).status, 'web_disabled');
   assert.equal((await run('search', { source: 'web', q: 'concurrency' })).status, 'provider_not_configured');
   assert.equal(calls.length, 1);
 });
@@ -902,8 +913,9 @@ for (const [label, fn] of tests) {
   try { await fn(); console.log('PASS', label); }
   catch (e) {
     failed++;
-    console.log('FAIL', label, e.name, String(e.stack).split('\n').find((x) => x.includes('search-test.mjs:'))?.trim());
+    const location = String(e.stack).match(/search-test\.mjs:\d+:\d+/)?.[0];
+    console.log('FAIL', label, e.name, location || '');
   }
 }
-console.log('Offline checks:', tests.length - failed, '/', tests.length);
+console.log('Offline checks:', tests.length - failed, '/', tests.length, 'Node', process.versions.node, 'ICU', process.versions.icu);
 if (failed) process.exitCode = 1;
