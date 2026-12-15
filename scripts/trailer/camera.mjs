@@ -3,11 +3,12 @@
 // the hits, held for a few frames (hit stop) and slowed down before the drops. timeline.mjs says what, where and
 // when; this file turns it into one draw list per frame (frameAt), and stageHtml() is the page that draws a list.
 // The footage itself comes from edit.mjs's frame server: one JPEG per board per frame, cut and scaled by the page.
-import { SHOTS, HITS, at, BEAT, LENGTH, MAX_ZOOM, END_AT } from './timeline.mjs';
+import * as DEFAULT_TL from './timeline.mjs';
 
 const W = 1920;
 const H = 1080;
 const PERSPECTIVE = 1800;
+const tlOf = (tl) => tl || DEFAULT_TL;
 // the boxes of a desk scene recorded before record.mjs measured them (CSS px of 1920×1080)
 const DESK_RECTS = { arena: [1074, 140, 829, 429], combo: [1445, 923, 320, 130], kujira: [1315, 923, 118, 130], cr: [180, 15, 170, 46], log: [17, 140, 1041, 761], quest: [1074, 627, 829, 274], input: [27, 923, 1276, 94], send: [1777, 923, 116, 130] };
 
@@ -41,12 +42,14 @@ function speedAt(speed, b) {
 
 // scenes: name → { marks, rects, css: { width, height }, video: { width, height }, fps }. wanted(i): whether shot i
 // is drawn (edit.mjs --frames draws only the shots it needs; the others are left empty)
-export function shotTimes(i) {
-  return [at(SHOTS[i].beat), i + 1 < SHOTS.length ? at(SHOTS[i + 1].beat) : LENGTH];
+export function shotTimes(i, tl) {
+  const T = tlOf(tl);
+  return [T.at(T.SHOTS[i].beat), i + 1 < T.SHOTS.length ? T.at(T.SHOTS[i + 1].beat) : T.LENGTH];
 }
-export function makePlan(scenes, fps, wanted = () => true) {
-  return SHOTS.map((s, i) => {
-    const [t0, t1] = shotTimes(i);
+export function makePlan(scenes, fps, wanted = () => true, tl) {
+  const T = tlOf(tl);
+  return T.SHOTS.map((s, i) => {
+    const [t0, t1] = shotTimes(i, T);
     const n = Math.round((t1 - t0) * fps) + 1;
     const boards = (wanted(i) ? s.boards : []).map((b, j) => {
       const sc = scenes[b.src];
@@ -59,12 +62,12 @@ export function makePlan(scenes, fps, wanted = () => true) {
       }
       // the scene's second at each frame of the shot (slow motion, ramps and hit stops)
       const times = new Float64Array(n);
-      const stops = (b.stop || []).map(([o, fr]) => [Math.round(o * BEAT * fps), fr]);
+      const stops = (b.stop || []).map(([o, fr]) => [Math.round(o * T.BEAT * fps), fr]);
       let st = Math.max(0, from);
       for (let f = 0; f < n; f++) {
         times[f] = st;
         if (stops.some(([sf, fr]) => f >= sf && f < sf + fr)) continue;
-        st += speedAt(b.speed, f / fps / BEAT) / fps;
+        st += speedAt(b.speed, f / fps / T.BEAT) / fps;
       }
       return { ...b, sc, times, id: `${i}-${j}` };
     });
@@ -111,15 +114,15 @@ function hitAmount(t, list, len) {
   return a;
 }
 
-const HIT_T = HITS.map((h) => ({ ...h, t: at(h.beat) }));
-
 // the draw list of frame f: [{ id, src, k (the scene's frame), crop [x, y, w, h] in the scene's CSS px, w, h (the
 // board's px), transform, opacity, rgb, glow, dim }], and the stage: shake, rays, tint
-export function frameAt(plan, f, fps) {
+export function frameAt(plan, f, fps, tl) {
+  const T = tlOf(tl);
+  const HIT_T = T.HITS.map((h) => ({ ...h, t: T.at(h.beat) }));
   const t = f / fps;
   const shot = plan.find((s) => t >= s.t0 - 1e-9 && t < s.t1 - 1e-9) || plan[plan.length - 1];
   const sf = Math.max(0, Math.round((t - shot.t0) * fps));
-  const sb = (t - shot.t0) / BEAT; // beats into the shot
+  const sb = (t - shot.t0) / T.BEAT; // beats into the shot
   const u = clamp((t - shot.t0) / (shot.t1 - shot.t0), 0, 1);
   // the cut: a small kick, colour split and shake at the shot's start; the hits on top
   const fx = shot.fx || {};
@@ -132,10 +135,10 @@ export function frameAt(plan, f, fps) {
   const burst = hitAmount(t, HIT_T.map((h) => ({ t: h.t, amp: h.burst || 0 })), 0.6);
   const red = (fx.red || 0) * (cutAge < 0.5 ? (1 - cutAge / 0.5) ** 1.5 : 0);
   // the punch: the picture kicks in on these beats of the shot (default: every beat)
-  const punches = shot.punch || Array.from({ length: Math.ceil((shot.t1 - shot.t0) / BEAT) }, (_, k) => k);
+  const punches = shot.punch || Array.from({ length: Math.ceil((shot.t1 - shot.t0) / T.BEAT) }, (_, k) => k);
   let punch = 0;
   for (const p of punches) {
-    const a = (sb - p) * BEAT;
+    const a = (sb - p) * T.BEAT;
     if (a >= 0 && a < 0.35) punch = Math.max(punch, Math.exp(-a * 11));
   }
   const boards = shot.boards.map((b) => {
@@ -153,7 +156,7 @@ export function frameAt(plan, f, fps) {
     cw /= zoom;
     chh /= zoom;
     // never closer than the footage allows (MAX_ZOOM of the whole page on a full board)
-    const minW = (b.sc.css.width * (pl.w / W)) / MAX_ZOOM;
+    const minW = (b.sc.css.width * (pl.w / W)) / T.MAX_ZOOM;
     if (cw < minW) {
       chh *= minW / cw;
       cw = minW;
@@ -167,7 +170,7 @@ export function frameAt(plan, f, fps) {
     // the board coming in (a split's boards, one by one): it slams in from bigger
     let enter = 1;
     if (b.enter != null) {
-      const ea = t - (shot.t0 + b.enter * BEAT);
+      const ea = t - (shot.t0 + b.enter * T.BEAT);
       if (ea < 0) return null;
       enter = clamp(ea / 0.12, 0, 1);
     }
@@ -180,6 +183,7 @@ export function frameAt(plan, f, fps) {
     const k = Math.round(b.times[Math.min(sf, b.times.length - 1)] * b.sc.fps);
     return { id: b.id, src: b.src, k: Math.min(k, b.sc.frames - 1), crop: [cx - cw / 2, cy - chh / 2, cw, chh].map((x) => +x.toFixed(2)), w: pl.w, h: pl.h, transform, opacity: EASE.out(enter), rgb: +rgb.toFixed(2), dim: b.dim || 0 };
   });
+  const greyUntil = T.GREY_UNTIL ?? 12;
   return {
     t,
     boards: boards.filter(Boolean),
@@ -187,9 +191,9 @@ export function frameAt(plan, f, fps) {
     rays: +Math.min(1, burst).toFixed(3),
     red: +red.toFixed(3),
     // the end card: the stage goes darker behind the logo
-    end: t >= END_AT ? 1 : 0,
+    end: t >= T.END_AT ? 1 : 0,
     // the stage's light: grey while the screen is black and white, the brand colours after
-    hue: t < at(12) ? 'grey' : 'colour',
+    hue: t < T.at(greyUntil) ? 'grey' : 'colour',
   };
 }
 

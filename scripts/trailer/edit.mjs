@@ -34,10 +34,10 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from '../lib/cdp.mjs';
 import { keeper } from '../lib/testserver.mjs';
-import { TITLE_WORDS } from './content.mjs';
+import { TITLE_WORDS as DEFAULT_TITLE_WORDS } from './content.mjs';
 import { titlesHtml } from './titles.mjs';
 import { makePlan, frameAt, stageHtml, shotTimes } from './camera.mjs';
-import { SHOTS, TITLES, DROPS, LOOP, LENGTH, FADE, MUSIC_FADE, BEAT, MUSIC_START, HIT, at } from './timeline.mjs';
+import * as DEFAULT_TL from './timeline.mjs';
 // the browsers and ffmpeg processes this script starts are stopped by their process ids if it ends early
 const keep = keeper();
 
@@ -46,7 +46,7 @@ const HERE = path.join(ROOT, 'scripts', 'trailer');
 const WEB = path.join(ROOT, 'web');
 
 export function parseArgs(argv) {
-  const o = { music: '', musicStart: MUSIC_START, src: '', out: '', lang: 'ja', version: 'v3', fps: 60, only: ['trailer', 'loop', 'stills'], frames: null };
+  const o = { music: '', audioCopy: '', musicStart: DEFAULT_TL.MUSIC_START, src: '', out: '', lang: 'ja', preset: 'v3', version: 'v3', fps: 60, only: ['trailer', 'loop', 'stills'], frames: null };
   const take = (i, n) => {
     if (argv[i + 1] == null || /^--/.test(argv[i + 1])) throw new Error(`${n} needs a value`);
     return argv[i + 1];
@@ -54,22 +54,26 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--music') o.music = path.resolve(take(i++, a));
+    else if (a === '--audio-copy') o.audioCopy = path.resolve(take(i++, a));
     else if (a === '--music-start') o.musicStart = Number(take(i++, a));
     else if (a === '--src') o.src = path.resolve(take(i++, a));
     else if (a === '--out') o.out = path.resolve(take(i++, a));
     else if (a === '--lang') o.lang = take(i++, a);
+    else if (a === '--preset') o.preset = take(i++, a);
     else if (a === '--version') o.version = take(i++, a);
     else if (a === '--fps') o.fps = Number(take(i++, a));
     else if (a === '--only') o.only = take(i++, a).split(',').map((x) => x.trim());
-    else if (a === '--frames') o.frames = take(i++, a).split(',').map(Number).filter((x) => x >= 0 && x < LENGTH);
+    else if (a === '--frames') o.frames = take(i++, a).split(',').map(Number).filter((x) => x >= 0 && x < DEFAULT_TL.LENGTH);
     else throw new Error(`unknown option ${a}`);
   }
   if (!['ja', 'en'].includes(o.lang)) throw new Error('--lang is ja or en');
+  if (!['v3', 'v4'].includes(o.preset)) throw new Error('--preset is v3 or v4');
   if (!o.src || !o.out) throw new Error('--src and --out are needed');
   const inRepo = (p) => !path.relative(ROOT, p).startsWith('..') && !path.isAbsolute(path.relative(ROOT, p));
   if (inRepo(o.out)) throw new Error('--out must be outside the repository (videos and music are never part of it)');
-  if (!o.frames && o.only.includes('trailer') && !o.music) throw new Error('--music is needed for the trailer');
+  if (!o.frames && o.only.includes('trailer') && !o.music && !o.audioCopy) throw new Error('--music or --audio-copy is needed for the trailer');
   if (o.music && !fs.existsSync(o.music)) throw new Error(`no music file: ${o.music}`);
+  if (o.audioCopy && !fs.existsSync(o.audioCopy)) throw new Error(`no audio-copy file: ${o.audioCopy}`);
   return o;
 }
 
@@ -249,29 +253,29 @@ async function openPage(o, url, transparent) {
 
 // the frames to draw: the plan, and each board's decode width (wide enough that the camera's closest look at it is
 // drawn from at least as many pixels as it shows)
-function prepare(o, dir) {
+function prepare(o, dir, tl) {
   // (--frames: only the shots those seconds are in)
-  const wanted = (i) => !o.frames || o.frames.some((t) => t >= shotTimes(i)[0] - 1e-9 && t < shotTimes(i)[1] - 1e-9);
-  const names = [...new Set(SHOTS.flatMap((s, i) => (wanted(i) ? s.boards.map((b) => b.src) : [])))];
+  const wanted = (i) => !o.frames || o.frames.some((t) => t >= shotTimes(i, tl)[0] - 1e-9 && t < shotTimes(i, tl)[1] - 1e-9);
+  const names = [...new Set(tl.SHOTS.flatMap((s, i) => (wanted(i) ? s.boards.map((b) => b.src) : [])))];
   const scenes = {};
   for (const n of names) scenes[n] = readScene(dir, n);
-  const plan = makePlan(scenes, o.fps, wanted);
+  const plan = makePlan(scenes, o.fps, wanted, tl);
   const boards = new Map();
   for (const s of plan) for (const b of s.boards) boards.set(b.id, { file: b.sc.file, sc: b.sc, need: 0 });
-  const total = Math.round(LENGTH * o.fps);
+  const total = Math.round(tl.LENGTH * o.fps);
   for (let f = 0; f < total; f++) {
-    for (const b of frameAt(plan, f, o.fps).boards) {
+    for (const b of frameAt(plan, f, o.fps, tl).boards) {
       const B = boards.get(b.id);
       B.need = Math.max(B.need, (1.1 * b.w * B.sc.css.width) / b.crop[2]);
     }
   }
   for (const B of boards.values()) B.decodeW = Math.min(B.sc.video.width, 2 * Math.ceil(Math.max(B.need, 640) / 2));
-  return { scenes, plan, boards, total };
+  return { scenes, plan, boards, total, tl };
 }
 
 // one frame's draw list with the frames' addresses and the cut in the decoded pixels
-function drawList(plan, boards, f, fps) {
-  const L = frameAt(plan, f, fps);
+function drawList(plan, boards, f, fps, tl) {
+  const L = frameAt(plan, f, fps, tl);
   for (const b of L.boards) {
     const B = boards.get(b.id);
     const k = B.decodeW / B.sc.css.width;
@@ -289,7 +293,7 @@ async function renderCamera(o, prep, file, only = null) {
     const list = only ? only.map((t) => Math.round(t * o.fps)) : Array.from({ length: prep.total }, (_, f) => f);
     const t0 = Date.now();
     for (const [i, f] of list.entries()) {
-      const L = drawList(prep.plan, prep.boards, f, o.fps);
+      const L = drawList(prep.plan, prep.boards, f, o.fps, prep.tl);
       srv.closeBoards(new Set(L.boards.map((b) => b.id)));
       const ok = await P.page.eval(`window.render(${JSON.stringify(L)})`);
       if (ok !== true) throw new Error(`frame ${f}: the stage did not draw (${JSON.stringify(ok).slice(0, 200)})`);
@@ -301,7 +305,7 @@ async function renderCamera(o, prep, file, only = null) {
       const shot = await P.page.send('Page.captureScreenshot', { format: 'jpeg', quality: 93, optimizeForSpeed: true });
       if (shot.error) throw new Error(shot.error.message);
       await enc.write(Buffer.from(shot.result.data, 'base64'));
-      if (i % (o.fps * 5) === 0 && i) console.log(`  camera: ${(i / o.fps).toFixed(0)} s of ${LENGTH} (${Math.round((Date.now() - t0) / i)} ms a frame)`);
+      if (i % (o.fps * 5) === 0 && i) console.log(`  camera: ${(i / o.fps).toFixed(0)} s of ${prep.tl.LENGTH} (${Math.round((Date.now() - t0) / i)} ms a frame)`);
     }
     if (enc) await enc.end();
   } finally {
@@ -312,16 +316,16 @@ async function renderCamera(o, prep, file, only = null) {
 }
 
 // the words layer: every frame into a video with alpha, or (only: seconds) one PNG each into the folder `file`
-async function renderTitles(o, file, only = null) {
+async function renderTitles(o, file, tl, titleWords, only = null) {
   const fontCss = `/fonts/${fs.readdirSync(path.join(WEB, 'fonts')).find((f) => /^fonts\..*\.css$/.test(f))}`;
-  const grid0 = +((((HIT - o.musicStart) % BEAT) + BEAT) % BEAT).toFixed(3);
-  const html = titlesHtml({ fontCss, logo: '/assets/branding/logo/crunch-logo.png', words: TITLE_WORDS[o.lang], titles: TITLES, drops: DROPS, grid0, beat: BEAT, length: LENGTH, endAt: LENGTH + 1 });
+  const grid0 = +((((tl.HIT - o.musicStart) % tl.BEAT) + tl.BEAT) % tl.BEAT).toFixed(3);
+  const html = titlesHtml({ fontCss, logo: '/assets/branding/logo/crunch-logo.png', words: titleWords[o.lang], titles: tl.TITLES, drops: tl.DROPS, grid0, beat: tl.BEAT, length: tl.LENGTH, endAt: tl.LENGTH + 1 });
   const srv = await server({ pages: { '/titles.html': html }, boards: new Map(), fps: o.fps });
   const P = await openPage(o, `http://127.0.0.1:${srv.address().port}/titles.html`, true);
   const enc = only ? null : encoder(file, o.fps, ['-c:v', 'qtrle', '-pix_fmt', 'argb']);
   try {
     await P.page.eval('window.ready()');
-    const list = only ? only.map((t) => Math.round(t * o.fps)) : Array.from({ length: Math.round(LENGTH * o.fps) }, (_, f) => f);
+    const list = only ? only.map((t) => Math.round(t * o.fps)) : Array.from({ length: Math.round(tl.LENGTH * o.fps) }, (_, f) => f);
     const t0 = Date.now();
     for (const [i, f] of list.entries()) {
       await P.page.eval(`window.render(${(f / o.fps).toFixed(5)})`);
@@ -332,7 +336,7 @@ async function renderTitles(o, file, only = null) {
         continue;
       }
       await enc.write(Buffer.from(shot.result.data, 'base64'));
-      if (i % (o.fps * 10) === 0 && i) console.log(`  words: ${i / o.fps} s of ${LENGTH} (${Math.round((Date.now() - t0) / i)} ms a frame)`);
+      if (i % (o.fps * 10) === 0 && i) console.log(`  words: ${i / o.fps} s of ${tl.LENGTH} (${Math.round((Date.now() - t0) / i)} ms a frame)`);
     }
     if (enc) await enc.end();
   } finally {
@@ -362,26 +366,31 @@ async function pass(work, kind, parts, make) {
   return c.file;
 }
 
-function buildTrailer(o, camera, titles, out) {
+function buildTrailer(o, camera, titles, out, tl) {
+  if (o.audioCopy) {
+    const graph = `[0:v][1:v]overlay=0:0:format=auto,fade=t=out:st=${(tl.LENGTH - tl.FADE).toFixed(2)}:d=${tl.FADE},format=yuv420p[vout]`;
+    ff(['-i', camera, '-i', titles, '-i', o.audioCopy, '-filter_complex', graph, '-map', '[vout]', '-map', '2:a:0', '-t', tl.LENGTH.toFixed(3), '-r', String(o.fps), '-c:v', 'libx264', '-preset', 'slow', '-profile:v', 'high', '-b:v', '15M', '-maxrate', '20M', '-bufsize', '30M', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', out]);
+    return;
+  }
   const graph = [
-    `[0:v][1:v]overlay=0:0:format=auto,fade=t=out:st=${(LENGTH - FADE).toFixed(2)}:d=${FADE},format=yuv420p[vout]`,
-    `[2:a]asetpts=PTS-STARTPTS,afade=t=out:st=${(LENGTH - MUSIC_FADE).toFixed(2)}:d=${MUSIC_FADE},aformat=sample_rates=48000:channel_layouts=stereo[aout]`,
+    `[0:v][1:v]overlay=0:0:format=auto,fade=t=out:st=${(tl.LENGTH - tl.FADE).toFixed(2)}:d=${tl.FADE},format=yuv420p[vout]`,
+    `[2:a]asetpts=PTS-STARTPTS,afade=t=out:st=${(tl.LENGTH - tl.MUSIC_FADE).toFixed(2)}:d=${tl.MUSIC_FADE},aformat=sample_rates=48000:channel_layouts=stereo[aout]`,
   ].join(';');
-  ff(['-i', camera, '-i', titles, '-ss', o.musicStart.toFixed(3), '-t', LENGTH.toFixed(3), '-i', o.music, '-filter_complex', graph, '-map', '[vout]', '-map', '[aout]', '-t', LENGTH.toFixed(3), '-r', String(o.fps), '-c:v', 'libx264', '-preset', 'slow', '-profile:v', 'high', '-b:v', '15M', '-maxrate', '20M', '-bufsize', '30M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out]);
+  ff(['-i', camera, '-i', titles, '-ss', o.musicStart.toFixed(3), '-t', tl.LENGTH.toFixed(3), '-i', o.music, '-filter_complex', graph, '-map', '[vout]', '-map', '[aout]', '-t', tl.LENGTH.toFixed(3), '-r', String(o.fps), '-c:v', 'libx264', '-preset', 'slow', '-profile:v', 'high', '-b:v', '15M', '-maxrate', '20M', '-bufsize', '30M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out]);
 }
 
 // the site's loop: LOOP.len seconds of the camera's picture whose last LOOP.xfade seconds blend into its first, so it
 // repeats without a seam; and one still for the site's frame before the video plays
 // (beat 25.5: SKILL CAST, PERFECT! and its rays on the ARENA)
-export const POSTER_AT = at(25.5);
-function buildLoop(camera, base) {
-  const L = LOOP.len;
-  const X = LOOP.xfade;
+export const POSTER_AT = DEFAULT_TL.at(25.5);
+function buildLoop(camera, base, tl) {
+  const L = tl.LOOP.len;
+  const X = tl.LOOP.xfade;
   const graph = `[0:v]setpts=PTS-STARTPTS,fps=30,scale=1280:720:flags=lanczos,setsar=1,split=2[a][b];[a]trim=start=${X}:end=${L + X},setpts=PTS-STARTPTS[body];[b]trim=start=0:end=${X},setpts=PTS-STARTPTS[head];[body][head]xfade=transition=fade:duration=${X}:offset=${(L - X).toFixed(3)},format=yuv420p[v]`;
-  const input = ['-ss', LOOP.from.toFixed(3), '-t', (L + X + 0.2).toFixed(3), '-i', camera];
+  const input = ['-ss', tl.LOOP.from.toFixed(3), '-t', (L + X + 0.2).toFixed(3), '-i', camera];
   ff([...input, '-filter_complex', graph, '-map', '[v]', '-an', '-t', L.toFixed(3), '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${base}.mp4`]);
   ff([...input, '-filter_complex', graph, '-map', '[v]', '-an', '-t', L.toFixed(3), '-c:v', 'libvpx-vp9', '-crf', '36', '-b:v', '0', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '2', `${base}.webm`]);
-  ff(['-ss', POSTER_AT.toFixed(3), '-i', camera, '-frames:v', '1', '-vf', 'scale=1280:720:flags=lanczos', `${base}-poster.png`]);
+  ff(['-ss', tl.at(25.5).toFixed(3), '-i', camera, '-frames:v', '1', '-vf', 'scale=1280:720:flags=lanczos', `${base}-poster.png`]);
 }
 
 // one frame per cut (a little into it), named by its second, and the first frame (the thumbnail)
@@ -407,10 +416,13 @@ async function main() {
     console.error('edit: ffmpeg is not on PATH (this script does not install it)');
     process.exit(4);
   }
+  const tl = o.preset === 'v4' ? await import('./timeline-v4.mjs') : DEFAULT_TL;
+  const titleWords = o.preset === 'v4' ? (await import('./content-v4.mjs')).TITLE_WORDS : DEFAULT_TITLE_WORDS;
+  const tlFile = o.preset === 'v4' ? 'timeline-v4.mjs' : 'timeline.mjs';
   const dir = path.join(o.src, o.lang);
   let prep;
   try {
-    prep = prepare(o, dir);
+    prep = prepare(o, dir, tl);
   } catch (e) {
     console.error(`edit: ${e.message}`);
     process.exit(3);
@@ -422,7 +434,7 @@ async function main() {
     const fdir = path.join(o.out, `frames-${o.lang}`);
     fs.mkdirSync(fdir, { recursive: true });
     await renderCamera(o, prep, fdir, o.frames);
-    await renderTitles(o, fdir, o.frames);
+    await renderTitles(o, fdir, tl, titleWords, o.frames);
     // the picture as it will be: the words over the camera
     for (const t of o.frames) {
       const n = (Math.round(t * o.fps) / o.fps).toFixed(2).padStart(5, '0');
@@ -434,19 +446,19 @@ async function main() {
   const work = path.join(o.out, `work-${o.lang}`);
   fs.mkdirSync(work, { recursive: true });
   const src = (f) => fs.readFileSync(path.join(HERE, f), 'utf8');
-  const camParts = [o.fps, src('camera.mjs'), src('timeline.mjs'), Object.values(prep.scenes).map((s) => [s.name, s.stamp, s.marks, s.rects])];
+  const camParts = [o.preset, o.fps, src('camera.mjs'), src(tlFile), Object.values(prep.scenes).map((s) => [s.name, s.stamp, s.marks, s.rects])];
   const camera = await pass(work, 'camera', camParts, (f) => renderCamera(o, prep, f));
   const name = `${o.lang}-${o.version}`;
   const trailer = path.join(o.out, `trailer-${name}.mp4`);
   if (o.only.includes('trailer')) {
-    const titles = await pass(work, 'titles', [TITLE_WORDS[o.lang], TITLES, DROPS, o.musicStart, LENGTH, o.fps, src('titles.mjs')], (f) => renderTitles(o, f));
+    const titles = await pass(work, 'titles', [o.preset, titleWords[o.lang], tl.TITLES, tl.DROPS, o.musicStart, tl.LENGTH, o.fps, src('titles.mjs')], (f) => renderTitles(o, f, tl, titleWords));
     console.log('the trailer …');
-    buildTrailer(o, camera, titles, trailer);
+    buildTrailer(o, camera, titles, trailer, tl);
     console.log(`  → ${trailer} (${(fs.statSync(trailer).size / 1e6).toFixed(1)} MB)`);
   }
   if (o.only.includes('loop')) {
     const base = path.join(o.out, `loop-${name}`);
-    buildLoop(camera, base);
+    buildLoop(camera, base, tl);
     console.log(`  → ${base}.mp4 (${(fs.statSync(`${base}.mp4`).size / 1e6).toFixed(1)} MB), .webm (${(fs.statSync(`${base}.webm`).size / 1e6).toFixed(1)} MB), -poster.png`);
   }
   if (o.only.includes('stills') && fs.existsSync(trailer)) {

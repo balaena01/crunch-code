@@ -44,7 +44,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TRAILER_CSS = '#btn-usage .usage-pct { display: none !important; } #btn-usage.warm, #btn-usage.hot { border-color: var(--line) !important; color: var(--ink2) !important; }';
 
 export function parseArgs(argv) {
-  const o = { out: '', scenes: 'all', lang: 'ja', fps: 60, scale: 1, port: 3973, quality: 95, format: 'mp4', crf: 14, minFreeGb: 3, list: false };
+  const o = { out: '', scenes: 'all', lang: 'ja', preset: 'v3', tmp: '', fps: 60, scale: 1, port: 3973, quality: 95, format: 'mp4', crf: 14, minFreeGb: 3, list: false };
   const take = (i, n) => {
     if (argv[i + 1] == null || /^--/.test(argv[i + 1])) throw new Error(`${n} needs a value`);
     return argv[i + 1];
@@ -54,6 +54,8 @@ export function parseArgs(argv) {
     if (a === '--out') o.out = path.resolve(take(i++, a));
     else if (a === '--scene') o.scenes = take(i++, a);
     else if (a === '--lang') o.lang = take(i++, a);
+    else if (a === '--preset') o.preset = take(i++, a);
+    else if (a === '--tmp') o.tmp = path.resolve(take(i++, a));
     else if (a === '--fps') o.fps = Number(take(i++, a));
     else if (a === '--scale') o.scale = Number(take(i++, a));
     else if (a === '--port') o.port = Number(take(i++, a));
@@ -66,6 +68,7 @@ export function parseArgs(argv) {
     else throw new Error(`unknown option ${a}`);
   }
   if (!['ja', 'en'].includes(o.lang)) throw new Error('--lang is ja or en');
+  if (!['v3', 'v4'].includes(o.preset)) throw new Error('--preset is v3 or v4');
   if (!['mp4', 'webm'].includes(o.format)) throw new Error('--format is mp4 or webm');
   if (!(o.fps > 0 && o.fps <= 120)) throw new Error('--fps is 1 … 120');
   if (o.port === 3939) throw new Error('port 3939 is the server in daily use');
@@ -112,6 +115,8 @@ function cut(src, dst, from, to, format) {
 // a scene's frames → its video (+ cut parts and stills)
 async function recordScene(browser, scene, o, env) {
   const { lang, fps } = o;
+  const port = env.port || o.port;
+  const rectsDef = env.rects || RECTS;
   const size = scene.size || { width: 1920, height: 1080, dpr: 1 };
   const dpr = size.mobile ? size.dpr || 3 : (size.dpr || 1) * o.scale;
   const page = await browser.page({ width: size.width, height: size.height, mobile: !!size.mobile, userAgent: size.mobile ? IPHONE : null });
@@ -120,9 +125,9 @@ async function recordScene(browser, scene, o, env) {
     lang,
     E,
     page,
-    port: o.port,
+    port,
     sleep,
-    req: (m, p, b) => request(o.port, m, p, b),
+    req: (m, p, b) => request(port, m, p, b),
     click: (sel) => E(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return false; el.click(); return true; })()`),
     // one key press as the browser gets it from a keyboard (keydown → the text → keyup) in the focused field
     key: async (ch) => {
@@ -195,7 +200,7 @@ async function recordScene(browser, scene, o, env) {
     // where the parts of the screen are (CSS px [x, y, w, h], the first time each one is on the page): edit.mjs moves
     // its camera to them (the ARENA, the COMBO box, the Cr counter …)
     const rects = {};
-    const rectsExpr = `(() => { const o = {}; for (const [k, s] of Object.entries(${JSON.stringify(RECTS)})) { const el = document.querySelector(s); if (!el) continue; const r = el.getBoundingClientRect(); if (r.width > 4 && r.height > 4 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight) o[k] = [r.left, r.top, r.width, r.height].map((v) => Math.round(v)); } return o; })()`;
+    const rectsExpr = `(() => { const o = {}; for (const [k, s] of Object.entries(${JSON.stringify(rectsDef)})) { const el = document.querySelector(s); if (!el) continue; const r = el.getBoundingClientRect(); if (r.width > 4 && r.height > 4 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight) o[k] = [r.left, r.top, r.width, r.height].map((v) => Math.round(v)); } return o; })()`;
     const t0 = Date.now();
     for (let f = 0; f < frames; f++) {
       const t = f / fps;
@@ -212,7 +217,7 @@ async function recordScene(browser, scene, o, env) {
       markDefs.forEach(([name, d], i) => {
         if (marks[name] == null && seen[i] && (typeof d === 'string' || marks[d.after] != null)) marks[name] = t;
       });
-      if (f % 15 === 0 && Object.keys(rects).length < Object.keys(RECTS).length) {
+      if (f % 15 === 0 && Object.keys(rects).length < Object.keys(rectsDef).length) {
         for (const [k, r] of Object.entries(await E(rectsExpr))) if (!rects[k]) rects[k] = r;
       }
       const shot = await page.send('Page.captureScreenshot', { format: 'jpeg', quality: o.quality, optimizeForSpeed: true });
@@ -255,8 +260,12 @@ async function main() {
     console.error(`record: ${e.message} (see the top of scripts/trailer/record.mjs)`);
     process.exit(2);
   }
+  const presetMod = o.preset === 'v4' ? await import('./scenes-v4.mjs') : { SCENES, RECTS };
+  const contentMod = o.preset === 'v4' ? await import('./content-v4.mjs') : { chatReplay, raidReplay, maskPairs, SHOWN_FOLDER, SESSION_TITLE };
+  const activeScenes = presetMod.SCENES;
+  const activeRects = presetMod.RECTS;
   if (o.list) {
-    for (const s of SCENES) console.log(`${s.name.padEnd(24)} ${s.seconds} s  ${s.about}`);
+    for (const s of activeScenes) console.log(`${s.name.padEnd(24)} ${s.seconds} s  ${s.about}`);
     return;
   }
   if (!o.out) {
@@ -268,11 +277,13 @@ async function main() {
     process.exit(4);
   }
   // the scenes marked last run after the others (they leave sessions behind on the server)
-  const ordered = [...SCENES.filter((s) => !s.last), ...SCENES.filter((s) => s.last)];
-  const wanted = o.scenes === 'all' ? ordered : o.scenes.split(',').map((n) => SCENES.find((s) => s.name === n.trim()) || (() => { throw new Error(`no scene ${n}`); })());
+  const ordered = [...activeScenes.filter((s) => !s.last), ...activeScenes.filter((s) => s.last)];
+  const wanted = o.scenes === 'all' ? ordered : o.scenes.split(',').map((n) => activeScenes.find((s) => s.name === n.trim()) || (() => { throw new Error(`no scene ${n}`); })());
   fs.mkdirSync(o.out, { recursive: true });
   const keep = keeper();
-  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-trailer-'));
+  const tmpBase = o.tmp || os.tmpdir();
+  fs.mkdirSync(tmpBase, { recursive: true });
+  const world = fs.mkdtempSync(path.join(tmpBase, 'crunch-trailer-'));
   keep.dirs.add(world);
   const ws = path.join(world, 'crunch-demo');
   fs.mkdirSync(path.join(ws, 'server'), { recursive: true });
@@ -281,21 +292,32 @@ async function main() {
   fs.writeFileSync(path.join(ws, 'package.json'), '{ "name": "crunch-demo", "private": true }\n');
   fs.writeFileSync(path.join(ws, 'server', 'agent.js'), '// TODO approval flow\n');
   fs.writeFileSync(path.join(ws, 'web', 'js', 'arena.js'), 'export {};\n');
+  if (o.preset === 'v4' && contentMod.pipelineWorkflowV4) {
+    fs.mkdirSync(path.join(ws, 'src', 'login'), { recursive: true });
+    fs.mkdirSync(path.join(ws, 'scripts'), { recursive: true });
+    fs.mkdirSync(path.join(ws, '.crunch-code', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'src', 'login', 'LoginForm.tsx'), 'export function LoginForm() { return null; }\n');
+    fs.writeFileSync(path.join(ws, 'scripts', 'test-login.js'), 'console.log("12/12 passed");\n');
+    fs.writeFileSync(path.join(ws, '.crunch-code', 'workflows', 'login-ship.json'), JSON.stringify(contentMod.pipelineWorkflowV4(o.lang), null, 2));
+  }
   let browser = null;
   const results = [];
   try {
     const server = await startServer({ root: ROOT, world, port: o.port, keep, env: { CRUNCH_WORKSPACE: ws, CRUNCH_SETUP: 'off', CRUNCH_MOCK_SPEED: '2', CRUNCH_LANG: o.lang } });
-    console.log(`server: ${server.base} (pid ${server.pid}); the folder shows as ${SHOWN_FOLDER}`);
+    console.log(`server: ${server.base} (pid ${server.pid}); the folder shows as ${contentMod.SHOWN_FOLDER}`);
     // one session for the scenes (a REPLAY turn plays on the page only, so it stays empty on the server)
     const made = await request(o.port, 'POST', '/api/sessions', { workspace: ws });
     if (!made || !made.id) throw new Error(`no session: ${JSON.stringify(made).slice(0, 200)}`);
-    await request(o.port, 'PATCH', `/api/sessions/${made.id}`, { title: SESSION_TITLE[o.lang] || SESSION_TITLE.ja });
-    const env = {
+    await request(o.port, 'PATCH', `/api/sessions/${made.id}`, { title: contentMod.SESSION_TITLE[o.lang] || contentMod.SESSION_TITLE.ja });
+    const baseEnv = {
       sessionId: made.id,
       base: server.base,
-      mask: maskPairs({ world, home: os.homedir(), user: os.userInfo().username }),
-      replays: { '/dev/replay.json': chatReplay(ROOT, o.lang), '/dev/raid-replay.json': raidReplay(ROOT, o.lang) },
+      port: o.port,
+      rects: activeRects,
+      mask: contentMod.maskPairs({ world, home: os.homedir(), user: os.userInfo().username }),
+      replays: { '/dev/replay.json': contentMod.chatReplay(ROOT, o.lang), '/dev/raid-replay.json': contentMod.raidReplay(ROOT, o.lang) },
     };
+    let isoIdx = 0;
     for (const scene of wanted) {
       const free = freeGb(o.out);
       if (free < o.minFreeGb) {
@@ -303,6 +325,27 @@ async function main() {
         break;
       }
       console.log(`scene ${scene.name} (${scene.seconds} s, ${free.toFixed(1)} GB free)`);
+      let isoSrv = null;
+      let sceneEnv = baseEnv;
+      if (scene.isolatedServer) {
+        const isoPort = o.port + 1 + (isoIdx++ % 10);
+        const isoWorld = fs.mkdtempSync(path.join(tmpBase, `crunch-trailer-iso-`));
+        keep.dirs.add(isoWorld);
+        isoSrv = await startServer({ root: ROOT, world: isoWorld, port: isoPort, keep, env: { CRUNCH_WORKSPACE: ws, CRUNCH_SETUP: 'off', CRUNCH_MOCK_SPEED: '2', CRUNCH_LANG: o.lang } });
+        const isoMade = await request(isoPort, 'POST', '/api/sessions', { workspace: ws });
+        if (isoMade && isoMade.id) await request(isoPort, 'PATCH', `/api/sessions/${isoMade.id}`, { title: contentMod.SESSION_TITLE[o.lang] || contentMod.SESSION_TITLE.ja });
+        const isoPairs = contentMod.maskPairs({ world: isoWorld, home: os.homedir(), user: os.userInfo().username });
+        // Specific workspace paths must run before generic home ('~') replacements so scratch paths never leak.
+        const specific = [...baseEnv.mask.filter(([, to]) => to !== '~'), ...isoPairs.filter(([, to]) => to !== '~')];
+        const generic = baseEnv.mask.filter(([, to]) => to === '~');
+        sceneEnv = {
+          ...baseEnv,
+          sessionId: (isoMade && isoMade.id) || '',
+          base: isoSrv.base,
+          port: isoPort,
+          mask: [...specific, ...generic],
+        };
+      }
       // a browser of its own for each scene: a new private context, so nothing a scene before left in the page's
       // storage (drafts, settings, this page's record) changes it. A scene that takes too long is stopped
       browser = await launchBrowser({ profiles: path.join(o.out, '.browser-profiles') });
@@ -312,7 +355,7 @@ async function main() {
       let timer = null;
       try {
         const r = await Promise.race([
-          recordScene(browser, scene, o, env),
+          recordScene(browser, scene, o, sceneEnv),
           new Promise((_, reject) => {
             timer = setTimeout(() => {
               browser.close().catch(() => {});
@@ -334,6 +377,7 @@ async function main() {
         await browser.close();
         keep.stop(pid);
         browser = null;
+        if (isoSrv) await keep.stopAndWait(isoSrv.pid);
       }
     }
   } finally {

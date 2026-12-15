@@ -23,6 +23,10 @@ export function titlesHtml({ fontCss, logo, words, titles, drops, grid0, beat, l
     border-top: 5px solid #00E5FF; border-bottom: 5px solid #FF3948; }
   .lines { position: relative; }
   .line { font: 400 112px "DotGothic16", "M PLUS 1 Code", sans-serif; line-height: 1.22; color: #FFFFFF; letter-spacing: 0.04em; }
+  .cap .line { font-size: 74px; line-height: 1.24; letter-spacing: 0.03em; }
+  .cap .band { transform: translate(-50%, -50%) skewY(-1.2deg); background: linear-gradient(90deg, rgba(10,12,20,0) 0%, rgba(10,12,20,0.88) 12%, rgba(10,12,20,0.88) 88%, rgba(10,12,20,0) 100%); border-top: 4px solid #00E5FF; border-bottom: 4px solid #FF3948; }
+  .sub .line { font-size: 62px; line-height: 1.2; color: #00E5FF; letter-spacing: 0.08em; }
+  .sub .band { transform: translate(-50%, -50%) skewY(-1deg); background: linear-gradient(90deg, rgba(10,12,20,0) 0%, rgba(10,12,20,0.84) 18%, rgba(10,12,20,0.84) 82%, rgba(10,12,20,0) 100%); border-top: 3px solid #00E5FF; border-bottom: 3px solid #FFE34D; }
   .punch .line { font-size: 150px; }
   .small .line { font: 700 64px "M PLUS 1 Code", sans-serif; letter-spacing: 0.2em; }
   .tag .line { font-size: 76px; display: inline-block; margin: 0 0.3em; }
@@ -45,10 +49,11 @@ const els = D.titles.map((it, i) => {
     e.innerHTML = '<img src="${logo}" alt="">';
   } else {
     const lines = D.words[it.key] || [it.key];
-    e.innerHTML = (it.kind === 'big' ? '<div class="band"></div>' : '') + '<div class="lines">' + lines.map((l) => '<div class="line"></div>').join('') + '</div>';
+    const hasBand = it.kind === 'big' || it.kind === 'cap' || it.kind === 'sub';
+    e.innerHTML = (hasBand ? '<div class="band"></div>' : '') + '<div class="lines">' + lines.map((l) => '<div class="line"></div>').join('') + '</div>';
     e.querySelectorAll('.line').forEach((n, k) => { n.textContent = lines[k]; const c = (it.colors && it.colors[k]) || COLORS[it.key]; if (c) n.style.color = c; });
     const band = e.querySelector('.band');
-    if (band) band.style.height = (lines.length * 137 + 50) + 'px';
+    if (band) band.style.height = (it.kind === 'cap' ? lines.length * 94 + 34 : it.kind === 'sub' ? lines.length * 80 + 28 : lines.length * 137 + 50) + 'px';
   }
   stage.appendChild(e);
   return e;
@@ -72,28 +77,31 @@ window.render = (t) => {
     const u = t - it.from;
     const r = it.to - t;
     // slammed in: from twice the size down to its own (a little past it and back) in a sixth of a second
-    const enter = Math.min(1, u / (it.kind === 'punch' ? 0.12 : 0.17));
-    const from = it.kind === 'logo' ? 1.6 : it.kind === 'small' ? 1.5 : 2.1;
+    const enter = Math.min(1, u / (it.kind === 'punch' ? 0.12 : it.kind === 'cap' || it.kind === 'sub' ? 0.15 : 0.17));
+    const from = it.kind === 'logo' ? 1.6 : it.kind === 'small' ? 1.5 : it.kind === 'cap' || it.kind === 'sub' ? 1.45 : 2.1;
     let s = from - (from - 1) * backOut(enter);
     let x = 0;
     let y = 0;
     // (the logo is there from its first frame: the trailer's first frame is its thumbnail)
     let op = it.kind === 'logo' ? 1 : Math.min(1, u / 0.06);
     let rot = it.kind === 'punch' ? (i % 2 ? -3 : 3) : 0;
-    const shaking = u < 0.14 || r < 0.1 || (u % 1.6 < 0.05 && it.kind !== 'logo');
-    if (shaking) { x = (rnd(f, i) - 0.5) * 26; y = (rnd(f, i + 7) - 0.5) * 10; }
+    const shaking = u < 0.14 || r < 0.1 || (u % 1.6 < 0.05 && it.kind !== 'logo' && it.kind !== 'cap' && it.kind !== 'sub');
+    const jScale = it.kind === 'cap' || it.kind === 'sub' ? 0.45 : 1;
+    if (shaking) { x = (rnd(f, i) - 0.5) * 26 * jScale; y = (rnd(f, i + 7) - 0.5) * 10 * jScale; }
     if (r < 0.1) { op = Math.max(0, r / 0.1); s *= 1 + (0.1 - r) * 0.8; }
-    if (it.kind !== 'logo') s *= 1 + pulse;
+    if (it.kind !== 'logo') s *= 1 + pulse * (it.kind === 'cap' || it.kind === 'sub' ? 0.55 : 1);
     let top = 470;
     if (it.kind === 'logo') top = it.end ? 400 : 470;
     if (it.kind === 'small') top = it.row ? 880 : 770;
     if (it.kind === 'tag') top = 760;
+    if (it.kind === 'sub') top = 740;
+    if (it.kind === 'cap') top = 925;
     if (it.y) top = it.y;
     e.style.top = top + 'px';
     e.style.opacity = op;
     e.style.transform = 'translate(-50%, -50%) translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px) rotate(' + rot + 'deg) scale(' + s.toFixed(4) + ')';
     // the red / cyan split: wide while it comes and goes, thin after (thinner on the small words)
-    const sp = (shaking ? 9 : 4) * (it.kind === 'small' || it.kind === 'tag' ? 0.4 : 1);
+    const sp = (shaking ? 9 : 4) * (it.kind === 'small' || it.kind === 'tag' || it.kind === 'sub' ? 0.4 : it.kind === 'cap' ? 0.55 : 1);
     e.querySelectorAll('.line').forEach((n, k) => {
       n.style.textShadow = sp + 'px 0 0 rgba(255,57,72,0.9), ' + (-sp) + 'px 0 0 rgba(0,229,255,0.9), 0 7px 0 #101015, 0 0 28px rgba(0,229,255,0.45)';
       // a later line: hidden until it comes, then it pops in on its own
