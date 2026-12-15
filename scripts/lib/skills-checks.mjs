@@ -741,19 +741,31 @@ async function skillsSmithChecks({ check }) {
   // Fail only the named step of the real directory swap. Never patch global fs.
   const windows = process.platform === 'win32';
   const read = (dir) => fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
-  for (const fault of ['publish', 'missing', 'occupied', 'unverified', ...(windows ? ['locked', 'lost', 'transient', 'io'] : [])]) {
+  const identified = (detail, folder) => {
+    const id = path.basename(folder).split('.').at(-1);
+    return /^(old|new|restore)-[0-9a-f]{8}$/.test(id) && detail.includes(id);
+  };
+  for (const fault of ['publish', 'missing', 'hash', 'occupied', 'replaced', 'unverified', ...(windows ? ['locked', 'lost', 'transient', 'io'] : [])]) {
     const dest = makeSkill(path.join(base, fault), 'hello-tool', 'Original.', { files: { 'scripts/old.txt': 'previous' } });
     const original = read(dest);
-    let backup, failure;
+    let backup, fresh, restore, failure;
     let attempts = 0;
     let restores = 0;
     const rename = (from, to) => {
       if (from === dest && !backup) backup = to;
       if (from === dest && to !== backup && fault === 'unverified') throw Object.assign(new Error(from), { code: 'EBUSY' });
       if (to === dest && path.basename(from).startsWith('.hello-tool.new-')) {
+        fresh = from;
         attempts++;
         if (fault === 'missing') {
           if (attempts === 1) fs.unlinkSync(path.join(from, 'SKILL.md'));
+        } else if (fault === 'replaced') {
+          fs.renameSync(from, to);
+          fs.renameSync(to, `${to}.displaced`);
+          makeSkill(path.dirname(dest), 'hello-tool', 'Other writer.');
+          return;
+        } else if (fault === 'hash') {
+          fs.writeFileSync(path.join(from, 'scripts/hello.mjs'), 'changed');
         } else if (fault === 'unverified') fs.writeFileSync(path.join(from, 'SKILL.md'), 'Unreviewed edit.');
         else if (fault === 'occupied') makeSkill(path.dirname(dest), 'hello-tool', 'Other writer.');
         else if (fault !== 'transient' || attempts === 1) throw Object.assign(new Error('publish'), { code: fault === 'io' ? 'EIO' : 'EPERM' });
@@ -761,6 +773,7 @@ async function skillsSmithChecks({ check }) {
       if ((fault === 'locked' || fault === 'lost') && to === dest) {
         if (from === backup) throw Object.assign(new Error(from), { code: 'EPERM' });
         if (path.basename(from).includes('.restore-')) {
+          restore = from;
           restores++;
           if (fault === 'lost' || restores === 1) throw Object.assign(new Error(from), { code: 'EPERM' });
         }
@@ -776,17 +789,95 @@ async function skillsSmithChecks({ check }) {
       check(!failure && attempts === 2 && read(dest) === listed.text && !fs.existsSync(backup), 'a short Windows lock on the staged copy clears before publication');
       continue;
     }
-    const previous = ['occupied', 'unverified', 'lost'].includes(fault) ? backup : dest;
-    const stage = fault === 'missing' || fault === 'unverified' ? 'verify' : 'publish';
+    const previous = ['occupied', 'replaced', 'unverified', 'lost'].includes(fault) ? backup : dest;
+    const stage = ['missing', 'hash', 'replaced', 'unverified'].includes(fault) ? 'verify' : 'publish';
     const detail = failure?.vars?.error || '';
-    const failedAtStage = failure?.key === 'err.skills.installFailed' && failure.status === 500 && detail.startsWith(stage) && !detail.includes(base) && !detail.includes('hello-tool');
+    const failedAtStage = failure?.key === 'err.skills.installFailed' && failure.status === 500 && detail.startsWith(stage) && !/UNKNOWN|hello-tool|[\\/]/.test(detail);
     check(failedAtStage && read(draft.dir) === listed.text && read(previous) === original && fs.readFileSync(path.join(previous, 'scripts/old.txt'), 'utf8') === 'previous', `failed replace (${fault}) keeps the draft and the whole original skill`);
     if (fault === 'publish') check(attempts === (windows ? 2 : 1), 'a persistent publish error stops after at most one Windows retry');
     if (fault === 'io') check(attempts === 1, 'an I/O error is not retried');
     if (fault === 'occupied') check(attempts === 1 && read(dest).includes('Other writer.'), 'rollback leaves the other directory alone');
-    if (fault === 'unverified') check(read(dest) === 'Unreviewed edit.' && detail.includes('destination unverified') && detail.includes('backup retained'), 'a failed undo explicitly identifies the unverified destination');
+    if (fault === 'missing' || fault === 'hash') {
+      const reason = fault === 'missing' ? 'INVALID_SKILL' : 'HASH_MISMATCH';
+      check(detail.includes(reason) && identified(detail, fresh) && fs.existsSync(fresh), `verification reports ${reason} and identifies the unverified copy`);
+    }
+    if (fault === 'replaced') check(detail.includes('DEST_CHANGED') && identified(detail, backup) && read(dest).includes('Other writer.'), 'verification preserves the replacement directory and identifies the original');
+    if (fault === 'unverified') check(read(dest) === 'Unreviewed edit.' && detail.includes('INVALID_SKILL, undo: EBUSY') && detail.includes('destination unverified') && detail.includes('backup retained') && identified(detail, backup), 'a failed undo reports both the verification error and the unverified destination');
     if (fault === 'locked') check(restores === 2 && read(backup) === original, 'a locked backup stays intact after restoring a copy');
-    if (fault === 'lost') check(restores === 2 && !fs.existsSync(dest) && detail.includes('restore copy: EPERM') && detail.includes('destination missing') && detail.includes('backup retained'), 'when both restore paths fail, the destination is missing and the original remains recoverable');
+    if (fault === 'lost') check(restores === 2 && !fs.existsSync(dest) && detail.includes('restore copy: EPERM') && detail.includes('destination missing') && detail.includes('backup retained') && identified(detail, backup) && identified(detail, restore) && read(restore) === original, 'when both restore paths fail, distinguish the original from the unverified restore copy');
+  }
+  // Exercise real copy conflicts and inject ENOSPC without filling the disk.
+  for (const fault of ['not-skill', 'original', 'new-empty', 'new-partial', 'new-swapped', 'new-exists', 'extra', 'edited-copy',
+    ...(windows ? ['restore-empty', 'restore-partial', 'restore-swapped', 'restore-combined', 'restore-exists'] : [])]) {
+    const parent = path.join(base, fault);
+    const dest = makeSkill(parent, 'hello-tool', 'Original.');
+    const original = read(dest);
+    const moved = path.join(parent, 'moved');
+    const restoring = fault.startsWith('restore-');
+    const combined = fault === 'restore-combined';
+    const fail = (code) => { throw Object.assign(new Error(`private ${parent}`), { code }); };
+    let backup, fresh, target, failure;
+    if (fault === 'not-skill') {
+      fs.renameSync(dest, moved);
+      fs.writeFileSync(dest, 'other');
+    }
+    const rename = (from, to) => {
+      if (from === dest && !backup) backup = to;
+      if (from === fresh) {
+        if (!combined) fail('EBUSY');
+        fs.writeFileSync(path.join(from, 'SKILL.md'), listed.text + 'not reviewed');
+      }
+      if (restoring && from === backup) fail('EPERM');
+      fs.renameSync(from, to);
+    };
+    const copy = (from, to, options) => {
+      if (from === draft.dir) fresh = to;
+      if (restoring ? from === backup : fault.startsWith('new-')) {
+        target = to;
+        if (fault.endsWith('-exists')) {
+          fs.writeFileSync(path.join(to, 'SKILL.md'), 'other');
+          return fs.cpSync(from, to, options);
+        }
+        if (combined || fault.endsWith('-partial')) {
+          fs.writeFileSync(path.join(to, 'SKILL.md'), 'partial');
+          fs.writeFileSync(path.join(to, 'extra.txt'), 'other');
+        } else if (fault.endsWith('-swapped')) {
+          fs.renameSync(to, moved);
+          fs.mkdirSync(to);
+        }
+        fail('ENOSPC');
+      }
+      fs.cpSync(from, to, options);
+      if (fault === 'original') {
+        fs.renameSync(dest, moved);
+        makeSkill(parent, 'hello-tool', 'Other writer.');
+      }
+      if (fault === 'extra') fs.writeFileSync(path.join(to, 'extra.txt'), 'other');
+      if (fault === 'edited-copy') fs.writeFileSync(path.join(to, 'SKILL.md'), 'other');
+    };
+    try {
+      smith.installSkillFiles(listed.skill, dest, { place: 'repo', base }, rename, undefined, copy);
+    } catch (err) {
+      failure = err;
+    }
+    const detail = failure?.vars?.error || '';
+    const prior = restoring ? backup : ['not-skill', 'original'].includes(fault) ? moved : dest;
+    check(failure?.status === 500 && failure.key === 'err.skills.installFailed' && !/UNKNOWN|private|hello-tool|[\\/]/.test(detail) &&
+      read(prior) === original && read(draft.dir) === listed.text, `${fault} preserves the original and the draft without exposing paths`);
+    if (fault === 'not-skill') check(detail === 'backup: NOT_SKILL' && fs.readFileSync(dest, 'utf8') === 'other', 'do not replace an unrelated file');
+    else if (fault === 'original') check(detail === 'backup: ORIGINAL_CHANGED' && read(dest).includes('Other writer.') && !fs.existsSync(fresh), 'detect a changed original and clean up the verified new copy');
+    else if (fault === 'extra' || fault === 'edited-copy') {
+      const file = fault === 'extra' ? 'extra.txt' : 'SKILL.md';
+      check(detail.includes('UNVERIFIED') && identified(detail, fresh) && fs.readFileSync(path.join(fresh, file), 'utf8') === 'other', `a change during the copy survives publication failure (${fault})`);
+    } else {
+      const conflict = fault.endsWith('-exists');
+      check(detail.includes(conflict ? 'copy: EEXIST' : 'ENOSPC') && (!restoring || (identified(detail, backup) && !fs.existsSync(dest) && fs.existsSync(fresh) === combined)), `${fault} reports the copy failure and any retained original`);
+      if (combined) check(detail.includes('HASH_MISMATCH') && identified(detail, fresh) && read(fresh) === listed.text + 'not reviewed', 'all three retained folders can be identified after a failed verification and partial restore');
+      if (conflict) check(identified(detail, target) && detail.includes('partial') && read(target) === 'other', `${fault} preserves the conflicting file and identifies its directory`);
+      else if (fault.endsWith('-empty')) check(!fs.existsSync(target) && !/\b(?:new|restore)-/.test(detail), `${fault} removes only the empty directory it created`);
+      else if (fault.endsWith('-swapped')) check(identified(detail, target) && detail.includes('unverified') && fs.existsSync(target), `${fault} leaves a different empty directory alone`);
+      else check(identified(detail, target) && detail.includes('partial') && read(target) === 'partial' && fs.readFileSync(path.join(target, 'extra.txt'), 'utf8') === 'other', `${fault} identifies the incomplete copy and preserves other files`);
+    }
   }
   // Cleanup cannot turn an already verified install into a failed review.
   for (const fault of ['EPERM', 'EBUSY', 'swapped', 'added', 'edited', 'ignored', 'late']) {
@@ -821,7 +912,7 @@ async function skillsSmithChecks({ check }) {
     const reported = fault === 'late'
       ? ['ENOTEMPTY', 'EEXIST'].includes(result.cleanup) && fs.readFileSync(path.join(backup, 'late.txt'), 'utf8') === 'other'
       : result.cleanup === (locked ? fault : 'UNVERIFIED');
-    check(result.had && result.installed.hash === listed.skill.hash && read(dest) === listed.text && reported && attempted && fs.existsSync(backup), `verified install survives backup cleanup (${fault}) without deleting unknown files or reporting a path`);
+    check(result.had && result.installed.hash === listed.skill.hash && read(dest) === listed.text && reported && attempted && fs.existsSync(backup) && identified(result.backupId, backup), `verified install survives backup cleanup (${fault}) without deleting unknown files or reporting a path`);
   }
   const tooMany = JSON.stringify(Array.from({ length: 7 }, () => ({ command: 'node -v', expect: 'v' })));
   fs.writeFileSync(draft.tests, tooMany);
@@ -1171,7 +1262,9 @@ export async function skillsServerChecks({ check, request, sse, sessionTurn, sai
   // read hides its cause or we start polling a nonexistent session.
   const requireStep = (stage, response, ok) => {
     if (response.status === 200 && ok) return;
-    const codes = String(response.json?.error || '').match(/\b(?:copy|backup retained|backup|publish|verify|restore|destination unverified|destination missing|EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EIO)\b/g) || [];
+    fs2.close();
+    fs1.close();
+    const codes = String(response.json?.error || '').match(/\b(?:(?:old|new|restore)-[0-9a-f]{8}|copy|backup retained|backup|publish|verify|undo|restore|destination unverified|destination missing|unverified|partial|cleanup|UNVERIFIED|NOT_SKILL|ORIGINAL_CHANGED|STAGE_CHANGED|DEST_CHANGED|INVALID_SKILL|HASH_MISMATCH|RESTORE_CHANGED|EPERM|EACCES|EBUSY|ENOENT|EEXIST|ENOSPC|EIO)\b/g) || [];
     throw new Error(`npm-run ${stage} failed (HTTP ${response.status}, SKILL.md ${fs.existsSync(repoFile) ? 'present' : 'missing'}, ${codes.join(' ') || 'no error code'})`);
   };
   const installedText = (stage, response, reviewed) => {

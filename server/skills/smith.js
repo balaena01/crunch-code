@@ -266,7 +266,12 @@ function sameDirectory(dir, staged) {
 }
 
 // A filesystem error message can include both paths. Only report known codes.
-const fileCode = (err) => typeof err?.code === 'string' && Object.hasOwn(os.constants.errno, err.code) ? err.code : 'UNKNOWN';
+const INSTALL_CODES = new Set(['NOT_SKILL', 'ORIGINAL_CHANGED', 'STAGE_CHANGED', 'DEST_CHANGED', 'INVALID_SKILL', 'HASH_MISMATCH', 'RESTORE_CHANGED']);
+const installError = (code) => Object.assign(new Error(code), { code });
+function fileCode(err) {
+  if (err?.code === 'ERR_FS_CP_EEXIST') return 'EEXIST';
+  return typeof err?.code === 'string' && (Object.hasOwn(os.constants.errno, err.code) || INSTALL_CODES.has(err.code)) ? err.code : 'UNKNOWN';
+}
 
 // A directory can keep its identity while someone edits a file inside it.
 // Keep anything we cannot fully account for, including links and ignored files.
@@ -295,12 +300,26 @@ function unchanged(before, now) {
     before.mtimeNs === now.mtimeNs && before.ctimeNs === now.ctimeNs && before.isFile() === now.isFile();
 }
 
-function cleanupCopy(dir, identity, entries, removeFile) {
+function cleanupCopy(dir, identity, entries, removeFile, checked = null) {
   try {
     if (!entries || !sameDirectory(dir, identity)) return 'UNVERIFIED';
     const now = cleanupEntries(dir);
     if (!now || now.size !== entries.size) return 'UNVERIFIED';
     for (const [rel, st] of entries) if (!unchanged(st, now.get(rel))) return 'UNVERIFIED';
+    // A file added during the copy is already in its first snapshot. Only
+    // clean up a failed publication if the whole tree matches the draft.
+    if (checked) {
+      const expected = new Set();
+      for (const file of checked.files) {
+        const parts = file.path.split('/');
+        while (parts.length) {
+          expected.add(parts.join(path.sep));
+          parts.pop();
+        }
+      }
+      if (expected.size !== entries.size || [...entries.keys()].some((rel) => !expected.has(rel))) return 'UNVERIFIED';
+      if (readSkill(dir, { place: 'draft' }).hash !== checked.hash) return 'UNVERIFIED';
+    }
     // Work from the leaves up. A file added after the scan must survive.
     for (const [rel, st] of [...entries].reverse()) {
       if (!sameDirectory(dir, identity)) return 'UNVERIFIED';
@@ -328,7 +347,7 @@ function cleanupCopy(dir, identity, entries, removeFile) {
 // was written. Do not yield while the old skill is out of place.
 function moveSkillDir(from, to, rename) {
   // A rename can otherwise replace an existing empty directory on POSIX.
-  if (fs.lstatSync(to, { throwIfNoEntry: false })) throw Object.assign(new Error('Destination occupied'), { code: 'EEXIST' });
+  if (fs.lstatSync(to, { throwIfNoEntry: false })) throw installError('EEXIST');
   const source = process.platform === 'win32' && fs.lstatSync(from, { bigint: true });
   try {
     rename(from, to);
@@ -340,89 +359,120 @@ function moveSkillDir(from, to, rename) {
   }
 }
 
+function copySkill(from, target, copy, restoring = false) {
+  fs.mkdirSync(target.dir);
+  target.created = true;
+  target.identity = fs.lstatSync(target.dir, { bigint: true });
+  copy(from, target.dir, { recursive: true, force: false, errorOnExist: true, ...(restoring && { verbatimSymlinks: true, preserveTimestamps: true }) });
+  target.complete = true;
+}
+
+// A failed cpSync has no inventory of what it created. Only remove our
+// empty directory. An incomplete copy may already contain another writer's files.
+function copyLeftover(target) {
+  if (!target.created) return '';
+  const label = `, ${target.id}`;
+  try {
+    if (!fs.lstatSync(target.dir, { throwIfNoEntry: false })) return '';
+    if (target.complete || !target.identity || !sameDirectory(target.dir, target.identity)) return `${label} unverified`;
+    fs.rmdirSync(target.dir);
+    return '';
+  } catch (err) {
+    if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') return `${label} partial`;
+    return `${label} unverified: ${fileCode(err)}`;
+  }
+}
+
 // An open file on Windows can block renaming the backup but allow reading it.
 // In that case publish a complete copy and keep the original backup.
-function restoreSkill(old, dir, saved, rename) {
+function restoreSkill(old, dir, rename, restore, copy) {
   try {
-    if (!sameDirectory(old, saved)) return { detail: ', backup unverified' };
-    rename(old, dir);
+    if (!sameDirectory(old.dir, old.identity)) return { detail: `, backup unverified ${old.id}` };
+    rename(old.dir, dir);
     return { restored: true, detail: '' };
   } catch (err) {
     const reason = `, restore: ${fileCode(err)}`;
     if (process.platform !== 'win32' || err.code !== 'EPERM' || fs.existsSync(dir)) return { detail: reason };
     try {
-      if (!sameDirectory(old, saved)) return { detail: `${reason}, backup unverified` };
-      const copy = fs.mkdtempSync(`${old}.restore-`);
-      fs.cpSync(old, copy, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true, force: false, errorOnExist: true });
-      rename(copy, dir);
+      if (!sameDirectory(old.dir, old.identity)) return { detail: `${reason}, backup unverified ${old.id}` };
+      copySkill(old.dir, restore, copy, true);
+      if (!sameDirectory(restore.dir, restore.identity)) throw installError('RESTORE_CHANGED');
+      rename(restore.dir, dir);
       return { restored: true, detail: `${reason}, restored copy` };
     } catch (e) {
-      return { detail: `${reason}, restore copy: ${fileCode(e)}` };
+      return { detail: `${reason}, restore copy: ${fileCode(e)}${copyLeftover(restore)}` };
     }
   }
 }
 
 // Keep the swap synchronous. Only discard the previous directory after the
 // published skill can be read and matches the draft that passed the checks.
-export function installSkillFiles(checked, dir, where, renameSync = fs.renameSync, removeFile = fs.unlinkSync) {
+export function installSkillFiles(checked, dir, where, renameSync = fs.renameSync, removeFile = fs.unlinkSync, copy = fs.cpSync) {
   const rename = (from, to) => moveSkillDir(from, to, renameSync);
   const parent = path.dirname(dir);
-  const tag = `${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
-  const fresh = path.join(parent, `.${checked.name}.new-${tag}`);
-  const old = path.join(parent, `.${checked.name}.old-${tag}`);
-  let saved, staged, originalEntries, freshEntries;
+  // The suffix identifies the retained artifact without exposing a name or path.
+  const tag = crypto.randomBytes(4).toString('hex');
+  const slot = (role) => {
+    const id = `${role}-${tag}`;
+    return { id, dir: path.join(parent, `.${checked.name}.${id}`) };
+  };
+  const fresh = slot('new'), old = slot('old'), restore = slot('restore');
+  let originalEntries, freshEntries, verification;
   let phase = 'copy';
   let installed;
   try {
     fs.mkdirSync(parent, { recursive: true });
     const original = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
     if (original) {
-      if (!original.isDirectory() || !fs.lstatSync(path.join(dir, 'SKILL.md')).isFile()) throw new Error('Not a skill directory');
+      phase = 'backup';
+      if (!original.isDirectory() || !fs.lstatSync(path.join(dir, 'SKILL.md'), { throwIfNoEntry: false })?.isFile()) throw installError('NOT_SKILL');
       originalEntries = cleanupEntries(dir);
     }
-    fs.mkdirSync(fresh);
-    staged = fs.lstatSync(fresh, { bigint: true });
-    fs.cpSync(checked.dir, fresh, { recursive: true });
-    freshEntries = cleanupEntries(fresh);
+    phase = 'copy';
+    copySkill(checked.dir, fresh, copy);
+    if (!sameDirectory(fresh.dir, fresh.identity)) throw installError('STAGE_CHANGED');
+    freshEntries = cleanupEntries(fresh.dir);
     if (original) {
       phase = 'backup';
-      if (!sameDirectory(dir, original)) throw new Error('Original directory changed');
-      rename(dir, old);
-      saved = original;
+      if (!sameDirectory(dir, original)) throw installError('ORIGINAL_CHANGED');
+      rename(dir, old.dir);
+      old.identity = original;
     }
     phase = 'publish';
-    rename(fresh, dir);
+    rename(fresh.dir, dir);
     phase = 'verify';
-    if (!sameDirectory(dir, staged)) throw new Error('Unexpected destination');
+    if (!sameDirectory(dir, fresh.identity)) throw installError('DEST_CHANGED');
     installed = readSkill(dir, where);
     if (installed.problems.length || installed.hash !== checked.hash) {
+      verification = installed.problems.length ? 'INVALID_SKILL' : 'HASH_MISMATCH';
       // Never displace a different directory created by another writer.
-      if (sameDirectory(dir, staged) && !fs.lstatSync(fresh, { throwIfNoEntry: false })) rename(dir, fresh);
-      throw new Error('SKILL.md or skill files differ from the checked draft');
+      if (sameDirectory(dir, fresh.identity) && !fs.lstatSync(fresh.dir, { throwIfNoEntry: false })) rename(dir, fresh.dir);
+      throw installError(verification);
     }
   } catch (err) {
-    let detail = `${phase}: ${fileCode(err)}`;
+    let detail = `${phase}: ${verification || fileCode(err)}`;
+    if (verification && err.code !== verification) detail += `, undo: ${fileCode(err)}`;
     if (phase === 'verify' || phase === 'publish') {
       try {
         const present = () => fs.lstatSync(dir, { throwIfNoEntry: false });
-        const recovery = saved && !present() ? restoreSkill(old, dir, saved, rename) : null;
+        const recovery = old.identity && !present() ? restoreSkill(old, dir, rename, restore, copy) : null;
         detail += recovery?.detail || '';
         if (!recovery?.restored) detail += present() ? ', destination unverified' : ', destination missing';
-        if (saved && sameDirectory(old, saved)) detail += ', backup retained';
+        if (old.identity && sameDirectory(old.dir, old.identity)) detail += `, backup retained ${old.id}`;
       } catch (e) {
         detail += `, destination unverified: ${fileCode(e)}`;
       }
     }
     // A mismatch after publication may include a concurrent edit.
-    if (staged && phase !== 'verify') {
-      const cleanup = cleanupCopy(fresh, staged, freshEntries, removeFile);
-      if (cleanup) detail += `, cleanup: ${cleanup}`;
-    }
+    if (fresh.complete && phase !== 'verify') {
+      const cleanup = cleanupCopy(fresh.dir, fresh.identity, freshEntries, removeFile, checked);
+      if (cleanup) detail += `, ${fresh.id} cleanup: ${cleanup}`;
+    } else detail += copyLeftover(fresh);
     throw keyed(500, 'err.skills.installFailed', { error: short(detail, 200) });
   }
   // The new skill is verified. A cleanup failure must not reopen the review.
-  const cleanup = saved && cleanupCopy(old, saved, originalEntries, removeFile);
-  return { installed, had: !!saved, cleanup };
+  const cleanup = old.identity && cleanupCopy(old.dir, old.identity, originalEntries, removeFile);
+  return { installed, had: !!old.identity, cleanup, ...(cleanup && { backupId: old.id }) };
 }
 
 // ── the smith ───────────────────────────────────────────────────────────
@@ -710,8 +760,8 @@ export class SkillSmith {
     const dest = to === 'home' ? pl.home : pl.repo;
     if (dest.exists && !replace) throw keyed(409, 'err.skills.installExists', { name });
     if (to === 'repo' && pl.repo.prohibited.length && !confirm) return { needConfirm: true, prohibited: pl.repo.prohibited };
-    const { installed, had, cleanup } = installSkillFiles(check.skill, dest.dir, { place: to, base: to === 'home' ? SKILLS_DIR : pl.root });
-    if (cleanup) console.warn(`  ! skill install backup cleanup: ${cleanup}`);
+    const { installed, had, cleanup, backupId } = installSkillFiles(check.skill, dest.dir, { place: to, base: to === 'home' ? SKILLS_DIR : pl.root });
+    if (cleanup) console.warn(`  ! skill install backup cleanup: ${cleanup} (${backupId})`);
     // a skill that was there (the one changed, or one replaced): its count stays with the name and place
     const fixed = s.skill.mode === 'fix' || had;
     if (s.skill.mode === 'fix' && s.skill.key && s.skill.key !== installed.key) usage.move(s.skill.key, installed.key);
