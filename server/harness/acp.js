@@ -273,15 +273,16 @@ function parseJsonObj(v) {
 // - Antigravity lazy `call_mcp_tool` wrapper `{ ServerName, ToolName, Arguments }` (unwraps `Arguments` / `arguments`)
 // - Grok's `rawInput.tool_input`
 // - else `rawInput` without the agent's own wrapper/summary keys (`toolSummary`, `tool_name`, `toolName`, etc.)
-export function equipArgs(raw) {
+export function equipArgs(raw, title = '') {
   const obj = parseJsonObj(raw) || {};
   const nested = parseJsonObj(obj.tool_input) || obj;
   const innerArgs = parseJsonObj(nested.Arguments ?? nested.arguments);
-  if (
-    innerArgs &&
-    (nested.ServerName || nested.serverName || nested.server_name || nested.ToolName || nested.toolName || nested.server)
-  ) {
-    return innerArgs;
+  const named = (v) => v.ServerName || v.serverName || v.server_name || v.ToolName || v.toolName || v.server;
+  if (innerArgs && named(nested)) return innerArgs;
+  // Some call_mcp_tool peers put the whole MCP wrapper in arguments.
+  if (innerArgs && named(innerArgs) && /^(?:run\s+)?call_mcp_tool$/i.test(String(obj.tool_name || obj.name || title).trim())) {
+    const args = parseJsonObj(innerArgs.Arguments ?? innerArgs.arguments);
+    if (args) return args;
   }
   if (obj.tool_input && typeof obj.tool_input === 'object') return obj.tool_input;
   return Object.fromEntries(
@@ -291,8 +292,9 @@ export function equipArgs(raw) {
   );
 }
 
+// Lazy MCP peers may encode the empty permission input as a JSON string too.
 const hasNonEmptyRawInput = (raw) =>
-  raw != null && (typeof raw === 'string' ? raw.trim().length > 0 : typeof raw === 'object' && Object.keys(raw).length > 0);
+  raw != null && (typeof raw === 'string' ? !/^(?:\{\s*\})?$/.test(raw.trim()) : typeof raw === 'object' && Object.keys(raw).length > 0);
 
 // a session's config options (ACP session/new and session/load answer configOptions: [{ id, category?, currentValue,
 // options: [{ value } | { group, options: [...] }] }]): the option of a category ('model', 'mode') and its values
@@ -431,7 +433,9 @@ function toPrompt(content, { images }) {
 // ask: 'elicitation' (cfg.ask: Antigravity) is told at initialize that this client answers elicitation/create, and its
 // own question tool (ask_question) becomes a card; with no ask (a backstage call, a RAID's planner) nothing is said
 export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', carryHistory = null, skills = true, equipKit = null, env = null, inbox = null, noTools = false, permission = null, ask = null }) {
-  emit = searchEvents(equipKit, emit);
+  // Some ACP clients identify the MCP server only in their permission request.
+  const mouse = !noTools && cfg.mcp && cfg.mcpTool ? equipKit?.mouseHistory?.(emit, true) : null;
+  emit = searchEvents(equipKit, mouse?.emit || emit);
   const canAsk = cfg.ask === 'elicitation' && typeof ask === 'function' && !noTools;
   // the actions refused this turn ({ tool, target }): a permission request answered no, or a crunch-sh command its
   // guard refused. A turn that ends with no reply after them is an error that names them (silentEnd)
@@ -490,9 +494,11 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     let eq;
     try { eq = equipKit.resolve(`${x.server}/${x.tool}`); }
     catch (err) { if (isSearch || privateCall(u)) return null; throw err; }
+    if (eq?.equip && (eq.id !== x.server || eq.tool !== x.tool)) return null;
     if (eq?.searchPrivate) {
       if (u.toolCallId) privateCalls.set(u.toolCallId, 'named');
-      if (!isSearch || searchSignal(u) !== 'named' || !searchEnvelope(u, eq.tool)) return null;
+      if (!isSearch || !eq.selfGuarded || eq.tool !== x.tool || eq.full !== 'crunch-search/' + x.tool ||
+          searchSignal(u) !== 'named' || !searchEnvelope(u, eq.tool)) return null;
     }
     return eq;
   };
@@ -523,10 +529,23 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   // cfg.holdPending (Gemini): a call that waits for its permission request shows its card when that request comes,
   // because only the request says which MCP server the call is for
   const held = new Map();
-  const mergeHeld = (u) => {
-    const previous = held.get(u.toolCallId);
-    const merged = { ...previous, ...u };
-    if (privateCall(merged) && !hasNonEmptyRawInput(u.rawInput) && hasNonEmptyRawInput(previous?.rawInput)) merged.rawInput = previous.rawInput;
+  const conflicts = new Set();
+  // Preserve an omitted or empty input in both pending and visible calls. Check
+  // each change before overwriting the old identity, including intermediate updates.
+  const mergeCall = (previous, u) => {
+    const merged = { ...previous };
+    for (const [k, v] of Object.entries(u)) {
+      if (v == null || k === 'sessionUpdate') continue;
+      if (k === 'rawInput' && !hasNonEmptyRawInput(v) && hasNonEmptyRawInput(previous?.rawInput)) continue;
+      merged[k] = v;
+    }
+    if (privateCall(merged) && previous) {
+      const eq = asEquip(merged);
+      const lookup = !eq && ordinaryLookup(merged);
+      if ((eq?.searchPrivate && !searchEnvelope(previous, eq.tool)) ||
+          (eq?.equip && !equipmentLookup(previous, eq, true)) ||
+          (lookup && ordinaryLookup(previous) !== lookup)) conflicts.add(u.toolCallId);
+    }
     return merged;
   };
   // the plan's usage beside the turn (cfg.limits): a window 90 % used or more is told once per turn, as Claude Code's
@@ -569,13 +588,14 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     closeThinking();
     const eq = asEquip(t);
     const privacy = privateCall(t);
-    if (privacy && !(privacy === 'ambiguous' && equipmentLookup(t, eq))) {
+    if (!privacy && eq?.id === 'crunch-mouse') mouse?.note(t.toolCallId, eq, equipArgs(t.rawInput, t.title).window_id);
+    if (privacy && (conflicts.has(u.toolCallId) || !(privacy === 'ambiguous' && equipmentLookup(t, eq)))) {
       const lookup = privacy === 'ambiguous' && ordinaryLookup(t);
       emit({ type: 'tool.call', id: u.toolCallId, name: eq?.searchPrivate ? eq.full : lookup || 'crunch-search/tool', args: '{}' });
       return t;
     }
     if (eq) {
-      emit({ type: 'tool.call', id: u.toolCallId, name: eq.full, args: privacy ? '{}' : JSON.stringify(equipArgs(t.rawInput)), equip: eq.equip, card: eq.card });
+      emit({ type: 'tool.call', id: u.toolCallId, name: eq.full, args: privacy ? '{}' : JSON.stringify(equipArgs(t.rawInput, t.title)), equip: eq.equip, card: eq.card });
       return t;
     }
     const shownArgs = toolArgs(t);
@@ -591,6 +611,15 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       needStep = true;
       return;
     }
+    const text = t.content?.[0]?.content?.text ?? t.rawOutput?.content?.[0]?.text ?? t.rawOutput;
+    const record = mouse?.result(t.toolCallId, ok, text,
+      (t.rawOutput == null || t.rawOutput === text) && (!t.content?.length ||
+        (t.content.length === 1 && t.content[0]?.content?.type === 'text')));
+    if (record) {
+      emit(record);
+      needStep = true;
+      return;
+    }
     const raw = t.rawOutput == null ? '' : typeof t.rawOutput === 'string' ? t.rawOutput : JSON.stringify(t.rawOutput, null, 1);
     const output = [contentOut(t.content), raw].filter(Boolean).join('\n').slice(0, 4000);
     // a picture the tool made (image generation reports where it saved the file): shown in the LOG
@@ -602,7 +631,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     // a crunch-sh command its own guard refused (POST /api/sh/mcp answers with these words; the ACP request itself
     // was let through: selfGuarded) counts as a refused action
     const eq = asEquip(t);
-    if (eq && eq.selfGuarded && SH_REFUSED.test(output)) refused.push({ tool: eq.full, target: String(equipArgs(t.rawInput).cmd || t.title || '').slice(0, 200) });
+    if (eq && eq.selfGuarded && SH_REFUSED.test(output)) refused.push({ tool: eq.full, target: String(equipArgs(t.rawInput, t.title).cmd || t.title || '').slice(0, 200) });
     needStep = true;
   };
 
@@ -671,17 +700,15 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       case 'tool_call':
       case 'tool_call_update': {
         if (!u.toolCallId) break;
-        if (cfg.holdPending && !tools.has(u.toolCallId) && u.status === 'pending') {
-          held.set(u.toolCallId, mergeHeld(u));
+        const current = tools.get(u.toolCallId);
+        const merged = mergeCall(current || held.get(u.toolCallId), u);
+        if (cfg.holdPending && !current && u.status === 'pending') {
+          held.set(u.toolCallId, merged);
           break;
         }
-        const t = tools.get(u.toolCallId) || openTool(mergeHeld(u));
+        const t = current ? merged : openTool(merged);
+        if (current) tools.set(u.toolCallId, t);
         held.delete(u.toolCallId);
-        for (const [k, v] of Object.entries(u)) {
-          if (v == null || k === 'sessionUpdate') continue;
-          if (k === 'rawInput' && !hasNonEmptyRawInput(v) && hasNonEmptyRawInput(t.rawInput)) continue;
-          t[k] = v;
-        }
         // the outcome guard: a command seen running that no permission request came for (an agent that runs it
         // without asking) gets its window now, once (a fast command may have written before it)
         if (guard && t.status === 'in_progress' && isCommand(t) && !permAsked.has(u.toolCallId)) {
@@ -728,48 +755,62 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     if (msg.method !== 'session/request_permission') return peer.respondError(msg.id, -32601, `method not supported: ${msg.method}`);
     const p = msg.params || {};
     const tc = p.toolCall || {};
+    const u = mergeCall(tools.get(tc.toolCallId) || held.get(tc.toolCallId), tc);
     if (held.has(tc.toolCallId) && !tools.has(tc.toolCallId)) {
-      openTool(mergeHeld(tc));
+      openTool(u);
       held.delete(tc.toolCallId);
     }
-    const prev = tools.get(tc.toolCallId) || {};
-    const u = { ...prev, ...tc, ...(hasNonEmptyRawInput(tc.rawInput) ? {} : hasNonEmptyRawInput(prev.rawInput) ? { rawInput: prev.rawInput } : {}) };
     if (tc.toolCallId) permAsked.add(tc.toolCallId);
+    const options = Array.isArray(p.options) ? p.options : [];
+    const pick = (...kinds) => {
+      for (const k of kinds) {
+        const o = options.find((x) => x?.kind === k);
+        if (o) return o.optionId;
+      }
+    };
     let decision = 'deny';
     let search = privateCall(u);
-    let what = search ? null : { tool: toolName(u), target: String(u.title || '') };
+    const masked = { tool: 'ACP', target: 'MCP' };
+    let what = search ? masked : { tool: toolName(u), target: String(u.title || '') };
     let looked = null; // { tool, details } of a command, for the outcome guard
     let edit = null; // the files an edit writes
     try {
       const eq = asEquip(u);
       const privacy = privateCall(u);
-      if (eq?.searchPrivate || privacy) { search = true; what = null; }
-      const canAskLookup = () => permission !== 'read' && approve?.mode?.() !== 'read' && !guard?.hit && !signal?.aborted;
-      const knownLookup = privacy === 'ambiguous' && equipmentLookup(u, eq) &&
-        (!prev.toolCallId || equipmentLookup(prev, eq)) && canAskLookup();
-      // Self-guarded built-in MCP servers (crunch-sh, crunch-mouse): their HTTP MCP endpoints handle approval,
-      // prohibitions, and outcome guard once, so allow here without a second BOSS encounter.
-      if (search && !eq?.searchPrivate && !knownLookup) {
+      if (!privacy && eq?.id === 'crunch-mouse' && !tools.get(tc.toolCallId)?.done) {
+        mouse?.note(tc.toolCallId, eq, equipArgs(u.rawInput, u.title).window_id);
+      }
+      if (eq?.searchPrivate || privacy) { search = true; what = masked; }
+      const stopped = () => !tc.toolCallId || conflicts.has(tc.toolCallId) || guard?.hit || signal?.aborted;
+      const canAskLookup = () => !stopped() && permission !== 'read' && approve?.mode?.() !== 'read' && !!pick('allow_once');
+      const knownLookup = privacy === 'ambiguous' && equipmentLookup(u, eq);
+      if (knownLookup) what = { tool: 'use_equipment', target: eq.full };
+      if (eq?.searchPrivate) what = { tool: 'MCP', target: eq.full };
+      if (search && stopped()) {
+        what = masked;
+      } else if (search && !eq?.searchPrivate && !(knownLookup && canAskLookup())) {
         // A failed Search resolver is final. A generic Read/Open/Search can still ask normally.
         // Cap FULL at ASK so READ (also a mid-request downgrade) still denies the request.
         const tool = !eq && privacy === 'ambiguous' && ordinaryLookup(u);
-        if (tool && canAskLookup() && p.options?.some((o) => o.kind === 'allow_once')) {
+        if (tool) what = { tool: 'ACP', target: tool };
+        if (tool && canAskLookup()) {
           const answer = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal,
             details: lookupDetails(tool), cap: 'ask', noAlways: true });
           if (answer === 'allow' && canAskLookup()) decision = 'allow';
         }
       } else if (eq && eq.selfGuarded) {
+        // Built-in MCP endpoints apply their own checks once, including READ.
         decision = 'allow';
       } else if (guard && guard.hit) {
         // the outcome guard stopped the turn (a protected file changed): nothing more runs in it
         decision = 'deny';
         what = null;
       } else {
-        const input = knownLookup ? { q: '…' } : equipArgs(u.rawInput);
+        const input = knownLookup ? '…' : equipArgs(u.rawInput, u.title);
         const { tool, details } = eq
           ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
           : await describePermission(u, workspace, scratch);
-        what = { tool, target: String((details && details.target) || what.target) };
+        if (!knownLookup) what = { tool, target: String((details && details.target) || what.target) };
         decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });
         if (knownLookup && !canAskLookup()) decision = 'deny';
         if (!eq && tool === 'run_command') looked = { tool, details };
@@ -779,8 +820,6 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       decision = 'deny';
     }
     if (guard && guard.hit && decision !== 'deny' && looked) decision = 'deny'; // (stopped while it was asked)
-    // a refused action, for the end of the turn: a turn that then ends with no reply says so (see the end)
-    if (decision === 'deny' && !cancelled && what) refused.push(what);
     // the command runs right after this answer: its files before it (the outcome guard; one that writes nothing gets no
     // window). Taken now, after the user's answer (which may have taken minutes). Refused: a window opened when the call
     // was seen running is closed
@@ -793,17 +832,10 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     // allowed by ALWAYS is answered "allow once": the CLI's own "always" can be wider (a whole program, every
     // edit) and would stop it from asking, past our list and the prohibitions; our list decides the next one
     if (decision === 'always') decision = 'allow';
-    const options = Array.isArray(p.options) ? p.options : [];
-    // the first kind (in this order of preference) that the agent offers
-    const pick = (...kinds) => {
-      for (const k of kinds) {
-        const o = options.find((x) => x.kind === k);
-        if (o) return o.optionId;
-      }
-      return undefined;
-    };
     const optionId = search ? pick(decision === 'allow' ? 'allow_once' : 'reject_once') :
-      decision === 'always' ? pick('allow_always', 'allow_once') : decision === 'allow' ? pick('allow_once', 'allow_always') : pick('reject_once', 'reject_always');
+      decision === 'allow' ? pick('allow_once', 'allow_always') : pick('reject_once', 'reject_always');
+    // A missing one-time option cancels the call too. Never retain untrusted titles for private calls.
+    if ((decision !== 'allow' || !optionId) && !cancelled && what) refused.push(what);
     peer.respond(msg.id, { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } });
   };
 
@@ -948,6 +980,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
         if (mine === newest) break; // no newer prompt went in while this one ran
       }
     } catch (err) {
+      if (mouse) err = mouse.error(err);
       // a prompt refused for a used-up plan: its windows count as reached (the RAID then waits for the reset)
       // (an agent with no way to read its plan, Gemini, says only that it is used up: no reset time, so no hold)
       if (cfg.limitError && cfg.limitError.test(String((err && err.message) || ''))) {

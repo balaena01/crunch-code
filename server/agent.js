@@ -5,6 +5,7 @@ import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForAppr
 import { rootOf, fileOf, proposeChange, saveFileText, lineDiff } from './prohibitions.js';
 import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';
 import { requestApproval } from './approvals.js';
+import { beginSteer, settleSteer } from './gm/notice-steer.js';
 import { systemPrompt, splitTurn, apiMessages, reminder, RULE_TOOL_DEFS } from './prompt.js';
 import { listing as skillListing, SKILL_TOOL_DEFS, useSkill } from './skills/index.js';
 import { envOf } from './env.js';
@@ -36,7 +37,7 @@ export const lastRateHeaders = (baseURL) => RATE_SEEN.get(endpointOf(baseURL)) |
 
 // Streams one chat-completions request. Calls onFirst at the first generated token
 // (the end of prefill) and onDelta for reasoning/content chunks.
-function streamCompletion({ config, body, signal, onFirst, onDelta }) {
+function streamCompletion({ config, body, signal, onFirst, onDelta, searchPrivate = false }) {
   return new Promise((resolve, reject) => {
     const url = new URL(`${config.baseURL.replace(/\/+$/, '')}/chat/completions`);
     const lib = url.protocol === 'http:' ? http : https;
@@ -77,6 +78,8 @@ function streamCompletion({ config, body, signal, onFirst, onDelta }) {
           res.on('end', () => {
             const prefix = `HTTP ${res.statusCode}: `;
             const contextTooLong = tooLong(prefix + errBody.slice(0, 600));
+            // An error can echo the tool response. Keep transient search data out of session errors.
+            if (searchPrivate) return fail(Object.assign(new Error('HTTP ' + res.statusCode), { contextTooLong }));
             // A provider can echo the credential in its error, including inside a JSON string.
             if (config.apiKey) {
               const escaped = JSON.stringify(config.apiKey).slice(1, -1);
@@ -318,6 +321,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   const skillList = skillDefs.length ? skillListing(config.workspace) : null;
   if (skillList && !messages.some((m) => m._kind === 'skills' && m._key === skillList.key)) convo.splice(convo.length - 1, 0, { role: 'user', _kind: 'skills', _key: skillList.key, content: reminder(skillList.text) });
   const committed = [];
+  // Search replies belong to the requesting step. Keep only their status in
+  // session history, summaries and events, including a cancelled parallel batch.
+  const searchReplies = new Map();
   const sysTokens = messageTokens(sys);
   const toolTokens = Math.round(estimateTokens(JSON.stringify(defs)));
   // AGENTS.md / environment reminders added this turn are new to the cache; older ones are history
@@ -353,7 +359,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // the LOG hears where the request is (waiting, taken, back in the mailbox after the partner's connection ended)
   const takeWaiting = (body) => {
     if (!inbox) return null;
-    const got = inbox.take();
+    const got = inbox.take({ userOnly: true });
     if (!got.length) return null;
     for (const it of got) {
       const msg = { role: 'user', content: it.content };
@@ -380,13 +386,16 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // step sends no tools and asks for the answer, so the turn never ends on a bare tool result
   // (an orchestrator worker's report is its last text; without it the task had no summary).
   let stepLimitReached = false;
+  let steerOnly = false;
+  if (config.relay) inbox?.closeNotices?.();
   for (let step = 1; step <= config.maxSteps + 1; step++) {
     const last = step > config.maxSteps;
     if (last) stepLimitReached = true;
     // the instructions sent while the turn runs: the model reads them from this step on
     if (step > 1 && inbox) {
-      const got = inbox.take();
+      const got = inbox.take({ userOnly: true });
       if (got.length) {
+        steerOnly = false;
         for (const it of got) {
           const msg = { role: 'user', content: it.content };
           convo.push(msg);
@@ -400,6 +409,12 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     }
     // CRUNCH: what this request sends is near the model's context limit
     crunched(await cruncher.beforeRequest(convo));
+    // Recheck after any wait for compression. No asynchronous work between
+    // this check and the request. A withdrawn packet cannot buy another step.
+    const notices = step > 1 && !config.relay && !signal?.aborted && inbox?.takeNotices ? inbox.takeNotices().filter(beginSteer) : [];
+    const noticeOnly = steerOnly;
+    if (noticeOnly && !notices.length) break;
+    steerOnly = false;
     emit({ type: 'step.start', step });
     const freshTokens = convo.slice(1 + messages.length - 1 + shift).reduce((s, m) => s + messageTokens(m), 0);
     const warm = (step > 1 || prior.length > 0) && !cold;
@@ -424,9 +439,16 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     // an endpoint that refuses the request as too long: CRUNCH at once (with a lower limit for this model), and the
     // same request once more
     for (let attempt = 0; ; attempt++) {
+      // A retry of a normal step must not repeat an uncertain delivery.
+      const steers = attempt === 0 ? notices : [];
+      const extra = steers.map((it) => ({ role: 'user', content: it.content }));
+      const outgoing = extra.length ? [...convo, ...extra] : convo;
+      const current = searchReplies.size ? outgoing.map((m) => searchReplies.has(m)
+        ? { ...m, content: searchReplies.get(m).output } : m) : outgoing;
+      searchReplies.clear();
       const body = {
         model: config.model,
-        messages: apiMessages(convo, config.vision).messages,
+        messages: apiMessages(current, config.vision).messages,
         ...(last ? {} : { tools: defs }),
         stream: true,
         stream_options: { include_usage: true },
@@ -438,6 +460,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
           config,
           body,
           signal,
+          searchPrivate: current !== outgoing,
           ...(config.relay ? { step, refresh: () => takeWaiting(body), onNote: partnerNote } : {}),
           onFirst: () => {
             prefillDone = true;
@@ -456,9 +479,16 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
             emit({ type: 'text.delta', text });
           },
         });
+        if (steers.length) {
+          for (const it of steers) settleSteer(it, true);
+          convo.push(...extra);
+          committed.push(...extra);
+          emit({ type: 'steer.read', ids: steers.map((it) => it.id) });
+        }
         break;
       } catch (err) {
-        if (attempt > 0 || prefillDone || signal.aborted || !err?.contextTooLong) throw err;
+        for (const it of steers) settleSteer(it);
+        if (noticeOnly || attempt > 0 || prefillDone || signal.aborted || !err?.contextTooLong) throw err;
         learnLimit(config, Math.round(cruncher.raw(convo) * cruncher.ratio * 0.9));
         const cr = await cruncher.beforeRequest(convo, { force: true });
         if (!cr) throw err;
@@ -503,7 +533,10 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     if (!toolCalls.length) {
       emit({ type: 'step.end', step });
       // an instruction came while the model wrote this answer: one more step reads it (inside the step limit)
-      if (inbox && inbox.size > 0 && step < config.maxSteps && !signal.aborted) continue;
+      if (inbox && inbox.size > 0 && step < config.maxSteps && !signal.aborted) {
+        steerOnly = true;
+        continue;
+      }
       break;
     }
 
@@ -553,11 +586,16 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         } catch (err) {
           res = { ok: false, summary: 'error', output: searchPrivate ? 'invalid_input' : String((err && err.message) || err) };
         }
-        res = nudge(tc, res);
+        if (!searchPrivate) res = nudge(tc, res);
         // pictures (GameMaster's character_image: [{ path, name, mimeType, data }]): the LOG shows the file; the model
         // gets them after the tool results, as an image message, when it reads images
         const pics = Array.isArray(res.images) ? res.images.filter((p) => p && p.data) : [];
         emit({ type: 'tool.result', id: tc.id, ok: res.ok, summary: res.summary, output: searchPrivate ? res.summary : String(res.output).slice(0, 4000), ms: Date.now() - started, ...(pics.length ? { images: pics.map((p) => p.path).filter(Boolean) } : {}) });
+        if (searchPrivate) {
+          const message = { role: 'tool', tool_call_id: tc.id, content: JSON.stringify({ status: res.summary, retained: false }) };
+          searchReplies.set(message, res);
+          return message;
+        }
         const note = pics.length && !config.vision ? '\n(The picture is not sent: this model has no image input. The user sees it in the LOG.)' : '';
         return { role: 'tool', tool_call_id: tc.id, content: String(res.output) + note, ...(pics.length && config.vision ? { _images: pics } : {}) };
       }
