@@ -110,8 +110,10 @@ export function pickStyles(kind, level, tier) {
 // banner with a kind-specific entrance, full-screen styles, and a screen shake.
 // A smaller moment never stomps on a bigger one that is still playing, and nothing interrupts
 // the payout finale.
-export function celebrate(level, title, { color = C.lemon, rainbow = false, sub = '', x, y, kind = '', tier, entrance } = {}) {
+export function celebrate(level, title, { color = C.lemon, rainbow = false, sub = '', x, y, kind = '', tier, entrance, drink } = {}) {
   if (catchingUp) return; // what happened while the connection was lost is replayed without banners
+  // Serve the actual achievement before applying the five sound levels.
+  const served = drink && arena?.tavernServe?.(drink);
   level = Math.max(1, Math.min(5, Math.round(level)));
   const now = performance.now();
   const stillPlaying = now - lastCelebration.at < 450 + lastCelebration.level * 280;
@@ -121,7 +123,7 @@ export function celebrate(level, title, { color = C.lemon, rainbow = false, sub 
   }
   setLastCelebration({ at: now, level });
   const hit = sfx.celebrate(level, kind, { tier });
-  showBanner(title, { level, color, rainbow, sub, kind, entrance: entrance || ENTRANCE[kind] || 'slam' });
+  if (!served || !drink.track) showBanner(title, { level, color, rainbow, sub, kind, drink, entrance: entrance || ENTRANCE[kind] || 'slam' });
   if (arena?.tavernFx) {
     arena.tavernFx(level, kind, pickStyles(kind, level, tier), tier, hit);
     return;
@@ -150,7 +152,7 @@ const BANNER_IN = {
   ],
 };
 
-export function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '', kind = '', entrance = 'slam', hold } = {}) {
+export function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '', kind = '', entrance = 'slam', hold, drink } = {}) {
   const tavern = document.documentElement.hasAttribute('data-tavern');
   if (settings.cutin === false && !tavern) return;
   const el = $('banner');
@@ -159,6 +161,7 @@ export function showBanner(title, { level = 2, color = C.pink, rainbow = false, 
   el.className = `banner lv-${level}${rainbow ? ' rainbow' : ''}${kind ? ` k-${kind}` : ''}${entrance === 'letters' ? ' letters' : ''}`;
   el.style.setProperty('--c', toVar(color));
   if (tavern) {
+    if (drink) el.classList.add(drink.rush ? 'k-mug' : 'k-flute');
     titleEl.textContent = title;
     el.querySelector('.b-sub').textContent = sub;
     el.animate([

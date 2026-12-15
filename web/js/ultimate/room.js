@@ -18,6 +18,7 @@ import { Games } from './games.js';
 import { loadGameFont } from './game-parts.js';
 import { Rewards } from './rewards.js';
 import { CounterBell } from './tap.js';
+import { Drinks } from './drinks.js';
 import { Turntable } from './turntable.js';
 import { NoticeBoard } from './board.js';
 import { HostMotion, setCustomHead, touchesHost } from './host.js';
@@ -168,6 +169,7 @@ export async function createRoom(host, options) {
   function visibility() {
     if (document.hidden) {
       uniforms.musicLight.reset();
+      drinks.cancelThrows();
     }
     else schedule();
   }
@@ -176,7 +178,42 @@ export async function createRoom(host, options) {
     signal:navigation.signal,clear:options.allowLook,
     redraw() { lensPass.invalidate();schedule(); },
   });
-  const rewards=new Rewards(foreground,uniforms,options.tapButton,lightweight,options.soft);
+  const rewards=new Rewards(foreground,uniforms,options.tapButton,lightweight,options.soft,dynamics);
+  const gains=new Map();
+  function clearGains() {
+    for (const gain of gains.values()) gain.remove();
+    gains.clear();
+  }
+  function glassGain(amount,target,impactMs) {
+    if (stopped || document.hidden || (view!=='desk' && view!=='log')) return;
+    const still=reduced.matches || options.soft() || settings.fx===2;
+    if (impactMs!==null && !still && !catchingUp) rewards.glass(target,aspect,impactMs);
+    const p=target.clone().project(camera);
+    const gain=document.createElement('span');
+    gain.className='ult-gain';
+    gain.textContent='+'+fmtBig(amount)+' Cr';
+    options.tapButton.closest('#ult-ui').append(gain);
+    const margin=gain.offsetWidth/2+8;
+    // On the wide desk the nameplate starts just right of the impact.
+    const x=(1+p.x)*innerWidth/2-(view==='desk' && !portrait ? margin : 0);
+    gain.style.left=Math.max(margin,Math.min(innerWidth-margin,x))+'px';
+    const y=Math.max(64,Math.min(innerHeight-12,(1-p.y)*innerHeight/2));
+    const step=gain.offsetHeight+6;
+    let slot=0;
+    while (gains.has(slot)) slot++;
+    gain.style.top=Math.max(48,y-slot*step)+'px';
+    gains.set(slot,gain);
+    const start='translate(-50%,calc(-100% - 6px))';
+    gain.animate([{opacity:1,transform:start},{opacity:1,offset:.72},
+      {opacity:0,transform:still?start:'translate(-50%,calc(-100% - 30px))'}],
+      {duration:1250,easing:'ease-out'}).onfinish=()=>{
+      gain.remove();
+      if (gains.get(slot)===gain) gains.delete(slot);
+    };
+  }
+  const drinks=new Drinks(foreground,uniforms,options.arena,glassGain);
+  // Settle before Economy's pagehide listener saves and sends the last ops.
+  window.addEventListener('pagehide',()=>drinks.cancelThrows(),{capture:true,signal:navigation.signal});
   function tableReward(result) {
     if (document.hidden || !games.active || view!==result.game) return false;
     rewards.game(result,aspect);
@@ -185,7 +222,7 @@ export async function createRoom(host, options) {
   }
   options.casino.tableReward=tableReward;
   const gong=new CounterBell({
-    scene,uniforms,defines,arena:options.arena,button:options.tapButton,guide:options.guide,
+    scene,moving:lensPass.moving,uniforms,defines,arena:options.arena,button:options.tapButton,guide:options.guide,
     onStrike:(host,crit,stage)=>rewards.tap(host?contact:null,camera,crit,stage),
     canvas,pick,clear:options.allowLook,signal:navigation.signal,redraw:games.redraw,
   });
@@ -238,6 +275,7 @@ export async function createRoom(host, options) {
     sizeBuffer();
     current = destination = viewpoint();
     gong.resize(framing(aspect,'desk',portrait),w,h,portrait);
+    drinks.resize(aspect,portrait,lite);
     board.resize(w,h);
     games.viewAt(view,aspect);
     source = null;
@@ -289,7 +327,8 @@ export async function createRoom(host, options) {
   function draw(ms) {
     raf = 0;
     if (stopped || document.hidden) return;
-    const moving = source || dragging || hostMotion.busy || gaming || rewards.active;
+    // Sample the dial at the interaction rate without invalidating the static room.
+    const moving = source || dragging || hostMotion.busy || gaming || rewards.active || gong.dial.visible;
     const economical = lite || (moving && scale < .85);
     const interval = 1000 / (moving ? (economical ? 30 : 60) : economical ? 15 : 24);
     const elapsed = ms-last;
@@ -334,7 +373,12 @@ export async function createRoom(host, options) {
     camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
     if (view==='desk' || view==='board' || view==='sessions') board.sync();
     const front=view==='desk' && Math.abs(heading)<=.06 && Math.abs(elevation)<=.06;
-    const tapping=gong.animate(ms,view==='desk' || view==='log',front);
+    const tapping=gong.animate(ms,view==='desk' || view==='log',front,view==='log');
+    const quiet=reduced.matches || options.soft();
+    const glasses=(view==='desk' || view==='log') && !gong.rack.group.visible;
+    drinks.result(options.arena,ms/1000,quiet || !glasses || catchingUp);
+    drinks.update(ms/1000,glasses,quiet,view==='log');
+    if (host.hasAttribute('data-drinks')!==!!drinks.row.length) host.toggleAttribute('data-drinks',!!drinks.row.length);
     turntable.animate(ms);
     const unfolding=board.open && board.animate(ms,!!source);
     gaming=games.animate(ms,camera,!!source,current.seat) || tapping || unfolding;
@@ -385,6 +429,14 @@ export async function createRoom(host, options) {
     const bounds = canvas.getBoundingClientRect();
     pointer.set(2*(e.clientX-bounds.left)/bounds.width-1, 1-2*(e.clientY-bounds.top)/bounds.height);
     ray.setFromCamera(pointer,camera);
+    if (view==='desk' || view==='log') {
+      if (gong.dial.visible) {
+        const uv=ray.intersectObject(gong.dial,false)[0]?.uv;
+        if (uv && (Math.abs(uv.y-.5)<.22 || Math.hypot((uv.x-.5)*3.8,(uv.y-.5)*2)<=1)) return 'tap';
+      }
+      const cup=drinks.pick(ray.ray);
+      if (cup) return cup;
+    }
     if (view==='log') return pickHost();
     if (view==='music') return source ? null : ray.intersectObjects(turntable.groups,true)[0]?.object.userData.action;
     if (view==='board') {
@@ -440,6 +492,10 @@ export async function createRoom(host, options) {
     const item = pick(e);
     // Wait for the click. A drag turns the camera and a hold opens the GM menu.
     if (item==='hostTap') return gong.strike('tap',e);
+    if (item?.startsWith('drink-')) {
+      if (drinks.sip(item,performance.now()/1000)) gong.showRush();
+      return;
+    }
     if (item?.startsWith('note-')) return board.select(item);
     if (item && item!=='tap' && !item.startsWith('pin-')) options.activate(item);
   }
@@ -530,6 +586,9 @@ export async function createRoom(host, options) {
     canvas.removeEventListener('click',activate);
     resetHover();
     gong.dispose();
+    clearGains();
+    drinks.dispose();
+    host.removeAttribute('data-drinks');
     turntable.dispose();
     board.dispose();
     if (options.casino.tableReward===tableReward) delete options.casino.tableReward;
@@ -604,12 +663,25 @@ export async function createRoom(host, options) {
     celebrate(...args) {
       shiftState.events.celebrate(performance.now()/1000,...args);
     },
+    settleGlasses() {
+      // A still LOG can outlive the entire CLEAR scene, including the next turn.
+      if (view==='phone') drinks.result({scene:'clear',res:options.arena.res},performance.now()/1000,true);
+    },
+    serve(event) {
+      if (stopped || document.hidden || catchingUp) return;
+      const now=performance.now()/1000;
+      const recipe=drinks.serve(event,now,reduced.matches || options.soft() || view==='phone' || event.soft || event.quiet);
+      if (view!=='phone') schedule();
+      return recipe;
+    },
     tap() { if (view==='desk' || view==='log') gong.strike(); },
     reward(amount,crit) { if (view==='desk' || view==='log') gong.reward(amount,crit); },
     setView(next) {
       if (next === view) return;
       finishPreview(false);
       const phone = next === 'phone' || view === 'phone';
+      clearGains();
+      drinks.cancelThrows();
       gong.release();
       rewards.clear();
       cancelBoardSwipe();

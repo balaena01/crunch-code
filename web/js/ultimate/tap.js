@@ -19,14 +19,20 @@ function housing() {
   b.box([0,.023,0],[.269,.009,.297],dark);
   for (const sign of [-1,1]) {
     b.box([sign*.133,.027,0],[.004,.005,.276],brass);
-    b.box([sign*.12,.062,-.119],[.015,.086,.019],iron,[-.24,0,0]);
+    b.box([sign*.12,.073,-.119],[.015,.102,.019],iron,[-.24,0,0]);
+    b.box([sign*.12,.034,-.111],[.022,.012,.027],brass);
+    b.round([sign*.12,.101,-.124],.011,.019,brass,[0,0,Math.PI/2]);
+    for (let i=-4;i<=4;i++) {
+      b.box([sign*.122,.028,i*.015],[.011,.0011,.006],rubber,[0,sign*.35,0]);
+      b.box([sign*.122,.0287,i*.015+.002],[.011,.001,.0014],brass,[0,sign*.35,0]);
+    }
     for (const z of [-.103,.103]) {
       b.round([sign*.123,.028,z],.005,.004,brass);
       b.box([sign*.123,.03,z],[.007,.001,.0015],rubber,[0,-.34,0]);
     }
   }
-  b.box([0,.102,-.119],[.276,.066,.023],brass,[-.67,0,0]);
-  b.box([0,.105,-.116],[.272,.063,.022],rubber,[-.67,0,0]);
+  b.box([0,.121,-.119],[.276,.066,.023],brass,[-.67,0,0]);
+  b.box([0,.124,-.116],[.272,.063,.022],rubber,[-.67,0,0]);
   b.box([0,.044,.129],[.26,.052,.018],brass,[-1.06,0,0]);
   b.box([0,.046,.131],[.256,.049,.018],rubber,[-1.06,0,0]);
   b.round([0,.03,0],.115,.009,brass);
@@ -40,6 +46,12 @@ function housing() {
   b.round([0,.045,0],.075,.016,iron);
   b.ring([0,.052,0],.071,.003,teal,flat);
   b.round([0,.059,0],.069,.014,enamel,[],.065);
+  for (let i=0;i<12;i++) {
+    const a=tau*(i+.5)/12;
+    const x=.082*Math.sin(a), z=.082*Math.cos(a);
+    b.put(new T.CylinderGeometry(.0036,.004,.0028,6),[x,.0415,z],brass);
+    b.box([x,.043,z],[.004,.0007,.0012],rubber,[0,a+.29,0]);
+  }
   return b;
 }
 
@@ -49,6 +61,12 @@ function cap() {
     [.053,.028],[.046,.032],[.032,.035],[.031,.041],[.039,.044],[.039,.048],[.036,.051],[0,.051]];
   p.put(new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r,y)),56),[0,0,0],[0xffba55,.23,.91]);
   p.ring([0,.007,0],.068,.0026,brass,flat);
+  p.ring([0,.011,0],.0636,.0009,dark,flat);
+  p.ring([0,.031,0],.048,.0013,brass,flat);
+  for (let i=0;i<32;i++) {
+    const a=tau*i/32;
+    p.box([.039*Math.sin(a),.046,.039*Math.cos(a)],[.0016,.004,.0012],iron,[0,a,0]);
+  }
   p.ring([0,.037,0],.032,.003,teal,flat);
   p.round([0,.051,0],.037,.004,iron);
   p.ring([0,.054,0],.034,.0013,gold,flat);
@@ -133,18 +151,63 @@ function stud(key) {
   return p;
 }
 
-// The lamp, plunger, timing dial and studs are part of the counter. No
-// camera change or second play surface is involved in an ARENA strike.
+// A dial mounted just inside the window. Render the face in a single
+// moving pass so the needle never invalidates the room's light buffer.
+function castDial(parent,uniforms) {
+  const angles=new T.Vector4();
+  const mesh=new T.Mesh(new T.PlaneGeometry(3.8,2),new T.ShaderMaterial({
+    uniforms:{...uniforms,angles:{value:angles}},
+    vertexShader:`
+      varying vec2 point;
+      void main(){
+        point=position.xy;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader:`
+      uniform vec4 angles;
+      uniform highp sampler2D distanceBuffer;
+      uniform vec2 depthStep;
+      varying vec2 point;
+      void main(){
+        if(gl_FragCoord.z>texture2D(distanceBuffer,gl_FragCoord.xy*depthStep).r+.0000004) discard;
+        vec2 q=abs(point);
+        float r=length(q);
+        vec3 cyan=vec3(.35,1.,1.);
+        vec3 gold=vec3(1.,.84,.26);
+        if(r>1.){
+          float bar=(q.x-1.13)/.21;
+          if(bar<-.23 || bar>3.23 || abs(bar-floor(bar+.5))>.23 || q.y>.42-.07*bar) discard;
+          gl_FragColor=vec4(mix(cyan,vec3(1.),.74-.63*abs(bar-floor(bar+.5))*4.),1.);
+          return;
+        }
+        float a=atan(-point.y,point.x);
+        float d=abs(mod(a-angles.y+3.141593,6.283185)-3.141593);
+        vec3 c=vec3(.018,.074,.098)+.085*q.y+.066*smoothstep(.74,.88,r);
+        if(r>.89) c=mix(vec3(.26,.12,.04),gold,.43+.33*sin(2.*a)+.22*cos(104.*r));
+        else if(r>.51 && d<angles.z*.5) c=d<angles.w*.5 ? gold : vec3(1.,.35,.035);
+        else if(r>.78 && cos(32.*a)>.82) c=vec3(.48,.72,.74);
+        vec2 n=vec2(cos(angles.x),-sin(angles.x));
+        float line=abs(dot(point,vec2(-n.y,n.x)));
+        if(dot(point,n)>-.2 && r<.95) c=mix(c,cyan,1.-smoothstep(.032,.061,line));
+        if(r<.145) c=r<.084 ? vec3(1.) : gold;
+        gl_FragColor=vec4(c,1.);
+      }`,
+  }));
+  mesh.visible=false;
+  parent.add(mesh);
+  return mesh;
+}
+
 export class CounterBell {
-  constructor({scene,uniforms,defines,arena,button,canvas,pick,clear,signal,redraw,guide,onStrike}) {
+  constructor({scene,moving,uniforms,defines,arena,button,canvas,pick,clear,signal,redraw,guide,onStrike}) {
     Object.assign(this,{arena,button,canvas,clear,redraw,guide,onStrike});
-    this.kit=new Objects3D(scene,uniforms,defines,768,256);
+    this.kit=new Objects3D(scene,uniforms,{...defines,COUNTERTOP:1},768,256);
     this.group=this.kit.group;
     position(this.kit);
     const b=housing();
     this.title=[label('rush')];
     this.meter=inscription(.261,.055,this.title,{color:ice});
-    b.face([0,.113,-.106],.261,.055,[-.67,0,0],this.meter,.9);
+    b.face([0,.132,-.106],.261,.055,[-.67,0,0],this.meter,.9);
     b.face([0,.056,.137],.248,.043,[-1.06,0,0],inscription(.248,.043,[label('tapHint')]),.8);
     this.kit.add(b);
     this.top=this.kit.add(cap(),[0,.064,0]);
@@ -153,6 +216,7 @@ export class CounterBell {
     for (const mesh of this.group.children) mesh.userData.action='tap';
     this.rack=new Objects3D(scene,uniforms,defines,512,128);
     this.rack.group.rotation.x=1.19;
+    this.dial=castDial(moving,uniforms);
     this.keys=document.createElement('div');
     this.keys.id='ult-studs';
     document.body.appendChild(this.keys);
@@ -232,9 +296,7 @@ export class CounterBell {
   }
   reward(amount,crit) {
     const a=this.arena;
-    this.last=performance.now();
     const active=a.t-a.rush.at<RUSH_WINDOW;
-    const rate=RUSH[active?a.rush.stage:0].mult;
     const plus='+'+fmtBig(amount)+' Cr'+(crit?' ★':'');
     if (this.striking && amount>0) this.onStrike(!!this.contact,crit,active?a.rush.stage:0);
     if (this.contact) {
@@ -256,6 +318,13 @@ export class CounterBell {
         {opacity:1,transform:'translate(-50%,calc(-100% - 30px))',offset:.62},
         {opacity:0,transform:'translate(-50%,calc(-100% - 57px))'}],{duration:750,easing:'ease-out'});
     }
+    this.showRush(plus,crit);
+  }
+  showRush(plus='',crit=false) {
+    const a=this.arena;
+    this.last=performance.now();
+    const active=a.t-a.rush.at<RUSH_WINDOW;
+    const rate=RUSH[active?a.rush.stage:0].mult;
     this.badge.textContent=plus;
     if (active) {
       this.combo.textContent=' '+t('arena.rush.hits',{n:a.rush.n})+'  ×'+rate;
@@ -265,7 +334,7 @@ export class CounterBell {
     this.badge.toggleAttribute('data-crit',!!crit);
     this.badge.getAnimations().forEach(animation=>animation.cancel());
     this.badge.animate([{transform:'translateY(5px)'},{transform:'translateY(0)'}],{duration:160,easing:'ease-out'});
-    this.title[0]=plus+'   ×'+rate;
+    this.title[0]=plus ? plus+'   ×'+rate : this.combo.textContent.trim();
     this.kit.repaint(this.meter);
     this.redraw();
   }
@@ -290,6 +359,7 @@ export class CounterBell {
     }
   }
   resize(front,width,height,portrait) {
+    this.portrait=portrait;
     // Keep the rail just in front of the bell and printer. The shortest
     // screens use the near lip of the counter so fingers still fit.
     const px=height/front.lens;
@@ -302,16 +372,15 @@ export class CounterBell {
     this.rack.group.scale.setScalar(scale);
     this.projectNext=true;
   }
-  rebuild(pins,cast) {
+  rebuild(pins) {
     const kit=this.rack;
     kit.reset();
     const focused=document.activeElement?.dataset.pin;
     this.keys.replaceChildren();
     this.hover=null;
-    this.dial=null;
     const count=pins.length;
-    if (!count && !cast) return;
-    const w=(cast?3:count)*.052;
+    if (!count) return;
+    const w=count*.052;
     const box=new Piece();
     box.box([0,-.009,0],[w+.012,.026,.06],brass);
     box.box([0,.001,0],[w+.008,.009,.056],rubber);
@@ -327,25 +396,10 @@ export class CounterBell {
       kit.add(stud(key),[(i-(count-1)/2)*.052,.006,0],[],{action:id,button});
       if (focused===id) button.focus({preventScroll:true});
     }
-    if (cast) {
-      const face=new Piece();
-      face.round([0,.006,0],.027,.008,brass);
-      face.round([0,.011,0],.025,.004,iron);
-      for (const side of [-1,1]) {
-        for (let i=1;i<=4;i++) face.box([side*(.03+i*.008),.007,0],[.003,.003,.024-.003*i],teal);
-      }
-      kit.add(face);
-      this.dial={
-        zone:arc(kit,.024,.009,[0xef680e,0,0,1.8],.014),
-        core:arc(kit,.024,.009,gold,.015),
-        needle:arc(kit,.026,.023,teal,.016),
-      };
-      for (const mesh of kit.group.children) mesh.userData.action='tap';
-    }
     kit.finish();
     this.projectNext=true;
   }
-  animate(ms,available,front) {
+  animate(ms,available,front,log=false) {
     if (this.held && (!available || !this.clear())) this.release();
     if (!available && this.gain) {
       this.gain.remove();
@@ -355,10 +409,10 @@ export class CounterBell {
     const a=this.arena;
     // Turning a little can hide the shortcuts, but the physical bell
     // can still be struck for as long as it is in view.
-    a.tapVisible=front && (!(a.wf || a.pm || a.swarmBoard) || this.clear());
+    const cast=(front || log) && a.scene==='tool' && a.focusCast();
+    a.tapVisible=(front || !!cast) && (!(a.wf || a.pm || a.swarmBoard) || this.clear());
     const pins=front?targets(a):[];
-    const cast=front && a.scene==='tool' && a.focusCast();
-    const tags=cast?'cast':pins.map(p=>p.key).join();
+    const tags=pins.map(p=>p.key).join();
     const hold=front && a.tapHint().hold;
     const cue=cast ? 'tapCast' : pins.length ? (hold ? 'tapBoth' : 'tapPins') :
       hold ? 'tapHold' : front && (a.scene==='write' || a.scene==='think') ? 'tapHow' : '';
@@ -369,17 +423,17 @@ export class CounterBell {
     let moving=false;
     if (tags!==this.tags) {
       this.tags=tags;
-      this.rebuild(pins,cast);
+      this.rebuild(pins);
       this.button.toggleAttribute('data-rail',!!tags);
       this.rack.group.visible=!!tags;
       moving=true;
     }
+    this.dial.visible=!!cast;
     if (cast) {
-      // Angles in ARENA grow clockwise from three o'clock.
-      this.dial.zone(cast.zone.a,cast.zone.w);
-      this.dial.core(cast.zone.a,cast.zone.core);
-      this.dial.needle(cast.needle,.103);
-      moving=true;
+      const high=!log && this.portrait;
+      this.dial.position.set(high?-.29:log?-.5:-.66,high?2.09:1.49,-1.52);
+      this.dial.scale.setScalar(high?.106:log?.114:.136);
+      this.dial.material.uniforms.angles.value.set(cast.needle,cast.zone.a,cast.zone.w,cast.zone.core);
     }
     const since=ms-this.last;
     if (!this.badge.hidden && (since>=RUSH_WINDOW*1000 || !available)) {
@@ -408,6 +462,9 @@ export class CounterBell {
     this.badge.remove();
     this.button.removeAttribute('data-rail');
     this.kit.dispose();
+    this.dial.removeFromParent();
+    this.dial.geometry.dispose();
+    this.dial.material.dispose();
     this.rack.dispose();
   }
 }

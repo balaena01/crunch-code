@@ -1,6 +1,9 @@
 // node scripts/ultimate-test.mjs [--browser] [--phone] [--flat] [--packed] [--full] [--layouts] [--english] [--orbit] [--shots]
 // Add --games, --tap, --machine, --rounds, --calm or --cases for the physical game controls.
 // --busy exercises both game views across work, typing and approval requests.
+// --workshop exercises the character studio. --notices checks skill and rule overlays.
+// --history checks switching sessions on a slow or interrupted connection.
+// --arrival covers the loading screen, early exit and missing WebAssembly.
 // The optional browser run uses the same disposable mock server as shot.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,19 +11,223 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as T from '../web/vendor/three/three.module.min.js';
-import { enqueue, framing, handoff, characterWidth, printer, ticketHeight, letter, travel, bearing, quarter, station, handle, machine } from '../web/js/ultimate/motion.js';
-import { keeper, request, startServer } from './lib/testserver.mjs';
-import { launchBrowser } from './lib/cdp.mjs';
+import { enqueue, framing, handoff, characterWidth, printer, ticketHeight, letter, travel, bearing, quarter, station, handle, machine, table, tableWidth } from '../web/js/ultimate/motion.js';
+import { request, startServer } from './lib/testserver.mjs';
+import { featureWorld } from './lib/feature-world.mjs';
+import { findBrowser, launchBrowser } from './lib/cdp.mjs';
 import { Piece } from '../web/js/ultimate/game-parts.js';
 import { Games, leverTrack } from '../web/js/ultimate/games.js';
 import { dragDelta, dragStart } from '../web/js/ultimate/look.js';
 import { payLights } from '../web/js/ultimate/reels.js';
-import { HostMotion, eyelids, touchesHost } from '../web/js/ultimate/host.js';
+import { HostMotion, customNeck, eyelids, setCustomHead, touchesHost } from '../web/js/ultimate/host.js';
 import { Shift } from '../web/js/ultimate/shift.js';
 import { jobs,patterns } from '../web/js/ultimate/activity.js';
 import { testEffects } from './lib/ultimate-effects.mjs';
+import { testDynamics } from './lib/ultimate-dynamics.mjs';
+import { Drinks } from '../web/js/ultimate/drinks.js';
+import { Arena } from '../web/js/arena.js';
 
 testEffects();
+testDynamics();
+
+// Stage six and overdrive are separate awards even though audio stops at five.
+for (const track of ['combo','chain','battle']) {
+  const bar=new Drinks(new T.Group(),{},{});
+  bar.resize(1.6,false,false);
+  const shapes=new Set();
+  for (let stage=1;stage<=(track==='battle'?8:6);stage++) {
+    const look=Math.min(6,stage);
+    const recipe=bar.serve({track,stage,look},stage,true);
+    const cup=bar.row.at(-1);
+    assert.equal(cup.material.uniforms.finishTier.value,look);
+    assert.equal(cup.material.uniforms.phase.value,Math.max(0,stage-6)/6);
+    assert.equal(cup.geometry,bar.shapes.get(recipe.type));
+    shapes.add(recipe.type);
+    assert.equal(bar.row.length,Math.min(stage,6));
+  }
+  assert.equal(shapes.size,4);
+  bar.resize(390/844,true,true);
+  for (const look of [4,0]) {
+    bar.serve({track,stage:6,look},10,true);
+    assert.equal(bar.row.at(-1).material.uniforms.finishTier.value,look);
+  }
+  assert.equal(bar.row.length,3);
+  bar.serve({rush:3},11,true);
+  assert.equal(bar.row.at(-1).material.uniforms.finishTier.value,0);
+  assert.equal(bar.row.at(-1).material.uniforms.phase.value,0);
+  bar.result({scene:'clear',res:{cleared:true}},12,true);
+  assert.equal(bar.row.length,0);
+  bar.dispose();
+}
+
+// The wooden top spans z=.32 to 1.03. Check the actual feet, not just their centres.
+for (const aspect of [1024/768,1.5,1459/880,16/9,390/844]) {
+  const bar=new Drinks(new T.Group(),{},{});
+  bar.resize(aspect,aspect<1,false);
+  for (const type of [0,3,4,5]) {
+    bar.serve(type?{rarity:type}:{rush:1},0,true);
+    bar.update(1,true,false);
+    const cup=bar.row.at(-1), p=cup.geometry.attributes.position;
+    for (let i=0;i<p.count;i++) {
+      if (p.getY(i)>.05) continue;
+      const z=cup.position.z+p.getZ(i)*cup.scale.z;
+      assert(z>=.32 && z<=1.03,'glass foot stays on the counter');
+    }
+  }
+  bar.dispose();
+}
+
+for (const phone of [false,true]) {
+  const hits=[];
+  const paid=[];
+  const parent=new T.Group(), arena={scene:'tool',sfx:{tavern:key=>hits.push(key)},
+    countRush:Arena.prototype.countRush,t:2,rush:{n:0,at:-9,stage:0,best:0},
+    tapBase:()=>2,econ:{add:(amount,source)=>paid.push([amount,source])}};
+  const impacts=[];
+  const bar=new Drinks(parent,{},arena,(_,target,ms)=>{if(ms!==null) impacts.push([target,ms]);});
+  bar.resize(phone?.46:1.65,phone,phone);
+  bar.serve({rush:1},0,false);
+  bar.update(.1,true,false);
+  const mug=bar.row[0], start=mug.position.x;
+  bar.update(1,true,false);
+  assert(start<0 && mug.position.x>0,'slide from the left to the right');
+  const legend={rarity:4,id:'gold'};
+  bar.serve(legend,1,false);
+  bar.serve(legend,1,false);
+  bar.serve({rarity:3,id:'purple'},1,false);
+  bar.update(2,true,false);
+  assert.equal(new Set(bar.row.map(m=>m.geometry)).size,3);
+  assert.equal(bar.row.length,3,'one glass per reveal');
+  const gold=bar.row[1];
+  const ray=new T.Ray(new T.Vector3(gold.position.x,.9,2),new T.Vector3(0,0,-1));
+  bar.sip(bar.pick(ray),2);
+  bar.sip(gold.userData.action,2.1);
+  assert.equal(arena.rush.n,1,'count immediately and ignore a second hit on the same glass');
+  bar.update(2.4,true,false);
+  const fill=gold.material.uniforms.fill;
+  assert(gold.rotation.x>0 && fill.value>0 && fill.value<.5);
+  assert.equal(gold.scale.x,bar.size);
+  const hand=gold.position.clone();
+  bar.update(2.83,true,false);
+  assert.equal(fill.value,0);
+  assert(gold.visible && gold.rotation.x===0);
+  bar.update(3.16,true,false);
+  assert(gold.position.z<hand.z && gold.position.y>hand.y && !fill.value);
+  assert(!hits.length && !bar.shards.visible);
+  assert.deepEqual(paid,[],'no credit before landing');
+  assert.deepEqual(impacts,[]);
+  bar.update(3.47,true,false);
+  assert.deepEqual(paid,[[20,'click']],'a double click pays once');
+  assert(bar.shards.visible && !bar.spray.visible && !gold.visible);
+  assert.deepEqual(hits,['glass']);
+  assert.deepEqual(impacts,[[gold.userData.target,3470]]);
+  bar.update(3.85,true,false);
+  assert(!bar.shards.visible);
+  assert.equal(bar.row.length,2);
+  assert(!bar.row.includes(gold) && bar.row.includes(mug));
+  for (let i=0;i<12;i++) bar.serve({rarity:5,id:i+1},3.9,false);
+  bar.update(5.3,true,false);
+  const flying=bar.row[0];
+  bar.sip(flying.userData.action,5.3);
+  bar.serve({rush:2},5.4,true);
+  bar.update(6.4,true,false);
+  assert(bar.row.includes(flying) && !flying.material.uniforms.fill.value);
+  arena.scene='clear';
+  for (const res of [{failed:true},{aborted:true}]) {
+    arena.res=res;
+    bar.result(arena,6.4,false);
+    assert.equal(bar.row.length,phone?3:6);
+    assert(!bar.spray.visible);
+  }
+  arena.res={cleared:true};
+  bar.result(arena,6.4,false);
+  bar.update(6.8,true,false);
+  assert.equal(bar.spray.material.uniforms.amount.value,bar.limit-1);
+  assert.equal(paid.length,2,'CLEAR pays only the accepted throw');
+  assert(!bar.shards.visible && hits.length===1);
+  assert(!bar.row.length && bar.spray.visible);
+  bar.serve({rush:2},7,true);
+  bar.result(arena,7,false);
+  bar.update(9,true,false);
+  assert(bar.row.length===1 && !bar.spray.visible,'no second burst');
+  for (const mode of ['hidden','quiet','view','stalled']) {
+    bar.sip(bar.row[0].userData.action,9);
+    if (mode==='view') bar.cancelThrows();
+    if (mode!=='stalled') bar.update(10,mode!=='hidden',mode==='quiet');
+    bar.update(mode==='stalled'?12:10.5,true,false);
+    assert(!bar.row.length && !bar.shards.visible && hits.length===1,mode);
+    bar.serve({rush:2},9,true);
+    bar.update(9,true,false);
+  }
+  bar.dispose();
+  assert.equal(paid.length,6,'hidden, quiet, view and stalled settle without audio');
+  assert(!parent.children.length);
+  const again=new Drinks(parent,{},arena);
+  again.resize(1.65,false,false);
+  again.serve(legend,8,true);
+  assert.equal(again.row.length,0,'no replay after re-entry');
+  again.serve({rush:1},8,true);
+  again.update(8,true,true);
+  assert(again.row[0].position.x>0);
+  again.result({scene:'clear',res:{cleared:true}},8,true);
+  again.update(8.1,true,true);
+  assert(!again.spray.visible && !again.row.length);
+  again.dispose();
+  assert.equal(impacts.length,1,'no coins on CLEAR, skips or replay');
+  assert.equal(arena.rush.n,6,'only accepted throws count');
+  assert.equal(paid.length,6,'re-entry and automatic shattering pay nothing');
+}
+{
+  const paid=[];
+  let base=3;
+  const arena={tapBase:()=>base,econ:{add:(amount,source)=>paid.push([amount,source])},
+    countRush:Arena.prototype.countRush,t:1,rush:{n:0,at:-9,stage:0,best:0}};
+  const bar=new Drinks(new T.Group(),{},arena);
+  bar.resize(1.6,false,false);
+  for (const event of [{rush:1},{rarity:4,id:'rare'},...['combo','chain','battle'].map(track=>({track,stage:6,look:6})),{rush:2}])
+    bar.serve(event,0,true);
+  bar.update(1,true,false);
+  for (const cup of bar.row) bar.sip(cup.userData.action,1);
+  base=5;
+  bar.serve({rush:3},1.1,true);
+  assert.deepEqual(paid,[[30,'click']],'all slots in flight: settle before reuse');
+  bar.resize(.46,true,true);
+  assert.equal(paid.length,4,'resize settles removed glasses');
+  bar.update(1.2,true,false);
+  bar.sip(bar.row.at(-1).userData.action,1.2);
+  bar.dispose();
+  bar.cancelThrows();
+  assert.deepEqual(paid.map(([n])=>n).sort(),[30,30,30,30,30,30,50],'each accepted price survives disposal');
+}
+{
+  const paid=[],steps=[];
+  const a=Object.assign(Object.create(Arena.prototype),{
+    t:1,rush:{n:0,at:-9,stage:0,best:0},reduceMotion:true,w:300,h:200,
+    sfx:{tapHit(){}},pop(){},econ:{effect:()=>1,add:n=>paid.push(n)},
+    celebrate(level,title,{drink}) { steps.push(level);bar.serve(drink,this.t,true); },
+  });
+  const bar=new Drinks(new T.Group(),{},a);
+  bar.resize(.46,true,true);
+  for(let i=0;i<3;i++) bar.serve({rush:1},0,true);
+  bar.update(1,true,false);
+  const tap=()=>a.tapStrike(0,0,false,a.tapBase()).amount;
+  for(let i=0;i<5;i++) assert.equal(tap(),2);
+  for(const cup of [...bar.row]) bar.sip(cup.userData.action,1);
+  assert.deepEqual(steps,[1],'eighth hit serves once even when all three cups are in flight');
+  assert.equal(a.rush.n,8);
+  assert.equal(bar.row.length,3);
+  assert.equal(bar.row.at(-1).userData.sip,null);
+  assert.equal(tap(),3);
+  bar.update(2.5,true,false);
+  assert.deepEqual(paid,[20,20,20]);
+  a.t+=1.01;
+  bar.sip(bar.row[0].userData.action,a.t);
+  assert.equal(a.rush.n,1);
+  assert.equal(a.rush.stage,0);
+  assert.equal(a.rush.best,9);
+  bar.dispose();
+}
+console.log('ok   counter drinks, shared rush, impacts, picking, limits, clear, re-entry and reduced motion');
 
 const phases=['idle','prefill','think','tool','write','workflow','party','swarm','boss','clear'];
 {
@@ -57,6 +264,24 @@ for (const rate of [12,15,24,60]) {
   const range=arr=>Math.max(...arr)-Math.min(...arr);
   assert(range(breaths)>.022 && range(curls)>.17 && range(turns)>.064);
   assert(blinks.filter(z=>z>.94).length>=3,'blinks survive skipped frames');
+}
+
+// Keep both extremes of the standing host and the playable tray in frame.
+for (const aspect of [390/844, .75, 1, 1.49, 16/9]) {
+  for (const game of ['holdem','double']) {
+    const v=framing(aspect,game,aspect<=.9);
+    const camera=new T.PerspectiveCamera(Math.atan(v.lens/2)*360/Math.PI,aspect,.04,24);
+    camera.position.set(v.x,v.y,v.z);
+    camera.rotation.set(v.pitch,-v.yaw,0,'YXZ');
+    camera.updateMatrixWorld();
+    const at=(x,y,z)=>new T.Vector3(table.x+x,y,z).project(camera);
+    const top=at(.1,1.725,.219), chin=at(0,1.15,.219), sign=at(0,1.025,.33);
+    assert(top.y<1 && top.y>chin.y && chin.y>sign.y+.1,'host clears the placard at '+aspect);
+    for (const side of [-1,1]) {
+      const corner=at(side*tableWidth(aspect)*.47,.899,.991);
+      assert(Math.abs(corner.x)<1 && Math.abs(corner.y)<1,'front controls at '+aspect);
+    }
+  }
 }
 
 function checkLever(width,height) {
@@ -147,6 +372,32 @@ assert.equal(relief.length,384*256*4);
   assert(hit(0,1.41) && hit(.23,.947) && hit(-.23,.947),'face and both sleeves');
   assert(!hit(.145,1.67) && !hit(-.27,1.22) && !hit(0,.7),'empty space, window and counter');
   assert(!hit(.396,.92),'ignore the hand in the neighboring atlas frame');
+}
+// Mark only the eye and jaw on each synthetic relief. Undo the same lean,
+// tilt and breathing used to project those points, including the take pose.
+for (const [frame,eye,chin] of [[0,240,310],[1,258,330],[2,194,237]]) {
+  const data=new Uint8Array(384*256*4);
+  const u={customHost:{value:true},customHead:{value:new T.Matrix4()},frame:{value:frame},
+    relief:{value:{image:{width:384,height:256,data}}},breath:{value:.011},
+    head:{value:new T.Vector3(.066,-.016,0)},face:{value:new T.Vector4(-1,.62,0,.011)}};
+  setCustomHead(u);
+  const actor=new T.Matrix4().makeRotationFromEuler(new T.Euler(frame?.085:0,0,frame===1?.052:0));
+  actor.setPosition(frame===1?-.045:0,.85,0);
+  const origin=new T.Vector3(0,1.208,1.98);
+  const at=(x,y)=>new T.Vector3(x*1.7/1024,(512-y)*1.7/1024,0).applyMatrix4(u.customHead.value).applyMatrix4(actor);
+  const hit=p=>{
+    const ray=new T.Ray(origin.clone(),p.clone().sub(origin).normalize());
+    const front=ray.intersectPlane(new T.Plane(new T.Vector3(0,0,1),0),new T.Vector3());
+    return touchesHost(front,u,ray.applyMatrix4(actor.clone().invert()));
+  };
+  assert(chin+12<customNeck.rigid,'one mesh row clear below the jaw');
+  for (const [x,y] of [[-42,eye],[2,chin]]) {
+    const col=frame*128+Math.floor((256+x)/4), row=Math.floor((1024-y)/4);
+    data[4*(row*384+col)+2]=255;
+    assert(hit(at(x,y)) && !hit(at(x+10,y)),'moving face follows the relief');
+  }
+  const distance=at(-42,eye).distanceTo(at(2,chin));
+  assert(Math.abs(distance-Math.hypot(44,eye-chin)*1.7/1024)<1e-6,'rigid jaw');
 }
 function surface(x,y) {
   const at = 4*((255-Math.floor(y/4))*384+Math.floor(x/4));
@@ -286,6 +537,8 @@ async function check(page, base) {
     await press(target);
   };
   const checkHome = async () => {
+    // The phone's return key moves with the composer when the log slides in.
+    await wait('!'+q('.ult-home')+'.closest(".composer")?.getAnimations().some(a=>a.transitionProperty==="translate")','composer at rest');
     const target=await E(`(() => {
       const b=document.querySelector('.ult-home');
       const {x,y,width:w,height:h}=b.getBoundingClientRect();
@@ -464,8 +717,16 @@ async function check(page, base) {
     await wait("!window.oldDocument && document.readyState === 'complete'",'reload');
   };
   assert.equal(await assetsLoaded(), false);
+  if (flag('arrival')) {
+    const {checkArrival}=await import('./lib/ultimate-arrival.mjs');
+    await checkArrival({page,E,click,wait,visible,shot,renderer,reload,mode,flat,phone,sleep});
+    assert.equal(page.errors.length,0,'uncaught arrival error');
+    assert.equal(await externalRequests(),0);
+    return;
+  }
   await click('#opt-ultimate');
   await renderer();
+  await wait("!document.getElementById('ult-arrival').open",'initial room shown');
   await mode('desk');
   if (!flat) {
     const pixels = await E("document.querySelector('#ult-room canvas').width * document.querySelector('#ult-room canvas').height");
@@ -604,6 +865,8 @@ async function check(page, base) {
       g.redraw();
     })()`);
     await wait('!'+hasPlay('pin-0'),'timing needle');
+    await wait('testBell.dial.visible && testBell.dial.position.z<0','dial by the window');
+    assert.deepEqual(await E('testBell.dial.material.uniforms.angles.value.toArray()'),[Math.PI*1.5,Math.PI*1.5,1.04,.43]);
     await visible('.ult-look-tip[data-cue="tapCast"]');
     assert.deepEqual(await tapPosition(),rest,'the timing dial never displaces TAP');
     await shot('tap-tool');
@@ -903,6 +1166,9 @@ async function check(page, base) {
       await wait(q('#ult-room[data-play="'+game+'"]:not([data-travelling])'),'camera settled at '+game);
       await readyToPlay('amount');
       await sleep(300);
+      if (flag('rounds') && game!=='slot') {
+        assert.equal(await E('testTable.uniforms.dealer.value.y===0'),true,'standing height at buy-in');
+      }
       await shot(game);
       await noPanel();
       await tryGameSizes(game);
@@ -1017,19 +1283,15 @@ async function check(page, base) {
     }
     await action('status');
     await inspect('.quest-panel','status');
-    await E(`(()=>{
-      const list=document.getElementById('quest');
-      for (let i=0;i<72;i++) {
-        const item=document.createElement('li');
-        item.className='quiet demo';
-        item.innerHTML='<i></i><span>LOG '+i+'</span><small>+4</small>';
-        list.append(item);
-      }
-      list.scrollTop=list.scrollHeight;
-    })()`);
-    assert(await E(q('#quest')+'.scrollTop>0 && getComputedStyle('+q('#quest')+').overflowY==="auto"'),'full status history scrolls');
-    await shot('surface-history');
-    await E("document.querySelectorAll('#quest li.demo').forEach(row=>row.remove())");
+    await click('#monitor-tab');
+    await inspect('#quest:not([hidden]) .mon-scroll','monitor');
+    await visible('.mon-output');
+    assert(await E(`(() => {
+      const area=document.querySelector('#quest .mon-scroll');
+      area.scrollTop=area.scrollHeight;
+      return area.scrollTop+area.clientHeight>=area.scrollHeight-1 && !area.querySelector('li');
+    })()`),'monitor scrolls to its actions without a history list');
+    await visible('.mon-actions [data-open="system"]');
     await action('status');
     await action('more');
     await inspect('.ult-more','more');
@@ -1190,11 +1452,42 @@ async function check(page, base) {
     if (!flag('music') && !flag('local-music')) return;
   }
   if (flag('music') || flag('local-music')) {
-    const key=name=>'#ult-ui [data-record="'+name+'"]';
-    const audio=q('.ult-player audio');
+    const sizes=[[320,568],[844,390],[768,1024],[390,844]];
+    const resize=(width,height)=>page.send('Emulation.setDeviceMetricsOverride',{width,height,mobile:true,deviceScaleFactor:1});
+    const key=name=>'#music-panel [data-record="'+name+'"]';
+    const mini=name=>'#music-mini [data-record="'+name+'"]';
+    const audio=q('#music-audio');
     const track=n=>'.record-tracks [data-track="'+n+'"]';
     const selected=n=>q(track(n)+'[aria-current]');
     const playing=audio+'.currentTime>0.05 && !'+audio+'.paused';
+    const rows="document.querySelectorAll('.record-tracks [data-track]').length";
+    const startSwitch=()=>E(`window.oldDeck=${audio}; window.beforeSwitch=oldDeck.currentTime; window.oldSource=oldDeck.src;
+        window.interruptions=0;
+        for (const event of ['pause','emptied']) oldDeck.addEventListener(event,()=>window.interruptions++,{once:true})`);
+    const checkSwitch=async()=>{
+      await wait('oldDeck.currentTime>beforeSwitch+.15','music advances across the switch');
+      assert(await E(`oldDeck===${audio} && oldDeck.src===oldSource && !oldDeck.paused && !interruptions &&
+        document.querySelectorAll('#music-audio').length===1`),'same playing source across the switch');
+    };
+    const switchTo2D=async()=>{
+      await startSwitch();
+      await action('retro');
+      await wait('!'+q('#ult-room')+' && '+q('#music-mini[data-playing]'),'2D mini player');
+      await checkSwitch();
+      await visible(mini('resume'));
+      if (!phone && !flag('calm')) await wait(q('#phase')+'.textContent==="ARENA LIVE"','live arena');
+      await click(mini('resume'));
+      await wait(audio+'.paused','pause from mini player');
+      await click(mini('resume'));
+      await wait(playing,'resume from mini player');
+      if (phone) {
+        await click('#m-open-menu');
+        await sleep(400);
+      }
+      await click(phone?'#m-music.music-entry':'#btn-music.music-entry');
+      await wait(q('#music-dialog[open] #music-panel[data-playing]'),'2D music dialog');
+      assert(await E('oldDeck.src===oldSource && oldDeck.currentTime>beforeSwitch'));
+    };
     const picture=async name=>{await sleep(500); await shot('music-'+name);};
     const checkKeys=async()=>{
       await checkHome();
@@ -1206,7 +1499,7 @@ async function check(page, base) {
       const f=window.fetch, revoke=URL.revokeObjectURL;
       window.localCalls=[]; window.released=0;
       window.fetch=(url,options)=>{
-        if (!String(url).startsWith('/api/music')) return f(url,options);
+        if (!new URL(url.url || url,location.href).pathname.startsWith('/api/music')) return f(url,options);
         window.localCalls.push(options?.method||'GET');
         return Promise.resolve(new Response('{}',{status:404}));
       };
@@ -1235,7 +1528,6 @@ async function check(page, base) {
         input.dispatchEvent(new Event('change'));
       })()`);
       await wait(selected(0),'local track');
-      const rows="document.querySelectorAll('.record-tracks [data-track]').length";
       assert.equal(await E(rows),80);
       await checkKeys();
       await click(key('play'));
@@ -1250,14 +1542,19 @@ async function check(page, base) {
       assert.equal(await E(rows),80);
       await click(key('more'));
       await wait(selected(169),'page of playing track');
-      await E('window.currentLocal='+audio+'.src;window.oldDeck='+audio);
+      await E('window.currentLocal='+audio+'.src');
       await action('back');
-      await action('retro');
-      await wait('!'+q('#ult-room'),'return from local player');
+      await mode('desk');
+      await switchTo2D();
+      assert(await E('oldDeck.src===currentLocal && released===1 && '+selected(169)+'!==null'));
+      await click(key('eject'));
+      await click(key('forget'));
       assert(await E('oldDeck.paused && !oldDeck.getAttribute("src") && released===2'));
+      assert.equal(await E(rows),0);
       assert.deepEqual(await E('window.localCalls'),['GET']);
+      assert.equal(await externalRequests(),0);
       assert.equal(page.errors.length,0);
-      console.log('ok   local playback on an older server, 170 tracks, bounded pages, no uploads, cleanup on 2D');
+      console.log('ok   local playback, 170 tracks, bounded pages, no uploads, same source in 2D, release on disconnect');
       return;
     }
     await click(key('folder'));
@@ -1266,14 +1563,44 @@ async function check(page, base) {
     await click('.record-dialog .fb-row',"[...document.querySelectorAll('.record-dialog .fb-row')].find(b=>b.querySelector('.fb-name').textContent==='Vinyl')");
     await wait(q('.record-dialog .fb-path')+'.value.endsWith("Vinyl")','selected test folder');
     await click('.record-dialog .fb-choose');
-    await wait(selected(0),'music list');
-    assert.equal(await E("document.querySelectorAll('.record-tracks [data-track]').length"),3);
+    try {
+      await wait(selected(0),'music list');
+    } catch (error) {
+      // Limit browser diagnostics to exception types and source locations.
+      for (const issue of page.errors) {
+        const type = issue.match(/\b(?:Reference|Type|Range|Syntax)Error\b/)?.[0] || 'Error';
+        const frames = issue.match(/\b[\w-]+\.js:\d+:\d+/g) || [];
+        error.message+=' '+type+' '+frames.join(',');
+      }
+      throw error;
+    }
+    assert.equal(await E(rows),3);
     assert.equal(await E(q(track(2)+' small')+'.textContent'),'Side B');
     assert(await E(audio+'.paused'),'do not autoplay on folder selection');
-    await checkKeys();
+    try {
+      await checkKeys();
+    } catch (error) {
+      // Report only geometry if the first layout blocks the later phone checks.
+      if (phone) for (const [width,height] of sizes) {
+        await resize(width,height);
+        await sleep(500);
+        const box=await E(`(() => {
+          const home=${q('.ult-home')}, controls=${q('.record-controls')};
+          const r=home.getBoundingClientRect();
+          return {width:innerWidth,height:innerHeight,back:[r.width,r.height],
+            hit:home.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+            overflow:controls.scrollWidth-controls.clientWidth,rowsHeight:${q('.record-tracks')}.clientHeight};
+        })()`);
+        console.log('music layout',JSON.stringify(box));
+      }
+      throw error;
+    }
     await click(key('play'));
     await wait(playing,'audio stream');
     await wait(q('.ult-player[data-playing]'),'spinning vinyl');
+    await E("import('/js/music-signal.js').then(m=>{window.readSignal=m.musicFrame})");
+    await wait('readSignal().playing && readSignal().active && readSignal().bass>.1','low tone in the shared analyser');
+    console.log('ok   signal from the 96 Hz music fixture');
     await sleep(1200);
     await picture('playing');
     if (!flat) {
@@ -1284,6 +1611,7 @@ async function check(page, base) {
     }
     await click(key('play'));
     await wait(audio+'.paused','pause');
+    await wait('!readSignal().playing && !readSignal().active && readSignal().bass===0','silent analyser on pause');
     const range=q('.record-line input');
     await E(range+'.value=510;'+range+'.dispatchEvent(new Event("input"))');
     await wait('Math.abs('+audio+'.currentTime-10.2)<.15','seek');
@@ -1302,40 +1630,108 @@ async function check(page, base) {
     await action('resume');
     await mode('log');
     await wait(playing,'sound in log');
-    await action('more');
+    // The phone's mini player slides in with the log panel.
+    if (phone) await wait('!'+q('.log-panel')+'.getAnimations().some(a=>a.transitionProperty==="translate")','mini player at rest');
+    await visible(mini('open'));
+    assert(await E(q(mini('open'))+'.textContent.includes("Signal & Rain")'),'log mini player title');
+    if (phone) {
+      await action('back');
+      await mode('desk');
+    } else await action('more');
     await action('music');
     await mode('music');
-    await wait(selected(2)+' && '+playing,'player from log');
+    await wait(selected(2)+' && '+playing,'player still active after the log');
     await click(key('play'));
     await wait(audio+'.paused','pause before layouts');
+    await E(range+'.value=425;'+range+'.dispatchEvent(new Event("input"))');
+    await wait('Math.abs('+audio+'.currentTime-5.1)<.15','nested track bookmark');
+    await click(key('currentStar'));
+    await wait(q(key('currentStar')+'[aria-pressed=true]'),'favorite the bookmarked track');
     if (phone) {
-      for (const [width,height] of [[320,568],[844,390],[768,1024],[390,844]]) {
-        await page.send('Emulation.setDeviceMetricsOverride',{width,height,mobile:true,deviceScaleFactor:1});
+      let layoutError;
+      for (const [width,height] of sizes) {
+        await resize(width,height);
         await picture('view-'+width);
-        await checkKeys();
+        try {
+          await checkKeys();
+        } catch (error) {
+          if (error.code!=='ERR_ASSERTION') throw error;
+          layoutError ||= error;
+          console.log('music layout',JSON.stringify({width,height,failed:true}));
+        }
       }
+      if (layoutError) throw layoutError;
     }
     await click(key('eject'));
     await action('back');
     await mode('music');
     await action('back');
-    await mode('log');
-    await action('back');
+    if (!phone) {
+      await mode('log');
+      await action('back');
+    }
     await mode('desk');
     await reload();
     await renderer();
-    if (await E("document.documentElement.dataset.tavern==='log'")) await action('more');
+    await wait("!document.getElementById('ult-arrival').open",'room visible after restoring the player');
+    const restoredLog=await E("document.documentElement.dataset.tavern==='log'");
+    await wait(q('#music-mini:not([hidden])')+' && '+audio+'.paused && !'+audio+'.hasAttribute("src")','passive restore before opening');
+    if (restoredLog) await action(phone?'back':'more');
     await action('music');
-    await wait(selected(0),'folder restored, no autoplay');
+    await mode('music');
+    await wait(selected(2),'restore the bookmarked track');
+    assert(await E('!!'+q(key('currentStar')+'[aria-pressed=true]')),'restore the favorite');
     assert(await E(audio+'.paused && !'+audio+'.getAttribute("src")'));
+    assert.equal(await E(q('.record-line time')+'.textContent'),'0:05');
     await click(key('play'));
-    await wait(playing,'restored folder');
+    await wait(playing+' && '+audio+'.currentTime>=5','resume at bookmark',3000);
+    assert(await E(audio+'.currentTime<7 && '+selected(2)+'!==null'),'resume on the same track near 5.1 s');
+    await action('back');
+    if (restoredLog && !phone) {
+      await mode('log');
+      await action('back');
+    }
+    await mode('desk');
+    await switchTo2D();
+    await click(key('close'));
+    if (phone && await E(q('#m-main')+'.classList.contains("dim")')) {
+      // The menu covers most of the screen. Tap the visible part of the scrim.
+      const tap=await E(`(() => {
+        const scrim=${q('#m-scrim')}, r=scrim.getBoundingClientRect();
+        const x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2, y=r.top+r.height/2;
+        return document.elementFromPoint(x,y)===scrim ? {x,y} : null;
+      })()`);
+      assert(tap,'menu scrim reachable beside the music entry');
+      await press(tap);
+      await wait('!'+q('#m-main')+'.classList.contains("dim")','menu closed');
+    }
+    await click(mini('open'));
+    await wait(selected(2)+' && '+playing,'reopen the player from the mini bar');
+    await click(key('close'));
+    await click(mini('skip'));
+    await wait(playing+' && '+q(mini('open'))+'.textContent.includes("夜の港")','mini next wraps to the first song');
+    await startSwitch();
+    if (phone) {
+      await click('#m-open-menu');
+      await sleep(400);
+    }
+    await click('#btn-options');
+    await click('.opt-tab[data-id="visual"]');
+    await click('#opt-ultimate');
+    await renderer();
+    await wait("!document.getElementById('ult-arrival').open",'room ready to reopen');
+    await mode('desk');
+    await action('music');
+    await mode('music');
+    await checkSwitch();
+    await wait(selected(0)+' && '+playing,'same track back in the tavern');
     await click(key('eject'));
     await click(key('forget'));
-    await wait(audio+'.paused && !'+audio+'.getAttribute("src") && !'+selected(0),'forget and stop');
+    await wait(audio+'.paused && !'+audio+'.getAttribute("src") && !'+rows+' && '+q('#music-mini')+'.hidden','forget and stop');
+    assert(await E('fetch("/api/music").then(r=>r.json()).then(d=>!d.folder && !d.tracks.length)'),'server folder disconnected');
     assert.equal(await externalRequests(),0);
     assert.equal(page.errors.length,0);
-    console.log('ok   music folder, nested tracks, playback, seek, queue, session, layouts, restore and forget');
+    console.log('ok   music folder, seek, track changes, log, bookmark, mini bar, 2D round trip and disconnect');
     return;
   }
   if (flag('tools')) {
@@ -1580,6 +1976,7 @@ async function check(page, base) {
       await wait('!document.body.classList.contains("busy")','intentional stop');
       assert.equal(await E('window.stopRequests'),desk?1:2,'exactly one intentional stop');
       if (desk) {
+        if (phone) await action('back');
         await action('retro');
         await wait('!'+q('#ult-room'),'retro after stop');
       }
@@ -1786,10 +2183,25 @@ async function check(page, base) {
     console.log('ok   breathing, blink, gaze, hair, head and bell reaction');
     return;
   }
-  if (flag('routes') || flag('todo')) {
-    const {checkSessionRoutes,checkTodoPage}=await import('./lib/ultimate-sessions.mjs');
+  if (flag('workshop')) {
+    const {checkWorkshop}=await import('./lib/ultimate-workshop.mjs');
     const send=(method,route,body)=>request(Number(new URL(base).port),method,route,body);
-    const checkPages=flag('todo')?checkTodoPage:checkSessionRoutes;
+    await checkWorkshop({page,phone,flat,E,click,shot,sleep,action,mode,wait,q,send});
+    assert.equal(page.errors.length,0,'character studio JS errors');
+    assert.equal(await externalRequests(),0);
+    return;
+  }
+  if (flag('notices')) {
+    const {checkNotices}=await import('./lib/ultimate-notices.mjs');
+    await checkNotices({page,phone,E,click,shot,sleep,action,mode});
+    assert.equal(page.errors.length,0,'notification JS errors');
+    assert.equal(await externalRequests(),0);
+    return;
+  }
+  if (flag('routes') || flag('todo') || flag('tags') || flag('history')) {
+    const {checkSessionRoutes,checkTodoPage,checkSessionTags,checkHistoryRecovery}=await import('./lib/ultimate-sessions.mjs');
+    const send=(method,route,body)=>request(Number(new URL(base).port),method,route,body);
+    const checkPages=flag('history')?checkHistoryRecovery:flag('tags')?checkSessionTags:flag('todo')?checkTodoPage:checkSessionRoutes;
     await checkPages({
       page,phone,flat,layouts:flag('layouts'),E,q,wait,click,shot,visible,mode,swipe,action,heading,hit,send,sleep,keypress,reload,renderer,
     });
@@ -1813,7 +2225,8 @@ async function check(page, base) {
     const port=Number(new URL(base).port);
     const send=(method,route,body)=>request(port,method,route,body);
     const groupName='波止場の修復';
-    const target=await send('POST','/api/sessions',{groupName,title:'夜間航路とカモメの標識'});
+    const target=await send('POST','/api/sessions',{groupName,title:'夜間航路とカモメの標識を確認して朝の引き継ぎ用の報告書を準備する'});
+    const scrolling=phone && !flag('calm');
     assert(target.id && target.group,'new group in the isolated test server');
     await send('POST','/api/sessions',{group:target.group,title:'桟橋のライトを修理'});
     await send('POST','/api/sessions',{groupName:'航海日誌',title:'海図を更新'});
@@ -1830,6 +2243,7 @@ async function check(page, base) {
     await heading(270);
     const sheets=()=>E('({layout:testBoard.layout,points:testBoard.kit.targets.map(o=>o.matrixWorld.elements.slice(12,15))})');
     const wall=await sheets();
+    assert(!await E('testBoard.titles.mesh'),'the wall at a distance uses static text');
     await shot('board-wall');
     if (!phone) {
       const pan=await E('roomSamples.splice(0)');
@@ -1856,6 +2270,7 @@ async function check(page, base) {
     await visible('.ult-index');
     await visible('.ult-board[data-level="groups"] .ult-book-level');
     assert.deepEqual(await sheets(),wall,'walking up to the board keeps every sheet in its original place');
+    assert.equal(await E('testBoard.titles.lines.length'),scrolling?1:0,'only the long session preview scrolls');
     await shot('board-groups');
     const countNotes=()=>E("document.querySelectorAll('.ult-notes button').length");
     if (!phone) {
@@ -1878,8 +2293,14 @@ async function check(page, base) {
     await hit('note-0');
     await wait(posted('夜間航路'),'group members');
     await wait('window.sawFold && '+q('.ult-board[data-level="sessions"]:not([data-unfolding])'),'session slips unfold');
-    assert.equal(await countNotes(),2,'only members of the selected group');
+    assert.equal(await countNotes(),wall.points.length+2,'members appear below their jacket');
+    assert(await E(posted('航海日誌')),'other groups stay on the wall');
+    assert.equal(await E('testBoard.titles.lines.length'),scrolling?1:0,'a short name stays still');
     await shot('board-sessions');
+    if (scrolling) {
+      const {checkTitleMotion}=await import('./lib/ultimate-sessions.mjs');
+      await checkTitleMotion({E,wait,shot,sleep,page});
+    }
     await action('create');
     await wait(q('#newsession:not([hidden]) .ns-group-sel')+'?.value==='+JSON.stringify(target.group),'new session inherits the open group');
     await click('#newsession .ns-close');
@@ -1890,13 +2311,14 @@ async function check(page, base) {
     await wait(q('.ult-book-name')+'.textContent==="灯台管理"','group renamed while reading');
     await send('PATCH','/api/sessions/'+target.id,{title:'灯台のレンズを磨く'});
     await wait(posted('レンズ'),'title changed in place');
+    assert(!await E('testBoard.titles.mesh'),'a shorter name frees the moving text');
     await keypress('Escape');
     await wait(posted('灯台管理'),'back to the group list');
     await mode('board');
     await hit('note-0');
     await wait(posted('レンズ'),'second opening');
     await wait('!'+q('.ult-board[data-unfolding]'),'slips ready to tap');
-    await hit('note-0');
+    await hit('note-1');
     await mode('log');
     await wait('location.hash.slice(1)==='+JSON.stringify(target.id),'clicked session opens');
     await action('back');
@@ -1921,37 +2343,28 @@ async function check(page, base) {
       const title=['北側の灯台に届いた報告書を確認して作業日誌にまとめる','Deck lights & power supply / evening inspection'][i] || 'Light '+i;
       await send('POST','/api/sessions',{group:target.group,title});
     }
-    await wait('!'+q('.ult-pages')+'.hidden','pagination');
-    assert.equal(await countNotes(),phone?12:flag('layouts')?22:24,'compact rows of session tickets');
-    await expectAnimated();
+    await wait('testBoard.limit>10','long list');
+    assert(!await E(q('.ult-pages')),'no page controls');
+    assert(await countNotes()<=19,'bounded paper meshes');
     await shot('board-full');
-    const boardPage=async (n)=>{
-      await mode('board');
-      await wait(q('.ult-page')+'.textContent.startsWith("'+n+' /")','page '+n);
-    };
-    const pageSwipe=async (dir,n)=>{
-      const position=q('.ult-notes button')+'.getBoundingClientRect().x';
-      const x=await E(position);
-      await swipe('#ult-room canvas',dir,async()=>{
-        const dx=await E(position)-x;
-        if (dir==='left') assert(dx<-3,'sheets follow a left swipe');
-        if (dir==='right') assert(dx>3,'sheets follow a right swipe');
-        if (dir==='up') assert(Math.abs(dx)<3,'vertical swipes leave the sheets in place');
-      });
-      await boardPage(n);
+    const jump=async key=>{
+      await E("document.querySelector('.ult-notes button:not([hidden])').focus({preventScroll:true})");
+      await keypress(key);
+      await wait('testBoard.drawn==='+ (key==='Home'?'0':'testBoard.limit'),'board '+key);
     };
     if (phone) {
-      await pageSwipe('up',1);
-      await pageSwipe('short',1);
-      await pageSwipe('right',1);
-      await pageSwipe('left',2);
-      assert(!await E(posted('レンズ')),'swipe changes the displayed sheets');
-      await pageSwipe('left',3);
-      await pageSwipe('left',3);
-      await pageSwipe('right',2);
-      await pageSwipe('right',1);
-      await wait(posted('レンズ'),'first member page');
+      await swipe('#ult-room canvas','up');
+      await mode('board');
+      await wait('testBoard.offset>0','vertical swipe scrolls slips');
+      await sleep(600);
+    } else {
+      await page.send('Input.dispatchMouseEvent',{type:'mouseWheel',x:650,y:400,deltaX:0,deltaY:360});
+      await wait('testBoard.offset>0','wheel scrolls slips');
     }
+    await jump('End');
+    await wait(posted('Light 23'),'last slip is reachable');
+    await jump('Home');
+    await wait(posted('レンズ'),'first member is reachable');
     if (flag('layouts')) {
       // Reproduce a persistent alert without changing the storage policy
       // or using any real drive information.
@@ -1973,16 +2386,15 @@ async function check(page, base) {
         })`),'board actions stay in reach '+width);
         assert(await E(`document.querySelector('.dk-bar').getBoundingClientRect().bottom<=
           document.querySelector('.ult-book').getBoundingClientRect().top`),'alert leaves the board clear');
-        assert(await E(`[...document.querySelectorAll('.ult-notes button')].every((el,i,list)=>{
+        assert(await E(`[...document.querySelectorAll('.ult-notes button:not([hidden])')].every((el,i,list)=>{
           const r=el.getBoundingClientRect();
           const above=list.slice(0,i).map(b=>b.getBoundingClientRect()).filter(b=>Math.abs(r.x-b.x)<12);
           return above.every(b=>r.y-b.y>=44) && [-20,0,20].every(dy=>
             document.elementFromPoint(r.x,r.y+dy)===document.querySelector('#ult-room canvas'));
         })`),'paper remains selectable with space between rows at width '+width);
         await shot('board-'+width);
-        await action('next');
-        await wait(q('.ult-page')+'.textContent.startsWith("2 /")','board overflows '+width);
-        await action('previous');
+        await jump('End');
+        await jump('Home');
         await wait(posted('レンズ'),'return after resize '+width);
       }
       await page.send('Emulation.setDeviceMetricsOverride',{width:phone?390:1440,height:phone?844:900,mobile:phone,deviceScaleFactor:phone?2:1});
@@ -1991,24 +2403,22 @@ async function check(page, base) {
       await wait(q('#ult-room')+'.getBoundingClientRect().top===0','full canvas restored');
       await heading(270);
     }
-    await action('next');
-    await wait(q('.ult-page')+'.textContent.startsWith("2 /")','second page');
-    await action('previous');
-    await wait(posted('レンズ'),'first page restored');
-    await action('groups');
-    await wait(posted('灯台管理'),'group navigation');
+    await hit('note-0');
+    await wait('!testBoard.expanded.size','fold the first group');
+    await hit('note-1');
+    await wait(posted('海図'),'second group open');
+    await hit('note-0');
+    await wait('testBoard.expanded.size===2','independent groups');
+    await jump('End');
+    await wait(posted('海図'),'second group stays open');
+    await shot('board-end-groups');
     if (phone) {
-      for (let i=0;i<10;i++) await send('POST','/api/sessions',{groupName:'Dock '+i,title:'Cargo '+i});
-      await wait('!'+q('.ult-pages')+'.hidden','group pagination');
-      await pageSwipe('left',2);
-      await shot('board-next');
-      await hit('note-0');
-      await wait('!'+q('[data-action="groups"]')+'.hidden','group opened after swipe');
-      await action('groups');
-      await boardPage(2);
-      await pageSwipe('right',1);
-      await wait(posted('灯台管理'),'first group page restored');
-      console.log('ok   phone board swipes, page limits, tap after drag and return to parent page');
+      await swipe('#ult-room canvas','left');
+      await mode('log');
+      assert(await E('location.hash.slice(1)==='+JSON.stringify(target.id)),'same log after a left swipe');
+      await swipe('#transcript','right');
+      await mode('board');
+      await heading(270);
     }
     await action('search');
     await visible('.sw-card');
@@ -2021,7 +2431,7 @@ async function check(page, base) {
     await heading(0);
     assert.equal(page.errors.length,0,'board JS errors');
     assert.equal(await externalRequests(),0);
-    console.log('ok   live groups, physical wall, filtered members, pagination, rename, removal and search');
+    console.log('ok   live groups, physical wall, inline members, scrolling, rename, removal and search');
     return;
   }
   if (flag('games') || flag('tap')) {
@@ -2086,7 +2496,10 @@ async function check(page, base) {
       await mode('log');
       await sleep(890);
       await shot('log-'+width);
-      for (const s of ['.log-panel','.composer','#input','.ult-nav']) await visible(s);
+      for (const s of ['.log-panel','.composer','#input','.ult-home']) await visible(s);
+      if (await E("document.documentElement.hasAttribute('data-tavern-phone')")) {
+        assert(!await E(q('.ult-nav')+'.getClientRects().length'),'global menu hidden at '+width);
+      } else await visible('.ult-nav');
       await action('back');
       await mode('desk');
     }
@@ -2119,7 +2532,8 @@ async function check(page, base) {
   if (phone) {
     const height = await E(q('.log-panel')+'.getBoundingClientRect().height');
     const alertHeight = await E(q('.dk-bar')+'.getBoundingClientRect().height');
-    assert(height+alertHeight > 640,'phone log uses the area between the toolbar and composer');
+    assert(height+alertHeight > 640,'phone log uses the area above the composer');
+    assert(!await E(q('.ult-top')+'.getClientRects().length'),'phone log hides the global menu');
     if (!flat) await expectPaused();
     await swipe('#transcript','short');
     await mode('log');
@@ -2257,8 +2671,13 @@ async function check(page, base) {
     console.log('ok   saved mode, session link and picture');
   }
   // Open the normal test workspace, where startServer created README.md.
-  await action('sessions');
-  if (!flat) await action('search');
+  if (phone) {
+    await click('.ult-current');
+    await click('.ult-all');
+  } else {
+    await action('sessions');
+    if (!flat) await action('search');
+  }
   await sleep(450);
   await click('.sw-row:not(.sw-gmaster) .sw-title');
   await wait(q('#transcript .empty-hint'),'empty normal session');
@@ -2442,6 +2861,10 @@ async function check(page, base) {
     await shot('fallback');
     console.log('ok   full animation with reduced motion and live WebGL loss');
   }
+  if (phone) {
+    await action('back');
+    await mode('desk');
+  }
   await action('retro');
   await wait('!'+q('#ult-room'),'2D');
   await sleep(350);
@@ -2462,28 +2885,30 @@ async function check(page, base) {
 }
 
 if (flag('browser')) {
-  const port = phone ? 3963 : 3962;
-  const scratch = process.env.CRUNCH_SCRATCH;
-  if (scratch) {
-    const temp = path.join(scratch,'shot-temp');
-    fs.mkdirSync(temp,{recursive:true});
-    for (const key of ['TEMP','TMP','TMPDIR']) process.env[key] = temp;
-    process.env.CRUNCH_BROWSER_PROFILES = path.join(scratch,'shot-profiles');
-  }
-  const keep = keeper();
-  const world = fs.mkdtempSync(path.join(os.tmpdir(),'crunch-ultimate-'));
-  keep.dirs.add(world);
-  let browser, server;
+  const musicCheck = flag('music') || flag('local-music');
+  const musicPort = musicCheck && process.argv.find(arg=>arg.startsWith('--music-port='));
+  const port = musicPort ? Number(musicPort.split('=')[1]) : phone ? 3963 : 3962;
+  if (musicPort) assert(Number.isInteger(port) && port>0 && port<=65535 && port!==3939,'Choose a test port');
+  const {world,home,keep,cleanup} = featureWorld('crunch-ultimate',process.env.CRUNCH_SCRATCH || os.tmpdir());
+  let browser;
   try {
-    // Keep the mock's home, data and project separate even when the scratch
-    // directory itself lives inside the daily server's data folder.
-    const home=path.join(world,'home');
-    fs.mkdirSync(home);
-    const env=flag('music')?(await import('./lib/music-fixture.mjs')).musicFixture(world).env:{};
-    server = await startServer({root,world,port,keep,env:{HOME:home,USERPROFILE:home,...env,CRUNCH_UPDATE_CHECK:'off',CRUNCH_KERNEL_FETCH:'off'}});
+    if (flag('music')) (await import('./lib/music-fixture.mjs')).musicFixture(world,{firstHz:96});
+    await startServer({root,world,port,keep});
     fs.copyFileSync(path.join(root,'web/icons/icon-192.png'),path.join(world,'project/icon.png'));
     await request(port,'POST','/api/progress/import',{device:'testultimate01',save:{dopa:100000,lifetime:100000,paid:['test-ultimate']}});
-    browser = await launchBrowser({group:true});
+    let profiles;
+    if (process.platform==='win32' && musicCheck) {
+      // Chromium checks that the test profile differs from its default data directory.
+      const bin=findBrowser();
+      assert(bin,'Browser unavailable');
+      process.env.CHROME_PATH=bin;
+      process.env.LOCALAPPDATA=path.join(home,'AppData','Local');
+      process.env.APPDATA=path.join(home,'AppData','Roaming');
+      for (const dir of [process.env.LOCALAPPDATA,process.env.APPDATA]) fs.mkdirSync(dir,{recursive:true});
+      // Let the browser helper reuse a locked profile without retaining the server data.
+      if (process.env.CRUNCH_SCRATCH) profiles=path.join(process.env.CRUNCH_SCRATCH,'ultimate-music-profiles');
+    }
+    browser = await launchBrowser({group:true,profiles});
     assert(browser,'Browser unavailable');
     keep.track(browser.pid,'browser',process.platform !== 'win32');
     const page = await browser.page(phone ? {width:390,height:844,mobile:true} : {width:1440,height:900});
@@ -2494,7 +2919,6 @@ if (flag('browser')) {
       await browser.close();
       keep.stop(browser.pid);
     }
-    if (server) await keep.stopAndWait(server.pid);
-    await keep.removeDir(world);
+    await cleanup();
   }
 }

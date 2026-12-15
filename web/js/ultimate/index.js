@@ -6,6 +6,7 @@ import { swipeLog, toolPages } from './swipe.js';
 import { sessionNavigation } from './session-nav.js';
 import { createMusic } from './music.js';
 import { tavernSound } from './sound.js';
+import { flight, flightNotice } from './flight.js';
 
 const paths = {
   brand:'M3 7Q8 6 12 12Q16 6 21 7Q20 12 15 13L13 17H11L9 13Q4 12 3 7ZM3 19Q7 17 12 20Q17 17 21 19',
@@ -300,6 +301,17 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   keyboard();
   const celebrate=(...args)=>room?.celebrate(...args);
   arena.tavernFx=celebrate;
+  const announce=flightNotice(signal.signal);
+  const serve=event=>{
+    if (!event.track) return room?.serve(event);
+    if (document.hidden) return true;
+    const order={...event,quiet:!!(settings.lowFlash || settings.fx)};
+    const recipe=room ? room.serve(order) : flight(order);
+    if (!recipe) return false;
+    announce(order,recipe,phone.matches && view==='log' && app.querySelector('.log-panel'));
+    return true;
+  };
+  arena.tavernServe=serve;
   let view = 'desk';
   const navigation=sessionNavigation({
     panel,board,host:find('talk'),hub,getSession,phone,icon,signal:signal.signal,
@@ -551,6 +563,9 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     reward(amount,crit) {
       room?.reward(amount,crit);
     },
+    settleGlasses() {
+      room?.settleGlasses();
+    },
     open(changed) {
       if (changed) room?.clear();
       change('log');
@@ -566,6 +581,7 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
       startup.abort();
       loading.close();
       if (arena.tavernFx===celebrate) delete arena.tavernFx;
+      if (arena.tavernServe===serve) delete arena.tavernServe;
       signal.abort();
       restoreTodo();
       todoNav.remove();
