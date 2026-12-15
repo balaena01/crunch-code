@@ -6,7 +6,7 @@
 //   mouse_progress        read     update task progress (0..100) and activity label on the virtual cursor overlay (update_task_progress)
 //   mouse_release         normal   revoke window assignment and release locks (unassign_window)
 //   mouse_emergency_stop  read     immediately halt all crunch-mouse GUI operations (resetting requires normal permission)
-import { resolveSessionCharacter } from '../computer-use.js';
+import { cursorSessionLabel, resolveSessionCharacter } from '../computer-use.js';
 
 const str = { type: 'string' };
 const sessRef = { type: 'string', description: 'Crunch Code session id (from sessions_list), or its number written as "#3".' };
@@ -185,7 +185,7 @@ export function computerUseHandlers(deps) {
           window_id: windowId,
           auto_create_cursor: true,
           character_id: profile.character_id,
-          character_name: profile.character_name,
+          character_name: cursorSessionLabel(s),
           ...(profile.icon_path ? { icon_path: profile.icon_path } : {}),
           ...(taskId ? { task_id: taskId } : {}),
           ...(allowedOps ? { allowed_ops: allowedOps } : {}),
@@ -248,7 +248,7 @@ export function computerUseHandlers(deps) {
           to_agent_id: toS.id,
           window_id: windowId,
           character_id: profile.character_id,
-          character_name: profile.character_name,
+          character_name: cursorSessionLabel(toS),
           ...(profile.icon_path ? { icon_path: profile.icon_path } : {}),
           ...(toTaskId ? { to_task_id: toTaskId } : {}),
           ...(color ? { color } : {}),

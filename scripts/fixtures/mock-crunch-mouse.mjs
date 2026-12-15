@@ -1,6 +1,32 @@
 // Deterministic mock stdio JSON-RPC 2.0 server matching crunch-mouse-mcp (Phase 3).
 // Used by scripts/computer-use-test.mjs so tests run cross-platform with zero live window disruption.
 import readline from 'node:readline';
+import { blank, encodePNG } from '../../server/characters/png.js';
+
+// A synthetic 1920x1080 window with a blue target at the center. No native decoder or desktop.
+process.env.CRUNCH_IMG = 'off';
+const frames = new Map();
+let snapshotSeq = 0;
+let paintedAt = 0;
+function syntheticFrame(args) {
+  const scale = Math.min(1, (args.max_width || 1920) / 1920, (args.max_height || 1080) / 1080);
+  const width = Math.max(1, Math.round(1920 * scale));
+  const height = Math.max(1, Math.round(1080 * scale));
+  const painted = performance.now() >= paintedAt;
+  const key = width + 'x' + height + ':' + painted;
+  if (!frames.has(key)) {
+    const frame = blank(width, height);
+    const pixels = new Uint32Array(frame.data.buffer);
+    pixels.fill(0xfff8f8f8);
+    for (let y = 0; y < height; y++) {
+      if (y % 32 === 0) pixels.fill(0xffaaaaaa, y * width, (y + 1) * width);
+      if (painted && Math.abs(y - height / 2) < 15) pixels.fill(0xffff0000, y * width + width / 2 - 32, y * width + width / 2 + 32);
+    }
+    const png = encodePNG(frame);
+    frames.set(key, { width, height, data: png.toString('base64'), bytes: png.length });
+  }
+  return frames.get(key);
+}
 
 const argv = process.argv.slice(2);
 let kernelPath = null;
@@ -72,13 +98,13 @@ function parseCanonicalWinId(canonical) {
 }
 
 function serializeWindowOwners() {
-  if (!tupleOwners) return Object.fromEntries(windowOwners.entries());
+  if (!tupleOwners && !windowOwners.has(mockWindows[2].canonical_id)) return Object.fromEntries(windowOwners.entries());
   return [...windowOwners.entries()].map(([wid, aid]) => [parseCanonicalWinId(wid), aid]);
 }
 
 function textResult(obj) {
   let raw = JSON.stringify(obj);
-  if (tupleOwners) {
+  if (tupleOwners || windowOwners.has(mockWindows[2].canonical_id)) {
     // Emit unquoted 64-bit integer literals for process_start_time_100ns to match Rust serde_json output.
     raw = raw.replace(/"process_start_time_100ns":"(\d+)"/g, '"process_start_time_100ns":$1');
   }
@@ -111,8 +137,17 @@ function handleToolCall(name, args = {}) {
           mode: 'STRICT_ISOLATED',
           emergency_stopped: emergencyStopped,
           emergency_stop_reason: emergencyStopReason,
-          cursors: [...cursorsByAgent.values()],
+          paused_agents: [...pausedAgents],
+          human_paused_agents: [],
+          cursors: [...cursorsByAgent.values()].map((c) => ({
+            ...c, target_window: parseCanonicalWinId(c.window_id), status: 'working',
+            permissions: { allowed_ops: c.allowed_ops || ['click', 'drag', 'scroll', 'screenshot'] },
+          })),
           window_owners: serializeWindowOwners(),
+          locks: [...windowOwners].map(([id, holder]) => ({
+            holder, resource: { kind: 'window', window_id: parseCanonicalWinId(id) },
+            mode: 'exclusive_write', acquired_at_ms: 123456,
+          })),
         },
         overlay: { enabled: !argv.includes('--no-overlay'), frames_rendered: 12 },
         kernel_mode: kernelMode,
@@ -226,26 +261,29 @@ function handleToolCall(name, args = {}) {
     case 'screenshot': {
       const agentId = String(args.agent_id || '');
       if (!agentId) return errResult('missing agent_id');
-      // 1x1 transparent PNG (valid PNG signature + IHDR/IDAT/IEND)
-      const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const { width, height, data: pngBase64, bytes } = syntheticFrame(args);
+      const rect = { left: 120, top: 80, right: 2040, bottom: 1160 };
       const metaJson = {
         untrusted_external_data: true,
-        status: { Captured: { method: 'Wgc' } },
+        status: { status: 'captured', method: 'wgc_hw_pooled' },
+        transfer: { kind: 'full' },
+        base64_bytes_len: pngBase64.length,
+        image_bytes_len: bytes,
         meta: {
-          snapshot_id: 'snap-mock-1',
-          window_id: args.window_id || null,
-          image_size: { width: 1, height: 1 },
-          window_rect: { left: 0, top: 0, right: 800, bottom: 600 },
-          client_rect: { left: 8, top: 32, right: 792, bottom: 592 },
+          snapshot_id: 'snap-' + (++snapshotSeq),
+          generation: snapshotSeq, dpi: 96, captured_at_ms: Date.now(),
+          window_id: parseCanonicalWinId(args.window_id),
+          window_rect: rect, capture_rect: rect, image_size: { width, height },
+          client_rect: { left: 128, top: 112, right: 2032, bottom: 1152 },
         },
         agent_id: agentId,
         cursor_id: args.cursor_id || null,
         grid: args.grid === true,
         grid_step: args.grid_step !== undefined ? Number(args.grid_step) : 100,
         mime_type: 'image/png',
-        png_bytes_len: Buffer.from(pngBase64, 'base64').length,
+        png_bytes_len: bytes,
       };
-      const content = [{ type: 'text', text: JSON.stringify(metaJson) }];
+      const { content } = textResult(metaJson);
       if (args.include_image !== false) {
         content.push({ type: 'image', mimeType: 'image/png', data: pngBase64 });
       }
@@ -279,8 +317,16 @@ function handleToolCall(name, args = {}) {
       const cur = cursorsByAgent.get(agentId);
       if (!cur || cur.cursor_id !== cursorId) return errResult(`invalid cursor_id ${cursorId} for ${agentId}`);
       if (pausedAgents.has(agentId)) return errResult(`agent ${agentId} is paused`);
+      if ('after_image' in args) return errResult('unexpected host option');
+      if (name === 'click' && args.mock_paint_ms) paintedAt = performance.now() + args.mock_paint_ms;
       return textResult({
         ok: true,
+        dispatched: true,
+        verification: args.verify ? { status: 'verified', evidence: 'synthetic event' } : { status: 'unverified', reason: 'synthetic input' },
+        side_effects: {
+          moved_physical_cursor: false, changed_foreground_window: false, modified_clipboard: false,
+          dispatched_to_target: true, may_have_executed: true,
+        },
         action: name,
         agent_id: agentId,
         cursor_id: cursorId,
@@ -325,7 +371,7 @@ function handleToolCall(name, args = {}) {
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', (raw) => {
+rl.on('line', async (raw) => {
   const line = raw.trim();
   if (!line) return;
   let msg;
@@ -344,7 +390,7 @@ rl.on('line', (raw) => {
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'crunch-mouse-mock', version: '0.3.0-mock' },
+        serverInfo: { name: 'crunch-mouse-mock', version: '0.1.0' },
       },
     };
   } else if (msg.method === 'ping') {
@@ -354,6 +400,12 @@ rl.on('line', (raw) => {
   } else if (msg.method === 'tools/call') {
     const p = msg.params || {};
     response = { jsonrpc: '2.0', id: msg.id, result: handleToolCall(p.name, p.arguments || {}) };
+    if (p.name === 'screenshot' && p.arguments?.mock_delay_ms) {
+      await new Promise((resolve) => setTimeout(resolve, p.arguments.mock_delay_ms));
+    }
+    if (p.name === 'click' && p.arguments?.wait_after_ms > 0) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(p.arguments.wait_after_ms, 5000)));
+    }
   } else {
     response = { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } };
   }

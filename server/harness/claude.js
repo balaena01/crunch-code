@@ -524,7 +524,8 @@ export function resolvePermissionConfig({ permission = 'ask', noPlan = false, di
 // addDirs: more folders the session works in (GameMaster: the user's folders): --add-dir, so Claude Code reads there
 // without asking; a write there is still asked (default mode) and answered by the permission mode, as in the workspace
 function startTurn(b, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, resumeSessionAt = null, forkSession = false, onSession, onCheckpoint = null, permission = 'ask', noPlan = false, jsonSchema = null, disallowedTools = null, maxTurns = null, equipKit = null, scratch = null, noTools = false, skills = true, inbox = null, notice = '', carryHistory = null, env = null, ask = null, addDirs = null }, stoppedPrev) {
-  emit = searchEvents(equipKit, emit);
+  const mouse = noTools ? null : equipKit?.mouseHistory?.(emit);
+  emit = searchEvents(equipKit, mouse?.emit || emit);
   const last = messages[messages.length - 1];
   // the CLI always asks (default mode) and our approvals answer by the session's permission mode;
   // READ ONLY uses plan mode unless noPlan is set (e.g. review sessions disallow write/plan tools instead)
@@ -1017,6 +1018,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                   continue;
                 }
                 toolNames.set(c.id, eq ? eq.full : c.name);
+                mouse?.note(c.id, eq);
                 // a write to one of the app's key files is shown without what it writes (tools.js hideKeyArgs)
                 const input = c.input || {};
                 const shown = TOOL_AS[c.name] && TOOL_AS[c.name] !== 'run_command' ? hideKeyArgs(input.file_path || input.notebook_path, input, workspace) : input;
@@ -1052,11 +1054,13 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               }
               const out = resultText(c.content);
               resultTokens += estimateTokens(out);
-              const pics = keepToolImages(resultPictures(c.content));
+              const record = mouse?.result(c.tool_use_id, !c.is_error, Array.isArray(c.content) ? c.content[0]?.text : c.content,
+                typeof c.content === 'string' || (c.content?.length === 1 && c.content[0]?.type === 'text'));
               // Claude Code cancelled the tool itself (its question reached nobody), with words that read as the
               // user's refusal: the LOG says it was not the user
               const cliCancelled = !!c.is_error && out.startsWith(CLI_CANCEL) && !denied.has(c.tool_use_id) && !(signal && signal.aborted);
-              emit({ type: 'tool.result', id: c.tool_use_id, ok: !c.is_error, summary: c.is_error ? headline(out) || 'error' : headline(out) || 'done', output: out.slice(0, 4000), ...imageFields(pics), ...(cliCancelled ? { cancelledBy: 'claude-code' } : {}) });
+              const logged = record || { type: 'tool.result', id: c.tool_use_id, ok: !c.is_error, summary: c.is_error ? headline(out) || 'error' : headline(out) || 'done', output: out.slice(0, 4000), ...imageFields(keepToolImages(resultPictures(c.content))) };
+              emit({ ...logged, ...(cliCancelled ? { cancelledBy: 'claude-code' } : {}) });
               if (cliCancelled) {
                 const tool = toolNames.get(c.tool_use_id) || 'tool';
                 emit({ type: 'notice', level: 'warn', key: 'srv.notice.cliCancelled', vars: { tool }, message: `Claude Code cancelled ${tool} by itself (Crunch Code could not answer its question). The user did not refuse it.` });
@@ -1088,6 +1092,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 break;
               }
               const eq = asEquip(req.tool_name);
+              mouse?.note(req.tool_use_id, eq);
               if (privateSearch(req.tool_name) && (!eq?.searchPrivate || denied.has(req.tool_use_id) || !searchOriginMatches(req.tool_name, req))) {
                 if (signal) signal.removeEventListener('abort', onTurnAbort);
                 asking.delete(msg.request_id);

@@ -177,6 +177,13 @@ function firstPngInDir(dirPath) {
   }
 }
 
+// Mouse displays character_name on the cursor. Its bitmap font lacks '#'.
+export function cursorSessionLabel(session) {
+  const seq = session?.seq;
+  if (Number.isSafeInteger(seq) && seq > 0) return `No.${seq}`;
+  return session?.kind === 'gm' ? 'GM' : 'AI';
+}
+
 // Resolve a Crunch Code session's active character profile for crunch-mouse virtual cursor branding.
 // Priority: explicit characterId -> session.character -> 'kujira' (built-in mascot).
 export function resolveSessionCharacter({
@@ -332,6 +339,8 @@ export class ComputerUseClient {
     this._activeDiscovery = null;
     this._buf = '';
     this._nextId = 1;
+    // Invalidate pending observations even if a GM releases and reassigns the same cursor.
+    this.observationEpoch = 0;
     this._pending = new Map();
     this._closed = false;
     this._hooked = false;
@@ -477,6 +486,7 @@ export class ComputerUseClient {
         },
       });
       this._proc = child;
+      this.observationEpoch++;
       this._activeDiscovery = d;
       this._buf = '';
       this._serverInfo = null;
@@ -572,7 +582,15 @@ export class ComputerUseClient {
   }
 
   async callToolRaw(name, args = {}, opts = {}) {
-    await this.ensureReady();
+    if (['assign_window', 'unassign_window', 'handoff_window', 'emergency_stop', 'pause', 'resume'].includes(name)) {
+      this.observationEpoch++;
+    }
+    if (opts.observationEpoch !== undefined) {
+      // An automatic observation must never start a replacement Mouse process.
+      if (!this.isRunning() || opts.observationEpoch !== this.observationEpoch) throw new Error('Observation expired');
+    } else {
+      await this.ensureReady();
+    }
     const res = await this._sendRpc('tools/call', { name, arguments: args || {} }, opts);
     const items = res && Array.isArray(res.content) ? res.content : [];
     const textItem = items.find((c) => c && c.type === 'text' && typeof c.text === 'string');

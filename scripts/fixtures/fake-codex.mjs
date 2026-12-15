@@ -395,6 +395,30 @@ async function runTurn(params, thread, turnId) {
   // request_user_input (Codex 0.172): offered in Default mode only with the feature default_mode_request_user_input, and
   // sent only to a client that initialized with experimentalApi; without both the model is told it is unavailable.
   // Two questions: one with options and "other", one secret (its answer is echoed only as its length)
+  if (text.includes('[mouse-replay]')) {
+    const { replayMouse } = await import('./mouse-action-replay.mjs');
+    const url = JSON.parse(argOf('mcp_servers.crunch_mouse.url'));
+    const token = process.env[JSON.parse(argOf('mcp_servers.crunch_mouse.bearer_token_env_var'))];
+    const reply = await replayMouse({ url, token }, async (id, tool, input, other) => {
+      const server = other ? 'other' : 'crunch_mouse';
+      notify('item/started', { threadId, turnId, item: { type: 'mcpToolCall', id, server, tool, arguments: input, status: 'inProgress' } });
+      if (!other) {
+        const permission = await ask('mcpServer/elicitation/request', {
+          threadId, turnId, serverName: server, mode: 'form', message: 'Mouse?',
+          _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: tool, tool_params: input },
+          requestedSchema: { type: 'object', properties: {} },
+        });
+        if (permission?.action !== 'accept') throw new Error('Mouse permission');
+      }
+    }, (id, tool, content, failed) => {
+      notify('item/completed', { threadId, turnId, item: { type: 'mcpToolCall', id, status: failed ? 'failed' : 'completed',
+        result: { content }, error: failed ? { message: content[0].text } : null } });
+    });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: reply });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   if (text.includes('[crunch-search]')) {
     // Synthetic delayed discovery and permission exchange. Never echo arguments or credentials.
     const url = JSON.parse(argOf('mcp_servers.crunch_search.url'));

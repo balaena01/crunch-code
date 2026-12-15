@@ -831,6 +831,25 @@ const onLine = async (line) => {
       st('idle');
       return done();
     }
+    if (prompt.includes('[mouse-replay]')) {
+      st('running');
+      const { replayMouse } = await import('./mouse-action-replay.mjs');
+      const cfg = JSON.parse(fs.readFileSync(flag('--mcp-config'), 'utf8')).mcpServers['crunch-mouse'];
+      const reply = await replayMouse({ url: cfg.url, token: cfg.headers.Authorization.slice(7) }, async (id, tool, input, other) => {
+        const name = 'mcp__' + (other ? 'other' : 'crunch-mouse') + '__' + tool;
+        out({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null, session_id: session });
+        if (!other && (await askFor(id, name, input)).how !== 'ran') throw new Error('Mouse permission');
+      }, (id, tool, blocks, failed) => {
+        const content = blocks.map((b) => b.type === 'image'
+          ? { type: 'image', source: { type: 'base64', media_type: b.mimeType, data: b.data } } : b);
+        out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: !!failed }] },
+          parent_tool_use_id: null, session_id: session });
+      });
+      speak(reply);
+      result(reply);
+      st('idle');
+      return done();
+    }
     if (prompt.includes('[crunch-search]')) {
       st('running');
       const servers = JSON.parse(fs.readFileSync(flag('--mcp-config'), 'utf8')).mcpServers;
