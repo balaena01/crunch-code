@@ -238,6 +238,8 @@ function disclosure(notice, decide, readOnly) {
 }
 
 export function mountSearch() {
+  // (no page: the composer also runs in node checks with a small stand-in document)
+  if (typeof document === 'undefined' || typeof document.getElementById !== 'function' || typeof document.querySelector !== 'function') return;
   const transcript = document.getElementById('transcript');
   if (!transcript || document.querySelector('.cs-inbox')) return;
   const css = el('link');

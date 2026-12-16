@@ -78,6 +78,7 @@ const MASKED_REPO_RE = /^(?:project|proj_[0-9a-f]{6,12})$/i;
 const MASKED_DISTRO_RE = /^(?:distro|wsl_[0-9a-f]{6,12})$/i;
 const MASKED_WT_RE = /^(?:wt1|wt_[0-9a-f]{6,12})$/i;
 const MASKED_TMP_RE = /^(?:tmp|tmp_[0-9a-f]{6,12})$/i;
+const SHARED_TMP_RE = /^\/(?:var\/)?tmp\/?$/;
 const MASKED_DIR_RE = /^(?:root_\d+|dir_[0-9a-f]{6,12})$/i;
 
 // ── Path parsing regexes (Windows, Verbatim, file://, WSL, MSYS2/Cygwin, macOS, Linux) ──
@@ -687,6 +688,9 @@ export class TrajectoryMasker {
     if (!rawPath || typeof rawPath !== 'string') return;
     const norm = normalizeForMatch(rawPath);
     if (!norm || norm === '/') return;
+    // The shared system temp folder (Linux os.tmpdir() is /tmp) is not one run's folder: the general /tmp rule aliases
+    // its first folder (/tmp/<alias>/...). As a root it would keep that folder's name and mask its own output again.
+    if ((kind === 'temp' || kind === 'scratch') && SHARED_TMP_RE.test(norm)) return;
     if (this._knownRoots.some((r) => r.norm.toLowerCase() === norm.toLowerCase())) return;
     const winCanon = toWindowsDriveCanonical(norm);
     const repoName = splitSegments(norm).pop() || kind;

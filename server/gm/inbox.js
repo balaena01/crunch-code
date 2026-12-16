@@ -100,13 +100,17 @@ export class GmInbox {
       };
     } catch (err) {
       const broken = path.join(path.dirname(this.file), 'gm-inbox.broken.json');
+      let kept = false;
       try {
         fs.renameSync(this.file, broken);
+        kept = true;
       } catch {
         /* kept where it is: it is written over at the next change */
       }
       this.pauseUnsaved = this.state.noticePaused = true;
-      console.warn("  ! GameMaster's inbox could not be read. Automatic notices are paused.");
+      // (no parser message: it can quote the file's text)
+      const where = kept ? 'the file is kept as gm-inbox.broken.json' : 'the file could not be moved and is written over at the next change';
+      console.warn(`  ! GameMaster's inbox could not be read and starts empty; ${where}. Automatic notices are paused.`);
       this.items = [];
       this.seen = new Map();
     }
