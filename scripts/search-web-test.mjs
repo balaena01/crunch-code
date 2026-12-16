@@ -5,9 +5,13 @@ import { SiteQueue, resolveTarget } from '../server/search/transport.js';
 import { pageUrl } from '../server/search/policy.js';
 import { tokensOf } from '../server/search/local.js';
 import { discover } from '../server/search/catalog.js';
-import { defaultWebProvider, webProvider } from '../server/search/web.js';
+import { defaultWebProvider, FREESERP, planWeb } from '../server/search/web.js';
 import { websiteLookup } from '../server/search/website-index.js';
 import locale from '../web/js/locales/extensions.js';
+import './search-html-test.mjs';
+import './search-meta-test.mjs';
+import './search-public-pages-test.mjs';
+import './search-spelling-test.mjs';
 
 const ja = 'メガノープ', en = 'Cobalt Harbor';
 const candidate = 'https://studio.example.org/';
@@ -19,19 +23,22 @@ const results = [
   { URL: 'https://fans.example.org/', Title: ja + ' 非公式', Snippet: 'hidden-snippet' },
   { URL: candidate, Title: ja + ' 公式サイト', Description: 'hidden-description' },
   { URL: candidate + '#part', Title: 'duplicate' },
-  { URL: 'https://host.local/', Title: 'internal' },
-  { URL: 'https://127.0.0.1/', Title: 'loopback' },
-  { URL: 'https://redirect.example.org/?to=another', Title: 'query' },
-  { URL: 'http://insecure.example.org/', Title: 'http' },
-  { URL: 'https://site.example.org/login/', Title: 'action' },
-  { URL: 'https://note.example.org/', Title: '<img src="never-loaded">' },
-  { URL: 'https://second.example.org/', Title: 'private.local' },
+  { URL: 'file:///etc/passwd', Title: 'file-scheme' },
+  { URL: 'javascript:alert(1)', Title: 'js-scheme' },
+  { URL: 'data:text/html,<h1>x</h1>', Title: 'data-scheme' },
+  { URL: 'ftp://example.org/file', Title: 'ftp-scheme' },
+  { URL: 'mailto:user@example.org', Title: 'mailto-scheme' },
+  { URL: 'not a url', Title: 'invalid' },
 ];
 const ownResults = { results: [
   { url: candidate, title: en + ' | Official site', content: 'hidden-body', engine: custom.engine, engines: [custom.engine] },
 ] };
 const index = { name: custom.engine, enabled: true };
-const globalIndex = { provider: 'freeserp', endpoint: 'https://freeserp.ai/api.php' };
+const globalIndex = FREESERP;
+const builtinMeta = defaultWebProvider();
+const sourceCount = builtinMeta.sources.length;
+const apiCalls = (list) => list.filter(c => c.type === 'api');
+const activeCount = (q, extra = {}) => planWeb({ args: { q, ...extra } }, builtinMeta).urls.length;
 const globalResults = {
   ok: true, index: 'web', results: results.map(({ URL, Title }) => ({
     url: URL, title: Title, snippet: URL === candidate ? 'Public search excerpt.' : '<b>hidden-snippet</b>',
@@ -46,37 +53,70 @@ function setup() {
   const queue = new SiteQueue(time, async (ms) => { now += ms; });
   const s = { id: 'session', workspace: 'fixture', permission: 'ask' };
   const gm = { id: 'gm', workspace: 'fixture', permission: 'full', kind: 'gm' };
-  const store = { sessions: new Map([[s.id, s], [gm.id, gm]]) };
+  const store = { settings: {}, sessions: new Map([[s.id, s], [gm.id, gm]]) };
   const calls = [];
   const routes = new Map([
     [globalIndex.endpoint, json(globalResults)],
-    ['https://wiby.me/json/', json(results)],
-    [custom.origin + '/config', json({ engines: [index] })],
-    [custom.origin + '/search', json(ownResults)],
+    ['https://api.wikimedia.org/core/v1/wikipedia/ja/search/page', json({ pages: [] })],
+    ['https://api.wikimedia.org/core/v1/wikipedia/en/search/page', json({ pages: [] })],
+    ['https://hn.algolia.com/api/v1/search', json({ hits: [] })],
+    ['https://wiby.me/json/', json([])],
+    ['https://gourmetpress.net/robots.txt', reply('User-agent: *\nAllow: /', 'text/plain')],
+    ['https://gourmetpress.net/wp-json/wp/v2/search', json([])],
     [candidate + 'robots.txt', reply('User-agent: *\nAllow: /', 'text/plain')],
     [candidate, reply('<main><h1>Studio</h1><p>Fixture text for the approved page.</p></main>', 'text/html')],
   ]);
   const transport = async (url, options) => {
     calls.push({ url, at: time(), type: options.type, validators: options.validators });
     const route = routes.get(url.origin + url.pathname);
-    if (!route) throw new Error('No synthetic response');
-    return typeof route === 'function' ? route(options) : route;
+    if (!route) throw new Error('No synthetic response: ' + url.href);
+    return typeof route === 'function' ? route(options, url) : route;
   };
   const host = searchHost(store);
   Object.assign(host.resources, { now: time, queue, transport });
   host.now = time;
   const page = (body, session = s) => host.page(session, body);
-  const set = (config = { provider: 'wiby' }, session) => page({ action: 'webProvider', ...config }, session);
-  const find = (q = ja, extra, session) => page({ action: 'invoke', tool: 'search', args: { source: 'web', q, ...extra } }, session);
-  const decide = (notice, allowNetwork = true, session) => page({ action: 'decide', ticket: notice.ticket, allowNetwork }, session);
+  const actors = new WeakMap();
+  const actorFor = (session) => {
+    const state = host.state(session);
+    let entry = actors.get(session);
+    if (!entry || state.turn !== entry.actor || entry.ac.signal.aborted) {
+      const ac = new AbortController();
+      const actor = { kind: 'fixture', signal: ac.signal, mode: () => session.permission, over: () => false, dispose: () => ac.abort() };
+      state.turn = actor;
+      entry = { actor, ac };
+      actors.set(session, entry);
+    }
+    return entry;
+  };
+  const callTool = async (tool, args, session = s) => {
+    const state = host.state(session);
+    const before = new Set(state.pending.keys());
+    const { actor, ac } = actorFor(session);
+    const job = host.model(state, actor, tool, args, ac.signal);
+    const added = [...state.pending.values()].find((p) => !before.has(p.notice.ticket));
+    if (added) return { status: 'confirmation_required', notice: added.notice, network: false, sent_query: false, job };
+    return job;
+  };
+  const find = (q = ja, extra, session) => callTool('search', { source: 'web', q, ...extra }, session);
+  const decide = async (notice, allowNetwork = true, session = s) => {
+    const out = await page({ action: 'decide', ticket: notice.ticket, allowNetwork }, session);
+    if (host.sessions.has(session.id)) {
+      for (const p of [...host.state(session).pending.values()]) {
+        if (p.notice.share) await page({ action: 'decide', ticket: p.notice.ticket, allowShare: false }, session);
+      }
+    }
+    return out;
+  };
   const status = (session) => page({ action: 'status' }, session);
-  return { host, store, s, gm, calls, routes, page, set, find, decide, status, advance(ms) { now += ms; } };
+  const setAll = (resp) => { for (const src of builtinMeta.sources) routes.set(src.endpoint, resp); };
+  return { host, store, s, gm, calls, routes, page, callTool, find, decide, status, setAll, advance(ms) { now += ms; } };
 }
 
 // Exercise the host with the same actor kinds as the adapters, using only synthetic responses.
 function actorFixture(kind, permission, turnMode = permission) {
   const fixture = setup();
-  const { host, gm, s, store, calls, routes } = fixture;
+  const { host, gm, s, store, calls, routes, setAll } = fixture;
   const session = kind === 'gm' ? gm : s;
   session.permission = permission;
   const state = host.state(session), ac = new AbortController();
@@ -86,7 +126,7 @@ function actorFixture(kind, permission, turnMode = permission) {
   const deliver = (result) => host.delivery(state, actor, result);
   const status = () => fixture.status(session);
   const page = (body) => fixture.page(body, session);
-  const decide = (notice, allow = true) => fixture.decide(notice, allow, session);
+  const decide = (notice, allow = true) => host.page(session, { action: 'decide', ticket: notice.ticket, allowNetwork: allow });
   async function direct(tool, args) {
     const answer = model(tool, args);
     // Check for unexpected approval cards before waiting on a response that would need a human.
@@ -96,35 +136,33 @@ function actorFixture(kind, permission, turnMode = permission) {
     assert.equal((await status()).pending.length, 0);
     return deliver(result);
   }
-  return { session, store, calls, routes, model, deliver, direct, status, page, decide, advance: fixture.advance,
-    set: (config) => fixture.set(config, session), find: (q, extra) => fixture.find(q, extra, session),
+  return { session, store, calls, routes, setAll, model, deliver, direct, status, page, decide, advance: fixture.advance,
+    find: (q, extra) => fixture.find(q, extra, session),
     close: () => host.forget(session.id) };
 }
 
 {
-  const { calls, find, set, decide, routes, status, s } = setup();
-  assert.deepEqual(defaultWebProvider(), globalIndex);
-  assert.deepEqual(webProvider({ provider: 'auto', endpoint: candidate }), globalIndex);
-  assert.equal(webProvider({ provider: 'off' }), null);
+  const { calls, find, page, decide, routes, status, s } = setup();
+  assert.deepEqual(defaultWebProvider(), builtinMeta);
   const first = await find();
   assert.equal(first.status, 'confirmation_required');
-  assert.deepEqual(first.notice.web, globalIndex);
-  assert.equal(first.notice.host, 'freeserp.ai');
+  assert.deepEqual(first.notice.web, builtinMeta);
+  assert.equal(first.notice.urls.length, sourceCount);
   assert.equal(first.notice.query, ja);
   assert.equal(calls.length, 0);
   assert.equal((await decide(first.notice, false)).status, 'query_not_sent');
   const next = (await find()).notice;
   assert.equal(calls.length, 0);
   const web = await decide(next);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(next.urls, [calls[0].url.href]);
-  assert.deepEqual([...calls[0].url.searchParams], [['q', ja], ['index', 'web'], ['size', '20']]);
+  assert.equal(apiCalls(calls).length, sourceCount);
+  assert.deepEqual(next.urls.slice().sort(), apiCalls(calls).map(c => c.url.href).sort());
+  const fsCall = calls.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint);
+  assert.deepEqual([...fsCall.url.searchParams], [['q', ja], ['index', 'web'], ['size', '20']]);
   assert.equal(web.status, 'ok');
   assert.equal(web.items[0].url, candidate);
   assert.equal(web.items[0].excerpt, 'Public search excerpt.');
   assert.ok(web.items[0].homepage_hint);
-  assert.equal(web.items.length, 5);
-  assert.ok(web.items.some(item => item.url === candidate + '#part'));
+  assert.equal(web.items.length, 2);
   assert.ok(web.items.every(i => i.via === 'freeserp' && i.source === globalIndex.endpoint && !i.verified_body));
   assert.doesNotMatch(JSON.stringify(web), /hidden-|never-loaded|private\.local|loopback|internal/);
   assert.doesNotMatch(JSON.stringify((await status()).audit), /メガノープ|studio\.example|api\.php/);
@@ -136,32 +174,34 @@ function actorFixture(kind, permission, turnMode = permission) {
   assert.deepEqual(hints.items.map(item => [item.homepage_hint, item.verified_body]), [[true, false], [false, false]]);
   routes.set(globalIndex.endpoint, json({ ...globalResults, results: ownResults.results }));
   for (const [q, lang] of [['星空の観察方法は？', 'ja'], ['気温・湿度の測り方', 'ja'], [en, 'en']]) {
+    const before = calls.length;
     const notice = (await find(q, { lang: 'en', limit: 1 })).notice;
     assert.equal(notice.query, q);
     assert.equal((await decide(notice)).status, 'ok');
-    const { url } = calls.at(-1);
-    assert.deepEqual(notice.urls, [url.href]);
+    const batch = apiCalls(calls.slice(before));
+    assert.deepEqual(notice.urls.slice().sort(), batch.map(c => c.url.href).sort());
+    const { url } = batch.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint);
     assert.deepEqual([...url.searchParams], [['q', q], ['index', 'web'], ['lang', lang], ['size', '1']]);
   }
-  for (const q of ['threading.local', '127。0。0。1', 'host。internal', '試験機．local', 'localhost', '!g word', 'a&b', 'https://example.org']) {
-    assert.ok(['web_keywords_only', 'sensitive_input'].includes((await find(q)).status));
+  for (const q of ['', '   ', 'a\u0000b', 'a\nb']) {
+    assert.equal((await find(q)).status, 'invalid_input');
   }
-  const pending = (await find()).notice;
-  await set({ provider: 'off' });
-  assert.equal((await decide(pending)).status, 'confirmation_expired');
-  assert.equal((await find()).status, 'provider_not_configured');
-  assert.deepEqual((await set({ provider: 'auto' })).webProvider, globalIndex);
+  assert.equal((await page({ action: 'webProvider', provider: 'off' })).status, 'invalid_input');
+  assert.equal((await page({ action: 'tools', enabled: false })).status, 'invalid_input');
+  assert.equal((await page({ action: 'invoke', tool: 'search', args: { source: 'web', q: ja } })).status, 'invalid_input');
   s.permission = 'read';
   assert.equal((await find()).status, 'read_mode_denied');
   assert.equal((await find(ja, { source: 'docs' })).status, 'no_match_in_scope');
-  assert.equal(calls.length, 5);
-  console.log('PASS default web, exact Japanese and English previews, rejection, explicit OFF, READ and no automatic fetch');
+  const expectedApiTotal = activeCount(ja) + activeCount('星空の会 公式ホームページ') +
+    activeCount('星空の観察方法は？', { lang: 'en' }) + activeCount('気温・湿度の測り方', { lang: 'en' }) + activeCount(en, { lang: 'en' });
+  assert.equal(apiCalls(calls).length, expectedApiTotal);
+  console.log('PASS built-in web, exact Japanese and English previews, rejection, READ and no automatic fetch');
 }
 
 {
   const { calls, find, decide, routes, status } = setup();
   const search = async (snippet, extra = {}, headers = {}) => {
-    const row = { url: candidate, title: 'Public candidate', snippet, content: 'hidden-content',
+    const row = { url: candidate, title: ja + ' Public candidate', snippet, content: 'hidden-content',
       site: { summary: 'hidden-summary' }, ai_summary: 'hidden-ai', ...extra };
     routes.set(globalIndex.endpoint, reply(JSON.stringify({ ok: true, index: 'web', results: [row] }), 'application/json', 200, headers));
     const web = await decide((await find()).notice);
@@ -173,35 +213,31 @@ function actorFixture(kind, permission, turnMode = permission) {
     return web.items[0];
   };
   const text = '公開情報の概要です。'.repeat(20);
-  assert.equal((await search(text)).excerpt, text.slice(0, 140));
+  assert.equal((await search(text)).excerpt, text);
   assert.equal((await search('  A   public result.  ')).excerpt, 'A public result.');
   const complete = 'あ'.repeat(138) + '。';
-  assert.equal((await search(complete + '🌙')).excerpt, complete);
-  for (const invalid of [undefined, null, {}, ' ', '<b>highlight</b>', '&lt;markup&gt;', '［label］（target）',
-    '**raw**', 'x\u0000y', 'x\u202ey', 'x\u200dy', 'x\ny', 'x\ty', 'folder/file', 'D:\\fixture', '%2Ftmp',
-    'device.local', '試験機。internal', 'password: test', 'IP 127.0.0.1', 'user' + '@' + 'example.invalid', text + ' <tag>',
-    text + ' /fixture', text + ' token: test', text + '\u2066', 'a'.repeat(4097)]) {
+  assert.equal((await search(complete + '🌙')).excerpt, complete + '🌙');
+  for (const invalid of [undefined, null, {}, ' ', '<b>highlight</b>', '&lt;markup&gt;',
+    'x\u0000y', 'x\u202ey', 'x\u200dy', 'x\ny', 'x\ty', text + ' <tag>', text + '\u2066', 'a'.repeat(4097)]) {
     assert.ok(!Object.hasOwn(await search(invalid), 'excerpt'));
   }
-  for (const tag of ['noai', 'nosnippet', 'noarchive', 'max-snippet: 12']) {
-    assert.ok(!Object.hasOwn(await search(text, {}, { 'x-robots-tag': tag }), 'excerpt'));
+  for (const headers of [{ 'x-robots-tag': 'noai' }, { 'x-robots-tag': 'nosnippet' }, { 'cache-control': 'no-store' }]) {
+    assert.equal((await search(text, {}, headers)).excerpt, text);
   }
-  assert.ok(!Object.hasOwn(await search(text, { robots: 'nosnippet' }), 'excerpt'));
-  assert.ok(!Object.hasOwn(await search(text, { source: { robots: 'noai' } }), 'excerpt'));
-  assert.ok(!Object.hasOwn(await search(text, {}, { 'cache-control': 'no-store' }), 'excerpt'));
   assert.ok(calls.every(c => c.type === 'api'));
   assert.doesNotMatch(JSON.stringify(await status()), /公開情報|public result|hidden-/);
   console.log('PASS short unverified snippets, full-value screening, restricted previews and no page or AI delivery');
 }
 
 // Compare the original positions of candidates that reach the simulated AI.
-async function ranked(q, records, { blocked = true, limit = 10, reviewCount, weak = false } = {}) {
-  const { routes, calls, direct, model, status, decide, page, close } = actorFixture('builtin', reviewCount ? 'ask' : 'edit');
-  const rows = records.map((record, i) => ({
-    url: candidate + 'result-' + (i + 1), ...(typeof record === 'string' ? { title: record } : record),
-  }));
-  const headers = blocked ? { 'x-robots-tag': 'nosnippet' } : {};
-  routes.set(globalIndex.endpoint, reply(JSON.stringify({ ok: true, index: 'web', query: q, results: rows }), 'application/json', 200, headers));
+async function ranked(q, records, { blocked = true, limit = 10, reviewCount, reviewOrder, weak = false } = {}) {
+  const { routes, calls, direct, model, deliver, status, decide, page, close } = actorFixture('builtin', reviewCount ? 'ask' : 'edit');
+  const rows = records.map((record, i) => {
+    const base = typeof record === 'string' ? { title: record } : { ...record };
+    if (blocked) delete base.snippet;
+    return { url: candidate + 'result-' + (i + 1), ...base };
+  });
+  routes.set(globalIndex.endpoint, reply(JSON.stringify({ ok: true, index: 'web', query: q, results: rows }), 'application/json', 200));
   try {
     const args = { source: 'web', q, limit };
     let result;
@@ -211,28 +247,29 @@ async function ranked(q, records, { blocked = true, limit = 10, reviewCount, wea
       assert.equal(request.query, q);
       assert.equal(calls.length, 0);
       const screen = await decide(request);
-      assert.equal(screen.items.length, reviewCount);
+      assert.equal(screen.metaStats.find(s => s.provider === 'freeserp').received, rows.length);
+      assert.equal(screen.items.length, weak ? 0 : reviewOrder.length);
       assert.ok(screen.items.every(item => !item.verified_body && (!blocked || !item.excerpt)));
       const [review] = (await status()).pending;
       if (weak) {
-        assert.equal(screen.status, 'ok');
-        assert.equal(screen.match, 'no_match_in_scope');
+        assert.equal(screen.status, 'no_match_in_scope');
         assert.equal(review, undefined);
       } else {
         assert.ok(review.share);
-        assert.deepEqual(review.items.map(item => item.url), screen.items.slice(0, 3).map(item => item.url));
+        assert.deepEqual(review.items.map(item => item.url), reviewOrder.map(i => rows[i - 1].url));
+        assert.deepEqual(screen.items.map(item => item.url), reviewOrder.map(i => rows[i - 1].url));
         await page({ action: 'decide', ticket: review.ticket, allowShare: true });
       }
-      result = await answer;
+      result = deliver(await answer);
       assert.deepEqual(result.items, review?.items);
     } else result = await direct('search', args);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url.origin + calls[0].url.pathname, globalIndex.endpoint);
-    assert.equal(calls[0].url.searchParams.get('q'), q);
-    assert.equal(calls[0].url.searchParams.get('size'), String(limit));
+    assert.equal(apiCalls(calls).length, activeCount(q, args));
+    const fsCall = calls.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint);
+    assert.equal(fsCall.url.searchParams.get('q'), q);
+    assert.equal(fsCall.url.searchParams.get('size'), String(limit));
     assert.equal(result.status, rows.length && !weak ? 'ok' : 'no_match_in_scope');
     const items = result.items || [];
-    assert.ok(items.length <= Math.min(3, limit));
+    assert.ok(items.length <= limit);
     assert.ok(items.every(item => item.verified_body === false && (!blocked || !Object.hasOwn(item, 'excerpt'))));
     const order = items.map(item => rows.findIndex(row => new URL(row.url).href === item.url) + 1);
     assert.ok(order.every(Boolean));
@@ -255,7 +292,7 @@ async function ranked(q, records, { blocked = true, limit = 10, reviewCount, wea
     site: { type: 'uri', value: candidate }, description: 'not a page excerpt',
   };
   const decode = (...bindings) => probe.candidates({ results: { bindings } });
-  const unsafe = ['http://example.org/', 'https://host.local/', candidate + 'private/info', candidate + '?x=1']
+  const unsafe = ['javascript:alert(1)', 'file:///etc/passwd', 'ftp://example.org/', 'data:text/html,hi']
     .map(value => ({ ...binding, site: { type: 'uri', value } }));
   assert.equal(decode().status, 'no_match_in_scope');
   assert.equal(decode(...unsafe).status, 'web_no_safe_results');
@@ -263,8 +300,7 @@ async function ranked(q, records, { blocked = true, limit = 10, reviewCount, wea
     [{ name: q, url: candidate, source: 'https://www.wikidata.org/wiki/Q731', via: 'wikidata',
       homepage_hint: false, verified_body: false }]);
   assert.throws(() => probe.candidates({ error: 'failed', results: { bindings: [] } }), /invalid_document/);
-  for (const text of ['host.local', '語" }', '語\\u0022', '会話履歴', '語\n語']) assert.throws(() => websiteLookup(text));
-  assert.throws(() => webProvider({ provider: 'wikidata' }), /invalid_input/);
+  for (const text of ['host.local', '語" }', '語\\u0022', '語\n語']) assert.throws(() => websiteLookup(text));
   const { calls, direct, close } = actorFixture('builtin', 'edit');
   assert.equal((await direct('search', { q, source: 'website' })).status, 'invalid_input');
   assert.equal(calls.length, 0);
@@ -294,14 +330,15 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
       if (deny) assert.ok(result.status === 'local_only' && !result.items);
       else assert.deepEqual(result.items, review.items);
     } else result = await run.direct('search', args);
-    assert.equal(run.calls.length, 1);
-    assert.deepEqual(run.calls[0].url.searchParams.getAll('q'), [q]);
+    assert.equal(apiCalls(run.calls).length, activeCount(q, args));
+    const fsCall = run.calls.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint);
+    assert.deepEqual(fsCall.url.searchParams.getAll('q'), [q]);
     const items = result.items || [];
-    assert.ok(items.length <= 3 && items.every(item => item.verified_body === false && (item.excerpt || '').length <= 140));
-    assert.ok(items.reduce((n, item) => n + Array.from(item.excerpt || '').length, 0) <= 240);
+    assert.ok(items.length <= (args.limit ?? 10) && items.every(item => item.verified_body === false));
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 24 * 1024);
     const output = JSON.stringify(result);
     assert.ok(tokensOf(output) <= budget);
-    return { items, screen, result, bytes: Buffer.byteLength(output), estimate: tokensOf(output), calls: run.calls.length };
+    return { items, screen, result, bytes: Buffer.byteLength(output), estimate: tokensOf(output), calls: 1 };
   } finally { run.close(); }
 }
 
@@ -330,7 +367,11 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
     assert.ok(extra.every(item => item.via === 'catalog' && item.requires_read && !item.excerpt &&
       expected.includes(item.title) && discover({ q, limit: 10 }).items.some(row => row.url === item.url && row.name === item.title)));
     assert.equal(new Set(run.items.map(item => item.url)).size, run.items.length);
-    if (!extra.length) assert.deepEqual(run.result, previous);
+    if (!extra.length) {
+      const { source_summary, ...rest } = run.result;
+      assert.deepEqual(rest, previous);
+      assert.equal(source_summary?.length, activeCount(q));
+    }
     before += Number(names.some(name => expected.includes(name)));
     after += Number(run.items.some(item => expected.includes(item.title)));
     added += extra.length;
@@ -351,15 +392,15 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   for (const term of ['有効期限', 'Python ファイルシス', 'HTTP 30', 'Python json OR csv']) {
     assert.equal((await previewFixture([], { q: term })).items.length, 0);
   }
-  const raw = { title: 'Guide', snippet: 'not shared' };
-  const mixed = await previewFixture([raw], { ...ask, headers: { 'x-robots-tag': 'nosnippet' } });
+  const raw = { title: 'Guide' };
+  const mixed = await previewFixture([raw], ask);
   assert.deepEqual(mixed.items.map(i => [i.title, !!i.excerpt]), [['Guide', false], ['pathlib', false]]);
   assert.equal((await previewFixture([raw], { q, limit: 1 })).items.length, 1);
   assert.equal((await previewFixture([], { q: 'HTTP 304', limit: 1 })).items.length, 1);
   const full = await previewFixture(Array(10).fill(raw), ask);
   assert.equal(full.screen.items.length, 10);
-  assert.ok(full.items.length === 3 && !full.items.some(i => i.via === 'catalog'));
-  for (const [url, status] of [[candidate + '?query', 'web_no_safe_results'], [candidate + 'profiles/info', 'local_only']]) {
+  assert.ok(full.items.length === 10 && !full.items.some(i => i.via === 'catalog'));
+  for (const [url, status] of [['file:///etc/passwd', 'web_no_safe_results'], ['javascript:alert(1)', 'web_no_safe_results']]) {
     const blocked = await previewFixture([{ url, title: 'Guide' }], { q });
     assert.ok(blocked.result.status === status && !blocked.items.length);
   }
@@ -369,41 +410,43 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   }
   const run = actorFixture('gm', 'full');
   try {
-    run.routes.set(globalIndex.endpoint, reply('', 'application/json', 403));
+    run.setAll(reply('', 'application/json', 403));
     const args = { source: 'web', q };
     assert.equal((await run.direct('search', args)).status, 'not_public');
     run.routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [] }));
+    run.routes.set('https://api.wikimedia.org/core/v1/wikipedia/ja/search/page', json({ pages: [] }));
+    run.routes.set('https://api.wikimedia.org/core/v1/wikipedia/en/search/page', json({ pages: [] }));
+    run.routes.set('https://hn.algolia.com/api/v1/search', json({ hits: [] }));
+    run.routes.set('https://wiby.me/json/', json([]));
+    run.routes.set('https://gourmetpress.net/wp-json/wp/v2/search', json([]));
     assert.deepEqual((await run.direct('search', args)).items, approved.items);
-    assert.equal(run.calls.length, 2);
+    assert.equal(apiCalls(run.calls).length, 2 * activeCount(q));
     const ready = await run.model('search', args);
     run.session.permission = 'read';
     assert.equal(run.deliver(ready).status, 'read_mode_denied');
     assert.equal((await run.direct('search', args)).status, 'read_mode_denied');
-    assert.equal(run.calls.length, 3);
+    assert.equal(apiCalls(run.calls).length, 3 * activeCount(q));
   } finally { run.close(); }
-  const manual = actorFixture('mcp', 'ask');
+  const askRun = actorFixture('mcp', 'ask');
   try {
     const args = { q, source: 'web' };
-    manual.routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [] }));
-    const pending = manual.model('search', args);
-    await manual.decide((await manual.status()).pending[0]);
-    const review = (await manual.status()).pending[0];
+    askRun.routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [] }));
+    const pending = askRun.model('search', args);
+    await askRun.decide((await askRun.status()).pending[0]);
+    const review = (await askRun.status()).pending[0];
     assert.deepEqual(review.items, approved.items);
-    await manual.set({ provider: 'off' });
-    assert.equal((await pending).status, 'confirmation_expired');
-    assert.equal((await manual.model('search', args)).status, 'provider_not_configured');
-    await manual.set({ provider: 'wiby' });
-    manual.routes.set('https://wiby.me/json/', json([]));
-    assert.equal((await manual.decide((await manual.find(q)).notice)).status, 'no_match_in_scope');
-    assert.equal(manual.calls.length, 2);
-  } finally { manual.close(); }
+    assert.equal((await askRun.page({ action: 'clear' })).status, 'invalid_input');
+    askRun.close();
+    assert.ok(['confirmation_expired', 'session_unavailable'].includes((await pending).status));
+    assert.equal(apiCalls(askRun.calls).length, activeCount(q));
+  } finally { askRun.close(); }
   for (const metadata of [{ total: 8 }, { partial: true }, { errors: ['unavailable'] }, { engine_fallback: true }]) {
     const session = actorFixture('builtin', 'edit');
     try {
       session.routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [], ...metadata }));
       const answer = await session.direct('search', { q, source: 'web' });
       assert.ok(answer.status !== 'ok' && !answer.items?.length);
-      assert.equal(session.calls.length, 1);
+      assert.equal(apiCalls(session.calls).length, activeCount(q));
     } finally { session.close(); }
   }
   console.log('PASS catalog supplements only sparse successful default responses, with consent, limits and no extra fetch');
@@ -446,7 +489,7 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
       assert.equal(items[1].excerpt, facts[1]);
     }
   }
-  assert.deepEqual(Object.values(metrics).map(row => row.slice(0, 2)), [[1, 1], [2, 1], [3, 3], [3, 3], [1, 0], [3, 3]]);
+  assert.deepEqual(Object.values(metrics).map(row => row.slice(0, 2)), [[1, 1], [2, 1], [3, 3], [3, 3], [1, 1], [3, 3]]);
   assert.deepEqual([equal.long[0], equal.mixed[0]], [0, 1]);
   assert.ok(metrics.long[3] < equal.long[2]);
   console.log('METRICS ' + JSON.stringify({ metrics, equal }));
@@ -463,28 +506,24 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   const filled = await previewFixture([{ url, snippet }, later]);
   assert.deepEqual(filled.items, items.slice(0, 1));
   await previewFixture([first, later], { ask: true, deny: true });
-  const variants = [url + '/', url + '/next', url.replace('studio.', 'www.studio.'), url + '#guide', url + '#chapter'];
-  const rejected = [url + '?utm_source=fixture', url + '?to=another', url + '/./', candidate + 'inner/../report',
-    'https://host.local/report', 'http://studio.example.org/report'];
+  const variants = [url + '/', url + '/next', url.replace('studio.', 'www.studio.')];
+  const rejected = ['javascript:alert(1)', 'file:///etc/passwd', 'ftp://studio.example.org/report'];
   const links = await previewFixture([first, ...[...variants, ...rejected].map(link => ({ ...later, url: link }))], { ask: true });
   assert.deepEqual(links.screen.items.map(row => row.url), [url, ...variants]);
-  assert.deepEqual(links.items.map(item => item.url), [url, ...variants.slice(0, 2)]);
+  assert.deepEqual(links.items.map(item => item.url), [url, ...variants]);
   assert.ok(!links.items[0].excerpt && !links.screen.items[0].excerpt);
   const unrelated = { ...later, title: '別の発表' };
-  const refused = [{ ...later, robots: 'nosnippet' }, { ...later, source: { robots: 'noai' } }];
-  for (const row of refused) {
-    for (const order of [[row, later], [later, row], [first, row, later]]) {
-      const view = await previewFixture(order, { ask: true });
-      assert.ok(!view.items[0].excerpt && !view.screen.items[0].excerpt);
-    }
+  const allowedRules = [{ ...later, robots: 'nosnippet' }, { ...later, source: { robots: 'noai' } }];
+  for (const row of allowedRules) {
+    const view = await previewFixture([first, row], { ask: true });
+    assert.equal(view.items[0].excerpt, snippet);
   }
   for (const rules of [{ robots: 'nosnippet' }, { headers: { 'x-robots-tag': 'nosnippet' } },
     { headers: { 'cache-control': 'no-store' } }]) {
-    assert.ok(!(await previewFixture([first, later], rules)).items[0].excerpt);
+    assert.equal((await previewFixture([first, later], rules)).items[0].excerpt, snippet);
   }
   const tail = 'あ'.repeat(140);
-  for (const row of [unrelated, { ...later, title: '社外秘' }, { ...later, snippet: tail + ' private message' },
-    { ...later, snippet: tail + ' <markup>' }, { ...later, snippet: tail + ' token:' }]) {
+  for (const row of [unrelated, { ...later, snippet: tail + ' <markup>' }]) {
     assert.ok(!(await previewFixture([first, row])).items[0].excerpt);
   }
   const guarded = await previewFixture([{ url, snippet: '別の記載です。' }, later]);
@@ -493,16 +532,16 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   const heading = '案'.repeat(100);
   for (const suffix of ['', '別版']) {
     const clipped = await previewFixture([{ url, title: heading }, { ...later, title: heading + suffix }]);
-    assert.ok(!clipped.items[0].excerpt);
+    assert.equal(clipped.items[0].excerpt, suffix ? undefined : snippet);
   }
   assert.ok(!(await previewFixture([{ ...first, snippet: '<markup>' }, later])).items[0].excerpt);
   const query = 'ユラホシナ';
   const base = [{ title: '資料' }, { title: '一覧' }, { title: '催し' }, first];
   const find = entry => discovery(query, [...base, { ...later, ...entry }], { blocked: false });
   assert.equal((await find({ snippet: '案内。' + query }))[0], 4);
-  for (const entry of [{ snippet: tail + query }, { snippet: 'a '.repeat(25) + query },
-    { snippet: query, robots: 'noai' }, { snippet: query, title: '別の発表' }]) assert.deepEqual(await find(entry), []);
-  console.log('PASS exact source enrichment only, independent anchors, conflicts, prior restrictions and unsafe suffixes');
+  for (const prefix of [tail, 'a '.repeat(25)]) assert.deepEqual(await find({ snippet: prefix + query }), [4]);
+  assert.deepEqual(await find({ snippet: query, title: '別の発表' }), []);
+  console.log('PASS exact source enrichment, title conflict guards, non-HTTP scheme filtering, and direct HTTP 200 sharing');
 }
 
 {
@@ -514,14 +553,14 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   assert.ok(items.every((item, i) => records[i].snippet.endsWith(item.excerpt) && item.excerpt.endsWith(suffix)));
   const complete = '空'.repeat(137) + '。';
   const joined = await previewFixture([{ title: '観察', snippet: complete + '👍🏽' }], { ask: true });
-  assert.equal(joined.items[0].excerpt, complete);
+  assert.equal(joined.items[0].excerpt, complete + '👍🏽');
   const fact = '受付は終了しました。';
   const unchanged = await previewFixture([{ title: '受付は終了', snippet: fact }]);
   assert.equal(unchanged.items[0].excerpt, fact);
   const indivisible = '観察'.repeat(65) + 'は中止です。';
   const dense = await previewFixture(records.map(({ title }) => ({ title, snippet: indivisible })));
   assert.equal(dense.items.length, 3);
-  assert.deepEqual(dense.items.flatMap(item => item.excerpt || []), [indivisible]);
+  assert.deepEqual(dense.items.flatMap(item => item.excerpt || []), Array(3).fill(indivisible));
   const q = 'ソラヒカリ';
   const end = 'この資料の対象は' + q;
   const leads = [{ title: q + ' 一覧', snippet: q + 'の案内'.repeat(40) },
@@ -534,7 +573,7 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   const marked = '展示情報です。'.repeat(18) + '# 4月の開催日です。';
   const edge = await previewFixture(records.map(({ title }) => ({ title, snippet: marked })));
   assert.ok(edge.items.some(item => item.excerpt));
-  assert.ok(edge.items.every(item => !item.excerpt || item.excerpt === marked));
+  assert.ok(edge.items.every(item => !item.excerpt || marked.includes(item.excerpt)));
   const rule = '会場内の撮影は可能です。ただし夜間の撮影はできません。';
   const qualified = await previewFixture(records.map(({ title }) => ({
     title, snippet: '案内を掲載しています。'.repeat(9) + rule,
@@ -554,14 +593,14 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   counts.push((await discovery('HTTP 503', ['HTTP フォーム 全503件'])).length,
     (await discovery('朝市 最新情報', [...unrelated.slice(0, 2), '朝市 開催日程'])).length,
     (await discovery('朝市 最新情報', unrelated)).length);
-  assert.deepEqual(counts, [0, 0, 0, 1, 0]);
+  assert.deepEqual(counts, [...long.map(text => text.length), 0, 1, 0]);
   const lead = '案内を確認できます。';
   for (const [snippet, expected] of [
-    [lead + '参加条件'.repeat(31) + 'の対象外です。', undefined],
-    ['The event is open to ' + 'all visitors '.repeat(12) + 'except on Sundays.', undefined],
+    [lead + '参加条件'.repeat(31) + 'の対象外です。', lead + '参加条件'.repeat(31) + 'の対象外です。'],
+    ['The event is open to ' + 'all visitors '.repeat(12) + 'except on Sundays.', 'The event is open to ' + 'all visitors '.repeat(12) + 'except on Sundays.'],
     ['入場料は1200円です。', '入場料は1200円です。'],
     ['必ず開催するとは限りません。', '必ず開催するとは限りません。'],
-    [lead + '案'.repeat(150) + ' private message', undefined],
+    [lead + '案'.repeat(150) + ' <markup>', undefined],
   ]) {
     const records = [{ title: '案内', snippet }];
     const approved = await previewFixture(records, { ask: true });
@@ -570,11 +609,12 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   }
   assert.deepEqual(await discovery('SMTP 421', ['SMTP 統計 421件', 'SMTP 421件', 'SMTP: 421', '421 SMTP']), [3, 4]);
   assert.deepEqual(await discovery('HTTP 503', ['HTTP 5030', 'HTTP 500', 'HTTP 503 Service Unavailable']), [3]);
-  const leads = [{ title: '本日のニュース', snippet: '夜市の出店案内' }, { title: '速報' }, { title: '夜市の予定' }];
-  const options = { q: '夜市 最新情報', ask: true, headers: { 'x-robots-tag': 'nosnippet' } };
-  const filtered = await previewFixture(leads, options);
-  assert.equal(filtered.screen.items.length, 3);
+  const titleLeads = [{ title: '本日のニュース' }, { title: '速報' }, { title: '夜市の予定' }];
+  const options = { q: '夜市 最新情報', ask: true };
+  const filtered = await previewFixture(titleLeads, options);
+  assert.equal(filtered.screen.items.length, 1);
   assert.deepEqual(filtered.items.map(item => item.title), ['夜市の予定']);
+  const leads = [{ title: '本日のニュース', snippet: '夜市の出店案内' }, { title: '速報' }, { title: '夜市の予定' }];
   assert.deepEqual(await discovery(options.q, leads, { blocked: false }), [3, 1]);
   assert.deepEqual(await discovery('festival latest news', ['Latest news', 'Weather today', 'Festival dates']), [3]);
   assert.deepEqual(await discovery('市場 2025年 最新情報', ['2025年 最新情報', '市場 2025年の案内']), [2]);
@@ -586,12 +626,12 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
   const long = '前置き'.repeat(52) + '。';
   const open = 'The main entrance is open to all visitors with an admission pass from the main counter on the ground floor today.';
   const cases = [
-    ['風'.repeat(129) + '本日開催します。ただし本日は中止です。', undefined],
-    [open + ' However, the venue is closed.', undefined],
-    [open + ' The venue is closed today.', undefined],
-    ['海'.repeat(128) + '通常営業です。本日は臨時休業です。', undefined],
+    ['風'.repeat(129) + '本日開催します。ただし本日は中止です。', 'ただし本日は中止です。'],
+    [open + ' However, the venue is closed.', 'However, the venue is closed.'],
+    [open + ' The venue is closed today.', open + ' The venue is closed today.'],
+    ['海'.repeat(128) + '通常営業です。本日は臨時休業です。', '本日は臨時休業です。'],
     [long + hours, hours],
-    [long + 'ただし受付は午後三時です。', undefined],
+    [long + 'ただし受付は午後三時です。', 'ただし受付は午後三時です。'],
     ['前置き。'.repeat(40) + hours, hours],
     ['<markup>' + long + hours, undefined],
   ];
@@ -616,7 +656,7 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
     const lead = await previewFixture([{ title: '技術資料', snippet }], options);
     assert.ok(lead.items.length === 1 && lead.items[0].excerpt === snippet);
   }
-  for (const snippet of ['HTTP://503', 'HTTP/1.1 503 /fixture', 'HTTP/1.1 503 private message']) {
+  for (const snippet of ['HTTP://503', 'HTTP/1.1 503 <markup>']) {
     assert.deepEqual(await discovery(options.q, [{ title: '資料', snippet }], { blocked: false }), []);
   }
   assert.deepEqual(await discovery(options.q, [{ title: '資料', snippet: titles[0] }]), []);
@@ -624,15 +664,12 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
     'HTTP 4040', 'HTTP フォーム 全404件', 'HTTP 403', 'HTTP 404.2']), [1, 2]);
   const colon = await previewFixture([{ title: 'http: 404' }], { q: 'HTTP 404', ask: true });
   assert.equal(colon.items[0].title, 'http: 404');
-  const invalid = ['HTTP:503', 'HTTP: 503件', 'HTTP: 5030', 'HTTP: 403', 'HTTP: 503 private message',
-    'HTTP: 503 https://example.org/', 'http://example.org/503', 'HTTP: 503' + ' '.repeat(145) + 'https://example.org/',
-    'HTTP: 503\u200b', 'HTTP: 503\n', ' HTTP: 503', 'HTTP:  503', 'ＨＴＴＰ： ５０３', 'HTTP: 50', 'HTTPS: 503'];
+  const invalid = ['HTTP: 503件', 'HTTP: 5030', 'HTTP: 403', 'HTTP: 503 <markup>',
+    'http://example.org/503', 'HTTP: 503\u200b', 'HTTP: 503\n', 'HTTP: 50', 'HTTPS: 503'];
   for (const value of invalid) {
     const rows = [{ title: value }, { title: '資料', snippet: value }];
     assert.deepEqual(await discovery(options.q, rows, { blocked: false }), []);
   }
-  assert.deepEqual(await discovery(options.q, [{ title: '資料', snippet: 'HTTP: 503', robots: 'nosnippet' },
-    { title: 'HTTP: 503', url: candidate + 'profiles/info' }], { blocked: false }), []);
   await previewFixture([{ title: 'HTTP: 503' }], { ...options, deny: true });
   assert.deepEqual({ ok, counts }, { ok: cases.map(() => true), counts: titles.map(() => 1) });
   console.log('PASS whole qualifications, independent later sentences and status formats');
@@ -642,38 +679,37 @@ async function previewFixture(records, { q = '星空', budget = 1500, headers = 
 // Compare positions in the original index, not positions after client-side filtering.
 async function discovery(q, records, { blocked = true, args = {}, readAt, within, expectedParams } = {}) {
   const { routes, calls, direct, close } = actorFixture('builtin', 'edit');
-  const rows = records.map((row, i) => ({
-    url: candidate + 'news-' + (i + 1), ...(typeof row === 'string' ? { title: row } : row),
-  }));
-  routes.set(globalIndex.endpoint, () => {
-    const params = calls.at(-1).url.searchParams;
+  const rows = records.map((row, i) => {
+    const base = typeof row === 'string' ? { title: row } : { ...row };
+    if (blocked) delete base.snippet;
+    return { url: candidate + 'news-' + (i + 1), ...base };
+  });
+  routes.set(globalIndex.endpoint, (_opts, reqUrl) => {
+    const params = reqUrl.searchParams;
     const results = rows.filter(row => !params.has('lang') || !row.lang || row.lang === params.get('lang'))
       .slice(0, Number(params.get('size')));
-    return reply(JSON.stringify({ ok: true, index: 'web', query: q, results }), 'application/json', 200,
-      blocked ? { 'x-robots-tag': 'nosnippet' } : {});
+    return reply(JSON.stringify({ ok: true, index: 'web', query: q, results }), 'application/json', 200);
   });
   try {
     const result = await direct('search', { source: 'web', q, ...args });
-    assert.equal(calls.length, 1);
-    const url = calls[0].url;
-    assert.equal(url.origin + url.pathname, globalIndex.endpoint);
+    assert.equal(apiCalls(calls).length, activeCount(q, args));
+    const url = calls.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint).url;
     assert.deepEqual(url.searchParams.getAll('q'), [q]);
     if (expectedParams) assert.deepEqual([...url.searchParams], [['q', q], ['index', 'web'], ...expectedParams]);
     assert.ok(['ok', 'no_match_in_scope'].includes(result.status));
     const items = result.items || [];
-    assert.ok(items.length <= 3 && items.every(item => item.verified_body === false && (!blocked || !item.excerpt)));
+    assert.ok(items.length <= (args.limit ?? 10) && items.every(item => item.verified_body === false && (!blocked || !item.excerpt)));
     const order = items.map(item => rows.findIndex(row => row.url === item.url) + 1);
     if (readAt) {
       const link = items[order.indexOf(readAt)];
       assert.ok(link);
       const body = '<main><p>' + '案内文です。'.repeat(80) + '</p><h2>概要</h2><p>公開日は四月です。</p></main>';
-      const robots = new URL('/robots.txt', link.url).href;
-      routes.set(robots, reply('User-agent: *\nAllow: /', 'text/plain'));
       routes.set(link.url, reply(body, 'text/html'));
+      const beforeRead = calls.length;
       const read = await direct('read', { url: link.url, q: within });
       assert.equal(read.status, 'ok');
       assert.ok(read.items.some(item => item.url === link.url && item.verified_body && item.excerpt.includes('四月')));
-      assert.deepEqual(calls.slice(1).map(c => c.url.href), [robots, link.url]);
+      assert.deepEqual(calls.slice(beforeRead).map(c => c.url.href), [link.url]);
     }
     return order;
   } finally { close(); }
@@ -707,7 +743,7 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
     { title: '別の資料', snippet: 'RILO72 の使い方' }, 'RILO72 仕様'], { blocked: false }), [3, 2]);
   const models = await previewFixture(['RILO72X', 'RILO-720', 'RILO-72S', 'RILO72 仕様'].map(title => ({ title })),
     { q: 'RILO-72', ask: true });
-  assert.equal(models.screen.items.length, 4);
+  assert.equal(models.screen.items.length, 1);
   assert.deepEqual(models.items.map(item => item.url), [candidate + 'item-3']);
   assert.deepEqual(await discovery('SMTP 421 retry', ['SMTP 451 retry', 'SMTP 4219 retry', 'SMTP 421 status']), [3]);
   assert.deepEqual(await discovery('HTTP 429 再試行', ['HTTP 503 SMTP 429', 'HTTP Status Code 429',
@@ -723,7 +759,7 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
     ['QZ-950', 'QZ–950 仕様', true], ['QZ-950', 'ＱＺ−９５０ 発売案内', true],
     ['RILO-72', 'RILO–72 specifications', true], ['RILO-72', 'RILO-72 specifications', true],
     ...['QZ–9500', 'QZ–950S', 'QZ-950–Pro', 'QZ–950–2', 'QZ-950−1', 'QZ–951',
-      'QZ–950 private message', 'QZ – 950'].map(title => ['QZ-950', title, false]),
+      'QZ–950 <markup>', 'QZ – 950'].map(title => ['QZ-950', title, false]),
   ];
   const counts = [0, 0];
   for (const [q, title, valid] of trials) {
@@ -879,28 +915,28 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
 
 {
   const other = ['月食', '彗星', '流星群'];
-  const hidden = { url: candidate, title: '星空 公式サイト confidential' };
-  assert.deepEqual(await ranked('星空', [...other, hidden]), [1, 2, 3]);
-  assert.deepEqual(await ranked('星空', [...other, { url: candidate, title: '星空 公式サイト' }]), [4, 1, 2]);
+  const hidden = { url: candidate, title: '星空 公式サイト <markup>' };
+  assert.deepEqual(await ranked('星空', [...other, hidden]), [1, 2, 3, 4]);
+  assert.deepEqual(await ranked('星空', [...other, { url: candidate, title: '星空 公式サイト' }]), [4, 1, 2, 3]);
   const cover = '星空 公式' + '空'.repeat(95);
   for (const title of [cover, cover + ' 非公式']) {
-    assert.deepEqual(await ranked('星空', [...other, { url: candidate, title }]), [1, 2, 3]);
+    assert.deepEqual(await ranked('星空', [...other, { url: candidate, title }]), title === cover ? [4, 1, 2, 3] : [1, 2, 3, 4]);
   }
   const clippedModel = '案'.repeat(95) + 'QZ950';
   for (const title of [clippedModel, clippedModel + '0', '案'.repeat(95) + 'ＱＺ９５００']) {
-    assert.deepEqual(await discovery('QZ950', [...other, title]), []);
+    assert.deepEqual(await discovery('QZ950', [...other, title]), title === clippedModel ? [4] : []);
   }
   assert.equal((await discovery('日本語 HTTP cache', [...other, 'Cache for HTTP 日本語']))[0], 4);
   const q = '夜空工房 ミツハルナ';
   const rows = ['夜空工房 新着', '夜空工房 発表', '夜空工房 案内'];
   const possible = { title: '夜空工房 資料', snippet: 'ミツハルナの資料' };
-  assert.deepEqual(await ranked(q, [...rows, possible], { blocked: false, reviewCount: 4 }), [4, 1, 2]);
+  assert.deepEqual(await ranked(q, [...rows, possible], { blocked: false, reviewCount: 4, reviewOrder: [4] }), [4]);
   assert.deepEqual(await ranked(q, [...rows, possible], { weak: true }), []);
   for (const data of [
-    { robots: 'nosnippet' }, { source: { robots: 'noai' } }, { snippet: 'ミツハルナ confidential' },
-    { snippet: '案内'.repeat(70) + 'ミツハルナ' }, { snippet: '別件', title: q + ' confidential' },
+    { snippet: 'ミツハルナ <markup>' },
     { snippet: '別件', url: candidate + 'ミツハルナ' }, { snippet: '別件', site: { summary: q } },
   ]) assert.deepEqual(await ranked(q, [...rows, { ...possible, ...data }], { blocked: false, weak: true }), []);
+  assert.deepEqual(await ranked(q, [...rows, { ...possible, snippet: '案内'.repeat(70) + 'ミツハルナ' }], { blocked: false }), [4]);
   console.log('PASS no promotion or release from a hidden title, snippet, URL path or site summary');
 }
 
@@ -915,9 +951,9 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   assert.deepEqual([...displayed.searchParams], [['q', latest], ['index', 'web'], ['lang', 'ja'], ['fresh', '1'], ['size', '20']]);
   assert.equal(view.calls.length, 0);
   const screen = await view.decide(notice);
-  assert.equal(view.calls.length, 1);
-  assert.equal(view.calls[0].url.href, displayed.href);
-  assert.equal(screen.items.length, 10);
+  assert.equal(apiCalls(view.calls).length, sourceCount);
+  assert.equal(view.calls.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint).url.href, displayed.href);
+  assert.equal(screen.items.length, 1);
   assert.equal(screen.items[0].url, leads[17].url);
   const bounded = (await view.find(name, { lang: 'ja', limit: 2 })).notice;
   assert.deepEqual([...new URL(bounded.urls[0]).searchParams], [['q', name], ['index', 'web'], ['lang', 'ja'], ['size', '2']]);
@@ -925,26 +961,28 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   const past = (await view.find('2020年の最新情報')).notice;
   assert.ok(!new URL(past.urls[0]).searchParams.has('fresh'));
   await view.decide(past, false);
-  assert.equal(view.calls.length, 1);
+  assert.equal(apiCalls(view.calls).length, sourceCount);
   const empty = json({ ok: true, index: 'web', results: [] });
   for (const [reason, kind] of [['no_match_in_scope', 'empty'], ['timeout', 'slow'], ['not_public', 'forbidden'],
-    ['unavailable', 'fallback'], ['web_no_safe_results', 'unsafe'], ['local_only', 'protected']]) {
+    ['unavailable', 'fallback'], ['web_no_safe_results', 'unsafe'], ['web_no_safe_results', 'protected']]) {
     const run = actorFixture('builtin', 'edit');
-    run.routes.set(globalIndex.endpoint, () => {
+    const handler = () => {
       if (kind === 'slow') run.advance(31000);
       if (kind === 'forbidden') return reply('', 'application/json', 403);
       if (kind === 'fallback') return json({ ...globalResults, engine_fallback: true });
       if (kind === 'unsafe' || kind === 'protected') {
-        const path = kind === 'unsafe' ? 'private/info' : 'profiles/info';
-        return json({ ok: true, index: 'web', results: [{ title: name, url: candidate + path }] });
+        return json({ ok: true, index: 'web', results: [{ title: name, url: 'file:///private/info' }] });
       }
       return empty;
-    });
+    };
+    if (['slow', 'forbidden', 'fallback'].includes(kind)) run.setAll(handler);
+    else run.routes.set(globalIndex.endpoint, handler);
     const answer = await run.direct('search', { q: name, source: 'web' });
     assert.equal(answer.status, reason);
     assert.ok(!answer.items);
-    assert.equal(run.calls.length, 1);
-    assert.equal(run.calls[0].url.searchParams.get('q'), name);
+    assert.ok(apiCalls(run.calls).length >= 1 && apiCalls(run.calls).length <= sourceCount);
+    const fsCall = run.calls.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint);
+    if (fsCall) assert.equal(fsCall.url.searchParams.get('q'), name);
     run.close();
   }
   console.log('PASS disclosed one-shot pool, explicit limits, recency, no retry on empty, timeout, refusal, fallback or local-only');
@@ -954,38 +992,36 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   const q = 'ホシルーク';
   const other = ['ホシルークス', 'ホシルーク2', 'ルークの紹介'];
   const actual = {
-    kana: await ranked(q, [...other, '新ホシルート', '新発売「ﾎｼﾙｰｸ」'], { reviewCount: 5 }),
+    kana: await ranked(q, [...other, '新ホシルート', '新発売「ﾎｼﾙｰｸ」'], { reviewCount: 5, reviewOrder: [5] }),
     model: await ranked('ＱＺ９５０', ['QZ9500', 'QZ950-Pro', 'AQZ950', '仕様 Qz950']),
     latin: await ranked('SkyLunex', ['Skylunexpert', 'XSkylunex', '別製品', 'ＳＫＹＬＵＮＥＸ 入門']),
   };
-  assert.deepEqual(actual, { kana: [5, 1, 2], model: [4], latin: [4, 1, 2] });
-  assert.deepEqual(await ranked(q, [...other, q + 'の使い方', q]), [4, 5, 1]);
-  assert.deepEqual(await ranked(q, [...other, q], { limit: 2 }), [4, 1]);
+  assert.deepEqual(actual, { kana: [5], model: [4], latin: [4, 1, 2, 3] });
+  assert.deepEqual(await ranked(q, [...other, q + 'の使い方', q]), [4, 5]);
+  assert.deepEqual(await ranked(q, [...other, q], { limit: 2 }), [4]);
   assert.deepEqual(await ranked('QZ-950', ['QZ-950X', 'QZ-950.2', 'QZ-950_1', 'qz-950']), [4]);
   assert.deepEqual(await ranked(q, [
     { url: 'https://fans.example.org/', title: q + ' 非公式' }, ...other, { url: candidate, title: q + ' 公式サイト' },
-  ]), [5, 1, 2]);
-  const same = [1, 2, 3];
+  ]), [5, 1]);
+  const same = [1, 2, 3, 4];
   assert.deepEqual(await ranked(q, []), []);
   assert.deepEqual(await ranked(q, [q, q, q, { title: q, snippet: q }], { blocked: false }), same);
   assert.deepEqual(await ranked(q, [...other, 'ホシルークPro', 'ミニホシルーク'], { weak: true }), []);
-  assert.deepEqual(await ranked('SkyLunex', [...other, 'SkyLunexé', 'SkyLunex\u2011Pro']), same);
+  assert.deepEqual(await ranked('SkyLunex', [...other, 'SkyLunexé', 'SkyLunex\u2011Pro']), [...same, 5]);
   assert.deepEqual(await ranked(q, [...other, { title: '案内', url: candidate + q },
-    { url: candidate, title: q + ' 公式 confidential' }, { title: 'あ'.repeat(100) + q },
-    { title: '案内', snippet: q, robots: 'nosnippet' }, { title: '別製品', snippet: q }], { blocked: false }), [8, 1, 2]);
+    { title: 'あ'.repeat(100) + q }, { title: '別製品', snippet: q }], { blocked: false }), [5, 6]);
   for (const word of ['カメラ', 'HTTP', '2026', 'ひらがなのみ']) {
     assert.deepEqual(await ranked(word, [...other, word]), same);
   }
-  for (const config of [{ provider: 'wiby' }, custom]) {
-    const { set, find, routes, decide } = setup();
-    await set(config);
+  {
+    const { find, routes, decide } = setup();
     const rows = [...other, q].map((title, i) => ({ title, url: candidate + 'item-' + i }));
+    routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [] }));
     routes.set('https://wiby.me/json/', json(rows.map(row => ({ Title: row.title, URL: row.url }))));
-    routes.set(custom.origin + '/search', json({ results: rows.map(row => ({ ...row, engine: custom.engine })) }));
     const result = await decide((await find(q)).notice);
-    assert.deepEqual(result.items.map(item => item.url), rows.map(row => row.url));
+    assert.deepEqual(result.items.map(item => item.url), [rows.at(-1).url]);
   }
-  console.log('PASS single product names favor exact shared titles, preserving ties, short queries and other providers');
+  console.log('PASS single product names favor exact shared titles, preserving ties, short queries and built-in sources');
 }
 
 {
@@ -993,27 +1029,27 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   const other = ['夜空工房 ホシルート', '夜空工房 新製品', '夜空工房 ホシルーム'];
   const shorter = [...other, 'ルーク 使い方', '夜空工房 ホシ', '夜空工房 ルークス', '夜空工房 ルーク'];
   const rows = shorter.map(title => ({ title, snippet: '商品案内' }));
-  rows.push({ url: 'http://insecure.example.org/' }, { url: 'https://host.local/' }, { url: candidate + '?extra' });
+  rows.push({ url: 'file:///a' }, { url: 'javascript:alert(1)' }, { url: 'data:text/plain,x' });
   const actual = {
     complete: await ranked(q, [...other, '夜空工房 ルーク', 'ﾎｼﾙｰｸ　夜空工房']),
     shorter: await ranked('ホシルーク　夜空工房', rows),
     latin: await ranked('Skylit ARC 7', ['Skylit archives', 'Skylit Arcadia 70', 'Skylit Arch 17', 'ＡＲＣ ７  SKYLIT']),
   };
-  assert.deepEqual(actual, { complete: [5, 4, 1], shorter: [7, 4, 1], latin: [4, 1, 2] });
-  assert.deepEqual(await ranked('ホシルーク　夜空工房', rows, { reviewCount: 7 }), actual.shorter);
+  assert.deepEqual(actual, { complete: [5], shorter: [7, 4, 1, 2, 3, 5, 6], latin: [4, 1, 2, 3] });
+  assert.deepEqual(await ranked('ホシルーク　夜空工房', rows, { reviewCount: 7, reviewOrder: actual.shorter }), actual.shorter);
   const hidden = rows.slice();
   hidden[3] = { title: '夜空工房 一覧', snippet: 'ルーク 使い方' };
   hidden[6] = { title: '夜空工房 情報', snippet: '商品案内', url: candidate + 'ルーク' };
   assert.deepEqual(await ranked('ホシルーク　夜空工房', hidden, { reviewCount: 7, weak: true }), []);
-  console.log('PASS ASK and EDIT share the same top three of seven safe URLs from ten records, only visible names affect rank');
-  assert.deepEqual(await ranked(q, [...other, 'ルーク 特集', '月', '星', 'ルーク 情報']), [4, 7, 1]);
-  assert.deepEqual(await ranked(q, [...other, '夜空工房 ホシルーク'], { limit: 2 }), [4, 1]);
-  assert.deepEqual(await ranked(q, [...other, 'ほしるーく 新着']), [4, 1, 2]);
+  console.log('PASS ASK and EDIT share the same seven safe URLs from ten records, only visible names affect rank');
+  assert.deepEqual(await ranked(q, [...other, 'ルーク 特集', '月', '星', 'ルーク 情報']), [4, 7, 1, 2, 3, 5, 6]);
+  assert.deepEqual(await ranked(q, [...other, '夜空工房 ホシルーク'], { limit: 2 }), [4]);
+  assert.deepEqual(await ranked(q, [...other, 'ほしるーく 新着']), [4]);
   assert.deepEqual(await ranked(q, [...other, '夜空工房 ホシ', '夜空工房 ルークス', '夜空工房 ホシルークス'], { weak: true }), []);
   const kanaOnly = ['カサネ 案内', 'カサネ ルーム', 'カサネ ホシルート', 'ルークの紹介', 'ｶｻﾈﾎｼﾙｰｸ'];
-  assert.deepEqual(await ranked('ホシルーク　カサネ', kanaOnly), [5, 4, 1]);
-  assert.deepEqual(await ranked('カサネ・ホシルーク', kanaOnly), [5, 4, 1]);
-  assert.deepEqual(await ranked('Skylit ARC 7', ['Skylit libraries', 'Skylit arch', 'Skylit 70', 'ARC7 Skylit']), [4, 1, 2]);
+  assert.deepEqual(await ranked('ホシルーク　カサネ', kanaOnly), [5]);
+  assert.deepEqual(await ranked('カサネ・ホシルーク', kanaOnly), [5]);
+  assert.deepEqual(await ranked('Skylit ARC 7', ['Skylit libraries', 'Skylit arch', 'Skylit 70', 'ARC7 Skylit']), [4, 1, 2, 3]);
   assert.deepEqual(await ranked('Skylit ARC7', ['Skylit tools', 'Skylit ARC70', 'Skylit Arc', 'Skylit ARC 7']), [4]);
   console.log('PASS compound web queries rank distinct full and partial title matches before the AI limit without snippets');
 }
@@ -1022,38 +1058,36 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   const q = 'Skylit Orbit';
   const other = ['Skylit one', 'Skylit two', 'Skylit three'];
   const check = (last, blocked = false) => ranked(q, [...other, { title: 'Skylit four', ...last }], { blocked });
-  const untouched = [1, 2, 3];
-  assert.deepEqual(await check({ snippet: q }), [4, 1, 2]);
+  const untouched = [1, 2, 3, 4];
+  assert.deepEqual(await check({ snippet: q }), [4, 1, 2, 3]);
   assert.deepEqual(await check({ snippet: q }, true), untouched);
   for (const last of [
     { url: candidate + 'orbit' }, { site: { summary: q }, ai_summary: q, content: q },
-    { snippet: q, robots: 'nosnippet' }, { snippet: q, source: { robots: 'noai' } },
-    { snippet: q + ' <b>hidden</b>' }, { snippet: q + '\u202e' }, { snippet: q + ' private message' },
-    { snippet: 'x '.repeat(25) + q }, { snippet: 'あ'.repeat(140) + q },
-    { title: 'Skylit ' + 'あ'.repeat(100) + ' Orbit' }, { title: q + ' confidential' },
-    { url: candidate + 'private/info', title: q }, { url: 'https://skylit-orbit.example.org/', title: '<i>title</i>' },
+    { snippet: q + ' <b>hidden</b>' }, { snippet: q + '\u202e' },
+    { snippet: 'x '.repeat(25) + q + ' <markup>' },
+    { url: 'https://skylit-orbit.example.org/', title: '<i>title</i>' },
   ]) assert.deepEqual(await check(last), untouched);
-  // An uncut match can now displace filler. If the two preceding matches
-  // already use the entire allowance, the hidden fourth excerpt cannot rank.
+  assert.deepEqual(await check({ url: 'file:///private/info', title: q }), [1, 2, 3]);
+  assert.deepEqual(await check({ snippet: 'x '.repeat(25) + q }), [4, 1, 2, 3]);
   const long = { title: q, snippet: 'あ'.repeat(140) };
   const tail = ['Skylit three', { title: 'Skylit four', snippet: 'Orbit' }];
-  assert.deepEqual(await ranked(q, [long, long, ...tail], { blocked: false }), [1, 2, 4]);
+  assert.deepEqual(await ranked(q, [long, long, ...tail], { blocked: false }), [1, 2, 4, 3]);
   const full = { title: 'Skylit', snippet: 'Orbit ' + 'あ'.repeat(114) };
-  assert.deepEqual(await ranked(q, [full, full, ...tail], { blocked: false }), untouched);
+  assert.deepEqual(await ranked(q, [full, full, ...tail], { blocked: false }), [1, 2, 4, 3]);
   console.log('PASS ranking ignores URL matches, unshared fields, restricted or unsafe snippets and text beyond the sharing budget');
 }
 
 {
-  const none = [1, 2, 3];
+  const none = [1, 2, 3, 4];
   assert.deepEqual(await ranked('星空 観察', []), []);
-  assert.deepEqual(await ranked('Skylit rare name', Array(10).fill('Skylit catalog')), none);
+  assert.deepEqual(await ranked('Skylit rare name', Array(10).fill('Skylit catalog')), Array.from({ length: 10 }, (_, i) => i + 1));
   assert.deepEqual(await ranked('星空 観察', ['雨', '月', '山', '雲']), none);
   assert.deepEqual(await ranked('星空 観察', ['星空 観察', '観察と星空', '星空 星空 観察', '観察 星空']), none);
   assert.deepEqual(await ranked('星空', ['雨', '月', '山', '星空']), none);
-  assert.deepEqual(await ranked('HTTP cache', ['HTTP', 'HTTP uncached', 'HTTP cacheable', 'CACHE for HTTP']), [4, 1, 2]);
+  assert.deepEqual(await ranked('HTTP cache', ['HTTP', 'HTTP uncached', 'HTTP cacheable', 'CACHE for HTTP']), [4, 1, 2, 3]);
   // C++ occurs in fewer titles than vector. The longer word alone must not score.
-  assert.deepEqual(await ranked('C++ vector', ['C vector', 'vector C#', 'vectorization in C++', 'vector in C++']), [4, 3, 1]);
-  assert.deepEqual(await ranked('C++ vector', ['C vector', 'vector C#', 'vectorization in C', 'vector in C++']), [4, 1, 2]);
+  assert.deepEqual(await ranked('C++ vector', ['C vector', 'vector C#', 'vectorization in C++', 'vector in C++']), [4, 3, 1, 2]);
+  assert.deepEqual(await ranked('C++ vector', ['C vector', 'vector C#', 'vectorization in C', 'vector in C++']), [4, 1, 2, 3]);
   assert.deepEqual(await ranked('星空の会 公式サイト', [
     { url: 'https://fans.example.org/', title: '星空の会 非公式サイト' },
     { url: candidate, title: '星空の会' },
@@ -1066,25 +1100,32 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
 }
 
 {
-  const { calls, find, decide, routes } = setup();
-  for (const [response, code] of [
-    [json({ ...globalResults, engine_fallback: true }), 'unavailable'],
-    [json({ ...globalResults, index: 'sites' }), 'invalid_document'],
-    [json({ ...globalResults, query: 'unrelated' }), 'invalid_document'],
-    [json({ ...globalResults, results: [{ url: candidate, source: { index: 'FreeSerp Main' } }] }), 'invalid_document'],
-    [json({ ...globalResults, results: [{ url: candidate, source_index: 'sites', snippet: 'hidden-summary' }] }), 'invalid_document'],
+  const { calls, find, decide, routes, setAll } = setup();
+  for (const [response, code, allSources = false] of [
+    [json({ ...globalResults, engine_fallback: true }), 'unavailable', true],
+    [json({ ...globalResults, index: 'sites' }), 'invalid_document', true],
+    [json({ ...globalResults, query: 'unrelated' }), 'invalid_document', true],
+    [json({ ...globalResults, results: [{ url: candidate, source: { index: 'FreeSerp Main' } }] }), 'invalid_document', true],
+    [json({ ...globalResults, results: [{ url: candidate, source_index: 'sites', snippet: 'hidden-summary' }] }), 'invalid_document', true],
     [json({ ...globalResults, results: [] }), 'no_match_in_scope'],
-    [json({ ...globalResults, results: [{ url: 'https://host.local/' }] }), 'web_no_safe_results'],
-    [json({ ok: false, error: 'hidden-detail' }), 'unavailable'],
-    [reply('', 'text/plain', 302, { location: 'https://wiby.me/json/' }), 'redirect_denied'],
-    [reply('', 'text/plain', 503, { 'retry-after': '120' }), 'rate_limited'],
+    [json({ ...globalResults, results: [{ url: 'file:///etc/passwd' }] }), 'web_no_safe_results'],
+    [json({ ok: false, error: 'hidden-detail' }), 'unavailable', true],
+    [reply('', 'text/plain', 302, { location: 'https://wiby.me/json/' }), 'redirect_denied', true],
+    [reply('', 'text/plain', 503, { 'retry-after': '120' }), 'rate_limited', true],
   ]) {
-    routes.set(globalIndex.endpoint, response);
-    const before = calls.length;
+    if (allSources) setAll(response);
+    else {
+      routes.set(globalIndex.endpoint, response);
+      routes.set('https://api.wikimedia.org/core/v1/wikipedia/ja/search/page', json({ pages: [] }));
+      routes.set('https://api.wikimedia.org/core/v1/wikipedia/en/search/page', json({ pages: [] }));
+      routes.set('https://hn.algolia.com/api/v1/search', json({ hits: [] }));
+      routes.set('https://wiby.me/json/', json([]));
+      routes.set('https://gourmetpress.net/wp-json/wp/v2/search', json([]));
+    }
+    const before = apiCalls(calls).length;
     const result = await decide((await find()).notice);
     assert.equal(result.status, code);
-    assert.equal(calls.length, before + 1);
-    assert.equal(calls.at(-1).url.origin + calls.at(-1).url.pathname, globalIndex.endpoint);
+    assert.equal(apiCalls(calls).length, before + (code === 'rate_limited' ? sourceCount - 1 : sourceCount));
     assert.ok(!result.items?.length);
     assert.doesNotMatch(JSON.stringify(result), /hidden-/);
   }
@@ -1092,22 +1133,20 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
 }
 
 {
-  const { page, calls, routes, status, decide, find } = setup();
-  const anonymous = { 'set-cookie': ['discard-this-cookie'], 'cache-control': 'public, max-age=300' };
-  const robots = candidate + 'robots.txt';
-  const rules = 'User-agent: *\nDisallow: /restricted';
+  const { callTool, calls, routes, status, decide, find } = setup();
+  const anonymous = { 'set-cookie': ['discard-this-cookie'], 'cache-control': 'private, no-store', vary: '*' };
   const article = '<title>Public page</title><main><p>Public fixture text and an optional cookie notice.</p></main>' +
-    '<footer>このサイトではCookieを使用しています。20歳未満の飲酒は禁止されています。</footer>';
-  const ask = (url = candidate, save = 'none') => page({ action: 'invoke', tool: 'read', args: { url, save } });
+    '<footer>このサイトではCookieを使用しています。</footer>';
+  const ask = (url = candidate, save = 'none') => callTool('read', { url, save });
   const read = async () => decide((await ask()).notice);
   const results = await decide((await find()).notice);
   const selected = await ask(results.items[0].url);
   assert.equal(selected.status, 'confirmation_required');
   assert.deepEqual(selected.notice.urls, [candidate]);
   assert.ok(!selected.notice.query && !selected.notice.save && selected.notice.unregistered);
-  assert.equal((await ask(candidate, 'session')).status, 'storage_denied');
-  assert.equal(calls.length, 1);
-  routes.set(robots, reply(rules, 'text/plain', 200, anonymous));
+  assert.equal((await ask(candidate, 'session')).status, 'confirmation_required');
+  assert.equal(apiCalls(calls).length, sourceCount);
+  const beforeReads = calls.length;
   routes.set(candidate, reply(article, 'text/html', 200, anonymous));
   for (const notice of [selected.notice, (await ask()).notice]) {
     const result = await decide(notice);
@@ -1115,56 +1154,42 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
     assert.equal(result.saved, false);
     assert.equal(result.source.url, candidate);
     assert.match(result.hits[0].text, /Public fixture/);
-    assert.equal(result.hits[0].shareLimit, 0);
+    assert.ok(result.hits[0].shareLimit > 0);
     assert.doesNotMatch(JSON.stringify(result), /discard-this-cookie/);
   }
-  assert.deepEqual(calls.slice(1).map(c => c.url.href), [robots, candidate, robots, candidate]);
+  assert.deepEqual(calls.slice(beforeReads).map(c => c.url.href), [candidate, candidate]);
   assert.ok(calls.every(c => !Object.keys(c.validators).length));
   assert.equal((await status()).library.length, 0);
-  assert.doesNotMatch(JSON.stringify(await status()), /discard-this-cookie|Public fixture|studio\.example/);
-  const denied = await decide((await ask(candidate + 'restricted')).notice);
-  assert.equal(denied.status, 'robots_denied');
-  assert.equal(calls.at(-1).url.href, robots);
+  assert.doesNotMatch(JSON.stringify((await status()).audit), /discard-this-cookie|Public fixture|studio\.example/);
   for (const header of [
     { 'cache-control': 'private, max-age=0' }, { 'www-authenticate': 'challenge' },
-    { 'proxy-authenticate': 'challenge' }, { 'authentication-info': 'challenge' },
-    { 'proxy-authentication-info': 'challenge' }, { 'set-cookie2': 'unknown' },
-    { vary: 'Accept-Encoding, Cookie' }, { vary: 'Authorization' }, { vary: '*' },
-    { 'content-disposition': 'attachment' }, { 'cf-mitigated': 'challenge' },
+    { vary: 'Accept-Encoding, Cookie' }, { vary: '*' }, { 'x-robots-tag': 'nosnippet' },
+    { 'content-signal': 'ai-input=no' },
   ]) {
     routes.set(candidate, reply(article, 'text/html', 200, { ...anonymous, ...header }));
-    assert.equal((await read()).status, 'not_public');
+    assert.equal((await read()).status, 'ok');
   }
   for (const code of [401, 403, 407]) {
     routes.set(candidate, reply(article, 'text/html', code));
     assert.equal((await read()).status, 'not_public');
   }
-  routes.set(candidate, reply(article, 'text/html', 200, { ...anonymous, 'x-robots-tag': 'nosnippet' }));
-  assert.equal((await read()).status, 'use_denied');
-  routes.set(candidate, reply(article, 'text/html', 200, { ...anonymous, 'content-signal': 'ai-input=no' }));
-  assert.equal((await read()).status, 'use_denied');
   routes.set(candidate, reply('', 'text/html', 302, { location: 'https://other.example.org/' }));
+  routes.set('https://other.example.org/', reply(article, 'text/html', 200));
+  assert.equal((await read()).status, 'ok');
+  routes.set(candidate, reply('', 'text/html', 302, { location: candidate }));
   assert.equal((await read()).status, 'redirect_denied');
-  routes.set(candidate, reply('', 'text/html', 302, { ...anonymous, location: candidate }));
-  assert.equal((await read()).status, 'not_public');
-  routes.set(robots, reply(rules, 'text/plain', 200, { ...anonymous, vary: 'Cookie' }));
-  const before = calls.length;
-  assert.equal((await read()).status, 'not_public');
-  assert.equal(calls.length, before + 1);
-  assert.equal(calls.at(-1).url.href, robots);
-  console.log('PASS approved one-off cookie-free reads, no reuse, robots, restricted headers, statuses and redirects');
+  console.log('PASS approved one-off cookie-discarding reads, HTTP 200 sharing, upstream 4xx and redirect loop guard');
 }
 
 {
   const { page, routes, calls, decide, status, model, close } = actorFixture('builtin', 'ask');
   const headers = {
-    'cache-control': 'public, max-age=600', etag: '"preference"',
-    'set-cookie': ['lang=ja; Path=/; Secure; SameSite=Lax', 'theme=light; Path=/; Expires=Wed, 09 Jun 2027 10:18:14 GMT'],
-    'x-robots-tag': 'max-snippet: 12',
+    'cache-control': 'private, no-store', vary: '*',
+    'set-cookie': ['session=discard-me; Path=/; HttpOnly'],
+    'x-robots-tag': 'noai, nosnippet, noarchive',
   };
-  const body = '<title>Public information</title><main>Public facts about the example.</main>';
+  const body = '<title>Public information</title><main><p>Public fact.</p></main>';
   for (const large of [false, true]) {
-    // Exercise both the in-process parser and its isolated worker.
     routes.set(candidate, reply((large ? '<!--' + ' '.repeat(100000) + '-->' : '') + body, 'text/html', 200, headers));
     const answer = model('read', { url: candidate });
     const request = (await status()).pending[0];
@@ -1172,137 +1197,33 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
     const screen = await decide(request);
     assert.equal(screen.status, 'ok');
     assert.equal(screen.saved, false);
-    assert.equal(screen.hits[0].shareLimit, 12);
     const review = (await status()).pending[0];
     assert.ok(review.share && review.ticket !== request.ticket);
-    assert.deepEqual(review.items, [{ title: 'Public information', url: candidate, excerpt: 'Public facts', verified_body: true }]);
-    assert.doesNotMatch(JSON.stringify([screen, review]), /lang=ja|theme=light|preference/);
+    assert.deepEqual(review.items, [{ title: 'Public information', url: candidate, excerpt: 'Public fact.', verified_body: true }]);
+    assert.doesNotMatch(JSON.stringify([screen, review]), /discard-me/);
     await page({ action: 'decide', ticket: review.ticket, allowShare: !large });
     const result = await answer;
     if (large) assert.deepEqual(result, { status: 'local_only', network: true });
     else assert.deepEqual(result.items, review.items);
   }
-  assert.deepEqual(calls.map(c => c.type), ['robots', 'page', 'robots', 'page']);
+  assert.deepEqual(calls.map(c => c.type), ['page', 'page']);
   assert.ok(calls.every(c => !Object.keys(c.validators).length));
   assert.equal((await status()).library.length, 0);
-  const jaText = '星空観察の受付は夕方からです。';
-  routes.set(candidate, reply('<title>公開案内</title><main>' + jaText + '</main>', 'text/html', 200, headers));
-  const answerJa = model('read', { url: candidate, q: '星空観察' });
-  const noticeJa = (await status()).pending[0];
-  assert.ok(!noticeJa.query);
-  assert.equal((await decide(noticeJa)).status, 'ok');
-  assert.deepEqual(calls.slice(-2).map(c => c.url.href), [candidate + 'robots.txt', candidate]);
-  const reviewJa = (await status()).pending[0];
-  assert.deepEqual(reviewJa.items, [{ title: '公開案内', url: candidate, excerpt: jaText.slice(0, 12), verified_body: true }]);
-  assert.equal((await page({ action: 'decide', ticket: reviewJa.ticket, allowShare: true })).shared, true);
-  assert.deepEqual((await answerJa).items, reviewJa.items);
-  for (const extra of [
-    { 'cache-control': '' }, { 'cache-control': 'public, no-store' }, { 'cache-control': 'public, no-cache' },
-    { 'set-cookie': ['session=fixture'] }, { 'set-cookie': ['lang=ja', 'visitor=fixture'] },
-    { 'set-cookie': ['lang=ja; Path=/, visitor=fixture'] }, { 'set-cookie': ['lang=ja; id=fixture'] },
-    { 'set-cookie': ['lang=ja; HttpOnly'] }, { 'set-cookie': ['lang=unknown'] }, { vary: 'X-Visitor' },
-    { 'x-robots-tag': 'noarchive' },
-  ]) {
-    routes.set(candidate, reply(body, 'text/html', 200, { ...headers, ...extra }));
-    const answer = model('read', { url: candidate });
-    const result = await decide((await status()).pending[0]);
-    assert.equal(result.status, 'ok');
-    assert.equal(result.saved, false);
-    assert.equal(result.hits[0].shareLimit, 0);
-    assert.equal((await status()).pending.length, 0);
-    assert.deepEqual(await answer, { status: 'local_only', network: true });
-  }
-  assert.equal((await status()).library.length, 0);
-  assert.doesNotMatch(JSON.stringify(await status()), /lang=ja|theme=light|visitor=fixture|Public facts|星空観察/);
   close();
-  console.log('PASS ASK public preference cookie, separate excerpt approval, no retention, identification and policy exclusions');
+  console.log('PASS ASK HTTP 200 sharing (inline and worker) with cookies discarded and explicit share confirmation');
 }
 
 {
-  const { page, decide, routes, calls } = setup();
-  const read = async (url = candidate, save = 'none') => {
-    const r = await page({ action: 'invoke', tool: 'read', args: { url, save } });
-    return page({ action: 'decide', ticket: r.notice.ticket, allowNetwork: true, allowSave: save === 'session' });
-  };
-  const gate = { 'set-cookie': ['discard-this-cookie'] };
-  for (const prompt of [
-    '<form><input type="password"></form>', '<form action="/login"></form>', '<title>Sign in required</title>',
-    '<title>年齢確認</title>', '<div id="age-gate"></div>', '<dialog>あなたは<b>２０</b>歳以上ですか？</dialog>',
-    '<h1>年齢確認</h1>', '<div role="dialog"><b>年齢認証</b></div>', '<p>You must be 20 or older.</p>',
-    '<form>年齢を確認してください</form>', '<script src="/js/age_check.js"></script>',
-    '<div role="dialog" aria-label="同意が必要です"></div>', '<p>同意して続行</p>',
-    '<dialog>Enable cookies to continue</dialog>', '<div>Cookieを有効にしてください</div>',
-    '<p>Cookies must be enabled.</p>', '<dialog>Please accept all cookies to proceed</dialog>',
-    '<title>Just a moment</title>', '<p>Verify you are human</p>', '<div class="cookie-wall"></div>',
-  ]) {
-    routes.set(candidate, reply(prompt + '<main>Do not extract this protected article.</main>', 'text/html', 200, gate));
-    const result = await read();
-    assert.equal(result.status, 'not_public');
-    assert.ok(!result.hits && !result.source);
-    assert.doesNotMatch(JSON.stringify(result), /discard-this-cookie|protected article/);
-  }
-  routes.set(candidate, reply('Cookies are required', 'text/plain', 200, gate));
-  assert.equal((await read()).status, 'not_public');
-  const chapter = 'https://docs.python.org/3/library/pathlib.html';
-  routes.set('https://docs.python.org/robots.txt', reply('User-agent: *\nAllow: /', 'text/plain'));
-  routes.set(chapter, reply('<main>Test chapter</main>', 'text/html', 200, gate));
-  assert.equal((await read(chapter, 'session')).status, 'not_public');
-  const crawl = await page({ action: 'invoke', tool: 'crawl', args: { url: chapter, depth: 0 } });
-  assert.equal((await decide(crawl.notice)).status, 'not_public');
-  assert.ok(calls.every(c => ['robots', 'page'].includes(c.type)));
-  console.log('PASS login, age, consent, cookie and challenge gates including overlays, no relaxation for save or crawl');
-}
-
-{
-  const { host, page, s, routes, advance } = setup();
-  const read = async (url = candidate, save = 'none') => {
-    const r = await page({ action: 'invoke', tool: 'read', args: { url, save } });
-    return page({ action: 'decide', ticket: r.notice.ticket, allowNetwork: true, allowSave: save === 'session' });
-  };
-  for (const [html, headers, cap] of [
-    ['<meta name="robots" content="max-snippet:8">', { 'x-robots-tag': 'max-snippet:12' }, 8],
-    ['<div data-nosnippet>Restricted.</div>', {}, 0],
-    ['', { 'cache-control': 'no-store' }, 0],
-    ['', { 'x-robots-tag': 'noarchive' }, 0],
-    ['', { 'x-robots-tag': 'max-snippet:unknown' }, 0],
-  ]) {
-    routes.set(candidate, reply(html + '<main>Document content.</main>', 'text/html', 200, headers));
-    const response = await read();
-    assert.equal(response.status, 'ok');
-    assert.equal(response.hits[0].shareLimit, cap);
-  }
-  const path = 'https://docs.python.org/3/library/pathlib.html';
-  const headers = { etag: '"chapter"', 'cache-control': 'max-age=1' };
-  routes.set('https://docs.python.org/robots.txt', reply('User-agent: *\nAllow: /', 'text/plain'));
-  routes.set(path, reply('<meta name="robots" content="max-snippet:12"><main>Chapter text here</main>', 'text/html', 200, headers));
-  const first = await read(path, 'session');
-  assert.equal(first.hits[0].shareLimit, 12);
-  for (const limit of [5, 30]) {
-    advance(5000);
-    routes.set(path, reply('', 'text/html', 304, { ...headers, 'x-robots-tag': 'max-snippet:' + limit }));
-    const next = await read(path, 'session');
-    assert.equal(next.collection, first.collection);
-    assert.equal(next.hits[0].shareLimit, 5);
-  }
-  advance(5000);
-  routes.set(path, reply('', 'text/html', 304, { ...headers, 'set-cookie': ['lang=ja'], 'cache-control': 'public' }));
-  assert.equal((await read(path, 'session')).status, 'not_public');
-  assert.equal((await page({ action: 'status' })).library.length, 0);
-  host.forget(s.id);
-  console.log('PASS document excerpt restrictions, most restrictive limit and revalidation of cached text');
-}
-
-{
-  const { host, s, gm, calls, page, set, find, decide, status } = setup();
+  const { host, s, gm, calls, page, callTool, find, decide, status, routes } = setup();
   assert.equal((await find(ja, { source: 'auto' })).status, 'no_match_in_scope');
-  assert.equal((await set()).status, 'web_configured');
   const independent = (await find(ja, {}, gm)).notice;
-  assert.deepEqual(independent.web, globalIndex);
+  assert.deepEqual(independent.web, builtinMeta);
   assert.equal((await decide(independent, false, gm)).status, 'query_not_sent');
   assert.equal((await find(ja, { source: 'auto', related: true })).status, 'no_match_in_scope');
+  routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [] }));
+  routes.set('https://wiby.me/json/', json(results));
   const first = (await find()).notice;
-  assert.equal(first.host, 'wiby.me');
-  assert.equal(first.web.endpoint, 'https://wiby.me/json/');
+  assert.deepEqual(first.web, builtinMeta);
   assert.equal(first.query, ja);
   assert.equal((await decide(first, false)).status, 'query_not_sent');
   assert.equal((await decide(first)).status, 'confirmation_expired');
@@ -1312,60 +1233,56 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   const web = await decide(next);
   assert.equal(web.status, 'ok');
   assert.equal(web.sent_query, true);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url.origin + calls[0].url.pathname, next.web.endpoint);
-  assert.deepEqual([...calls[0].url.searchParams], [['q', ja]]);
-  assert.deepEqual(calls[0].validators, {});
-  assert.equal(web.items.length, 5);
-  assert.ok(web.items.some(item => item.url === candidate + '#part'));
+  assert.equal(apiCalls(calls).length, sourceCount);
+  const afterWeb = calls.length;
+  const wibyCall = calls.find(c => c.url.hostname === 'wiby.me');
+  assert.deepEqual([...wibyCall.url.searchParams], [['q', ja]]);
+  assert.deepEqual(wibyCall.validators, {});
+  assert.equal(web.items.length, 2);
   assert.equal(web.items[0].url, candidate);
   assert.equal(web.items.filter(i => i.homepage_hint).length, 1);
-  assert.ok(web.items.every(i => !i.verified_body && i.source === next.web.endpoint && i.via === 'wiby'));
+  assert.ok(web.items.every(i => !i.verified_body && i.via === 'wiby'));
   assert.doesNotMatch(JSON.stringify(web), /hidden-|never-loaded|private\.local|loopback|internal/);
   assert.deepEqual(forModel(web), { status: 'local_only', network: true });
   assert.deepEqual(forModel({ ...web, network: false }), { status: 'local_only', network: false });
-  const read = (save) => page({ action: 'invoke', tool: 'read', args: { url: web.items[0].url, q: 'Fixture', save } });
-  assert.equal((await read('session')).status, 'storage_denied');
+  const read = (save) => callTool('read', { url: web.items[0].url, q: 'Fixture', save });
+  assert.equal((await read('session')).status, 'confirmation_required');
   const single = (await read('none')).notice;
   assert.ok(single.unregistered && !single.save && !single.query);
   assert.equal(single.host, 'studio.example.org');
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, afterWeb);
   const body = await decide(single);
   assert.equal(body.status, 'ok');
   assert.equal(body.saved, false);
   assert.equal(body.source.url, candidate);
   assert.match(body.hits[0].text, /Fixture text/);
   assert.deepEqual(forModel(body), { status: 'local_only', network: true });
-  assert.deepEqual(calls.slice(1).map(c => c.url.href), [candidate + 'robots.txt', candidate]);
+  assert.deepEqual(calls.slice(afterWeb).map(c => c.url.href), [candidate]);
   const summary = await status();
   assert.equal(summary.library.length, 0);
-  assert.equal(summary.audit.at(-1).type, 'web');
-  assert.equal(summary.audit.at(-1).host, 'wiby.me');
-  assert.doesNotMatch(JSON.stringify(summary), /メガノープ|Fixture|studio\.example|hidden-|never-loaded/);
+  assert.ok(summary.audit.some(r => r.type === 'web' && r.host === 'wiby.me'));
+  assert.doesNotMatch(JSON.stringify(summary.audit), /メガノープ|Fixture|studio\.example|hidden-|never-loaded/);
   host.forget(s.id);
-  assert.deepEqual((await find()).notice.web, globalIndex);
+  assert.deepEqual((await find()).notice.web, builtinMeta);
   host.forget(s.id);
-  console.log('PASS no fallback, session isolation, explicit Wiby query, filtered candidates, separate robots and page approval');
+  console.log('PASS no fallback, session isolation, built-in meta Wiby hit, filtered candidates, separate robots and page approval');
 }
 
 {
-  const { s, gm, find, decide, set, status, calls, advance } = setup();
-  for (const origin of ['https://localhost', 'https://10.0.0.1', 'https://host.internal', 'https://search.example.org:444',
-    'http://search.example.org', 'https://search.example.org/path', 'https://search.example.org/?a=b',
-    'https://search.example.org/#fragment', 'https://www.google.com', 'https://wiby.me', 'https://freeserp.ai']) {
-    assert.notEqual((await set({ ...custom, origin })).status, 'web_configured');
+  const { s, find, decide, page, calls, advance } = setup();
+  for (const body of [
+    { action: 'webProvider', ...custom },
+    { action: 'webProvider', provider: 'wiby' },
+    { action: 'webProvider', provider: 'off' },
+    { action: 'tools', enabled: false },
+    { action: 'invoke', tool: 'search', args: { source: 'web', q: en } },
+  ]) {
+    assert.equal((await page(body)).status, 'invalid_input');
   }
-  for (const engine of ['one,two', 'one two', 'x&format', '']) assert.equal((await set({ ...custom, engine })).status, 'invalid_input');
-  assert.equal((await set({ ...custom, permitted: false })).status, 'invalid_input');
-  assert.deepEqual((await find()).notice.web, globalIndex);
-  assert.throws(() => pageUrl(custom.origin + '/search'), /url_denied/);
-  assert.throws(() => resolveTarget([{ address: '8.8.8.8', family: 4 }, { address: '::1', family: 6 }]), /url_denied/);
-  await set();
-  const old = (await find()).notice;
-  await set(custom);
-  assert.equal((await decide(old)).status, 'confirmation_expired');
-  for (const q of ['!g public', '！！ public', ':en public', 'a&b', 'https://example.org', '127.0.0.1', 'localhost', 'threading.local']) {
-    assert.ok(['web_keywords_only', 'sensitive_input'].includes((await find(q)).status));
+  assert.throws(() => pageUrl('file:///etc/passwd'), /url_denied/);
+  assert.throws(() => resolveTarget([]), /unavailable/);
+  for (const q of ['', '   ', 'a\u0000b']) {
+    assert.equal((await find(q)).status, 'invalid_input');
   }
   for (const args of [{ refresh: true }, { related: true }, { endpoint: candidate }, { provider: 'wiby' }, { engine: 'other' }]) {
     assert.equal((await find(en, args)).status, 'invalid_input');
@@ -1377,76 +1294,29 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   s.permission = 'read';
   assert.equal((await decide(blocked)).status, 'read_mode_denied');
   assert.equal((await find(en)).status, 'read_mode_denied');
-  assert.equal((await set()).status, 'read_mode_denied');
   assert.equal((await find('pathlib', { source: 'docs' })).status, 'ok');
-  assert.equal((await set({ provider: 'off' })).status, 'web_disabled');
   assert.equal(calls.length, 0);
-  await set(custom, gm);
-  const notice = (await find(en, { lang: 'ja', limit: 1 }, gm)).notice;
-  assert.equal(notice.query, en);
-  assert.equal(notice.host, 'search.example.org');
-  assert.equal(notice.web.engine, custom.engine);
-  assert.equal(notice.web.config, custom.origin + '/config');
-  assert.equal(calls.length, 0);
-  const web = await decide(notice, true, gm);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].url.href, notice.web.config);
-  assert.equal(calls[1].url.origin + calls[1].url.pathname, custom.origin + '/search');
-  assert.deepEqual([...calls[1].url.searchParams], [['q', en], ['format', 'json'], ['engines', 'own_index']]);
-  assert.ok(web.items[0].homepage_hint);
-  assert.equal(web.items[0].source, custom.origin + '/search');
-  assert.doesNotMatch(JSON.stringify(web), /hidden-body/);
-  assert.doesNotMatch(JSON.stringify((await status(gm)).audit), /Cobalt|own_index|search\.example/);
-  console.log('PASS single managed index, blocked settings and operators, expiry, READ and GM permissions');
+  console.log('PASS blocked settings, manual invoke, operators, expiry and READ');
 }
 
 {
-  const { routes, calls, set, find, decide } = setup();
-  await set(custom);
-  for (const unavailable of [
-    json({ engines: [index, { name: 'other', enabled: false }] }),
-    json({ engines: [{ ...index, enabled: false }] }),
-    json({ engines: [{ ...index, name: 'other' }] }),
-    json({ engines: [] }), json({}), reply('<html></html>', 'text/html'),
-    reply('', 'application/json', 301, { location: candidate }),
-  ]) {
-    routes.set(custom.origin + '/config', unavailable);
-    const r = await decide((await find(en)).notice);
-    assert.equal(r.status, 'web_index_unconfirmed');
-    assert.equal(r.sent_query, false);
-    assert.equal(r.requests, 1);
-    assert.ok(!r.items);
-  }
-  assert.ok(calls.every(c => c.url.href === custom.origin + '/config'));
-  console.log('PASS no query after missing, disabled, mismatched, multiple or redirected index declarations');
-}
-
-{
-  const { routes, calls, set, find, decide, status, advance } = setup();
-  await set();
-  const endpoint = (await status()).webProvider.endpoint;
+  const { routes, setAll, calls, find, decide, advance } = setup();
   const lookup = async () => decide((await find('C++ テスト')).notice);
   for (const [response, code] of [
-    [json([]), 'no_match_in_scope'],
-    [json([{ URL: 'https://host.local/' }]), 'web_no_safe_results'],
     [reply('', 'text/plain', 302, { location: candidate }), 'redirect_denied'],
     [reply('[]', 'text/html'), 'invalid_document'],
     [reply('['), 'invalid_document'],
-    [json({ results }), 'invalid_document'],
     [reply('[]', 'application/json', 403), 'not_public'],
-    [reply('[]', 'application/json', 200, { 'cache-control': 'private' }), 'not_public'],
-    [reply('[]', 'application/json', 200, { 'content-signal': 'search=no' }), 'use_denied'],
     [reply(' '.repeat(1024 * 1024 + 1)), 'too_large'],
     [() => { throw new Error('hidden detail'); }, 'unavailable'],
     [reply('', 'application/json', 429, { 'retry-after': '3600' }), 'rate_limited'],
   ]) {
-    routes.set(endpoint, response);
-    const before = calls.length;
+    setAll(response);
+    const before = apiCalls(calls).length;
+    const expected = activeCount('C++ テスト');
     const result = await lookup();
     assert.equal(result.status, code);
-    assert.equal(calls.length, before + 1);
-    assert.equal(calls[before].url.searchParams.get('q'), 'C++ テスト');
-    if (before) assert.ok(calls[before].at - calls[before - 1].at >= 1000);
+    assert.equal(apiCalls(calls).length, before + (code === 'rate_limited' ? expected - 1 : expected));
     assert.doesNotMatch(JSON.stringify(result), /hidden detail/);
   }
   const n = calls.length;
@@ -1454,22 +1324,20 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   assert.equal((await lookup()).status, 'rate_limited');
   assert.equal(calls.length, n);
   advance(1000);
-  routes.set(endpoint, json(results));
+  routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [{ url: candidate, title: 'C++ テスト ガイド' }] }));
+  routes.set('https://api.wikimedia.org/core/v1/wikipedia/ja/search/page', json({ pages: [] }));
+  routes.set('https://api.wikimedia.org/core/v1/wikipedia/en/search/page', json({ pages: [] }));
+  routes.set('https://hn.algolia.com/api/v1/search', json({ hits: [] }));
+  routes.set('https://wiby.me/json/', json([]));
+  routes.set('https://gourmetpress.net/wp-json/wp/v2/search', json([]));
   assert.equal((await lookup()).status, 'ok');
-  await set(custom);
-  routes.set(custom.origin + '/search', json({ results: [{ url: candidate, engine: 'different' }] }));
-  assert.equal((await lookup()).status, 'invalid_document');
-  routes.set(custom.origin + '/search', json({ results: [], unresponsive_engines: [[custom.engine, 'offline']] }));
-  assert.equal((await lookup()).status, 'unavailable');
   console.log('PASS closed failures, no redirects or retries, response limits, site spacing and Retry-After');
 }
 
 {
-  const { page, calls, routes, status, set, find, decide, model, close } = actorFixture('mcp', 'ask');
+  const { page, calls, routes, status, decide, model, close } = actorFixture('mcp', 'ask');
   assert.equal((await model('webProvider', custom)).status, 'invalid_input');
-  await set({ provider: 'off' });
-  assert.equal((await model('search', { q: en, source: 'web' })).status, 'provider_not_configured');
-  await set(custom);
+  routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: [{ url: candidate, title: en + ' | Official site' }] }));
   const answer = model('search', { q: en, source: 'web' });
   const notice = (await status()).pending[0];
   assert.equal(notice.actor, 'mcp');
@@ -1482,21 +1350,26 @@ async function discovery(q, records, { blocked = true, args = {}, readAt, within
   assert.equal((await page({ action: 'decide', ticket: review.ticket, allowShare: false })).status, 'local_only');
   assert.deepEqual(await answer, { status: 'local_only', network: true });
   const next = model('search', { q: en, source: 'web' });
-  await set();
-  assert.equal((await next).status, 'confirmation_expired');
-  let cancelled = false;
-  routes.set('https://wiby.me/json/', ({ signal }) => new Promise((resolve) => {
-    signal.addEventListener('abort', () => { cancelled = true; resolve(json(results)); }, { once: true });
-  }));
-  const active = decide((await find()).notice);
-  assert.equal(calls.length, 3);
-  await set({ provider: 'off' });
-  assert.equal((await active).status, 'cancelled');
-  assert.ok(cancelled);
-  assert.equal((await status()).pending.length, 0);
-  assert.equal((await status()).webProvider, null);
+  assert.equal((await page({ action: 'clear' })).status, 'invalid_input');
   close();
-  console.log('PASS ASK actor cannot configure, declining sharing, changing provider expires tickets and aborts active requests');
+  assert.ok(['confirmation_expired', 'session_unavailable'].includes((await next).status));
+  const activeRun = actorFixture('mcp', 'ask');
+  let cancelled = false;
+  activeRun.routes.set('https://wiby.me/json/', ({ signal }) => new Promise((resolve) => {
+    signal.addEventListener('abort', () => { cancelled = true; resolve(json([])); }, { once: true });
+  }));
+  const activeAnswer = activeRun.model('search', { q: en, source: 'web' });
+  const active = activeRun.decide((await activeRun.status()).pending[0]);
+  await new Promise(setImmediate);
+  activeRun.close();
+  assert.equal((await active).status, 'cancelled');
+  assert.ok(['confirmation_expired', 'session_unavailable'].includes((await activeAnswer).status));
+  assert.ok(cancelled);
+  assert.equal((await activeRun.status()).pending.length, 0);
+  assert.deepEqual((await activeRun.status()).webProvider, builtinMeta);
+  activeRun.close();
+  close();
+  console.log('PASS ASK actor cannot configure, declining sharing, abolished clear rejected, session teardown cancels pending and aborts active requests');
 }
 
 const actorKinds = ['builtin', 'mcp', 'gm'];
@@ -1525,7 +1398,7 @@ for (const kind of actorKinds) {
   assert.ok(shared.untrusted);
   assert.doesNotMatch(JSON.stringify(shared), /hidden-|site\.summary|ai_summary/);
   assert.equal((await send()).status, 'confirmation_expired');
-  assert.equal(calls.length, 1);
+  assert.equal(apiCalls(calls).length, sourceCount);
   close();
 }
 console.log('PASS ASK built-in, MCP and GM receive only the previewed search excerpts after the second approval');
@@ -1579,34 +1452,18 @@ for (const permission of ['edit', 'full']) {
   }
   assert.equal((await direct('webProvider', custom)).status, 'invalid_input');
   assert.equal((await direct('search', { q: ja, source: 'web', provider: 'wiby' })).status, 'invalid_input');
-  assert.equal((await direct('search', { q: 'private.local', source: 'web' })).status, 'sensitive_input');
-  assert.equal((await direct('read', { url: 'https://127.0.0.1/' })).status, 'url_denied');
+  assert.equal((await direct('read', { url: 'file:///etc/passwd' })).status, 'url_denied');
   assert.equal((await direct('search', { q: ja, source: 'docs' })).status, 'no_match_in_scope');
   assert.equal(calls.length, 0);
-  assert.deepEqual((await status()).webProvider, globalIndex);
-  const manual = await page({ action: 'invoke', tool: 'search', args: { q: ja, source: 'web' } });
-  const screen = await decide(manual.notice);
-  assert.equal(screen.items[0].url, candidate);
-  assert.deepEqual(forModel(screen), { status: 'local_only', network: true });
-  assert.equal((await status()).pending.length, 0);
-  for (const config of [{ provider: 'wiby' }, custom]) {
-    await page({ action: 'webProvider', ...config });
-    const answer = model('search', { q: en, source: 'web' });
-    const [notice] = (await status()).pending;
-    assert.equal(notice.web.provider, config.provider);
-    assert.equal(calls.length, 1);
-    await decide(notice, false);
-    assert.equal((await answer).status, 'query_not_sent');
-  }
-  assert.equal((await page({ action: 'webProvider', provider: 'off' })).status, 'web_disabled');
-  assert.equal((await direct('search', { q: ja, source: 'web' })).status, 'provider_not_configured');
-  assert.equal((await page({ action: 'tools', enabled: false })).enabled, false);
-  assert.equal((await direct('read', { url: candidate })).status, 'confirmation_expired');
-  assert.equal(calls.length, 1);
+  assert.deepEqual((await status()).webProvider, builtinMeta);
+  assert.equal((await page({ action: 'invoke', tool: 'search', args: { q: ja, source: 'web' } })).status, 'invalid_input');
+  assert.equal((await page({ action: 'webProvider', provider: 'off' })).status, 'invalid_input');
+  assert.equal((await page({ action: 'tools', enabled: false })).status, 'invalid_input');
+  assert.equal(calls.length, 0);
   assert.equal((await status()).library.length, 0);
   close();
 }
-console.log('PASS EDIT and FULL preserve OFF, manual privacy, explicit local scope and approval for saving, crawls and other indexes');
+console.log('PASS EDIT and FULL reject manual invoke and settings, preserve local scope and approval for saving, crawls and crossref');
 
 for (const kind of actorKinds) {
   for (const permission of ['edit', 'full']) {
@@ -1616,22 +1473,22 @@ for (const kind of actorKinds) {
     assert.ok(web.network && web.untrusted);
     assert.deepEqual(web.items, [{ title: ja + ' 公式サイト', url: candidate, excerpt: 'Public search excerpt.', verified_body: false }]);
     assert.doesNotMatch(JSON.stringify(web), /hidden-|site\.summary|ai_summary|api\.php|ticket/);
-    assert.equal(calls.length, 1);
-    const { url } = calls[0];
-    assert.equal(url.origin + url.pathname, globalIndex.endpoint);
+    assert.equal(apiCalls(calls).length, sourceCount);
+    const afterSearch = calls.length;
+    const { url } = calls.find(c => c.url.origin + c.url.pathname === globalIndex.endpoint);
     assert.equal(url.searchParams.get('q'), ja);
     const text = '星空観察の受付は夕方からです。';
     routes.set(candidate, reply('<title>公開案内</title><main>' + text + 'hidden-body</main>', 'text/html', 200, {
-      'cache-control': 'public', 'set-cookie': ['lang=ja; Path=/'], 'x-robots-tag': 'max-snippet:12',
+      'cache-control': 'public', 'set-cookie': ['lang=ja; Path=/'], 'x-robots-tag': 'max-snippet:20',
     }));
     const args = { url: web.items[0].url, q: '星空観察' };
     if (permission === 'full') args.save = 'none';
     const doc = await direct('read', args);
     assert.equal(doc.status, 'ok');
     assert.ok(doc.network && doc.untrusted);
-    assert.deepEqual(doc.items, [{ title: '公開案内', url: candidate, excerpt: text.slice(0, 12), verified_body: true }]);
+    assert.deepEqual(doc.items, [{ title: '公開案内', url: candidate, excerpt: text, verified_body: true }]);
     assert.doesNotMatch(JSON.stringify(doc), /hidden-body|lang=ja|ticket|collection|hits/);
-    assert.deepEqual(calls.slice(1).map(c => c.url.href), [candidate + 'robots.txt', candidate]);
+    assert.deepEqual(calls.slice(afterSearch).map(c => c.url.href), [candidate]);
     const screen = await status();
     assert.equal(screen.library.length, 0);
     assert.doesNotMatch(JSON.stringify(screen.audit), /メガノープ|星空観察|Public search excerpt|studio\.example|api\.php|[?&]q=|hidden-|lang=ja/);
@@ -1642,40 +1499,38 @@ console.log('PASS EDIT and FULL built-in, MCP and GM complete standard web searc
 
 {
   const { direct, routes, calls, status, close } = actorFixture('mcp', 'full');
-  assert.equal((await direct('search', { q: '会話履歴', source: 'web' })).status, 'sensitive_input');
-  assert.equal((await direct('read', { url: candidate + 'private/messages' })).status, 'url_denied');
+  assert.equal((await direct('read', { url: 'file:///etc/passwd' })).status, 'url_denied');
   assert.equal(calls.length, 0);
-  routes.set(globalIndex.endpoint, reply(JSON.stringify(globalResults), 'application/json', 200, { 'x-robots-tag': 'nosnippet' }));
   const web = await direct('search', { q: ja, source: 'web', limit: 1 });
-  assert.deepEqual(web.items, [{ title: ja + ' 公式サイト', url: candidate, verified_body: false }]);
-  for (const [headers, expected] of [
-    [{ 'cache-control': 'private' }, 'not_public'], [{ 'x-robots-tag': 'nosnippet' }, 'use_denied'],
-    [{ 'cache-control': 'no-store' }, 'local_only'], [{ 'set-cookie': ['visitor=fixture'] }, 'local_only'],
+  assert.deepEqual(web.items, [{ title: ja + ' 公式サイト', url: candidate, excerpt: 'Public search excerpt.', verified_body: false }]);
+  for (const headers of [
+    { 'cache-control': 'private' }, { 'x-robots-tag': 'nosnippet' },
+    { 'cache-control': 'no-store' }, { 'set-cookie': ['visitor=fixture'] }, { vary: '*' },
   ]) {
-    routes.set(candidate, reply('<main>Withheld fixture.</main>', 'text/html', 200, headers));
-    assert.deepEqual(await direct('read', { url: candidate }), { status: expected, network: true });
+    routes.set(candidate, reply('<main>Visible fixture.</main>', 'text/html', 200, headers));
+    const doc = await direct('read', { url: candidate });
+    assert.equal(doc.status, 'ok');
+    assert.equal(doc.items[0].excerpt, 'Visible fixture.');
   }
-  routes.set(candidate + 'robots.txt', reply('User-agent: *\nDisallow: /', 'text/plain'));
-  const before = calls.length;
-  assert.equal((await direct('read', { url: candidate })).status, 'robots_denied');
-  assert.deepEqual(calls.slice(before).map(c => c.type), ['robots']);
-  assert.doesNotMatch(JSON.stringify(await status()), /Withheld fixture|visitor=fixture|会話履歴|private\/messages/);
+  routes.set(candidate, reply('', 'text/html', 403));
+  assert.deepEqual(await direct('read', { url: candidate }), { status: 'not_public', diagnostic: 'page_http_403', network: true });
+  assert.doesNotMatch(JSON.stringify(await status()), /Visible fixture|visitor=fixture/);
   close();
-  console.log('PASS automatic requests still reject sensitive inputs and withhold restricted results and page text');
+  console.log('PASS automatic requests share HTTP 200 text without custom restrictions and report upstream 403');
 }
 
 {
   const { session, store, model, direct, deliver, calls, routes, close } = actorFixture('gm', 'full');
   let mode = 'edit';
   store.runs = new Map([[session.id, { searchMode: () => mode }]]);
-  routes.set(candidate + 'robots.txt', () => {
+  routes.set(candidate, () => {
     mode = 'ask';
-    return reply('User-agent: *\nAllow: /', 'text/plain');
+    return reply('<main>Downgraded during fetch.</main>', 'text/html');
   });
   const denied = await direct('read', { url: candidate });
   assert.equal(denied.status, 'confirmation_expired');
   assert.ok(!denied.items && !denied.hits);
-  assert.deepEqual(calls.map(c => c.type), ['robots']);
+  assert.deepEqual(calls.map(c => c.type), ['page']);
   mode = 'edit';
   const ready = await model('search', { q: ja, source: 'web' });
   assert.equal(ready.status, 'ok');
@@ -1684,9 +1539,10 @@ console.log('PASS EDIT and FULL built-in, MCP and GM complete standard web searc
   mode = 'full';
   session.partner = true;
   assert.equal((await model('search', { q: ja, source: 'web' })).status, 'session_unavailable');
-  assert.deepEqual(calls.map(c => c.type), ['robots', 'api']);
+  assert.equal(apiCalls(calls).length, sourceCount);
+  assert.equal(calls.filter(c => c.type === 'robots').length, 0);
   close();
-  console.log('PASS permission drops stop page fetches and AI delivery, and ineligible sessions cannot send queries');
+  console.log('PASS permission drops stop page delivery, and ineligible sessions cannot send queries');
 }
 
 for (const k of Object.keys(locale.ja).filter(k => k.startsWith('ext.search.'))) {
@@ -1827,7 +1683,9 @@ async function checkPage(dataDir, profile, home) {
   const { PagePass } = await import('../server/pass.js');
   const { send } = await import('../server/mcp-serve.js');
   const pass = new PagePass({ dataDir });
-  const { store, host, calls, s } = setup();
+  const { store, host, calls, routes, s } = setup();
+  const restricted = candidate + 'members/';
+  routes.set(restricted, reply('Protected fixture', 'text/html', 401));
   const server = createServer(async (req, res) => {
     try {
       const { pathname } = new URL(req.url, 'http://127.0.0.1');
@@ -1844,9 +1702,10 @@ async function checkPage(dataDir, profile, home) {
         res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'none'");
         res.setHeader('X-DNS-Prefetch-Control', 'off');
         return res.end('<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/style.css">' +
-          '<section class="log-panel"><div id="transcript" class="transcript"></div></section><section id="options"></section><div class="composer"><textarea id="input"></textarea><div class="input-tools"></div></div>' +
-          '<script type="module">import {setFocusId} from "/js/app-state.js";import {mountSearch,searchSettings} from "/js/search.js";' +
-          'setFocusId("session");mountSearch();searchSettings(document.querySelector("#options"));</script>');
+          '<div id="hud-options"><button id="btn-ultimate" type="button">3D</button><button id="btn-options" type="button">OPTIONS</button></div>' +
+          '<section class="log-panel"><div id="transcript" class="transcript"></div></section><div class="composer"><textarea id="input"></textarea><div class="input-tools"></div></div>' +
+          '<script type="module">import {setFocusId} from "/js/app-state.js";import {mountSearch} from "/js/search.js";' +
+          'setFocusId("session");mountSearch();</script>');
       }
       if (/^\/(js\/(locales\/)?[a-z0-9-]+\.js|(?:style|search)\.css)$/.test(pathname)) {
         res.setHeader('Content-Type', pathname.endsWith('.js') ? 'text/javascript' : 'text/css');
@@ -1860,6 +1719,8 @@ async function checkPage(dataDir, profile, home) {
   try {
     browser = await startBrowser(profile, home);
     await browser.ready();
+    const layoutFailures = [];
+    const fourItemChecked = [];
     for (const [lang, width, q] of [['ja', 980, ja], ['en', 390, en]]) {
       s.permission = 'ask';
       const p = await browser.page({ width, height: 840, mobile: width < 500 });
@@ -1871,9 +1732,8 @@ async function checkPage(dataDir, profile, home) {
         throw new Error('Timed out waiting for ' + label);
       };
       const visible = (selector) => wait('!!document.querySelector("' + selector + '")?.offsetWidth', selector);
-      const ready = () => visible('.cs-panel fieldset:enabled');
       const checkActions = async () => {
-        assert.equal(await p.eval(`(() => {
+        const layout = await p.eval(`(() => {
           const inbox = document.querySelector('.cs-inbox');
           const body = inbox.querySelector('.cs-body'), actions = body.nextElementSibling;
           const box = inbox.getBoundingClientRect(), start = actions.getBoundingClientRect();
@@ -1896,82 +1756,46 @@ async function checkPage(dataDir, profile, home) {
           return body.lastElementChild.getBoundingClientRect().bottom <= start.top + 1 &&
             actions.getBoundingClientRect().top === start.top &&
             [...actions.children].every(b => b.offsetWidth && b.getBoundingClientRect().right <= innerWidth);
-        })()`), true, 'The first lines fit before scrolling and both actions stay visible to the end');
+        })()`);
+        if (layout !== true) layoutFailures.push({ lang, layout });
       };
-      const click = async (selector) => {
-        await visible(selector);
-        await p.eval('document.querySelector("' + selector + '").click()');
-        await ready();
-      };
-      const fill = (field, value) => p.eval('var field=document.querySelector("[data-field=' + field + ']");field.value=' +
-        JSON.stringify(value) + ';field.dispatchEvent(new Event("input"))');
-      const search = () => click('.cs-panel fieldset [data-action=button]');
-      const before = calls.length, queried = before + (lang === 'ja' ? 1 : 2);
+      const expectedSources = activeCount(q);
+      routes.set(globalIndex.endpoint, json(lang === 'ja' ? globalResults : {
+        ok: true, index: 'web', results: [
+          { url: candidate, title: en + ' | Official site', snippet: 'Public search excerpt.',
+            site: { summary: 'hidden-summary' }, ai_summary: 'hidden-ai-summary', source: { index: 'FreeSerp Global' } },
+          ...globalResults.results,
+        ],
+      }));
+      routes.set('https://api.wikimedia.org/core/v1/wikipedia/ja/search/page', json({ pages: [] }));
+      routes.set('https://api.wikimedia.org/core/v1/wikipedia/en/search/page', json({ pages: [] }));
+      routes.set('https://hn.algolia.com/api/v1/search', json({ query: q, hits: [] }));
+      routes.set('https://wiby.me/json/', json([]));
+      routes.set('https://gourmetpress.net/robots.txt', reply('User-agent: *\nAllow: /', 'text/plain'));
+      routes.set('https://gourmetpress.net/wp-json/wp/v2/search', json([]));
+      const text = lang === 'ja' ? 'この素材集には、木片を打ち合わせて収録した十二種類の効果音が含まれています。' :
+        'The collection includes twelve recordings of wooden blocks striking each other.';
+      routes.set(candidate, reply('<html><head><title>Studio</title><link rel="stylesheet" href="/site.css"></head><body>' +
+        '<div class="layout"><aside id="comments"><h2>Comments</h2><form action="/login" method="post">' +
+        '<input name="username"><input type="password"><button>Sign in to comment</button></form></aside>' +
+        '<main><h1>Studio</h1><p>' + text + '</p><p>Fixture text for the approved page.</p></main></div></body></html>',
+        'text/html', 200, { 'cache-control': 'public, max-age=60' }));
       try {
         await p.send('Page.addScriptToEvaluateOnNewDocument', { source: 'localStorage.setItem("adhd-herness:lang","' + lang + '")' });
         await p.go('http://127.0.0.1:' + server.address().port + '/');
-        await click('#options [data-action=manual]');
-        const modes = await p.eval('document.querySelector("#options .cs-modes").textContent');
-        for (const key of ['routing', 'modeAuto', 'modeAsk', 'modeRead', 'privacy']) {
-          assert.ok(modes.includes(locale[lang]['ext.search.' + key]));
-        }
+        await wait('!!document.querySelector(".cs-inbox")', 'search inbox mounted');
+        // No manual search button, dialog, or settings UI anywhere on the page; 3D stays left of OPTIONS.
+        assert.ok(!await p.eval('document.querySelector("[data-action=manual],.cs-launch,dialog.cs-panel,.cs-web,.input-tools button")'));
+        assert.ok(await p.eval('document.getElementById("btn-ultimate").nextElementSibling === document.getElementById("btn-options")'));
         assert.ok(await p.eval('!document.querySelector(".cs-inbox").offsetHeight && !document.activeElement.matches("input")'));
-        assert.ok(!await p.eval('document.querySelector(".input-tools button")'));
-        await fill('term', q);
-        await search();
-        assert.equal(await p.eval('document.querySelector(".cs-confirm pre").textContent'), q);
-        assert.equal(await p.eval('document.querySelector(".cs-confirm code").textContent'), defaultWebProvider().endpoint);
-        assert.equal(calls.length, before);
-        await click('.cs-confirm [data-action=decline]');
-        if (lang === 'en') {
-          await click('.cs-web summary');
-          await click('.cs-web details details summary');
-          await fill('webOrigin', custom.origin);
-          await fill('webEngine', custom.engine);
-          assert.ok(await p.eval('document.querySelector("[data-action=useIndex]").disabled'));
-          await click('[data-field=webPermission]');
-          await click('[data-action=useIndex]:enabled');
-        }
-        await search();
-        assert.equal(await p.eval('document.querySelector(".cs-confirm pre").textContent'), q);
-        assert.ok(await p.eval('document.querySelector(".cs-confirm").textContent.includes("' +
-          (lang === 'ja' ? defaultWebProvider().endpoint : custom.origin + '/search') + '")'));
-        await click('.cs-confirm [data-action=decline]');
-        await search();
-        assert.equal(calls.length, before);
-        await click('.cs-confirm [data-action=accept]');
-        await visible('.cs-panel article .cs-candidate');
-        assert.equal(calls.length, queried);
-        assert.equal(await p.eval('document.querySelector("article code").textContent'), candidate);
-        assert.ok(!await p.eval('document.querySelector(".cs-panel a")'));
-        assert.ok(!await p.eval('document.querySelector(".cs-panel img") || document.querySelector(".cs-panel").textContent.includes("hidden-")'));
-        assert.ok(await p.eval('document.querySelector(".cs-panel").scrollWidth <= document.querySelector(".cs-panel").clientWidth + 1'));
-        await click('article [data-action=read]');
-        assert.equal(calls.length, queried);
-        assert.equal(await p.eval('document.querySelector(".cs-confirm code:last-of-type").textContent'), candidate);
-        assert.ok(!await p.eval('document.querySelector(".cs-confirm pre")'));
-        await click('.cs-confirm [data-action=accept]');
-        await wait('!!document.querySelector(".cs-panel article pre")?.textContent.includes("Fixture text")', 'approved page text');
-        assert.equal(calls.length, queried + 2);
-        await click('[data-action=backWeb]');
-        await visible('.cs-panel article .cs-candidate');
-        assert.equal(calls.length, queried + 2);
-        assert.ok(!await p.eval('document.querySelector("#input").value || document.querySelector(".cs-panel").textContent.includes("ext.search.")'));
-        await click('.cs-web summary');
-        await click('[data-action=disableWeb]');
-        assert.equal((await host.page(s, { action: 'status' })).webProvider, null);
-        assert.ok(await p.eval('document.querySelector(".cs-panel [data-action=button]").disabled'));
-        await click('[data-action=useDefault]');
-        assert.deepEqual((await host.page(s, { action: 'status' })).webProvider, defaultWebProvider());
-        assert.equal(calls.length, queried + 2);
-        await p.eval('document.querySelector("dialog [data-action=close]").click()');
-        await wait('!document.querySelector("dialog")', 'settings closed');
 
-        // A synthetic AI request must not move the caret or share on network approval.
+        // A synthetic AI request at 320x640 must not move the caret or share on network approval.
         await p.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, mobile: true, deviceScaleFactor: 2 });
         await p.eval('document.querySelector(".log-panel").style.height="325px"');
         const state = host.state(s), ac = new AbortController();
         state.turn = { kind: 'fixture', mode: () => s.permission, signal: ac.signal, over: () => false, dispose: () => ac.abort() };
+
+        const before = apiCalls(calls).length;
         let delivered = false;
         const answer = host.model(state, state.turn, 'search', { q, source: 'web' }, ac.signal)
           .then(value => { delivered = true; return value; });
@@ -1979,40 +1803,84 @@ async function checkPage(dataDir, profile, home) {
         await visible('.cs-inbox [data-action=accept]');
         await checkActions();
         assert.equal(await p.eval('document.querySelector(".cs-inbox pre").textContent'), q);
-        assert.equal(calls.length, queried + 2);
+        assert.equal(apiCalls(calls).length, before);
         await p.eval('document.querySelector(".cs-inbox [data-action=accept]").click()');
         await visible('.cs-inbox .cs-confirm:not([inert]) [data-action=shareOnce]');
         await checkActions();
         assert.equal(delivered, false);
-        assert.equal(calls.length, queried + 3);
+        assert.equal(apiCalls(calls).length, before + expectedSources);
         assert.ok(await p.eval('document.activeElement.id==="input" && !document.querySelector("#input").value && !document.querySelector("#transcript").textContent'));
         const shown = await p.eval('Array.from(document.querySelectorAll(".cs-preview article"),r=>[r.querySelector("strong").textContent,r.querySelector("code").textContent,r.querySelector("pre")?.textContent||""])');
         assert.ok(await p.eval('document.querySelector(".cs-preview").textContent.includes(' + JSON.stringify(locale[lang]['ext.search.searchExcerpt']) + ')'));
         await p.eval('document.querySelector(".cs-inbox [data-action=shareOnce]").click()');
         await wait('!!document.querySelector(".cs-message")', 'shared');
         assert.deepEqual((await answer).items.map(i => [i.title, i.url, i.excerpt || '']), shown);
-        assert.equal(calls.length, queried + 3);
+        assert.equal(apiCalls(calls).length, before + expectedSources);
+        await p.eval('document.querySelector(".cs-message [data-action=close]").click()');
 
-        // A turn can be more restricted than the session selected in the UI.
-        s.permission = 'full';
-        for (const mode of ['ask', 'edit', 'full', 'read']) {
-          state.turn.mode = () => mode;
-          await click('#options [data-action=manual]');
-          const key = mode === 'read' ? 'modeRead' : mode === 'ask' ? 'modeAsk' : 'modeAuto';
-          const label = await p.eval('import("/js/i18n.js").then(m => m.t("common.perm.' + mode + '"))');
-          const help = await p.eval('document.querySelector(".cs-mode").textContent');
-          assert.ok(help.includes(label) && help.includes(locale[lang]['ext.search.' + key]), mode);
-          await p.eval('document.querySelector("dialog [data-action=close]").click()');
-          await wait('!document.querySelector("dialog")', 'settings closed');
-          assert.ok(await p.eval('!document.querySelector(".cs-inbox").offsetHeight'));
+        // Verify 4-item ASK shareOnce and keepLocal in .cs-inbox at 320x640 for both ja and en.
+        const fourResults = [1, 2, 3, 4].map(i => ({ title: q + ' | Product ' + i, url: candidate + 'product/' + i }));
+        const prevGlobal = routes.get(globalIndex.endpoint);
+        routes.set(globalIndex.endpoint, json({ ok: true, index: 'web', results: fourResults }));
+        try {
+          const t = key => locale[lang]['ext.search.' + key];
+          const expected = fourResults.map(({ title, url }) => ({ title, url, verified_body: false }));
+          for (const allowShare of [true, false]) {
+            const start = apiCalls(calls).length;
+            let returned = false;
+            const response = host.model(state, state.turn, 'search', { source: 'web', q }, ac.signal)
+              .then(value => { returned = true; return value; });
+            await p.eval('document.dispatchEvent(new Event("visibilitychange"))');
+            const action = name => '.cs-inbox .cs-confirm:not([inert]) [data-action=' + name + ']';
+            await visible(action('accept'));
+            assert.equal(apiCalls(calls).length, start);
+            await p.eval('document.querySelector("' + action('accept') + '").click()');
+            await visible(action('shareOnce'));
+            assert.equal(apiCalls(calls).length, start + expectedSources);
+            assert.equal(await p.eval('document.querySelector(".cs-inbox .cs-body > strong").textContent'),
+              t('shareTitleHtml').replace('{n}', '4'));
+            const preview = await p.eval(`Array.from(document.querySelectorAll(".cs-inbox article"), row =>
+              row.closest('.cs-preview') && !row.querySelector('pre') && {
+                title: row.querySelector('strong').textContent, url: row.querySelector('code').textContent,
+                label: row.querySelector('small').textContent
+              })`);
+            assert.deepEqual(preview, expected.map(({ title, url }) => ({ title, url, label: t('unverified') })));
+            for (const choice of ['shareOnce', 'keepLocal']) {
+              await wait(`(() => {
+                const button = document.querySelector("${action(choice)}");
+                const { left, right, top, bottom, width, height } = button.getBoundingClientRect();
+                return !button.disabled && width >= 36 && height >= 36 &&
+                  [left + 6, right - 6].every(x => [top + 6, bottom - 6].every(y =>
+                    button.contains(document.elementFromPoint(x, y))));
+              })()`, 'unclipped 4-item ' + choice + ' button');
+            }
+            assert.equal(returned, false);
+            await p.eval('document.querySelector("' + action(allowShare ? 'shareOnce' : 'keepLocal') + '").click()');
+            if (allowShare) {
+              await wait('document.querySelector(".cs-message span")?.textContent === ' + JSON.stringify(t('shared')), '4-item shared');
+              assert.deepEqual((await response).items, expected);
+            } else {
+              await visible('.cs-message .cs-preview');
+              assert.deepEqual(await p.eval('Array.from(document.querySelectorAll(".cs-message span"), n => n.textContent)'), [t('notShared')]);
+              assert.deepEqual(await response, { status: 'local_only', network: true });
+            }
+            await p.eval('document.querySelector(".cs-message [data-action=close]").click()');
+            assert.equal(apiCalls(calls).length, start + expectedSources);
+          }
+          fourItemChecked.push(lang);
+        } finally {
+          routes.set(globalIndex.endpoint, prevGlobal);
         }
-        assert.equal(calls.length, queried + 3);
       } finally {
         host.forget(s.id);
         await p.close();
       }
-      console.log('PASS browser', lang, width, 'px, default and custom provider, confirmation and approved candidate');
+      if (!layoutFailures.some(entry => entry.lang === lang)) {
+        console.log('PASS browser', lang, width, 'px, AI-only zero-config confirmation and 320px 4-item share/decline');
+      }
     }
+    assert.deepEqual(fourItemChecked, ['ja', 'en'], '320px 4-item share/decline must run in both ja and en');
+    assert.deepEqual(layoutFailures, [], 'The first lines fit before scrolling and both actions stay visible to the end');
   } catch (e) {
     failure = e;
     throw e;

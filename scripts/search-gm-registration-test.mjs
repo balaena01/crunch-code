@@ -32,8 +32,8 @@ const { runTurn: claude } = await import('../server/harness/claude.js');
 const { mcpClient } = await import('./fixtures/fake-mcp-client.mjs');
 const gm = { id: 'master', kind: 'gm', permission: 'edit', workspace: dir, modelRef: 'codex/fixture' };
 const child = { ...gm, kind: null, id: 'child', modelRef: 'antigravity/fixture', permission: 'read' };
-function newStore() {
-  const store = { dir: path.join(data, 'sessions'), sessions: new Map([[gm.id, gm], [child.id, child]]), runs: new Map() };
+function newStore(settings = {}) {
+  const store = { settings, dir: path.join(data, 'sessions'), sessions: new Map([[gm.id, gm], [child.id, child]]), runs: new Map() };
   searchHost(store).resources.transport = () => { throw new Error('No external transport'); };
   return store;
 }
@@ -139,15 +139,22 @@ try {
   const searchService = searchHost(store);
   const previous = searchService.resources, paths = [];
   const article = 'https://public.example.org/intro';
+  const builtinEndpoints = new Map(defaultWebProvider().sources.map((s) => [s.endpoint, s.provider]));
   let clock = 0;
   searchService.resources = {
     now: () => clock, queue: new SiteQueue(() => clock, async (ms) => { clock += ms; }),
     transport: async (target) => {
       paths.push(target.pathname);
       const reply = (type, body) => ({ status: 200, headers: { 'content-type': type }, raw: Buffer.from(body) });
-      if (target.origin + target.pathname === defaultWebProvider().endpoint && target.searchParams.get('q') === 'public guide') {
-        return reply('application/json', JSON.stringify({ ok: true, index: 'web',
+      const provider = builtinEndpoints.get(target.origin + target.pathname);
+      if (provider) {
+        const sent = target.searchParams.get('q') || target.searchParams.get('query');
+        assert.equal(sent, 'public guide');
+        if (provider === 'freeserp') return reply('application/json', JSON.stringify({ ok: true, index: 'web',
           results: [{ title: 'Guide', url: article, snippet: 'Public preview.' }] }));
+        if (provider === 'wikipedia_ja' || provider === 'wikipedia_en') return reply('application/json', JSON.stringify({ pages: [] }));
+        if (provider === 'hn') return reply('application/json', JSON.stringify({ hits: [] }));
+        return reply('application/json', JSON.stringify([]));
       }
       if (target.href === new URL('/robots.txt', article).href) return reply('text/plain', 'User-agent: *\nAllow: /');
       if (target.href === article) return reply('text/html', '<title>Guide</title><main>Public page text.</main>');
@@ -159,7 +166,9 @@ try {
     assert.deepEqual(web.items, [{ title: 'Guide', url: article, excerpt: 'Public preview.', verified_body: false }]);
     const body = JSON.parse((await early.call('read', { url: web.items[0].url })).text);
     assert.deepEqual(body.items, [{ title: 'Guide', url: article, excerpt: 'Public page text.', verified_body: true }]);
-    assert.deepEqual(paths, [new URL(defaultWebProvider().endpoint).pathname, '/robots.txt', '/intro']);
+    assert.equal(paths.length, 6);
+    assert.equal(paths.at(-1), '/intro');
+    assert.ok(!paths.includes('/robots.txt'));
     assert.equal(searchService.state(gm).pending.size, 0);
     assert.equal(searchService.pool.bytes, 0);
   } finally { searchService.resources = previous; }
@@ -171,20 +180,18 @@ try {
   assert.equal(auth.status, 200);
   const headers = { origin, cookie: auth.headers['set-cookie'][0].split(';')[0], 'x-crunch-pass': auth.body.pass };
   const page = async (action, extra) => (await post(SEARCH_PATH, { session: gm.id, action, ...extra }, headers)).body;
-  const tools = (enabled) => page('tools', { enabled });
-  assert.equal((await post(SEARCH_PATH, { action: 'tools', enabled: true, session: gm.id }, { origin })).status, 403);
+  assert.equal((await post(SEARCH_PATH, { action: 'status', session: gm.id }, { origin })).status, 403);
   assert.equal((await post(MCP_PATH, {})).status, 401);
-  assert.equal((await page('pending')).gm, true);
-  assert.equal((await page('status')).enabled, true);
-  assert.equal((await page('tools', { session: child.id, enabled: true })).status, 'read_mode_denied');
-  assert.equal((await tools(false)).enabled, false);
-  const pending = start();
-  assert.ok(!setup(pending).search);
-  readCap = true;
-  assert.equal((await tools(true)).status, 'read_mode_denied');
-  readCap = false;
-  assert.equal((await tools(true)).enabled, true);
-  assert.ok(!setup(pending).search, 'Enabling in a running turn must wait for the next turn');
+  const initialPending = await page('pending');
+  assert.equal(initialPending.gm, true);
+  assert.equal('enabled' in initialPending, false);
+  const initialStatus = await page('status');
+  assert.equal(initialStatus.status, 'ok');
+  assert.equal('enabled' in initialStatus, false);
+  assert.deepEqual(initialStatus.webProvider, defaultWebProvider());
+  // Abolished settings actions are rejected cleanly and leave built-in search active.
+  assert.equal((await page('tools', { enabled: false })).status, 'invalid_input');
+  assert.equal((await page('webProvider', { provider: 'off' })).status, 'invalid_input');
   const run = start();
   assert.ok(!setup(run, 'codex', { turnRef: 'codex/different' }).search);
   assert.ok(!setup(run, 'trial', { caps: { acp: true, equip: false } }).search);
@@ -200,7 +207,7 @@ try {
   assert.ok(cx.args.includes('shell_environment_policy.set.CRUNCH_SEARCH_TOKEN=""'));
   assert.ok(search.options.system.includes('crunch_search'));
   assert.equal(searchHost(store).state(gm).turn.kind, 'gm');
-  console.log('PASS GM only, next turn, model / capability / name checks, one active registration');
+  console.log('PASS GM built-in registration, model / capability / name checks, one active registration');
 
   const probe = await fakeTurn(codex, run, kit, search.options.system, 'fixture', 'old-thread');
   assert.ok(probe.text.includes('resumed=yes') && probe.text.includes('crunch_search'), 'Missing search hint in resumed turn/start');
@@ -214,18 +221,12 @@ try {
   assert.equal(gmSet.approve.mode(), 'read');
   assert.ok((await client.call('search', { q: 'pathlib' })).text.includes('/library/pathlib.html'));
   assert.equal(JSON.parse((await client.call('read', { url: 'https://docs.python.org/3/library/pathlib.html' })).text).status, 'read_mode_denied');
-  assert.equal((await tools(false)).enabled, false);
-  await assert.rejects(client.init(), /401/);
   search.dispose();
+  await assert.rejects(client.init(), /401/);
   readCap = false;
-  const off = setup(start());
-  assert.ok(!off.search);
-  const disabled = await fakeTurn(codex, store.runs.get(gm.id), off.gmSet.equipKit, off.gmSet.system, 'fixture', 'old-thread');
-  assert.ok(!disabled.text.includes('crunch_search'));
-  console.log('PASS fake Codex new / resumed / disabled, HTTP tools/list and masked tools/call, synthetic turn cap and revocation');
+  console.log('PASS fake Codex new / resumed, HTTP tools/list and masked tools/call, synthetic turn cap and revocation');
 
   store.runs.clear();
-  await tools(true);
   const firstRun = start();
   const first = setup(firstRun, 'claude-code').search;
   const alias = first.options.equipKit.claudeServer;
@@ -260,11 +261,15 @@ try {
   const switched = setup(start()).search;
   assert.ok(switched);
   switched.dispose();
-  assert.equal((await page('status')).enabled, true);
+  const afterSwitch = await page('status');
+  assert.equal(afterSwitch.status, 'ok');
+  assert.equal('enabled' in afterSwitch, false);
   // A model change can precede the first status refresh in an already open panel.
   const changed = start();
   gm.modelRef = 'codex/another';
-  assert.equal((await tools(true)).enabled, true);
+  const afterAnother = await page('status');
+  assert.equal(afterAnother.status, 'ok');
+  assert.equal('enabled' in afterAnother, false);
   assert.ok(!setup(changed).search, 'A runner started with the old model cannot register for the new model');
   const staleRun = start();
   const nextRun = start();
@@ -272,21 +277,27 @@ try {
   const current = setup(nextRun).search;
   assert.ok(current);
   current.dispose();
-  store = newStore(); // Simulate restarting with exactly the same saved sessions.
+  store = newStore({ crunchSearch: false }); // Simulate restarting with legacy OFF settings and session flags.
+  gm.searchEnabled = false;
+  gm.searchWebOff = true;
   configureSearch(store, { ...server.address(), address: '0.0.0.0' });
   const fresh = setup(start()).search;
   assert.equal(fresh.options.equipKit.acpConfig().mcpServers.find((s) => s.name === 'crunch-search').url, origin + MCP_PATH);
   const restarted = await fakeTurn(codex, store.runs.get(gm.id), fresh.options.equipKit, fresh.options.system, '[crunch-search]', 'old-thread');
   assert.equal(restarted.text, 'search-ready');
   fresh.dispose();
-  assert.equal((await tools(false)).enabled, false);
   gm.modelRef = 'codex/last';
-  store = newStore();
+  store = newStore({ crunchSearch: false });
   configureSearch(store, { ...server.address(), address: '::1' });
   assert.equal(searchHost(store).mcpUrl, 'http://[::1]:' + server.address().port + MCP_PATH);
-  assert.equal((await page('status')).enabled, false);
-  assert.ok(!setup(start()).search);
-  console.log('PASS GM ACP and direct tools, model change, simulated restart, loopback and persistent opt-out');
+  const afterRestart = await page('status');
+  assert.equal(afterRestart.status, 'ok');
+  assert.equal('enabled' in afterRestart, false);
+  assert.deepEqual(afterRestart.webProvider, defaultWebProvider());
+  const legacyRestart = setup(start()).search;
+  assert.ok(legacyRestart);
+  legacyRestart.dispose();
+  console.log('PASS GM ACP and direct tools, model change, simulated restart with legacy flags, and loopback');
 } finally {
   store.runs.get(gm.id)?.ac.abort();
   await new Promise((resolve) => server.close(resolve));

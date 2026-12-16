@@ -76,6 +76,26 @@ function sectionAt(doc, line) {
   return doc.sections[lo - 1];
 }
 
+function findFoldedIndex(text, term) {
+  const direct = text.toLowerCase().indexOf(term);
+  if (direct >= 0) return direct;
+  // Map each original code-unit boundary to its exact NFKC-folded offset (handles skewed halfwidth dakuten/units).
+  const map = [];
+  let folded = '';
+  for (let idx = 0; idx < text.length; ) {
+    const cp = text.codePointAt(idx);
+    const step = cp > 0xffff ? 2 : 1;
+    let chunk = text.slice(idx, idx + step);
+    if (idx + step < text.length && /[\uff9e\uff9f]/.test(text[idx + step])) chunk += text[idx + step];
+    const norm = chunk.normalize('NFKC').toLowerCase();
+    for (let k = 0; k < norm.length; k++) map.push(idx);
+    folded += norm;
+    idx += chunk.length;
+  }
+  const fi = folded.indexOf(term);
+  return fi >= 0 ? map[fi] : -1;
+}
+
 // Byte offsets are half-open and refer to the original lines of this sanitized Markdown revision.
 // A shortened display never changes the line range or the digest used for verification.
 function cite(doc, start, end, keep, text, groups) {
@@ -83,11 +103,17 @@ function cite(doc, start, end, keep, text, groups) {
   const section = sectionAt(doc, start);
   let view = text ?? raw;
   if (!text && view.length > 800 && tokensOf(view) > 800) {
-    const lower = view.toLowerCase();
     let pos = 0;
     for (const t of groups?.flat(2) || []) {
-      const i = lower.indexOf(t);
-      if (i >= 0) { pos = Math.max(0, i - 200); break; }
+      const i = findFoldedIndex(view, t);
+      if (i >= 0) {
+        // Snap backward to a sentence start when one sits nearby so quotes stay complete.
+        const winStart = Math.max(0, i - 250);
+        const before = view.slice(winStart, i);
+        const boundary = Math.max(before.lastIndexOf('。'), before.lastIndexOf('！'), before.lastIndexOf('？'), before.lastIndexOf('. '));
+        pos = boundary >= 0 ? winStart + boundary + (before[boundary] === '.' ? 2 : 1) : winStart;
+        break;
+      }
     }
     if (/[\udc00-\udfff]/.test(view[pos])) pos--;
     view = view.slice(pos, pos + 800).replace(/[\ud800-\udbff]$/, '');

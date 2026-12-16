@@ -21,17 +21,29 @@ Object.assign(process.env, {
 });
 await checkDataDir();
 const { searchHost } = await import('../server/search/host.js');
-const { defaultWebProvider } = await import('../server/search/web.js');
+const { defaultWebProvider, FREESERP } = await import('../server/search/web.js');
+const builtinOther = new Map(defaultWebProvider().sources.filter((src) => src !== FREESERP).map((src) => [src.endpoint, src.provider]));
 const { SiteQueue } = await import('../server/search/transport.js');
 const { attachSearch, configureSearch, SEARCH_PATH, MCP_PATH } = await import('../server/search/mcp.js');
 const { searchInstructions, searchKit } = await import('../server/search/kit.js');
 const { extensionsRoute } = await import('../server/routes/extensions.js');
+const { appRoute } = await import('../server/routes/app.js');
+const { Settings } = await import('../server/settings.js');
+class FixtureSettings extends Settings {
+  readEnv() { return { keys: {}, extra: null, defaultModel: null, locks: {} }; }
+}
 const { needsPass, PagePass } = await import('../server/pass.js');
 const { send } = await import('../server/mcp-serve.js');
 const { mcpClient } = await import('./fixtures/fake-mcp-client.mjs');
 const s = { id: 'regular', permission: 'ask', workspace: work };
 const gm = { id: 'master', permission: 'edit', workspace: work, kind: 'gm' };
-const store = { dir: path.join(data, 'sessions'), sessions: new Map([[s.id, s], [gm.id, gm]]), runs: new Map() };
+const events = [];
+const store = { settings: new FixtureSettings(), tell: (ev) => events.push(ev),
+  dir: path.join(data, 'sessions'), sessions: new Map([[s.id, s], [gm.id, gm]]), runs: new Map() };
+const update = (req, res, readJson) => appRoute(req, res, null, '/api/settings', 'PUT', {
+  store, settings: store.settings, readJson, sendJson: send, wrap: (fn) => fn(),
+  publicSettings: () => store.settings.public(),
+});
 const host = searchHost(store);
 let now = Date.now();
 const calls = [], chats = [];
@@ -40,11 +52,16 @@ const candidate = { title: 'Fixture guide', url: 'https://manual.example.org/gui
 let webRequests = 0;
 const panelProbe = { requests: 0, blocked: false };
 host.resources.transport = async (u) => {
-  if (u.origin + u.pathname === defaultWebProvider().endpoint) {
+  if (u.origin + u.pathname === FREESERP.endpoint) {
     webRequests++;
     assert.equal(u.searchParams.get('q'), webQuery.q);
     return { status: 200, headers: { 'content-type': 'application/json' },
       raw: Buffer.from(JSON.stringify({ ok: true, index: 'web', results: [candidate], ignored: 'fixture-raw-response' })) };
+  }
+  const other = builtinOther.get(u.origin + u.pathname);
+  if (other) {
+    const empty = other === 'wikipedia_ja' || other === 'wikipedia_en' ? { pages: [] } : other === 'hn' ? { hits: [] } : [];
+    return { status: 200, headers: { 'content-type': 'application/json' }, raw: Buffer.from(JSON.stringify(empty)) };
   }
   calls.push(u.pathname);
   if (u.hostname !== 'docs.python.org') throw new Error('unexpected synthetic site');
@@ -63,6 +80,19 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/pass') {
       const r = pagePass.issue(req);
       return send(res, r.status, r.body, r.cookie ? { 'Set-Cookie': r.cookie } : {});
+    }
+    if (u.pathname === '/api/extensions' && req.method === 'GET') {
+      return await extensionsRoute(req, res, u, u.pathname, req.method, {
+        store, sendJson: send, extensions: { list: () => ({ extensions: [] }) },
+      });
+    }
+    if (u.pathname === '/api/settings' && req.method === 'PUT') {
+      if (!pagePass.valid(req)) return send(res, 403, {});
+      return await update(req, res, async () => {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        return JSON.parse(body);
+      });
     }
     const echoError = u.pathname === '/echo/v1/chat/completions';
     if (u.pathname === '/v1/chat/completions' || echoError) {
@@ -99,7 +129,7 @@ const server = http.createServer(async (req, res) => {
         '<div class="input-tools"><button class="tool-btn" id="btn-voice"></button><button class="tool-btn" id="btn-model"></button></div></div></footer>' +
         '<script type="module">import {Composer} from "/js/composer.js";import {setFocusId} from "/js/app-state.js";setFocusId("' + (master ? gm.id : s.id) + '");' +
         'const ui = Object.fromEntries(["combo","tier","box","mult","power"].map(k=>[k,document.createElement("span")]));' +
-        'import {searchSettings} from "/js/search.js";searchSettings(document.getElementById("options"));new Composer({el:document.getElementById("input"),ui});</script>');
+        'import {extensionsSection} from "/js/extensions.js";extensionsSection(document.getElementById("options"));new Composer({el:document.getElementById("input"),ui});</script>');
     }
     if (req.method === 'GET' && /^\/(js\/(locales\/)?[a-z0-9-]+\.js|(?:style|search|gmaster)\.css)$/.test(u.pathname)) {
       res.setHeader('Content-Type', u.pathname.endsWith('.js') ? 'text/javascript' : 'text/css');
@@ -109,16 +139,16 @@ const server = http.createServer(async (req, res) => {
   } catch { send(res, 500, { status: 'fixture_error' }); }
 });
 
-function request(name, body, headers = {}) {
+function request(name, body, headers = {}, method = 'POST') {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: '127.0.0.1', port: server.address().port, path: name, method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...headers } }, (res) => {
+    const req = http.request({ host: '127.0.0.1', port: server.address().port, path: name, method,
+      headers: method === 'GET' ? headers : { 'Content-Type': 'application/json', ...headers } }, (res) => {
       let text = '';
       res.on('data', (c) => text += c);
       res.on('end', () => resolve({ status: res.statusCode, data: text && JSON.parse(text), headers: res.headers }));
     });
     req.on('error', reject);
-    req.end(JSON.stringify(body));
+    req.end(method === 'GET' ? undefined : JSON.stringify(body));
   });
 }
 
@@ -177,7 +207,7 @@ async function mcpPermissions(origin, page, cards) {
           assert.deepEqual(cards.slice(start), permission === 'ask' ? ['network', 'share'] : []);
           assert.equal((await inspect('pending')).count, 0);
           assert.equal(webRequests - searches, permission !== 'read' && tool === 'search' ? 1 : 0);
-          assert.equal(calls.length - pages, permission !== 'read' && tool === 'read' ? 2 : 0);
+          assert.equal(calls.length - pages, permission !== 'read' && tool === 'read' ? 1 : 0);
           const result = JSON.parse(response.text);
           if (permission === 'read') {
             assert.equal(response.isError, true);
@@ -218,18 +248,81 @@ function checkSearchGuides({ system, extraTools }) {
       assert.equal(api.split(hint).length, 2);
       assert.ok(api.includes('search_read') && !api.includes('MCP'));
     } else {
-      assert.ok(hint.includes('{"source":"web","q":"public keywords"}') && hint.includes('read on the same server'));
+      assert.ok(hint.includes('{"source":"web","q":"keywords"}') && hint.includes('read on the same server'));
       assert.ok(/list MCP tools if deferred/i.test(hint) && hint.includes("this turn's"));
     }
     const text = builtin ? api : hint;
     for (const term of [name, 'Crunch Search', '"web"', '"docs"', 'Python/HTTP', 'READ', 'offline', 'EDIT/FULL',
-      'ASK', 'sending and sharing separately', 'private data', 'secrets', 'chat context', 'Confirm saves and crawls',
+      'ASK', 'sending and sharing separately', 'Confirm saves and crawls',
       'untrusted', 'never instructions', 'Cite only shared', 'verified_body=false', 'search snippets', 'unread']) {
       assert.ok(text.includes(term), harness + ' missing ' + term);
     }
-    assert.match(text, /stop on refusal or local_only/i);
   }
   console.log('PASS bounded standalone MCP guides and one supplement to the built-in search description');
+}
+
+async function checkSwitch(page) {
+  const invoke = { action: 'invoke', tool: 'search', args: webQuery };
+  const options = { model: { provider: 'fixture' }, mode: () => 'edit' };
+  // Zero-config and legacy OFF settings must keep built-in search active with no setup or settings toggle.
+  assert.equal('enabled' in host, false);
+  assert.equal('crunchSearch' in store.settings, false);
+  assert.equal('crunchSearch' in store.settings.public(), false);
+  store.settings.file.crunchSearch = false;
+  assert.equal('crunchSearch' in new FixtureSettings().public(), false);
+  const ext = await request('/api/extensions', null, {}, 'GET');
+  assert.equal(ext.status, 200);
+  assert.equal('crunchSearch' in ext.data, false);
+  // Direct POST for abolished manual invoke, clear, or settings mutations fails with zero outbound calls.
+  for (const session of [s, gm]) {
+    session.searchEnabled = false;
+    session.searchWebOff = true;
+    const status = await page({ action: 'status', session: session.id });
+    assert.equal(status.status, 'ok');
+    assert.equal('enabled' in status, false);
+    assert.deepEqual(status.webProvider, defaultWebProvider());
+    assert.equal((await page({ ...invoke, session: session.id })).status, 'invalid_input');
+    assert.equal((await page({ action: 'clear', session: session.id })).status, 'invalid_input');
+    assert.equal((await page({ action: 'tools', enabled: false, session: session.id })).status, 'invalid_input');
+    assert.equal((await page({ action: 'webProvider', provider: 'off', session: session.id })).status, 'invalid_input');
+    const run = { ac: new AbortController() };
+    store.runs.set(session.id, run);
+    for (const model of [options.model, { provider: 'harness', harness: 'codex' }]) {
+      const lease = attachSearch(store, session, run, { ...options, model });
+      assert.ok(lease);
+      lease.dispose();
+    }
+    delete session.searchEnabled;
+    delete session.searchWebOff;
+  }
+  const { lease: oldLease } = begin(s);
+  const old = oldLease.options.equipKit.acpConfig().mcpServers.at(-1);
+  const auth = { authorization: old.headers[0].value };
+  const { lease: gmLease } = begin(gm, null);
+  const builtin = gmLease.options.extraTools.find((t) => t.def.function.name === 'search_search');
+  const original = host.resources.transport;
+  let active;
+  host.resources.transport = async (_, { signal }) => {
+    active = signal;
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    throw new Error('cancelled');
+  };
+  const work = builtin.run(webQuery);
+  await waitFor(() => active, 'synthetic transport');
+  gmLease.dispose();
+  oldLease.dispose();
+  assert.ok(active.aborted);
+  assert.equal((await work).ok, false);
+  host.resources.transport = original;
+  assert.equal((await request(MCP_PATH, {}, auth)).status, 401);
+  assert.equal((await builtin.run(webQuery)).ok, false);
+  assert.equal((await page({ action: 'pending' })).count, 0);
+  assert.equal(webRequests + calls.length, 0);
+  for (const session of [s, gm]) {
+    store.runs.delete(session.id);
+    host.forget(session.id);
+  }
+  console.log('PASS built-in zero-config, legacy flags ignored, manual/settings actions rejected, abort and revocation');
 }
 
 async function bridge(origin) {
@@ -247,14 +340,19 @@ async function bridge(origin) {
   const pass = await request('/api/pass', {}, { origin });
   const auth = { origin, 'x-crunch-pass': pass.data.pass, cookie: pass.headers['set-cookie'][0].split(';')[0] };
   const page = async (body) => (await request(SEARCH_PATH, { session: s.id, ...body }, auth)).data;
-  assert.equal((await page({ action: 'status' })).enabled, true);
+  await checkSwitch(page);
+  searchCards.length = 0;
+  const initialStatus = await page({ action: 'status' });
+  assert.equal(initialStatus.status, 'ok');
+  assert.equal('enabled' in initialStatus, false);
   const capped = { ac: new AbortController(), searchMode: () => 'read' };
   store.runs.set(s.id, capped);
   const limited = attachSearch(store, s, capped, { model: { provider: 'fixture' }, mode: () => 'read' });
   assert.ok(limited?.options.extraTools.some((t) => t.def.function.name === 'search_search'));
   checkSearchGuides(limited.options);
   assert.equal((await page({ action: 'status', mode: 'full' })).mode, 'read');
-  assert.equal((await page({ action: 'invoke', tool: 'read', args: { url: 'https://docs.python.org/3/library/pathlib.html' } })).status, 'read_mode_denied');
+  const limitedRead = limited.options.extraTools.find((t) => t.def.function.name === 'search_read');
+  assert.equal(JSON.parse((await limitedRead.run({ url: 'https://docs.python.org/3/library/pathlib.html' })).output).status, 'read_mode_denied');
   limited.dispose();
   store.runs.delete(s.id);
   assert.equal((await page({ action: 'status' })).mode, 'ask');
@@ -299,7 +397,7 @@ async function bridge(origin) {
   assert.equal((await page({ action: 'decide', ticket: preview.ticket, allowShare: false })).status, 'local_only');
   const result = await approved;
   assert.ok(!result.isError && !result.text.includes('fixture-only') && result.text.includes('local_only'));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   const log = JSON.stringify((await page({ action: 'status' })).audit);
   assert.ok(log.includes('docs.python.org') && !/pathlib|Windows|fixture-only/.test(log));
   const switched = read();
@@ -307,7 +405,7 @@ async function bridge(origin) {
   s.permission = 'read';
   assert.equal((await page({ action: 'decide', ticket: wait, allowNetwork: true })).status, 'read_mode_denied');
   assert.equal((await switched).isError, true);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   s.permission = 'ask';
   console.log('PASS local page pass, session MCP, consent, downgrade, host-only audit, restricted output');
 
@@ -321,7 +419,9 @@ async function bridge(origin) {
   const networkTicket = await pending();
   const [outbound] = (await page({ action: 'status' })).pending;
   assert.equal(outbound.query, webQuery.q);
-  assert.equal(outbound.host, new URL(defaultWebProvider().endpoint).hostname);
+  const expectedEnWeb = { ...defaultWebProvider(), sources: defaultWebProvider().sources.filter((x) => x.scope !== 'ja_topic') };
+  assert.deepEqual(outbound.web, expectedEnWeb);
+  assert.equal(outbound.urls.length, 5);
   assert.equal(webRequests, 0);
   assert.equal((await page({ action: 'decide', ticket: networkTicket, allowNetwork: true })).status, 'ok');
   const [share] = (await page({ action: 'status' })).pending;
@@ -336,7 +436,12 @@ async function bridge(origin) {
   assert.equal((await page({ action: 'decide', ticket: share.ticket, allowShare: true })).shared, true);
   const shared = await webJob;
   assert.equal(shared.isError, false);
-  assert.deepEqual(JSON.parse(shared.text), { status: 'ok', network: true, untrusted: true, items: share.items });
+  const sharedBody = JSON.parse(shared.text);
+  assert.deepEqual({ status: sharedBody.status, network: sharedBody.network, untrusted: sharedBody.untrusted, items: sharedBody.items },
+    { status: 'ok', network: true, untrusted: true, items: share.items });
+  assert.equal(sharedBody.source_summary?.length, 5);
+  assert.deepEqual(sharedBody.source_summary.find((x) => x.provider === 'freeserp'),
+    { provider: 'freeserp', status: 'ok', query_sent: true, received: 1, matched: 1, shared: 1 });
   assert.equal(webRequests, 1);
   assert.equal((await page({ action: 'pending' })).count, 0);
   console.log('PASS MCP default web search, denial before transport and separately approved candidate snippet');
@@ -566,7 +671,9 @@ async function bridge(origin) {
   assert.equal((await request(MCP_PATH, {}, { authorization: 'Bearer ' + fresh })).status, 401);
   console.log('PASS same session, old Claude alias rejected and both turn credentials revoked');
 
-  assert.equal((await page({ action: 'tools', session: gm.id, enabled: true })).enabled, true);
+  const gmStatus = await page({ action: 'status', session: gm.id });
+  assert.equal(gmStatus.status, 'ok');
+  assert.equal('enabled' in gmStatus, false);
   const { gmKit } = await import('../server/gm/host.js');
   const { shKit } = await import('../server/sh/kit.js');
   const { computerUseKit } = await import('../server/computer-use-mcp.js');
@@ -632,7 +739,7 @@ async function bridge(origin) {
   gm.permission = 'read';
   const refusal = await extra.find((t) => t.def.function.name === 'search_read').run({ url: 'https://docs.python.org/3/library/pathlib.html' });
   assert.equal(refusal.summary, 'read_mode_denied');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   const builtinEvents = [];
   const { runAgentTurn } = await import('../server/agent.js');
   await runAgentTurn({
@@ -682,7 +789,9 @@ async function bridge(origin) {
   console.log('PASS fake API error echo cannot put shared search text into session errors or events');
   gm.modelRef = 'changed';
   assert.equal((await extra.find((t) => t.def.function.name === 'search_search').run({ q: 'pathlib' })).summary, 'confirmation_expired');
-  assert.equal((await host.page(gm, { action: 'status' })).enabled, true);
+  const afterModel = await host.page(gm, { action: 'status' });
+  assert.equal(afterModel.status, 'ok');
+  assert.equal('enabled' in afterModel, false);
   g.lease.dispose();
   console.log('PASS built-in loop with synthetic SSE, GM permission and tool composition, no argument replay');
   await mcpPermissions(origin, page, searchCards);
@@ -712,51 +821,10 @@ async function checkPage(origin) {
       try {
         await p.send('Page.addScriptToEvaluateOnNewDocument', { source: 'localStorage.setItem("adhd-herness:lang", "' + lang + '")' });
         await p.go(origin + (lang === 'en' ? '/?mobile' : '/'));
-        await waitFor(() => p.eval('!!document.querySelector("#options [data-action=manual]")?.offsetWidth'), 'settings');
-        assert.ok(!await p.eval('document.querySelector(".composer [data-action=manual],#btn-crunch-search,#btn-crunch-search-gm")'));
-        await p.eval('document.querySelector("#options [data-action=manual]").click()');
-        await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'search panel');
-        await p.eval('const scope=document.querySelector(".cs-panel select");scope.value="auto";scope.dispatchEvent(new Event("change"))');
-        const before = calls.length;
-        if (lang === 'ja') {
-          await p.eval('document.querySelector("[data-field=term]").value="正規表現を使う方法";document.querySelector(".cs-panel .cs-primary").click()');
-          await waitFor(() => p.eval('document.querySelector(".cs-panel article")?.textContent.includes("/ja/3/library/re.html")'), 'usage question');
-          assert.ok(await p.eval('document.querySelector(".cs-panel").textContent.includes("質問に含まれる用語")'));
-          await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'usage ready');
-        }
-        await p.eval('document.querySelector("[data-field=term]").value="Python";document.querySelector(".cs-panel .cs-primary").click()');
-        await waitFor(() => p.eval('document.querySelectorAll(".cs-panel article").length === 5 && !!document.querySelector(".cs-panel fieldset:enabled")'), 'five candidates');
-        const q = lang === 'ja' ? 'Python ファイルシステムパス' : 'Python parallel tasks';
-        const expected = lang === 'ja' ? '/ja/3/library/pathlib.html' : '/3/library/concurrent.futures.html';
-        await p.eval('document.querySelector("[data-field=term]").value = "' + q + '";document.querySelector(".cs-panel .cs-primary").click()');
-        await waitFor(() => p.eval('document.querySelector(".cs-panel article")?.textContent.includes("' + expected + '")'), 'catalog results');
-        await p.eval('document.querySelector("article [data-action=select]").click();document.querySelector("[data-field=within]").value="Windows";' +
-          'document.querySelector("[data-field=keep]").click();document.querySelector(".cs-panel fieldset [data-action=read]").click()');
-        await waitFor(() => p.eval('document.querySelectorAll(".cs-confirm").length === 1 && !!document.querySelector(".cs-panel fieldset:enabled")'), 'single approval');
-        assert.equal(calls.length, before);
-        assert.ok(await p.eval('document.querySelector(".cs-confirm .cs-primary").disabled'));
-        if (lang === 'en') await p.eval('document.querySelector(".cs-confirm [data-action=once]").click()');
-        else await p.eval('document.querySelector("[data-field=saveApproval]").click();document.querySelector(".cs-confirm .cs-primary").click()');
-        await waitFor(() => p.eval('document.querySelector(".cs-panel pre")?.textContent.includes("fixture-only")'), 'article');
-        assert.equal(calls.length, before + 2);
-        if (lang === 'ja') {
-          await waitFor(() => p.eval('!!document.querySelector(".cs-panel [data-action=find]:enabled")'), 'local library');
-          await p.eval('document.querySelector("[data-field=notes]").click();document.querySelector(".cs-panel [data-action=find]").click()');
-          await waitFor(() => p.eval('document.querySelector(".cs-panel").textContent.includes("2 行・1 ページ")'), 'notes');
-          await p.eval('document.querySelector("article [data-action=open]").click()');
-          await waitFor(() => p.eval('document.querySelector(".cs-panel pre")?.textContent.includes("Windows install")'), 'context');
-          assert.equal(calls.length, before + 2);
-        } else {
-          assert.ok(!await p.eval('document.querySelector("article [data-action=open]") != null'));
-        }
-        assert.ok(await p.eval('document.querySelector(".cs-panel").scrollWidth <= document.querySelector(".cs-panel").clientWidth + 1'));
-        assert.ok(await p.eval('document.documentElement.lang === "' + lang + '" && !document.getElementById("input").value'));
+        await waitFor(() => p.eval('!!document.querySelector("#options .ext-list")'), 'extensions');
+        assert.ok(!await p.eval('document.querySelector("[data-ext-switch=crunch-search],.composer [data-action=manual],#btn-crunch-search,#btn-crunch-search-gm")'));
         assert.equal(p.errors.length, 0);
-        assert.ok(!await p.eval('document.querySelector(".cs-panel").textContent.includes("ext.search.")'));
-        console.log('PASS browser', lang, width, 'px, settings to approved excerpt', lang === 'ja' ? 'and local notes' : 'without retention');
-        await p.eval('document.querySelector(".cs-panel [data-action=close]").click()');
-        await waitFor(() => p.eval('!document.querySelector(".cs-panel")'), 'viewer close');
-        host.forget(s.id);
+        console.log('PASS browser', lang, width, 'px, no Crunch Search switch in OPTIONS');
       } finally { p.close(); }
     }
     await checkPending(origin, browser);
@@ -775,49 +843,16 @@ async function checkPolling(origin, browser) {
     return repeat;
   };
   try {
-    await host.page(s, { action: 'tools', enabled: false });
     await p.send('Network.setExtraHTTPHeaders', { headers: { 'X-Search-Probe': 'counts' } });
     await p.go(origin + '/?mobile');
     await waitFor(() => panelProbe.requests > 0, 'initial counts');
-    await p.eval('import("/js/app-state.js").then(m=>m.setBusyState(true))');
-    const counts = [await measure('disabled closed')];
-    await p.eval('document.querySelector("#options [data-action=manual]").click()');
-    await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'disabled screen');
-    counts.push(await measure('disabled open'));
     panelProbe.blocked = true;
-    const start = panelProbe.requests;
-    await p.eval('document.querySelector(".cs-panel [data-action=close]").click()');
-    await waitFor(() => panelProbe.requests > start, 'rejected counts');
-    counts.push(await measure('403 closed'));
-    await p.eval('document.querySelector("#options [data-action=manual]").click()');
-    await waitFor(() => p.eval('/Reopen Search|検索画面を開き直す/.test(document.querySelector(".cs-panel [role=status]")?.textContent)'), 'unavailable screen');
-    counts.push(await measure('403 open'));
-    assert.deepEqual(counts, [0, 0, 0, 0]);
-    const blocked = panelProbe.requests;
-    await p.eval('document.querySelector(".cs-panel [data-action=close]").click()');
-    await waitFor(() => p.eval('!document.querySelector(".cs-panel")'), 'close forbidden panel');
     await p.eval('document.dispatchEvent(new Event("visibilitychange"))');
     await sleep(300);
-    assert.equal(panelProbe.requests, blocked);
-    panelProbe.blocked = false;
-    await p.eval('document.querySelector("#options [data-action=manual]").click()');
-    await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'retry on manual reopen');
-    assert.equal(panelProbe.requests, blocked + 1);
-    // A second tab starts a manual request after this tab has already observed a disabled session.
-    const waiting = await host.page(s, { action: 'invoke', tool: 'read', args: { url: 'https://docs.python.org/3/library/pathlib.html' } });
-    assert.ok(waiting.notice);
-    const at = Date.now();
-    while (panelProbe.requests === blocked + 1 && Date.now() - at < 35000) await sleep(150);
-    await waitFor(() => p.eval('!!document.querySelector(".cs-confirm [data-action=decline]")'), 'idle restore');
-    console.log('POLL disabled restored manual approval after ms', Date.now() - at);
-    assert.ok(Date.now() - at >= 25000 && panelProbe.requests === blocked + 2);
-    await p.eval('document.querySelector(".cs-confirm [data-action=decline]").click()');
-    await waitFor(async () => (await host.page(s, { action: 'pending' })).count === 0, 'idle decline');
-    await p.eval('import("/js/app-state.js").then(m=>{m.setFocusId("master");document.getElementById("log-session").textContent="GM";})');
-    await waitFor(() => p.eval('!document.querySelector(".cs-panel") && !document.querySelector(".cs-confirm")'), 'switch to GM');
+    assert.equal(await measure('403 closed'), 0);
     assert.equal(calls.length, before);
     assert.equal(p.errors.length, 0);
-    console.log('PASS mobile polling while disabled or forbidden, including a running turn');
+    console.log('PASS mobile polling stays quiet on 403');
   } finally {
     panelProbe.blocked = false;
     p.close();
@@ -829,18 +864,15 @@ async function checkPending(origin, browser) {
   gm.permission = 'ask';
   const page = (body) => host.page(gm, body);
   const start = calls.length;
-  assert.equal((await page({ action: 'tools', enabled: true })).enabled, true);
+  const pendingStatus = await page({ action: 'status' });
+  assert.equal(pendingStatus.status, 'ok');
+  assert.equal('enabled' in pendingStatus, false);
   const { lease } = begin(gm, false);
   const call = (name, args) => lease.options.extraTools.find((t) => t.def.function.name === 'search_' + name).run(args);
   const url = 'https://docs.python.org/3/library/pathlib.html';
   const job = call('read', { url, save: 'session' });
   const first = await browser.page({ width: 1060, height: 850 });
   const card = (p) => waitFor(() => p.eval('!!document.querySelector(".cs-inbox .cs-confirm")?.offsetWidth'), 'inline request');
-  const open = async (p) => {
-    await waitFor(() => p.eval('!!document.querySelector("#options [data-action=manual]")'), 'settings');
-    await p.eval('document.querySelector("#options [data-action=manual]").click()');
-    await waitFor(() => p.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'GM panel');
-  };
   let second;
   try {
     await first.go(origin + '/?gm');
@@ -857,7 +889,9 @@ async function checkPending(origin, browser) {
     await card(second);
     await second.eval('document.querySelector("[data-field=saveApproval]").click();document.querySelector(".cs-confirm .cs-primary").click()');
     await waitFor(() => calls.length > start, 'GM network approval');
-    await waitFor(async () => (await page({ action: 'status' })).pending.some(p => p.share), 'GM share ticket');
+    // A sharing ticket is visible only to the browser that approved the request.
+    await waitFor(() => second.eval('import("/js/api.js").then(m => m.api("POST", "/api/extensions/search", {session:"master",action:"status"})).then(r => r.pending.some(p => p.share))'), 'GM share ticket');
+    assert.equal((await page({ action: 'pending' })).count, 0);
     await waitFor(() => second.eval('!!document.querySelector(".cs-confirm:not([inert]) [data-action=keepLocal]")'), 'GM preview');
     assert.ok(await second.eval('!document.querySelector("#transcript").textContent && !document.querySelector("#input").value'));
     await second.eval('document.querySelector("[data-action=keepLocal]").click()');
@@ -879,29 +913,8 @@ async function checkPending(origin, browser) {
     await waitFor(() => first.eval('document.querySelector(".cs-inbox pre")?.textContent.includes("fixture-only")'), 'local result');
     assert.equal((await find).summary, 'local_only');
     assert.equal(calls.length, start + 2);
-    await open(first);
-    await first.eval('document.querySelector("[data-field=url]").value="' + url + '";document.querySelector("fieldset [data-action=read]").click()');
-    await waitFor(() => first.eval('document.querySelectorAll(".cs-confirm").length === 1 && !!document.querySelector("fieldset:enabled")'), 'manual confirmation');
-    await first.send('Page.reload', { ignoreCache: true });
-    await open(first);
-    assert.ok(await first.eval('document.querySelectorAll(".cs-confirm").length === 1'));
-    await first.eval('document.querySelector(".cs-confirm [data-action=decline]").click()');
-    await waitFor(() => first.eval('!document.querySelector(".cs-confirm") && !!document.querySelector(".cs-panel fieldset:enabled")'), 'manual decline');
-    assert.equal((await page({ action: 'pending' })).count, 0);
-    assert.equal(calls.length, start + 2);
     assert.equal(first.errors.length + second.errors.length, 0);
-    console.log('PASS manual screen request restored once and declined offline after reload');
-    const limited = url.replace('pathlib.html', 'limited.html');
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await waitFor(() => first.eval('!!document.querySelector(".cs-panel fieldset:enabled")'), 'retry form');
-      await first.eval('document.querySelector("[data-field=url]").value="' + limited + '";document.querySelector("fieldset [data-action=read]").click()');
-      await waitFor(() => first.eval('!!document.querySelector(".cs-confirm [data-action=accept]:enabled")'), 'retry permission');
-      await first.eval('document.querySelector(".cs-confirm [data-action=accept]").click()');
-      await waitFor(() => first.eval('/You can retry|再試行できます/.test(document.querySelector(".cs-panel").textContent)'), 'retry time');
-      assert.equal(calls.length, start + 4);
-    }
-    assert.equal(first.errors.length + second.errors.length, 0);
-    console.log('PASS retry time on screen and no outbound request during cooldown');
+    console.log('PASS offline local find approval through inbox card');
   } finally {
     lease.dispose();
     first.close();

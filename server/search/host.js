@@ -6,54 +6,48 @@ import { budgeted, pageResult } from './local.js';
 import { Library } from './library.js';
 import { Request } from './request.js';
 import { readNetwork, searchNetwork } from './reader.js';
-import { codeOf, diagnosticOf, fail, hash, id, VERSION } from './policy.js';
-import { defaultWebProvider, webProvider } from './web.js';
+import { codeOf, diagnosticOf, fail, hash, id, reasonOf, VERSION } from './policy.js';
+import { defaultWebProvider } from './web.js';
+import { displayedStats, searchMeta } from './meta.js';
 import { publicRequest, sharePreview, statusOnly } from './share.js';
 
 const ERROR = (status) => ({ status, network: false });
 const known = new Set(['docs.python.org', 'developer.mozilla.org', 'dom.spec.whatwg.org', 'api.crossref.org', 'doi.org',
-  'wiby.me', new URL(defaultWebProvider().endpoint).hostname]);
+  ...defaultWebProvider().sources.map(s => new URL(s.endpoint).hostname)]);
 const eligible = (session) => session && !session.partner && (!session.kind || session.kind === 'gm');
 const canNetwork = (mode) => ['ask', 'edit', 'full'].includes(mode);
 const rank = (mode) => ['read', 'ask', 'edit', 'full'].indexOf(mode);
 const DECISION_MS = 90000;
-// Leave time to serialize a reply within a 30 s call. The caller's decisions have separate clocks.
 const PUBLIC_CALL_MS = 30000 - 250;
 const PROJECTED = Symbol('bounded search result');
-// Bind an in-memory HTTP row to its exact result and ASK preview, outside both wire formats.
-const readAudits = new WeakMap();
+const metaAudits = new WeakMap();
+
+function recordMetaShared(audit, items) {
+  if (!audit) return;
+  const urls = new Set((items || []).map(item => item.url));
+  const shared = audit.items.filter(item => urls.has(item.url));
+  for (const [endpoint, row] of audit.rows) {
+    row.shared = shared.filter(item => item.sources?.some(s => s.endpoint === endpoint)).length;
+  }
+}
+
 function preview(plan, response) {
   const projection = sharePreview(plan, response);
-  const audit = readAudits.get(response);
-  if (audit && projection.status === 'local_only') {
-    // An empty match and an unshareable passage must look alike, even in the local log.
-    const changed = response.source.url && response.source.url !== plan.url;
-    audit.row.shareReason = audit.rule || (changed ? 'source_changed' : 'no_passage');
-  } else if (audit && projection.items) {
-    readAudits.set(projection, audit);
-  }
+  const meta = metaAudits.get(response);
+  if (meta && projection.items) metaAudits.set(projection, meta);
   return projection;
 }
 
 const validChoice = (body, allowed) => Object.keys(body).every((key) => ['action', 'session', 'ticket'].includes(key) ||
   (allowed.includes(key) && typeof body[key] === 'boolean'));
-// Share the original session limits. A running AI turn can never consume the screen's half.
-const atCapacity = (state, actor, pending) => {
-  const limit = pending ? 8 : 4;
-  const all = pending ? state.pending : state.active;
-  if (all.size >= limit) return true;
-  if (!actor && !state.turn) return false;
-  return [...all.values()].filter((entry) => !!entry.actor === !!actor).length >= limit / 2;
-};
+const atCapacity = (state, pending) => (pending ? state.pending : state.active).size >= (pending ? 4 : 2);
 
-// Only locally authored catalog facts can bypass the shared network projection.
 export function forModel(result) {
   if (['docs', 'python', 'http'].includes(result.scope) && result.network === false && result.items) {
     return { status: result.status, scope: result.scope, version: result.version, ...(result.suggested ? { suggested: true } : {}),
       items: result.items.map(({ id, name, url, lang }) => ({ id, name, url, lang, verified_body: false })) };
   }
   if (!result.items && !result.hits && !result.source) return statusOnly(result);
-  // Never echo match counts, per-hit references or a content-dependent success status.
   return { status: 'local_only', network: result.network };
 }
 
@@ -64,7 +58,6 @@ export class SearchHost {
     this.now = resources.now || Date.now;
     this.pool = { bytes: 0 };
     this.sessions = new Map();
-    this.enabledDuring = new WeakSet();
     this.reviews = new WeakMap();
   }
 
@@ -72,12 +65,11 @@ export class SearchHost {
     return !!eligible(session) && this.store.sessions.get(session.id) === session;
   }
 
-  // Invalidate approvals immediately, even if the user switches back before
-  // the next status poll. The next turn can still use the session preference.
   changed(session) {
     const state = this.sessions.get(session.id);
     if (!state) return;
-    if (!this.eligible(session) || state.session !== session || state.workspace !== session.workspace) {
+    if (!eligible(session) || this.store.sessions.get(session.id) !== session ||
+        state.session !== session || state.workspace !== session.workspace) {
       this.forget(session.id);
       return;
     }
@@ -106,8 +98,8 @@ export class SearchHost {
     if (!state) {
       state = {
         session, workspace: session.workspace, modelRef: session.modelRef, library: new Library(this.pool, this.now),
-        enabled: session.searchEnabled !== false, permission: session.permission, permissionVersion: 0, webVersion: 0,
-        web: session.searchWebOff === true ? null : defaultWebProvider(),
+        permission: session.permission, permissionVersion: 0,
+        web: defaultWebProvider(),
         pending: new Map(), active: new Map(), flights: new Map(), audit: [], turn: null,
       };
       this.sessions.set(session.id, state);
@@ -115,9 +107,9 @@ export class SearchHost {
     return state;
   }
 
-  stop(state, reason, aiOnly = false) {
-    for (const p of state.pending.values()) if (!aiOnly || p.actor) p.end(ERROR(reason));
-    for (const [ac, entry] of state.active) if (!aiOnly || entry.actor) ac.abort();
+  stop(state, reason) {
+    for (const p of state.pending.values()) p.end(ERROR(reason));
+    for (const ac of state.active.keys()) ac.abort();
     state.turn?.dispose();
   }
 
@@ -145,18 +137,16 @@ export class SearchHost {
 
   check(state, actor, network = false) {
     const s = state.session;
-    if (this.sessions.get(s.id) !== state || this.store.sessions.get(s.id) !== s ||
-        !eligible(s) || s.workspace !== state.workspace) fail('session_unavailable');
-    if (state.modelRef !== s.modelRef || (actor && (!state.enabled || state.turn !== actor || actor.signal.aborted || actor.over()))) fail('confirmation_expired');
+    if (this.sessions.get(s.id) !== state || !this.eligible(s) || s.workspace !== state.workspace) fail('session_unavailable');
+    if (state.modelRef !== s.modelRef || (actor && (state.turn !== actor || actor.signal.aborted || actor.over()))) fail('confirmation_expired');
     if (network && !canNetwork(this.mode(state))) fail('read_mode_denied');
   }
 
-  // Called from the page route only, after the app's page pass, origin and loopback checks.
   async page(session, body, clientSignal, browser = null) {
     try {
       if (body.session != null && body.session !== session?.id) fail('session_unavailable');
       if (body.action === 'pending' && this.eligible(session) && !this.sessions.has(session.id)) {
-        return { status: 'ok', count: 0, enabled: session.searchEnabled !== false, gm: session.kind === 'gm' };
+        return { status: 'ok', count: 0, gm: session.kind === 'gm' };
       }
       const state = this.state(session);
       this.check(state);
@@ -173,56 +163,16 @@ export class SearchHost {
       }
       switch (body.action) {
         case 'pending':
-          return { status: 'ok', count: notices.length, enabled: state.enabled, gm: session.kind === 'gm' };
+          return { status: 'ok', count: notices.length, gm: session.kind === 'gm' };
         case 'status': {
           const mode = this.mode(state);
           return {
-            status: 'ok', enabled: state.enabled, mode, readOnly: !canNetwork(mode), count: catalogSize,
+            status: 'ok', mode, readOnly: !canNetwork(mode), count: catalogSize,
             version: VERSION, paperPrefixes, pending: notices,
-            webProvider: state.web || null,
+            webProvider: state.web,
             library: state.library.list(), audit: state.audit.slice(-40).reverse(),
           };
         }
-        case 'webProvider': {
-          const web = webProvider(body);
-          this.check(state, null, !!web);
-          // Never let a ticket approved for an earlier configuration survive a change in another tab.
-          for (const pending of state.pending.values()) {
-            if (pending.plan.web) pending.end(ERROR('confirmation_expired'));
-          }
-          for (const [ac, entry] of state.active) if (entry.web) ac.abort();
-          state.webVersion++;
-          state.web = web;
-          // Persist opt-outs only, never provider endpoints, credentials or tickets.
-          if ((session.searchWebOff === true) !== (web === null)) {
-            if (web) delete session.searchWebOff;
-            else session.searchWebOff = true;
-            this.store.save?.(session, true);
-          }
-          return { status: web ? 'web_configured' : 'web_disabled', webProvider: web };
-        }
-        case 'tools':
-          if (typeof body.enabled !== 'boolean') fail('invalid_input');
-          if (body.enabled && !canNetwork(this.mode(state))) fail('read_mode_denied');
-          if (body.enabled !== state.enabled) {
-            state.enabled = body.enabled;
-            if (state.enabled) {
-              delete session.searchEnabled;
-              const running = this.store.runs?.get(session.id);
-              if (running) this.enabledDuring.add(running);
-            } else {
-              session.searchEnabled = false;
-              this.stop(state, 'cancelled', true);
-            }
-            this.store.save?.(session, true);
-          }
-          return { status: 'ok', enabled: state.enabled };
-        case 'clear':
-          this.stop(state, 'cancelled');
-          state.library.clear();
-          return { status: 'cleared' };
-        case 'invoke':
-          return await this.invoke(state, null, body.tool, body.args || {}, clientSignal);
         case 'decide':
           return await this.decide(state, body, clientSignal, browser);
         default:
@@ -238,7 +188,6 @@ export class SearchHost {
       const result = await this.invoke(state, actor, tool, args, signal, started);
       this.check(state, actor);
       if (signal?.aborted) fail('cancelled');
-      // A provider cannot attest to its own approval or choose the delivery channel.
       const reviewed = result[PROJECTED];
       if (reviewed) {
         this.checkDecision(state, reviewed);
@@ -263,40 +212,36 @@ export class SearchHost {
     const plan = prepare(tool, args, state.web);
     this.check(state, actor, plan.network);
     if (signal?.aborted) fail('cancelled');
-    if (!plan.network && (!actor || tool === 'search')) {
-      const result = tool === 'search' ? discover(plan.args) : state.library.lookup(tool, plan.args);
-      return pageResult({ ...result, ...(tool !== 'search' ? { untrusted: true } : {}), network: false });
+    if (!plan.network && tool === 'search') {
+      return pageResult({ ...discover(plan.args), network: false });
     }
-    if (actor && plan.network && publicRequest(plan, args) && ['builtin', 'mcp', 'gm'].includes(actor.kind)) {
+    if (plan.network && publicRequest(plan, args) && ['builtin', 'mcp', 'gm'].includes(actor.kind)) {
       const access = this.access(state, actor, plan, signal);
       if (access.mode === 'edit' || access.mode === 'full') {
         const response = await this.network(state, access, plan, undefined, started);
         const projection = preview(plan, response);
         if (!projection.items) return projection;
-        // Retain only the policy binding, never the query, URL arguments or raw response.
+        recordMetaShared(metaAudits.get(projection), projection.items);
         return { [PROJECTED]: { ...access, plan: { network: true, web: plan.web }, projection,
           expires: this.now() + DECISION_MS } };
       }
     }
-    if (atCapacity(state, actor, true) || (plan.network && atCapacity(state, actor, false))) fail('busy');
+    if (atCapacity(state, true) || (plan.network && atCapacity(state, false))) fail('busy');
     let finish;
-    const waiting = actor ? new Promise((resolve) => { finish = resolve; }) : null;
+    const waiting = new Promise((resolve) => { finish = resolve; });
     const details = plan.network ? disclosure(plan) : { local: true, tool };
     if (details.urls) details.urls = Object.freeze([...details.urls]);
-    const notice = this.prompt(state, { actor, plan, signal: actor ? signal : null, finish }, details);
-    return waiting || { status: 'confirmation_required', notice, network: false, sent_query: false };
+    this.prompt(state, { actor, plan, signal, finish }, details);
+    return waiting;
   }
 
   access(state, actor, plan, signal) {
-    return { actor, plan, signal, mode: this.mode(state),
-      webVersion: state.webVersion, permissionVersion: state.permissionVersion };
+    return { actor, plan, signal, mode: this.mode(state), permissionVersion: state.permissionVersion };
   }
 
-  // The page receives a read-only view. Decisions supply only the one-time
-  // ticket and a choice, never replacement input, output or caller identity.
   prompt(state, { actor, plan, signal, finish, projection, browser }, details) {
     const ticket = id(), expires = this.now() + DECISION_MS;
-    const notice = Object.freeze({ ticket, expires, ...details, actor: actor?.kind || 'page' });
+    const notice = Object.freeze({ ticket, expires, ...details, actor: actor.kind });
     const abandon = () => pending.end(ERROR('cancelled'));
     const timer = setTimeout(() => pending.end(ERROR('confirmation_expired')), DECISION_MS);
     timer.unref();
@@ -306,7 +251,7 @@ export class SearchHost {
         state.pending.delete(ticket);
         clearTimeout(timer);
         signal?.removeEventListener('abort', abandon);
-        actor?.signal.removeEventListener('abort', abandon);
+        actor.signal.removeEventListener('abort', abandon);
       },
       end: (answer) => {
         pending.detach();
@@ -315,14 +260,14 @@ export class SearchHost {
     };
     state.pending.set(ticket, pending);
     signal?.addEventListener('abort', abandon, { once: true });
-    actor?.signal.addEventListener('abort', abandon, { once: true });
+    actor.signal.addEventListener('abort', abandon, { once: true });
     return notice;
   }
 
   checkPolicy(state, access) {
     const { plan, actor, mode } = access;
     this.check(state, actor, plan.network);
-    if ((plan.web && (plan.web !== state.web || state.webVersion !== access.webVersion)) ||
+    if ((plan.web && plan.web !== state.web) ||
         (plan.network && (state.permissionVersion !== access.permissionVersion ||
           rank(this.mode(state)) < rank(mode)))) fail('confirmation_expired');
   }
@@ -335,17 +280,20 @@ export class SearchHost {
 
   finishNetwork(state, pending, response, browser) {
     const { actor, plan, signal, finish } = pending;
-    if (!actor) return;
     try {
       if (response.status !== 'ok') return pending.end(statusOnly(response));
       this.checkPolicy(state, pending);
       if (signal?.aborted) fail('cancelled');
       const projection = preview(plan, response);
       if (!projection.items) return pending.end(projection);
-      if (atCapacity(state, actor, true)) fail('busy');
-      // Do not carry the query, page body or save permission into the second decision.
+      if (atCapacity(state, true)) fail('busy');
+      let counts = {};
+      if (browser && plan.web?.provider === 'meta' && response.metaStats) {
+        const urls = new Set(projection.items.map(item => item.url));
+        counts = { web: plan.activeWeb || plan.web, metaStats: displayedStats(response.metaStats, response.items.filter(i => urls.has(i.url))) };
+      }
       this.prompt(state, { actor, plan: { network: true, web: plan.web }, signal, finish, projection, browser },
-        { tool: plan.name, share: true, items: projection.items });
+        { tool: plan.name, share: true, items: projection.items, ...counts });
     } catch (err) { pending.end(ERROR(codeOf(err))); }
   }
 
@@ -354,14 +302,12 @@ export class SearchHost {
       this.checkDecision(state, pending, signal);
       if (typeof body.allowShare !== 'boolean' || !validChoice(body, ['allowShare'])) fail('declined');
       if (!body.allowShare) {
-        const audit = readAudits.get(pending.projection);
-        // A shared GET cannot be labelled declined if a different reader accepted or cancelled.
-        if (audit && ++audit.declined === audit.readers) audit.row.shareReason = 'declined';
         pending.end({ status: 'local_only', network: pending.projection.network });
         return { status: 'local_only' };
       }
-      const { actor, plan, signal: caller, mode, permissionVersion, webVersion, projection, expires } = pending;
-      pending.end({ [PROJECTED]: { actor, plan, signal: caller, mode, permissionVersion, webVersion, projection, expires } });
+      const { actor, plan, signal: caller, mode, permissionVersion, projection, expires } = pending;
+      recordMetaShared(metaAudits.get(projection), projection.items);
+      pending.end({ [PROJECTED]: { actor, plan, signal: caller, mode, permissionVersion, projection, expires } });
       return { status: 'ok', shared: true };
     } catch (err) {
       pending.end(ERROR(codeOf(err)));
@@ -383,7 +329,6 @@ export class SearchHost {
         confirmed = true;
         return pageResult({ ...state.library.lookup(pending.plan.name, pending.plan.args), untrusted: true, network: false });
       } finally {
-        // The result, including a missing reference or no matches, belongs to the confirming page alone.
         pending.end(ERROR(confirmed ? 'local_only' : 'declined'));
       }
     }
@@ -403,8 +348,6 @@ export class SearchHost {
       response = { ...ERROR(codeOf(err)), requests: 0 };
       if (plan.query) response.sent_query = false;
     }
-    // A call that started with a card always keeps the explicit sharing step,
-    // even if the user raised the session permission while the card was open.
     this.finishNetwork(state, pending, response, browser);
     return response;
   }
@@ -413,24 +356,46 @@ export class SearchHost {
     const { actor } = access;
     const ac = new AbortController();
     const cancel = () => ac.abort();
-    const signals = [signal, access.signal, actor?.signal].filter(Boolean);
+    const signals = [signal, access.signal, actor.signal].filter(Boolean);
     let response, timer;
-    const interactive = !!actor && ((plan.name === 'search' && plan.web === defaultWebProvider()) ||
-      (plan.name === 'read' && (!plan.args.save || plan.args.save === 'none')));
+    const interactive = (plan.name === 'search' && plan.web === defaultWebProvider()) ||
+      (plan.name === 'read' && (!plan.args.save || plan.args.save === 'none'));
     const deadline = Math.min(this.now() + plan.ttl, interactive ? started + PUBLIC_CALL_MS : Infinity);
     const expired = () => ac.signal.reason === 'timeout' || this.now() >= deadline;
     try {
       this.checkPolicy(state, access);
       if (signals.some((s) => s.aborted)) fail('cancelled');
-      if (atCapacity(state, actor, false)) fail('busy');
+      if (atCapacity(state, false)) fail('busy');
       for (const s of signals) s.addEventListener('abort', cancel, { once: true });
       state.active.set(ac, { actor, web: plan.web });
       if (expired()) fail('timeout');
       timer = setTimeout(() => ac.abort('timeout'), deadline - this.now());
-      response = await this.approved(state, access, plan, ac.signal, deadline, interactive);
+      const partRows = plan.parts ? new Map() : null;
+      response = plan.parts
+        ? await searchMeta(plan, ac.signal, deadline - 250, this.now,
+          (part, signal, until) => this.approved(state, access, part, signal, until, true, partRows))
+        : await this.approved(state, access, plan, ac.signal, deadline, interactive);
       if (ac.signal.aborted || expired()) response = { status: expired() ? 'timeout' : 'cancelled',
         network: response.network, requests: response.requests };
-      else this.checkPolicy(state, access);
+      else {
+        this.checkPolicy(state, access);
+        if (partRows && response.metaStats) {
+          for (const stat of response.metaStats) {
+            const row = partRows.get(stat.endpoint);
+            if (row) {
+              const failed = !['ok', 'no_match_in_scope', 'web_no_safe_results'].includes(stat.status);
+              Object.assign(row, {
+                provider: stat.provider,
+                ...(failed ? { status: stat.status } : {}),
+                query_sent: Boolean(stat.query_sent),
+                received: stat.received, matched: stat.matched, shared: 0,
+                ...(stat.reason ? { reason: stat.reason } : {}),
+              });
+            }
+          }
+          metaAudits.set(response, { rows: partRows, items: response.items || [] });
+        }
+      }
     } catch (e) {
       const status = expired() ? 'timeout' : codeOf(e);
       response = { status, network: !!response?.network, requests: response?.requests || 0 };
@@ -443,32 +408,28 @@ export class SearchHost {
     return response;
   }
 
-  // Only combine identical reads in the same session, turn, permission and delivery channel.
-  // No result or query is retained here after completion. Cancelling one subscriber cannot cancel another.
-  async approved(state, access, plan, signal, deadline, interactive) {
+  async approved(state, access, plan, signal, deadline, interactive, partRows = null) {
     const { actor, mode, permissionVersion } = access;
     const { args } = plan;
     const key = plan.name === 'read' && !args.latest
-      ? hash(JSON.stringify([actor?.kind, mode, permissionVersion, plan.url, plan.fragment, args.q, args.mode, args.related, args.save])) : null;
-    // Only reads share a flight. Keep each standard search's policy with its own HTTP row.
-    const excerptRules = plan.name === 'search' && plan.web === defaultWebProvider() ? [] : null;
-    let indexRow;
+      ? hash(JSON.stringify([actor.kind, mode, permissionVersion, plan.url, plan.fragment, args.q, args.mode, args.related, args.save])) : null;
     let flight = key && state.flights.get(key);
     if (!flight || flight.actor !== actor || flight.ctl.signal.aborted) {
       const ctl = new AbortController();
       const guard = () => this.checkPolicy(state, access);
-      const readAudit = plan.name === 'read' && (!args.save || args.save === 'none') ? { readers: 0, declined: 0 } : null;
       const audit = ({ host, type }) => {
-        const row = { host: known.has(host) ? host : null, type: plan.web ? 'web' : type, tool: plan.name, at: this.now() };
-        if (excerptRules && type === 'api') indexRow = row;
-        if (readAudit && type === 'page') readAudit.row = row;
+        const row = { host: known.has(host) ? host : null, type: plan.web && type === 'api' ? 'web' : type, tool: plan.name, at: this.now() };
+        if (partRows && plan.metaMember && type === 'api') {
+          row.provider = plan.web.provider;
+          partRows.set(plan.web.endpoint, row);
+        }
         state.audit.push(row);
         if (state.audit.length > 100) state.audit.shift();
         return (status, bytes, diagnostic) => Object.assign(row, { status, bytes, ms: Math.max(0, this.now() - row.at) },
           diagnostic ? { diagnostic } : {});
       };
       const request = new Request({ ...this.resources, now: this.now, host: plan.host, path: plan.path, deadline, interactive,
-        signal: ctl.signal, guard, audit, excerptRules, readAudit, library: state.library });
+        signal: ctl.signal, guard, audit, library: state.library });
       flight = { actor, ctl, request, users: 0 };
       if (key) state.flights.set(key, flight);
       flight.result = this.execute(plan, request, state.library).finally(() => {
@@ -476,8 +437,6 @@ export class SearchHost {
       });
     }
     flight.users++;
-    const { readAudit } = flight.request;
-    if (readAudit) readAudit.readers++;
     let abort, detached = false;
     const release = () => {
       if (detached) return;
@@ -492,27 +451,12 @@ export class SearchHost {
         abort = () => {
           release();
           const { requests } = flight.request;
-          resolve({ status: 'cancelled', network: requests > 0, requests });
+          resolve({ status: signal.reason === 'timeout' ? 'timeout' : 'cancelled', network: requests > 0, requests });
         };
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
       });
-      const result = await Promise.race([flight.result, stopped]);
-      if (indexRow?.status === 'ok' && result.status === 'ok' && excerptRules.length) {
-        indexRow.excerptRules = Object.freeze(excerptRules);
-        if (flight.request.excerptTagRules) indexRow.excerptTagRules = flight.request.excerptTagRules;
-      }
-      // The page GET and the later public-content check have separate outcomes.
-      if (!signal.aborted && result.status === 'not_public' && readAudit?.row && readAudit.publicCheck) {
-        readAudit.row.publicCheck = readAudit.publicCheck;
-      }
-      if (interactive && !signal.aborted && readAudit?.row?.status === 'ok') {
-        if (result.status === 'ok' && result.source) readAudits.set(result, readAudit);
-        else if (result.status === 'use_denied') readAudit.row.shareReason = 'site_rule';
-        else if (result.status === 'redirect_denied') readAudit.row.shareReason = 'redirect_denied';
-        else if (result.status === 'empty_document') readAudit.row.shareReason = 'no_passage';
-      }
-      return result;
+      return await Promise.race([flight.result, stopped]);
     } finally {
       signal.removeEventListener('abort', abort);
       release();
@@ -526,13 +470,16 @@ export class SearchHost {
       request.check();
     } catch (err) {
       result = { status: codeOf(err) };
+      const reason = reasonOf(err);
+      if (reason && plan.metaMember) result.reason = reason;
       const diagnostic = diagnosticOf(err);
       if (diagnostic) result.diagnostic = diagnostic;
     }
     if (result.status === 'rate_limited' || result.reasons?.includes('rate_limited')) {
       result.retryAt = request.queue.retryAt?.(request.host);
     }
-    return pageResult({ ...result, network: request.requests > 0, requests: request.requests });
+    return pageResult({ ...result, network: request.requests > 0, requests: request.requests,
+      ...(plan.metaMember ? { sent_query: Boolean(request.querySent) } : {}) });
   }
 }
 

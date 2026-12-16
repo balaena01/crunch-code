@@ -1,15 +1,14 @@
-// Static HTTPS only. Adapted from the user's web-reader getOnce/decodeBody; never consult a browser profile.
-import dns from 'node:dns';
+// Static HTTP/HTTPS GET transport with timeouts, byte limits, and compression decoding. Never stores or sends cookies.
+import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { SearchFault, fail, MiB, publicAddress } from './policy.js';
+import { SearchFault, fail, MiB } from './policy.js';
 
 const inflate = { gzip: promisify(zlib.gunzip), deflate: promisify(zlib.inflate), br: promisify(zlib.brotliDecompress) };
 const retryUntil = (header, now) => {
   const value = String(header ?? '').trim();
-  // Never shorten a valid provider delay or convert unbounded seconds into a timer.
   if (/^\d+$/.test(value)) return Math.min(Number.MAX_SAFE_INTEGER, now + Number(value) * 1000);
   const stamp = /^[a-z]{3,9}, \d{2}(?: [a-z]{3} \d{4}|-[a-z]{3}-\d{2}) \d{2}:\d{2}:\d{2} GMT$/i.test(value);
   const legacy = /^[a-z]{3} [a-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/i.test(value);
@@ -21,21 +20,23 @@ const retryUntil = (header, now) => {
 };
 
 export function resolveTarget(records) {
-  if (!records.length || records.some((r) => !publicAddress(r.address))) fail('url_denied');
+  if (!records.length) fail('unavailable', 'network');
   return records.find((r) => r.family === 4) || records[0];
 }
 
 export function pinnedGet(u, { signal, limit, type, validators, check, interactive = false }) {
   return new Promise((resolve, reject) => {
-    let pinned, socket, response, connectTimer, idleTimer, done = false;
-    if (u.protocol !== 'https:' || u.port || u.username || u.password) fail('url_denied');
+    let socket, response, connectTimer, idleTimer, done = false;
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') fail('url_denied');
     if (signal.aborted) fail('cancelled');
+    const isHttps = u.protocol === 'https:';
+    const readyEvent = isHttps ? 'secureConnect' : 'connect';
     const finish = (err, value) => {
       if (done) return;
       done = true;
       clearTimeout(connectTimer);
       clearTimeout(idleTimer);
-      socket?.removeListener('secureConnect', ready);
+      socket?.removeListener(readyEvent, ready);
       signal.removeEventListener('abort', cancel);
       if (err) reject(err);
       else resolve(value);
@@ -47,36 +48,26 @@ export function pinnedGet(u, { signal, limit, type, validators, check, interacti
       if (response && !response.destroyed) response.destroy();
     };
     const cancel = () => stop(new SearchFault('cancelled'));
-    const timeout = () => stop(new SearchFault('timeout'));
-    const closed = () => stop(new SearchFault('unavailable'));
+    const timeout = () => stop(new SearchFault('timeout', 'deadline'));
+    const closed = () => stop(new SearchFault('unavailable', 'network'));
     const ready = () => {
       clearTimeout(connectTimer);
-      // Do not release the path, validators or query before TLS, address and live permission checks.
       try {
         check();
         if (done || signal.aborted || req.destroyed) return cancel();
-        if (!socket.authorized || !pinned || socket.remoteAddress !== pinned.address) fail('url_denied');
+        if (isHttps && !socket.authorized) fail('unavailable', 'network');
         req.end();
       } catch (e) { stop(e); }
     };
-    const lookup = (host, options, cb) => {
-      if (host !== u.hostname) return cb(new SearchFault('url_denied'));
-      dns.lookup(host, { all: true, verbatim: true }, (err, addresses) => {
-        if (err || done || signal.aborted) return cb(new SearchFault('unavailable'));
-        try {
-          check();
-          pinned = resolveTarget(addresses);
-        } catch (e) { return cb(e); }
-        if (options?.all) cb(null, [pinned]);
-        else cb(null, pinned.address, pinned.family);
-      });
-    };
-    const req = https.request(u, {
-      method: 'GET', agent: false, lookup, signal, servername: u.hostname,
-      rejectUnauthorized: true, maxHeaderSize: 32768,
+    const mod = isHttps ? https : http;
+    const req = mod.request(u, {
+      method: 'GET', agent: false, signal,
+      ...(isHttps ? { servername: u.hostname, rejectUnauthorized: true } : {}),
+      maxHeaderSize: 32768,
       headers: {
-        'user-agent': 'CrunchSearch/1.0', 'accept-encoding': 'gzip, deflate, br',
-        accept: type === 'api' ? 'application/json' : type === 'robots' ? 'text/plain' : 'text/markdown, text/html;q=0.9, text/plain;q=0.8, application/xml;q=0.5',
+        'user-agent': 'CrunchSearch/1.0 (+https://github.com/balaena01/crunch-code)',
+        'accept-encoding': 'gzip, deflate, br',
+        accept: type === 'api' ? 'application/json' : 'text/markdown, text/html;q=0.9, text/plain;q=0.8, application/xml;q=0.5',
         ...validators,
       },
     }, (res) => {
@@ -84,8 +75,6 @@ export function pinnedGet(u, { signal, limit, type, validators, check, interacti
       response = res;
       res.on('error', (err) => stop(err));
       res.once('close', closed);
-      if (!pinned || res.socket?.remoteAddress !== pinned.address) return stop(new SearchFault('url_denied'));
-      // These statuses cannot yield a document. Preserve the policy and cooldown headers only.
       if ([401, 403, 407, 429, 503].includes(res.statusCode)) {
         return stop(null, { status: res.statusCode, headers: res.headers, raw: Buffer.alloc(0) });
       }
@@ -94,8 +83,7 @@ export function pinnedGet(u, { signal, limit, type, validators, check, interacti
       res.on('data', (chunk) => {
         if (done || !chunk.length) return;
         size += chunk.length;
-        if (size > limit) return stop(new SearchFault('too_large'));
-        // Allow a slow first byte. Only a gap within an unfinished body starts the idle timeout.
+        if (size > limit) return stop(new SearchFault('too_large', 'size'));
         if (interactive) {
           if (idleTimer) idleTimer.refresh();
           else idleTimer = setTimeout(timeout, 15000);
@@ -108,11 +96,10 @@ export function pinnedGet(u, { signal, limit, type, validators, check, interacti
         if (!done) finish(null, { status: res.statusCode, headers: res.headers, raw: Buffer.concat(chunks) });
       });
     });
-    // DNS, TCP and TLS share this timer and remain inside the overall request deadline.
     connectTimer = setTimeout(timeout, interactive ? 10000 : 5000);
     req.once('socket', (s) => {
       socket = s;
-      if (!done) socket.once('secureConnect', ready);
+      if (!done) socket.once(readyEvent, ready);
     });
     req.once('close', closed);
     req.on('error', (err) => stop(err));
@@ -147,8 +134,7 @@ export class SiteQueue {
     }
     for (;;) {
       check();
-      // Shared site spacing still applies. A 429 on one host must not suspend every sibling under co.jp.
-      if (this.retryAt(host)) fail('rate_limited');
+      if (this.retryAt(host)) fail('rate_limited', 'cooldown');
       this.cooldowns.delete(host);
       const state = this.sites.get(site) || { busy: false, after: 0, last: -Infinity };
       const wait = Math.max(state.after, state.last + delay) - this.now();
@@ -162,7 +148,7 @@ export class SiteQueue {
           const reply = await operation();
           if (reply.status === 429 || reply.status === 503) {
             this.cooldowns.set(host, retryUntil(reply.headers['retry-after'], this.now()));
-            fail('rate_limited');
+            fail('rate_limited', reply.status === 429 ? 'http_429' : 'http_5xx');
           }
           return reply;
         } finally {
@@ -170,7 +156,7 @@ export class SiteQueue {
           state.busy = false;
         }
       }
-      if (wait > 30000) fail('rate_limited');
+      if (wait > 30000) fail('rate_limited', 'cooldown');
       await this.pause(Math.max(10, Math.min(250, wait || 10)), undefined, { signal });
     }
   }
@@ -198,7 +184,6 @@ export async function unpack(response, limit) {
 }
 
 export function limits(type) {
-  if (type === 'robots') return [512 * 1024, 512 * 1024];
   if (type === 'api') return [MiB, MiB];
   if (type === 'full') return [20 * MiB, 50 * MiB];
   return [5 * MiB, 15 * MiB];

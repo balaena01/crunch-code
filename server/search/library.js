@@ -31,15 +31,6 @@ export class Library {
     for (const [key, entry] of this.entries) if (entry.c.docs.some((d) => d.url === url || d.requested === url)) this.drop(key);
   }
 
-  applyRobots(origin, rules) {
-    for (const [key, entry] of this.entries) {
-      if (entry.c.docs.some((doc) => {
-        const u = new URL(doc.url);
-        return u.origin === origin && !rules.allows(u);
-      })) this.drop(key);
-    }
-  }
-
   previous(url) {
     this.purge();
     let match = null;

@@ -3,7 +3,6 @@
 // PUT /api/settings, and POST /api/computer-use/emergency-stop.
 import { api } from './api.js';
 import { t } from './i18n.js';
-import { searchSettings } from './search.js';
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -75,7 +74,6 @@ function makeSwitch(on, disabled, onClick) {
 
 // ── OPTIONS → EXTENSIONS ────────────────────────────────────────────────────
 export function extensionsSection(parent, { tick = () => {}, flash = () => {} } = {}) {
-  searchSettings(parent);
   parent.appendChild(el('p', 'opt-note', t('ext.help')));
   const box = el('div', 'ext-list');
   box.appendChild(el('div', 'opt-dim', t('ext.loading')));
