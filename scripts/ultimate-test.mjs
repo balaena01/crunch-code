@@ -1940,7 +1940,22 @@ async function check(page, base) {
       await wait('!'+q('#ult-room')+' && '+q('#music-mini[data-playing]'),'2D mini player');
       await checkSwitch();
       await visible(mini('resume'));
-      if (!phone && !flag('calm')) await wait(q('#phase')+'.textContent==="ARENA LIVE"','live arena');
+      if (!phone && !flag('calm')) {
+        try {
+          await wait(q('#phase')+'.textContent==="ARENA LIVE"','live arena');
+        } catch (error) {
+          // LIVE needs the shared analyser to hear the music (music-signal.js). Report only flags and levels, so a CI
+          // runner (no audio device on Windows) shows which part is missing: the page, the context, or the signal.
+          const why=await E(`import('/js/music-signal.js').then(m=>{
+            const f=m.musicFrame(), a=${audio};
+            return {phase:${q('#phase')}?.textContent,hidden:document.hidden,visibility:document.visibilityState,
+              activated:navigator.userActivation?.hasBeenActive,signal:{playing:f.playing,active:f.active,level:+f.level.toFixed(3)},
+              media:{paused:a.paused,muted:a.muted,volume:+a.volume.toFixed(3),ready:a.readyState,capture:typeof a.captureStream}};
+          })`).catch(e=>({diagnostic:String(e.message||e).slice(0,120)}));
+          error.message+=' '+JSON.stringify(why);
+          throw error;
+        }
+      }
       await click(mini('resume'));
       await wait(audio+'.paused','pause from mini player');
       await click(mini('resume'));
@@ -2108,7 +2123,8 @@ async function check(page, base) {
     await wait(selected(2)+' && '+playing,'player still active after the log');
     await click(key('play'));
     await wait(audio+'.paused','pause before layouts');
-    await E(range+'.value=425;'+range+'.dispatchEvent(new Event("input"))');
+    // 5.1 s on the track as long as it is (the seek bar runs 0-1000 over its duration)
+    await E(range+'.value=Math.round(5.1/'+audio+'.duration*1000);'+range+'.dispatchEvent(new Event("input"))');
     await wait('Math.abs('+audio+'.currentTime-5.1)<.15','nested track bookmark');
     await click(key('currentStar'));
     await wait(q(key('currentStar')+'[aria-pressed=true]'),'favorite the bookmarked track');
@@ -3357,7 +3373,9 @@ if (flag('browser')) {
   const {world,home,keep,cleanup} = featureWorld('crunch-ultimate',process.env.CRUNCH_SCRATCH || os.tmpdir());
   let browser;
   try {
-    if (flag('music')) (await import('./lib/music-fixture.mjs')).musicFixture(world,{firstHz:96});
+    // The 2D round trip resumes the last track at 5.1 s and waits up to 16 s for ARENA LIVE. A 12 s track ended
+    // during that wait, and a stopped track can never turn LIVE: give it room past the wait.
+    if (flag('music')) (await import('./lib/music-fixture.mjs')).musicFixture(world,{firstHz:96,sideSeconds:30});
     await startServer({root,world,port,keep});
     fs.copyFileSync(path.join(root,'web/icons/icon-192.png'),path.join(world,'project/icon.png'));
     await request(port,'POST','/api/progress/import',{device:'testultimate01',save:{dopa:100000,lifetime:100000,paid:['test-ultimate']}});

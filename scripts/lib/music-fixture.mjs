@@ -24,14 +24,15 @@ export function tone(hz=330,seconds=5) {
   return b;
 }
 
-export function musicFixture(world, { firstHz = 220 } = {}) {
+// sideSeconds: the length of the last track (Side B). scripts/music-test.mjs reads its 12 s.
+export function musicFixture(world, { firstHz = 220, sideSeconds = 12 } = {}) {
   const home=path.join(world,'home');
   const folder=path.join(home,'Vinyl');
   const sub=path.join(folder,'Side B');
   fs.mkdirSync(sub,{recursive:true});
   fs.writeFileSync(path.join(folder,'02 夜の港.wav'),tone(firstHz,20));
   fs.writeFileSync(path.join(folder,'10 After Hours.WAV'),tone(330,18));
-  fs.writeFileSync(path.join(sub,'01 Signal & Rain.wav'),tone(440,12));
+  fs.writeFileSync(path.join(sub,'01 Signal & Rain.wav'),tone(440,sideSeconds));
   fs.writeFileSync(path.join(folder,'notes.txt'),'No songs here');
   fs.writeFileSync(path.join(folder,'.hidden.wav'),tone(220,1));
   return {home,folder,sub,env:{HOME:home,USERPROFILE:home}};
