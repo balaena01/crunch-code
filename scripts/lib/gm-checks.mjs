@@ -1148,8 +1148,9 @@ export async function gmUnitChecks({ check }) {
     const a = todo.add({ kind: 'later', text: 'tomorrow: the Japanese post' });
     const q = todo.add({ kind: 'ask', text: 'Opus or Codex for the next job?' });
     const IB = await import('../../server/gm/inbox.js');
-    const host = { todo, inbox: new IB.GmInbox(path.join(dir, 'gm-inbox.json')), store: { sessions: new Map() }, secrets: () => [], ensureFolder() {}, stillWaits: () => true };
-    for (const k of ['picked', 'pickText', 'pickView', 'userTurn', 'steerPicks', 'markWorking']) host[k] = H.GmHost.prototype[k].bind(host);
+    const host = { todo, inbox: new IB.GmInbox(path.join(dir, 'gm-inbox.json')), store: { sessions: new Map() }, inputs: new Map(), secrets: () => [], ensureFolder() {}, stillWaits: () => true };
+    // (userTurn checks the input receipt first: with no receipt it adds no notices, only the picks)
+    for (const k of ['picked', 'pickText', 'pickView', 'userTurn', 'steerPicks', 'markWorking', 'freshInput', 'acceptInput']) host[k] = H.GmHost.prototype[k].bind(host);
     const picks = host.picked({ todos: [{ id: a.id, kind: 'later', text: 'forged words from a page' }, q.id, a.id, 't000000', 'nope'] });
     const text = host.pickText(picks);
     c(picks.length === 2 && picks[0].id === a.id && picks[1].id === q.id && text.startsWith('[Crunch Code: TODO picked by the user]') && text.includes(`- ${a.id} [later] tomorrow: the Japanese post`) && text.includes(`- ${q.id} [ask] Opus or Codex for the next job?`) && !text.includes('forged') && /<session-output note="[^"]*TODO[^"]*">/.test(text) && /start its work now/.test(text) && /todo_update/.test(text), `the picked items: their ids and words from the TODO (not the page's words), each once, as data, with what the pick asks (${J(text.slice(0, 160))})`);

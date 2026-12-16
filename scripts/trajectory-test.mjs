@@ -277,6 +277,22 @@ await test('5. Windows, WSL UNC, WSL /mnt, and Linux paths preserve OS style and
     assert.equal(s.includes('myproj'), false);
     assert.equal(s.includes('Ubuntu-24.04'), false);
   }
+
+  // Linux CI: os.tmpdir() is /tmp. The shared temp folder gives the same result as above and is not masked twice
+  for (const tempDir of ['/tmp', '/tmp/', '/var/tmp']) {
+    const lin = new TrajectoryMasker({ mode: 'randomized', homeDir: '/home/kujira', username: 'kujira', tempDir });
+    const tmp = lin.maskText('Tmp: /tmp/build-999/out.log');
+    const varTmp = lin.maskText('Tmp: /var/tmp/build-999/out.log');
+    assert.match(tmp, /^Tmp: \/tmp\/tmp_[0-9a-f]+\/out\.log$/, `tempDir ${tempDir}`);
+    assert.match(varTmp, /^Tmp: \/var\/tmp\/tmp_[0-9a-f]+\/out\.log$/, `tempDir ${tempDir}`);
+    assert.equal(lin.maskText(tmp), tmp, `masking again keeps it (tempDir ${tempDir})`);
+    assert.equal(lin.maskText(varTmp), varTmp, `masking again keeps it (tempDir ${tempDir})`);
+  }
+  // a run's own temp folder under /tmp is still a root: its name goes, the hierarchy under it stays
+  const own = new TrajectoryMasker({ mode: 'randomized', homeDir: '/home/kujira', username: 'kujira', tempDir: '/tmp/run-kujira-1' });
+  const ownTmp = own.maskText('Tmp: /tmp/run-kujira-1/build/out.log');
+  assert.match(ownTmp, /^Tmp: \/tmp\/tmp_[0-9a-f]+\/build\/out\.log$/);
+  assert.equal(own.maskText(ownTmp), ownTmp);
 });
 
 // ── Test 6: Tool Call <-> Tool Result ID matching & parallel call order ─

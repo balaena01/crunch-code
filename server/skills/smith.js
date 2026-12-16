@@ -268,8 +268,12 @@ function sameDirectory(dir, staged) {
 // A filesystem error message can include both paths. Only report known codes.
 const INSTALL_CODES = new Set(['NOT_SKILL', 'ORIGINAL_CHANGED', 'STAGE_CHANGED', 'DEST_CHANGED', 'INVALID_SKILL', 'HASH_MISMATCH', 'RESTORE_CHANGED']);
 const installError = (code) => Object.assign(new Error(code), { code });
+// Windows error numbers for "the file exists" (ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS).
+const WIN_EXISTS = new Set([80, 183]);
 function fileCode(err) {
   if (err?.code === 'ERR_FS_CP_EEXIST') return 'EEXIST';
+  // Node 22's native cpSync on Windows throws a conflict with no code, only syscall 'cp' and the Windows error number
+  if (process.platform === 'win32' && !err?.code && err?.syscall === 'cp' && WIN_EXISTS.has(Math.abs(err.errno))) return 'EEXIST';
   return typeof err?.code === 'string' && (Object.hasOwn(os.constants.errno, err.code) || INSTALL_CODES.has(err.code)) ? err.code : 'UNKNOWN';
 }
 

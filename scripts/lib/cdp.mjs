@@ -1,6 +1,8 @@
 // A tiny Chrome DevTools Protocol client (no dependencies) and a headless Chrome / Edge launcher, for the
 // browser checks (scripts/sweep.mjs, scripts/perf.mjs).
-//   const b = await launchBrowser();            // null when no Chrome / Edge / Chromium is installed
+//   const b = await launchBrowser();            // null when no Chrome / Edge / Chromium is installed; throws (with
+//                                               // the browser's last stderr lines) when it does not open its
+//                                               // DevTools port in 60 s, after a second try
 //   const page = await b.page({ width: 390, height: 844, mobile: true });
 //   await page.go('http://127.0.0.1:3943/');  const v = await page.eval('document.title');
 //   await page.send('Performance.getMetrics');  await page.shot('/tmp/a.png');
@@ -28,6 +30,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -45,6 +48,7 @@ const getJSON = (port, p, method = 'GET') =>
       });
     });
     r.on('error', reject);
+    r.setTimeout(10000, () => r.destroy(new Error(`${p} timed out`))); // a starting browser can accept and not answer
     r.end();
   });
 
@@ -219,24 +223,88 @@ function claimProfile(root) {
   throw new Error(`no free browser profile in ${root} (64 are held)`);
 }
 
+// How long a browser may take to open its DevTools port. A first start on a fresh Windows CI runner took more than
+// 15 s (2026-12-16: ECONNREFUSED in file-view-test). CRUNCH_BROWSER_START_MS changes it.
+const START_MS = Math.max(1000, Number(process.env.CRUNCH_BROWSER_START_MS) || 60000);
+
+// a loopback port no program listens on now (the system picks it). Not a random port: one already taken makes the
+// browser run without a DevTools port, and the wait then ends in ECONNREFUSED. (The browser's own pick,
+// --remote-debugging-port=0, needs <profile>/DevToolsActivePort read back, and this PC's security software can refuse
+// reads in a profile folder used before.)
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+
+// The browser's environment. On Windows, a test that points USERPROFILE at a test home (scripts/lib/feature-world.mjs)
+// makes Chrome fail to find its app data folder; it then treats --user-data-dir as the default one and refuses remote
+// debugging ("DevTools remote debugging requires a non-default data directory"): no DevTools port, ECONNREFUSED. The
+// browser gets the account's own profile folder (os.userInfo(), not the environment). Its data stays in --user-data-dir.
+function browserEnv() {
+  const env = { ...process.env };
+  if (process.platform === 'win32') {
+    try {
+      const own = os.userInfo().homedir;
+      if (own) {
+        for (const k of Object.keys(env)) if (k.toUpperCase() === 'USERPROFILE') delete env[k]; // (names differ only in case on Windows)
+        env.USERPROFILE = own;
+      }
+    } catch {
+      // no account information: as it is
+    }
+  }
+  return env;
+}
+
+// one start of the browser on the profile, on a free port. Waits until /json/version answers, the browser exits, or
+// START_MS passes. → { proc, exited, port, version } or { proc, exited, error } (the browser is stopped then)
+async function startBrowser(bin, profile, group, onSpawn) {
+  const port = await freePort();
+  // no background downloads into the profile (Edge fetched about 350 MB of components into one otherwise)
+  const quiet = ['--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-extensions', '--disable-sync', '--no-pings', '--metrics-recording-only'];
+  const args = ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', ...quiet, `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'];
+  // stderr is read all the time (a full pipe would stop the browser); its last lines go into the error
+  const proc = spawn(bin, args, { env: browserEnv(), stdio: ['ignore', 'ignore', 'pipe'], detached: group && process.platform !== 'win32', windowsHide: true });
+  if (proc.pid) onSpawn(proc.pid);
+  let tail = '';
+  proc.stderr.on('data', (d) => (tail = (tail + d).slice(-2000)));
+  proc.stderr.on('error', () => {});
+  let failed = null;
+  proc.on('error', (e) => (failed = e));
+  const exited = new Promise((resolve) => proc.once('exit', (code, signal) => resolve({ code, signal })));
+  const started = Date.now();
+  while (Date.now() - started < START_MS) {
+    if (failed || proc.exitCode !== null || proc.signalCode !== null) break;
+    try {
+      const version = await getJSON(port, '/json/version');
+      if (version && version.webSocketDebuggerUrl) return { proc, exited, port, version };
+    } catch {
+      // not listening yet
+    }
+    await sleep(250);
+  }
+  const waited = Math.round((Date.now() - started) / 1000);
+  const end = failed ? `could not start (${failed.code || failed.message})` : proc.exitCode !== null || proc.signalCode !== null ? `exited (${proc.exitCode ?? proc.signalCode}) after ${waited} s` : `did not answer on DevTools port ${port} within ${waited} s`;
+  if (proc.exitCode === null && proc.signalCode === null && proc.pid) {
+    killTree(proc.pid, group);
+    await Promise.race([exited, sleep(3000)]);
+  }
+  const lines = tail.trim().split(/\r?\n/).slice(-6).join('\n');
+  return { proc, exited, error: `headless ${path.basename(bin)} ${end}${lines ? `; its last stderr lines:\n${lines}` : ''}` };
+}
+
 export async function launchBrowser({ group = false, profiles = null } = {}) {
   const bin = findBrowser();
   if (!bin) return null;
   const kind = browserKind(bin);
   const { dir: profile, lock } = claimProfile(path.join(profilesRoot(profiles), kind));
-  const port = 9400 + Math.floor(Math.random() * 400);
-  // no background downloads into the profile (Edge fetched about 350 MB of components into one otherwise)
-  const quiet = ['--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-extensions', '--disable-sync', '--no-pings', '--metrics-recording-only'];
-  const args = ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', ...quiet, `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank'];
-  let proc;
-  try {
-    proc = spawn(bin, args, { stdio: 'ignore', detached: group && process.platform !== 'win32' });
-  } catch (e) {
-    fs.rmSync(lock, { force: true });
-    throw e;
-  }
-  const exited = new Promise((resolve) => proc.once('exit', resolve));
-  const mine = JSON.stringify({ pid: process.pid, browser: proc.pid, at: Date.now() });
+  let mine = JSON.stringify({ pid: process.pid, at: Date.now() });
   fs.writeFileSync(lock, mine);
   const freeLock = () => {
     try {
@@ -245,22 +313,34 @@ export async function launchBrowser({ group = false, profiles = null } = {}) {
       // removed already
     }
   };
+  // a second try after a start that failed (a slow first start, a browser that quit at once); then a clear error,
+  // not a browser object whose page() fails later with ECONNREFUSED
+  let started;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      // the lock names the browser as soon as it runs (a script stopped while it waits leaves a held folder)
+      started = await startBrowser(bin, profile, group, (pid) => {
+        mine = JSON.stringify({ pid: process.pid, browser: pid, at: Date.now() });
+        fs.writeFileSync(lock, mine);
+      });
+    } catch (e) {
+      started = { error: `headless ${path.basename(bin)} could not start (${e.code || e.message})` };
+    }
+    if (!started.error) break;
+    console.error(`browser start ${attempt}/2: ${started.error}`);
+  }
+  if (started.error) {
+    freeLock();
+    throw new Error(started.error);
+  }
+  const { proc, exited, port, version } = started;
   // the folder is free again once the browser is gone (not before: a second browser on a folder still in use
   // would hand its work to the first one and quit). While close() runs, close() frees it after the folder is deleted
   let closingNow = false;
   proc.on('exit', () => {
     if (!closingNow) freeLock();
   });
-  proc.on('error', () => {}); // a browser that fails to start shows up as a page() that fails
-  let version = null;
-  for (let i = 0; i < 60; i++) {
-    try {
-      version = await getJSON(port, '/json/version');
-      break;
-    } catch {
-      await new Promise((r) => setTimeout(r, 250));
-    }
-  }
+  proc.on('error', () => {}); // a browser that fails later shows up as a page() that fails
   // one browser context (a private window) for all the pages of this run
   let browserWs = null;
   let contextId = null;
