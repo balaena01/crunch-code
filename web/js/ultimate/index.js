@@ -294,12 +294,33 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   const viewport = window.visualViewport;
   function keyboard() {
     if (!viewport || viewport.scale > 1.01) return;
-    const gap = innerHeight - viewport.height - viewport.offsetTop;
-    app.toggleAttribute('data-keyboard',innerHeight-viewport.height > 100);
+    // iOS can close the keyboard while the page is in the background and
+    // never send the matching viewport resize, so a keyboard counts only
+    // while a text field has focus.
+    const typing = !!document.activeElement?.matches?.('textarea,input,[contenteditable]:not([contenteditable="false"])');
+    const open = typing && innerHeight-viewport.height > 100;
+    app.toggleAttribute('data-keyboard',open);
     app.style.setProperty('--u-viewport-top',viewport.offsetTop+6+'px');
-    app.style.setProperty('--u-keyboard',Math.max(0,gap)+6+'px');
+    if (open) app.style.setProperty('--u-keyboard',Math.max(0,innerHeight-viewport.height-viewport.offsetTop)+6+'px');
+    else app.style.removeProperty('--u-keyboard');
   }
+  // After a return from another app iOS settles the viewport size late:
+  // look now and again after 150 ms and 500 ms.
+  const keyboardTimers = [];
+  function keyboardSoon() {
+    for (const id of keyboardTimers.splice(0)) clearTimeout(id);
+    keyboard();
+    for (const ms of [150,500]) keyboardTimers.push(setTimeout(keyboard,ms));
+  }
+  signal.signal.addEventListener('abort',() => { for (const id of keyboardTimers.splice(0)) clearTimeout(id); });
   for (const type of ['resize','scroll']) viewport?.addEventListener(type,keyboard,{signal:signal.signal});
+  window.addEventListener('resize',keyboard,{signal:signal.signal});
+  window.addEventListener('pageshow',keyboardSoon,{signal:signal.signal});
+  document.addEventListener('visibilitychange',() => { if (document.visibilityState === 'visible') keyboardSoon(); },{signal:signal.signal});
+  // During a move between two fields the focus is briefly on the body.
+  let keyboardBlur = 0;
+  document.addEventListener('focusout',() => { clearTimeout(keyboardBlur); keyboardBlur = setTimeout(keyboard,0); },{signal:signal.signal});
+  signal.signal.addEventListener('abort',() => clearTimeout(keyboardBlur));
   keyboard();
   const celebrate=(...args)=>room?.celebrate(...args);
   arena.tavernFx=celebrate;
