@@ -1,8 +1,10 @@
-# ULTIMATE CRUNCH UI MODE
+# ULTIMATE CRUNCH UI MODE（プレビュー版）
+
+3D の酒場画面。開発中のプレビュー版。初期設定は 2D で、OPTIONS → VISUAL や酒場の「2D」ボタンからいつでも切り替えられる。
 
 ## 開き方
 
-1. OPTIONS → VISUAL で「ULTIMATE CRUNCH UI MODE」をオンにする。
+1. OPTIONS → VISUAL で「ULTIMATE CRUNCH UI MODE（プレビュー）」をオンにする。
 2. カウンターで受付キャラの名札にある「話しかける」を押す。初回は GameMaster のモデルを選ぶ。
 3. 入力欄から指示を送る。送信に成功するとチケットが出る。作業が完了すると、くじらが報告書を返す。
 4. スマホではログを右にスワイプするとセッションを選べる。左にスワイプすると共有TODOが開く。もう一度左にスワイプすると受付に戻る。入力欄の左下にある「受付に戻る」ボタンで直接戻ることもできる。

@@ -212,12 +212,19 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 
 ## ほかにも
 
+- **[ULTIMATE CRUNCH UI MODE（プレビュー版）](docs/guide/sessions.md#ultimate-crunch-ui-mode酒場とレコードプレーヤー)**: 開発中の 3D 酒場 UI。初期設定は 2D で、OPTIONS → VISUAL からいつでも切り替えられる（2D のままなら Three.js と酒場の素材は読み込まない）。受付キャラ（夜汐くじら、または GUILD → CHARACTERS で作ったカスタム受付キャラ）との会話、掲示板でのセッション選択、レコードプレーヤー、酒場でのゲームとコンボドリンク・金貨の演出に対応する（[操作と描画の詳細](docs/ultimate.md)）。
+- **[Crunch Search](docs/guide/extensions.md#crunch-search)**: 設定不要で使える組込み検索。複数ソースのウェブ検索・ページ本文の取得・オフラインの公式開発資料（初期索引 64 件）・論文書誌検索（Crossref）に対応する。許可モード（読み取り専用・毎回確認・自動編集・フルアクセス）に連動し、読み取り専用では外部通信を止め、毎回確認では送信前と AI への共有前にそれぞれ確認カードを出す。
+- **[Crunch Mouse](docs/computer-use.md)**: 物理マウスとフォーカスを奪わない隔離型 GUI 自動操作（Windows 向けを中心に Linux / macOS にも対応。OPTIONS → EXTENSIONS から導入し、既定は OFF）。Lean 4 形式検証カーネルによる監視、キャラ画像つき仮想カーソル、SWARM のエージェント別同時カーソルとウィンドウ排他ロック、許可モード連動、緊急停止に対応する。
+- **[レコードプレーヤー](docs/guide/sessions.md#レコードプレーヤー音楽フォルダ設定とパス保存)**: サーバー PC の音楽フォルダを登録し、2D と ULTIMATE 共通（同じサーバーにつなぐ別端末でも）で再生できる。曲タグ・埋め込みジャケット・お気に入り・再生待ち・自作リスト・M3U に対応し、2D 待機中の ARENA LIVE と酒場の照明が低音に合わせて反応する。
+- **[モニター](docs/guide/sessions.md#モニター)と [HEROES 稼働状況](docs/guide/party.md#オーケストレーター-party--raid)**: TODO の横の「モニター」タブで、開いているセッションの推定出力速度（`tok/s`）とサーバーの CPU・GPU・メモリ・空き容量を表示する。GUILD → HEROES には、通常セッション・GameMaster・SWARM を含めたモデルごとの稼働状況と最近の活動を、RAID 戦績とは別に表示する。
+- **LOG の図・HTML プレビュー・成果物閲覧**: AI の返答にある Mermaid（フローチャート・シーケンス図）とテキスト区間図を SVG で描画し、原文表示とコピーに対応する。ファイル閲覧では静的 HTML をスクリプト・外部通信なしで隔離プレビューでき、GameMaster から配下セッションの成果物も開ける。
+- **[TRACE（Agent Trace Recorder）](docs/trajectory-logging.md)**: ローカル完結・自動マスク付きの AI 行動レコーダー（OPTIONS → TRACE、既定 OFF）。Windows・WSL・MSYS2・Cygwin・URI 形式のパスを同一規則でマスクし、画面での内容レビューと監査通過後のデバッグ・学習向けエクスポート（提供元ポリシーによる自動制限つき）に対応する。
 - **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Grok Build・Antigravity（試用）・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
 - **[セッションとグループ](docs/guide/sessions.md#セッション)**: セッションはサーバーで動き、ブラウザを閉じても作業を続ける。タブを名前付きのグループにまとめてボタンの下に一覧で開け、承認待ち・エラー・完了を印と音で知らせる。
 - **[別のセッションのカード](docs/guide/approvals.md#承認-boss-encounter)**: 見ていないセッションの承認に、そのセッションへ移らずに答えられる。
 - **[AI が読むもの](docs/guide/sessions.md#ai-が読むもの-system-promptagentsmd環境)**: AI に渡す system prompt・AGENTS.md・環境・ツールを、📜 GRIMOIRE でいつでも見られる。
 - **[入力: ファイル・画像・音声](docs/guide/sessions.md#入力-ファイル画像音声)**: ファイルと画像は、入力欄にドロップするか貼り付ける。音声は 🎙 VOICE か `Alt`+`V`。
-- **[キャラ作り](docs/guide/sessions.md#キャラ作りguild--characters)**: カットインと ARENA のヒーローに出るキャラを、AI（Codex・Grok Build・Antigravity・Gemini CLI）に描かせて足す。
+- **[キャラ作り](docs/guide/sessions.md#キャラ作りguild--characters)**: カットインと ARENA のヒーローに出るキャラを、AI（Codex・Grok Build・Antigravity・Gemini CLI）に描かせて足す。手持ちの画像や ULTIMATE の受付キャラ（3 ポーズ）にも対応する。
 - **[LOG の作業過程の 1 行折りたたみ](docs/guide/sessions.md#セッション)**: 各ターンの思考・ツール・コマンドを 1 行の「作業過程」にたたみ、指示・作業過程 1 行・最終回答を読みやすく並べる（WORKER LOG は展開したまま）。
 - **[LOG に出る画像と動画](docs/guide/sessions.md#log-に出る画像)**: AI が作った・読んだ画像と動画（`mp4`・`webm`・`mov`、500 MB まで）を LOG に小さく出し、クリックで拡大表示・再生する。
 - **[専用シェル（`crunch-sh`）](docs/guide/start.md#起動)**: Rust 製の専用シェルバイナリ。コマンド実行・並列バッチ・バックグラウンドセッション・禁則ガード・ファイルや画像の処理を速く行う（`node scripts/sh-release.mjs fetch` で取得）。バイナリがない場合や `CRUNCH_SH=off` では Node.js にフォールバックする。
@@ -273,6 +280,9 @@ Crunch Code 自身は何も集めない。通信する先は [docs/guide/privacy
 - [docs/architecture.md](docs/architecture.md): ファイル構成、API、イベント、連携ハーネスのしくみ、作業中の指示（予約・inbox）
 - [docs/character-sprites.md](docs/character-sprites.md): キャラの絵の作り方と決まり
 - [docs/brand-guidelines.md](docs/brand-guidelines.md): ロゴ、アイコン、色
+- [docs/ultimate.md](docs/ultimate.md): ULTIMATE CRUNCH UI MODE（プレビュー版）の操作、描画の仕組み、素材の更新と確認方法
+- [docs/computer-use.md](docs/computer-use.md): Crunch Mouse（隔離型 GUI 自動操作）の連携、Lean 4 カーネル監視、権限モード連動
+- [docs/trajectory-logging.md](docs/trajectory-logging.md): Agent Trace Recorder（TRACE）のマスク規則、ポリシー管理、エクスポート仕様
 
 ## 不具合の報告
 

@@ -279,7 +279,7 @@ ACP（Agent Client Protocol）で外から動かせる 11 の AI を、**試用*
 |---|---|
 | LANGUAGE | 画面の言語: 自動（ブラウザの言語）/ 日本語 / English。変えるとページを再読み込みする（実行中のターンはサーバーで続く）。**AI の返答の言語**: 表示言語と同じ（既定）/ 書いた言語に合わせる / 主要20言語から選ぶ。system prompt に書いて伝える |
 | SOUND | 音量、ミュート、レイド BGM、打鍵音。**音の状態**（再生中 / 中断 / 停止 / 未開始）と「音を鳴らしてみる」ボタン（下の「iPhone で音が出ないとき」） |
-| VISUAL | **ULTIMATE CRUNCH UI MODE**（3D の酒場と 2D 画面の切替。下の「[ULTIMATE CRUNCH UI MODE（酒場）とレコードプレーヤー](#ultimate-crunch-ui-mode酒場とレコードプレーヤー)」）、演出の強さ（FULL / LITE / CALM）、ARENA を非表示にする、画面の揺れ、強いフラッシュを抑える（光に敏感な人向け）、カットイン・演出バナー、COLOR を固定（AUTO はバトルの段のとおり。MONO 〜 RAINBOW MAX を選ぶと画面はいつもその段の色）、画面に出す COLOR の段（4 COLORS 〜 RAINBOW MAX のチェック。外した段になっても、画面はチェックのある下の段の色のまま。例: RAINBOW と RAINBOW MAX を外すと FULL COLOR まで。MONO はいつも出る）、夜汐くじらを表示、スマホ: 送信したらアリーナへ。COLOR の固定と段のチェックは見た目だけで、バトルの段・COMBO の箱の文字（RAINBOW MAX +2 など）・スコアは変わらない |
+| VISUAL | **ULTIMATE CRUNCH UI MODE（プレビュー）**（開発中の 3D 酒場と 2D 画面の切替。初期設定は 2D。下の「[ULTIMATE CRUNCH UI MODE（酒場）とレコードプレーヤー](#ultimate-crunch-ui-mode酒場とレコードプレーヤー)」）、演出の強さ（FULL / LITE / CALM）、ARENA を非表示にする、画面の揺れ、強いフラッシュを抑える（光に敏感な人向け）、カットイン・演出バナー、COLOR を固定（AUTO はバトルの段のとおり。MONO 〜 RAINBOW MAX を選ぶと画面はいつもその段の色）、画面に出す COLOR の段（4 COLORS 〜 RAINBOW MAX のチェック。外した段になっても、画面はチェックのある下の段の色のまま。例: RAINBOW と RAINBOW MAX を外すと FULL COLOR まで。MONO はいつも出る）、夜汐くじらを表示、スマホ: 送信したらアリーナへ。COLOR の固定と段のチェックは見た目だけで、バトルの段・COMBO の箱の文字（RAINBOW MAX +2 など）・スコアは変わらない |
 | ALERTS | 裏のセッションの知らせ方: トースト、通知音（試聴つき）、他のセッションの承認カード（ON / OFF）、OS 通知、タブ名の件数 |
 | MODELS | プロバイダとモデル（上記）、既定モデル、最大ステップ数、裏の作業の上限 |
 | AGENTS.md | 全セッション共通の指示（`~/.crunch-code/AGENTS.md`）を書く。64KB まで。`Ctrl`+`S` で保存し、空にするとファイルを削除する |
@@ -302,7 +302,7 @@ ACP（Agent Client Protocol）で外から動かせる 11 の AI を、**試用*
 
 ## ULTIMATE CRUNCH UI MODE（酒場）とレコードプレーヤー
 
-OPTIONS → VISUAL の **ULTIMATE CRUNCH UI MODE** で、従来の 2D 画面と 3D の酒場画面を切り替える。
+OPTIONS → VISUAL の **ULTIMATE CRUNCH UI MODE（プレビュー）** で、従来の 2D 画面と 3D の酒場画面を切り替える。開発中のプレビュー版であり、初期設定は 2D（OFF）。2D と酒場はいつでも切り替えられる。
 
 - **切替と保存先**: 初期設定は OFF（2D）。ON にすると OPTIONS が閉じて酒場を読み込む。酒場からは「2D」ボタンで元の 2D 画面に戻る。ON / OFF の選択はブラウザごと（`localStorage`）に保存し、サーバーには送らない。2D のままなら Three.js（`web/vendor/three/` に同梱）と酒場の素材は読み込まない。
 - **動きとフォールバック**: 酒場では、端末の「動きを減らす」や 2D の演出設定（FX: CALM / LITE、「ARENA を非表示にする」）にかかわらず、キャラクターとカメラが動く。「強いフラッシュを抑える」は光の強さと金貨の枚数に反映する。2D に戻ると元の設定が効く。WebGL 2 が使えない場合は静止画の軽量表示に切り替わり、読み込みに失敗したときは 2D に戻る。

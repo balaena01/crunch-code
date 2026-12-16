@@ -1,5 +1,4 @@
 const names = {
-  'ult.name': 'ULTIMATE CRUNCH UI MODE',
   'ult.brand': 'CRUNCH CODE',
   'ult.sub': 'GUILD TAVERN',
   'ult.gm': 'GameMaster',
@@ -44,7 +43,8 @@ const names = {
 export default {
   ja: {
     ...names,
-    'ult.help': '廃墟を改装した酒場をドラッグで見回す。受付キャラをタップしてCrを獲得。「話しかける」でGMと会話。スマホはログを左にスワイプしてTODOとモニターへ。もう一度左で受付へ。「2D」で元の表示に戻る。端末や2Dの演出設定にかかわらず、カメラやキャラクターが動きます。',
+    'ult.name': 'ULTIMATE CRUNCH UI MODE（プレビュー）',
+    'ult.help': '開発中のプレビュー版（初期設定は2D）。廃墟を改装した酒場をドラッグで見回す。受付キャラをタップしてCrを獲得。「話しかける」でGMと会話。スマホはログを左にスワイプしてTODOとモニターへ。もう一度左で受付へ。「2D」で元の表示に戻る。端末や2Dの演出設定にかかわらず、カメラやキャラクターが動きます。',
     'ult.sound': '音',
     'ult.hostTap': '受付キャラをタップしてCrを獲得',
     'ult.hostError': '受付の立ち絵を読み込めません。夜汐くじらを表示します。',
@@ -55,7 +55,7 @@ export default {
     'ult.visit': '開く',
     'ult.exit': '2D画面に戻る',
     'ult.talk': '話しかける',
-    'ult.enter': '3Dの酒場に切り替える',
+    'ult.enter': '3Dの酒場に切り替える（プレビュー）',
     'ult.host': '夜汐くじら',
     'ult.sessions': 'セッション',
     'ult.board': 'セッション掲示板',
@@ -162,7 +162,8 @@ export default {
   },
   en: {
     ...names,
-    'ult.help': 'Drag to look around the ruined tavern. Tap the host to earn Cr. Select Talk to chat with the GM. On phones, swipe left from chat for TODO and Monitor. Swipe left again to return to the bar. Select 2D to switch back. Camera and character motion stay on regardless of device or 2D effects settings.',
+    'ult.name': 'ULTIMATE CRUNCH UI MODE (Preview)',
+    'ult.help': 'Preview (in development; 2D is the default). Drag to look around the ruined tavern. Tap the host to earn Cr. Select Talk to chat with the GM. On phones, swipe left from chat for TODO and Monitor. Swipe left again to return to the bar. Select 2D to switch back. Camera and character motion stay on regardless of device or 2D effects settings.',
     'ult.sound': 'SOUND',
     'ult.hostTap': 'Tap the host to earn Cr',
     'ult.hostError': 'Could not load the host. Showing Yaseki Kujira.',
@@ -173,7 +174,7 @@ export default {
     'ult.visit': 'Open',
     'ult.exit': 'Return to the 2D interface',
     'ult.talk': 'Talk',
-    'ult.enter': 'Switch to the 3D tavern',
+    'ult.enter': 'Switch to the 3D tavern (Preview)',
     'ult.host': 'Yaseki Kujira',
     'ult.sessions': 'Sessions',
     'ult.board': 'Session board',
