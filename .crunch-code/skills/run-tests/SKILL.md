@@ -1,6 +1,6 @@
 ---
 name: run-tests
-description: Crunch Code のコードを変えたあと、変更箇所に合うテストを選び、一時環境で流して終了コードとログを残す。CI と同じステップを手元で流すときは scripts/ci-local.mjs を使い、テスト用ポートの衝突は scripts/check-port.mjs で確かめる。GameMaster（server/gm/）を直している間は、リポジトリの scripts フォルダの lib にある gm-checks.mjs の検査だけを scripts/gm-run.mjs で流す（unit・server・all、構文の確認と一時サーバーの後片付けつき）。テストやスキルのスクリプトが本物のデータフォルダ（~/.crunch-code）に書かないかは、scripts/write-audit.mjs で書き込みの呼び出しと書き先の定義を行番号つきの表にして確かめ、直したあと --compare で前後を比べる。
+description: Crunch Code のコードを変えたあと、変更箇所に合うテストを選び、一時環境で流して終了コードとログを残す。CI と同じステップを手元で流すときは scripts/ci-local.mjs を使い、テスト用ポートの衝突は scripts/check-port.mjs で確かめる。GameMaster（server/gm/）を直している間は、リポジトリの scripts フォルダの lib にある gm-checks.mjs の検査だけを scripts/gm-run.mjs で流す（unit・server・all、構文の確認と一時サーバーの後片付けつき）。server-test.js の単体検査の群（inflight・gm・skills など）だけを流すときは、scripts/units.mjs が TEMP を隔離し CRUNCH_DATA_DIR を外して流し、FAIL と群ごとの件数の行だけを出す。テストやスキルのスクリプトが本物のデータフォルダ（~/.crunch-code）に書かないかは、scripts/write-audit.mjs で書き込みの呼び出しと書き先の定義を行番号つきの表にして確かめ、直したあと --compare で前後を比べる。
 metadata:
   crunch-icon: "🧪"
   crunch-color: "#7cf27c"
@@ -46,16 +46,19 @@ npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i1
 
 ## 変えた場所ごと
 
+表の「リポジトリの scripts フォルダにある X」は、リポジトリの直下から `node` で流す（例: scripts フォルダの `sh-test.mjs` なら、`node` にそのリポジトリ内のパスを渡す）。`units.mjs`・`gm-run.mjs`・`run-isolated.mjs`・`write-audit.mjs`・`ci-local.mjs` はこのスキルの scripts にある。
+
 | 変えた場所 | 流すもの |
 |---|---|
 | `server/`（セッション、ハーネス、承認、API） | `run-isolated.mjs server`（`server-test.js`。単体で絞るときは `--carry`・`--media`・`--casino`・`--storage`・`--outcome`、オーケストレーターを省くときは `--no-orch`） |
-| `server/session-files.js`・`server/session-disk.js` | `node scripts/session-store-test.mjs`（`--server` でサーバー込み） |
-| `server/sh/`・`shell/` | `node scripts/sh-test.mjs`、`node scripts/guard-rust-test.mjs`、`node scripts/fs-img-rust-test.mjs` |
-| `desktop/`・`CRUNCH_SUPERVISOR=desktop` | `node scripts/desktop-test.mjs`（Windows なら `desktop/` で `cargo clippy`・`cargo test` も） |
-| `server/harness/acp.js`（READ・Antigravity 選択肢カード） | `node scripts/lib/acp-checks.mjs` |
-| `server/harness/proc-tree.js`（STOP 時の孫プロセス停止） | `node scripts/harness-abort-test.mjs` |
-| `server/harness/codex.js`（read-only サンドボックス案内） | `node scripts/codex-sandbox-test.mjs` |
-| `server/slot.js` | `node scripts/slot-sim.mjs --check` |
+| 単体検査の群がある場所（キュー・steer は `inflight`、スキルは `skills`、承認・禁則は `rules`・`keys`・`perm` など） | まず `units.mjs <群> --os-temp`（下の節）。通ったら `run-isolated.mjs server` |
+| `server/session-files.js`・`server/session-disk.js` | リポジトリの scripts フォルダにある `session-store-test.mjs`（`--server` でサーバー込み） |
+| `server/sh/`・`shell/` | リポジトリの scripts フォルダにある `sh-test.mjs`・`guard-rust-test.mjs`・`fs-img-rust-test.mjs` |
+| `desktop/`・`CRUNCH_SUPERVISOR=desktop` | リポジトリの scripts フォルダにある `desktop-test.mjs`（Windows なら `desktop/` で `cargo clippy`・`cargo test` も） |
+| `server/harness/acp.js`（READ・Antigravity 選択肢カード） | リポジトリの scripts フォルダの lib にある `acp-checks.mjs` |
+| `server/harness/proc-tree.js`（STOP 時の孫プロセス停止） | リポジトリの scripts フォルダにある `harness-abort-test.mjs` |
+| `server/harness/codex.js`（read-only サンドボックス案内） | リポジトリの scripts フォルダにある `codex-sandbox-test.mjs` |
+| `server/slot.js` | リポジトリの scripts フォルダにある `slot-sim.mjs`（`--check` を付ける） |
 | `server/gm/` と GameMaster の検査（リポジトリの scripts フォルダの lib にある `gm-checks.mjs`） | まず `gm-run.mjs`（下の節）。通ったら `run-isolated.mjs server` |
 | `server/orchestrator/`、RAID、PARTY | `run-isolated.mjs orch`（`server-test.js --orch`） |
 | `web/js/arena.js`、`audio.js`、`fx.js`、`economy.js`（ARENA の演出・音・Cr） | `simulate.js` |
@@ -64,6 +67,35 @@ npm run i18n    # 画面の言葉。日本語と英語の両方があるか（i1
 | テスト・スキルのスクリプトの書き込み、データフォルダの扱い（リポジトリの scripts フォルダの lib にある `test-env.mjs`・`test-paths.mjs`） | `write-audit.mjs`（下の「本物のデータフォルダに書かないか」の節） |
 | 秘密の値が入りそうな変更（設定、ログ、例の文） | `npm run secrets`（secrets-check.js） |
 | 全部（カーネル・RAID の中身を変えたとき） | `npm test` |
+
+## 単体検査の群だけを流す（units.mjs）
+
+`server-test.js` の単体検査（サーバーを立てずに、このプロセスで流す検査。リポジトリの scripts フォルダの lib にある `*-checks.mjs` の `*UnitChecks`）を、群を選んで流す。全部で約1分、群1つなら数秒。run-units.mjs を作業場所に毎回書かない。TEMP の設定、`CRUNCH_DATA_DIR` を外すこと、grep と cut はスクリプトがする。
+
+1. 群の名前を確かめる。`all` は全部の群。
+
+   ```sh
+   node <このスキル>/scripts/units.mjs --list
+   ```
+
+   `datadir keys perm signin pass rules suggest backstage crunch acp-agents backdrop skills inflight question gm diagnostics outcome session-store casino slot storage`
+2. 流す。リポジトリの直下から流し、`--scratch` は作業場所（scratch）の絶対パス（Windows 形式でも `C:/...` でもよい）。リポジトリの中は拒否される。
+
+   ```sh
+   node <このスキル>/scripts/units.mjs inflight gm skills --os-temp --scratch <作業場所>/units
+   ```
+
+   - 子の node に、`TEMP`・`TMP`・`TMPDIR` を一時フォルダにして、`CRUNCH_DATA_DIR` を外して渡す。データフォルダは `test-env.mjs` が一時フォルダの中に作る。`CRUNCH_CLI_SKILLS=off`・`CRUNCH_SKILLS_FIND=off`・`CRUNCH_KERNEL_FETCH=off` も付ける。
+   - **`--os-temp` を付ける。** 付けないと一時フォルダは作業場所の中にできる。作業場所は `~/.crunch-code` の中なので、パスを調べる検査が2つ落ちる（gm の「a write in another folder is refused」、skills の「the data folder: ... pass」）。どちらもコードの誤りではない。`--os-temp` を付けると、一時フォルダは OS の一時フォルダにでき、ログだけが作業場所に残る。
+   - 長い行は `--width <n>`（既定 200 文字）で切る。ほかの行も見たいときは `--show <正規表現>`。一時フォルダを残して中を見たいときは `--keep`。
+3. 結果を見る。画面には次の行だけが出る。
+   - `FAIL [<群>] <検査の文>`（群が例外で止まったときは `FAIL [<群>] threw: ...`）
+   - `<群>: done, N checks, M failed`
+   - `node vX: N checks, M failed`（使った Node の版も出る）
+   - `exit N`、`failed groups: <群>`、`log: <ログのパス>`
+
+   全部の行は `<作業場所>/units/units-XXXX/units.log`、終了コードは同じフォルダの `exit-code.txt` に残る。終了コードは 0 が全部通った、1 が失敗あり、2 が引数の誤り。切れた FAIL の行は、ログで全文を読む。
+4. 報告する。終了コードと、残った FAIL の群と行を、そのまま書く。単体で通っても、サーバーを使う検査（`*ServerChecks`）は流れていない。サーバーの部分を変えたら、上の表のとおり `run-isolated.mjs server` も流す。
 
 ## GameMaster の検査だけを流す
 
