@@ -56,7 +56,7 @@ import { trajectoryRoute } from './routes/trajectory.js';
 import { createTrajectoryService } from './trajectory/index.js';
 import { tailnetRoute } from './routes/tailnet.js';
 import { computerUseRoute } from './routes/computer-use.js';
-import { createComputerUseClient } from './computer-use.js';
+import { createComputerUseClient, swarmMouseAgentId } from './computer-use.js';
 import { ComputerUseHost, computerUseKit } from './computer-use-mcp.js';
 import { ExtensionsManager } from './extensions.js';
 import { extensionsRoute } from './routes/extensions.js';
@@ -343,7 +343,7 @@ const noTailscale = envOf('PROVIDER') === 'mock' || envOf('SERVER_TAILSCALE') ==
 // watched: the outcome guard looks at this turn's commands (sessions.js: our own loop, Claude Code, Codex and the ACP
 // CLIs in a session): the rules for changing files allow commands and scripts (with the harness's own tool names), and
 // AUTO EDIT lets them through (approvals.js O6)
-async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, resumeSessionAt = null, forkSession = false, onHarnessSession, onCheckpoint = null, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null, participants = null }) {
+async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, resumeSessionAt = null, forkSession = false, onHarnessSession, onCheckpoint = null, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, swarmAgent = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null, participants = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (!m) throw httpError(400, 'err.modelUnknownDefault');
   const useSh = settings.crunchSh && shHost.isAvailable();
@@ -417,15 +417,22 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
   if (m.provider === 'harness') {
     const caps = harnesses.caps(m.harness);
     const supportsHttpMcp = m.harness === 'claude-code' || m.harness === 'codex' || !!(caps && caps.acp && caps.equip !== false);
+    const sess = sessionId ? store.sessions.get(sessionId) : null;
+    const isGmTurn = !!(sess && sess.kind === 'gm') || (Array.isArray(folders) && folders.length > 0);
+    const liveSwarm = !isGmTurn && sessionId && sess && swarmAgent && typeof swarmAgent === 'object' ? swarms.swarmOf(sessionId) : null;
+    const swarmMouse = liveSwarm && !liveSwarm.over && liveSwarm.id === swarmAgent.runId && liveSwarm.agents.has(swarmAgent.agentId)
+      ? { sessionId, runId: liveSwarm.id, agentId: swarmAgent.agentId }
+      : null;
     const canShMcp = useSh && supportsHttpMcp;
-    const canCuMcp = settings.computerUseMcp && computerUseHost.isAvailable() && supportsHttpMcp;
+    // Never fall back to the parent session's Mouse identity if a Swarm worker identity cannot be authenticated.
+    const canCuMcp = settings.computerUseMcp && computerUseHost.isAvailable() && supportsHttpMcp && (!swarmAgent || !!swarmMouse);
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
     // and prohibitions (.crunch-code/) and our reply rules to its prompt
     const appended = [
       ...(system ? [system, ''] : []),
       ...(scratch ? [...scratchRules(scratch), ''] : []),
       ...(canShMcp ? [...crunchShRules(), ''] : []),
-      ...(canCuMcp ? [...computerUseMcpRules(), ''] : []),
+      ...(canCuMcp ? [...computerUseMcpRules({ swarm: swarmMouse }), ''] : []),
       ...editRules(undefined, { watched, harness: m.harness }),
       '',
       ...prohibitionRules(promptMaterial(workspace)),
@@ -444,8 +451,6 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     let cuLease = null;
     let onCuAbort = null;
     let kit = equipKit;
-    const sess = sessionId ? store.sessions.get(sessionId) : null;
-    const isGmTurn = !!(sess && sess.kind === 'gm') || (Array.isArray(folders) && folders.length > 0);
     const liveMode = () => {
       try {
         return (sessionId && store.sessions.get(sessionId)?.permission) || permission;
@@ -492,12 +497,14 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       }
     }
     if (canCuMcp) {
-      const cuTurnId = `cu-${sessionId || 'anon'}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+      const cuTurnId = `cu-${swarmMouse ? `${swarmMouse.runId}-${swarmMouse.agentId}` : (sessionId || 'anon')}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+      const cuAgentId = swarmMouse ? swarmMouseAgentId(swarmMouse) : (isGmTurn ? 'gamemaster' : (sessionId || cuTurnId));
       cuLease = computerUseHost.issue(cuTurnId, {
         turnId: cuTurnId,
         sessionId: sessionId || '',
         session: sess,
-        agentId: isGmTurn ? 'gamemaster' : (sessionId || cuTurnId),
+        agentId: cuAgentId,
+        ...(swarmMouse ? { swarm: swarmMouse } : {}),
         scratch,
         permission,
         getPermission: liveMode,
@@ -598,7 +605,7 @@ const computerUseHost = new ComputerUseHost({
 const extensions = new ExtensionsManager({ settings, shHost, computerUse, dataDir: DATA_DIR });
 // a Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
 // (its Claude Code / Codex agents reach the board over MCP at mcpUrl: server/swarm/mcp.js)
-const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp` });
+const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp`, mouse: computerUseHost });
 store.swarm = swarms;
 swarms.turnOf = (s, row) => store.turnOf(s, row); // (a stored turn whole: its events are read when asked for)
 // GameMaster (server/gm/): one session that runs the others; its Claude Code / Codex / Grok turns reach its tools over

@@ -45,6 +45,8 @@ import { SWARM_LIMIT_DEFAULTS, swarmLimits } from './limits.js';
 import { verifySwarmGoal } from './verification.js';
 import { cleanText } from '../diagnostics.js';
 import { releaseTask } from './release.js';
+import { SwarmWindowWatcher } from './watch.js';
+import { swarmMouseAgentId } from '../computer-use.js';
 import { DETAIL_MAX, cleanCheck, cleanTitle, detectCheck, checkLine, goalTitle, checkCommandOf, checkDue, runCheck, lastCheckOf, resultLines } from './check.js';
 
 export const NAMES = ['A', 'B', 'C', 'D', 'E'];
@@ -222,6 +224,7 @@ export class Swarm {
     this.sched = { running: false, again: false };
     // our own loop's background commands (a server): bg-<n>.log, stop_background, all stopped at the end
     this.bg = new Backgrounds({ onEvent: (e) => this.emit({ type: 'swarm.bg', ...e }), file: path.join(SWARM_RUNS_DIR, this.id, 'bg.json') });
+    this.windowWatcher = new SwarmWindowWatcher(this);
     this.cmdSeq = 0;
     this.procs = new Set(); // Claude Code processes that still run after their answer (background work; agent.live)
     this.leader = null; // the agent that moves first, alone (the first one whose usage is not used up)
@@ -238,9 +241,25 @@ export class Swarm {
     this.emitS(ev);
   }
 
+  async releaseAgentMouse(workerId) {
+    const mouse = this.host?.mouse;
+    if (!mouse || typeof mouse.releaseAgent !== 'function') return [];
+    const aid = swarmMouseAgentId({ sessionId: this.sessionId, runId: this.id, agentId: workerId });
+    if (!aid) return [];
+    return mouse.releaseAgent(aid).catch(() => []);
+  }
+
+  async cleanupMouse() {
+    this.windowWatcher?.stopAll();
+    const mouse = this.host?.mouse;
+    if (!mouse || typeof mouse.releaseSwarmRun !== 'function') return [];
+    return mouse.releaseSwarmRun(this.id, this.sessionId).catch(() => []);
+  }
+
   stop() {
     if (this.over || this.suspended) return false;
     this.stopped = true;
+    this.windowWatcher?.stopAll();
     this.ac.abort();
     this.stopAc.abort();
     this.bg.stopAll('stop').catch(() => {});
@@ -261,10 +280,12 @@ export class Swarm {
     this.suspended = true;
     if (this.gate) this.gate.onRecord = null;
     this.cleanupListeners();
+    this.windowWatcher?.stopAll();
     this.ac.abort();
     this.stopAc.abort();
     this.verifierAc?.abort();
     this.host.tokens.revoke(this);
+    this.cleanupMouse().catch(() => {});
     this.bg.stopAll('restart').catch(() => {});
     this.endNow('suspended');
     this.schedule();
@@ -658,7 +679,7 @@ export class Swarm {
       const t = byId.get(task);
       const a = this.agent(h.agent);
       if (!t || !a) continue;
-      const waits = t.status === 'blocked' || (t.status === 'claimed' && !depsMet(t, byId));
+      const waits = t.status === 'blocked' || (t.status === 'claimed' && !depsMet(t, byId)) || !!this.windowWatcher?.isWatching(a.id);
       const busy = a.pendingApprovals > 0 || (a.state === 'working' && Date.now() - a.lastEventAt < this.lease / 2);
       if ((waits || busy) && this.now() - (h.renewed || 0) >= this.lease / 4) await this.renew(task, h);
       else if (!waits && !busy && h.deadline <= this.now() && a.state !== 'working') expired = true;
@@ -776,7 +797,8 @@ export class Swarm {
     const toMe = this.msgs.filter((m) => m.to === agent.id && unread.has(m.n));
     const shown = [...new Map([...forAll, ...toMe].sort((a, b) => a.n - b.n).map((m) => [m.n, m])).values()].map((m) => ({ n: m.n, from: m.from, to: m.to, ...(m.re ? { re: m.re } : {}), ...(m.task ? { task: m.task } : {}), text: m.text }));
     if (unread.size) agent.takeNotes('board', (n) => n.kind === 'msg' && unread.has(n.n));
-    return { goal: this.goal, criteria: this.criteria, check, ...(agent.id === this.leader && !this.criteria.length ? { reminder: 'Post 3–7 checks for the goal with swarm_set_criteria.' } : {}), limits: this.limits, turns: this.turnCount, you: agent.id, agents: [...this.agents.keys()], folder: this.place.rootOf(agent.id), tasks, yours: tasks.filter((t) => t.holder === agent.id).map((t) => t.id), messages: shown, unread: [...unread] };
+    const yourWatch = this.windowWatcher ? this.windowWatcher.viewFor(agent.id) : null;
+    return { goal: this.goal, criteria: this.criteria, check, ...(agent.id === this.leader && !this.criteria.length ? { reminder: 'Post 3–7 checks for the goal with swarm_set_criteria.' } : {}), limits: this.limits, turns: this.turnCount, you: agent.id, agents: [...this.agents.keys()], folder: this.place.rootOf(agent.id), tasks, yours: tasks.filter((t) => t.holder === agent.id).map((t) => t.id), ...(yourWatch ? { your_watch: yourWatch } : {}), messages: shown, unread: [...unread] };
   }
 
   // notes delivered (agent.takeNotes): a message read by the agent it was for → swarm.read
@@ -1042,9 +1064,13 @@ export class Swarm {
         if (r.error) return { ok: false, summary: 'empty', output: 'Write some text.' };
         return { ok: true, summary: `said #${r.n}`, output: `Sent as #${r.n}.` };
       },
+      swarm_wait_window: async (args) => this.windowWatcher.arm(agent, args || {}),
       // an agent that holds a task that can run has work: "done" would leave the task where it is until its lease
       // runs out
       swarm_done: async () => {
+        if (this.windowWatcher?.hasArmedWatch(agent.id)) {
+          return { ok: true, summary: 'waiting on window', output: 'Window watch is active. End your turn now; you will be woken when your assigned window matches.' };
+        }
         const tasks = await this.boardTasks();
         const byId = new Map(tasks.map((t) => [t.id, t]));
         const mine = tasks.filter((t) => t.owner === agent.id && (t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId))));
@@ -1413,7 +1439,7 @@ export class Swarm {
       const h = this.held.get(t.id);
       // an agent near its usage limit comes last (D-4): it is woken only when no other agent can be
       const nearN = (a) => (this.near(a) ? 1 : 0);
-      const cand = list.filter((a) => idle(a) && !holdsAny(a) && !no.has(a.id) && (!h || h.agent !== a.id)).sort((x, y) => nearN(x) - nearN(y) || x.lastWokeAt - y.lastWokeAt);
+      const cand = list.filter((a) => idle(a) && !holdsAny(a) && !this.windowWatcher?.isWatching(a.id) && !no.has(a.id) && (!h || h.agent !== a.id)).sort((x, y) => nearN(x) - nearN(y) || x.lastWokeAt - y.lastWokeAt);
       if (!cand.length) continue;
       const a = cand[0];
       a.offer = t.id;
@@ -1431,7 +1457,8 @@ export class Swarm {
       const holder = this.agent(h.agent);
       return !!holder && holder.state !== 'working' && (t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId)));
     });
-    if (!launched && !runsOut && !list.some((a) => a.state === 'working' || (a.state === 'new' && (a.id === this.leader || this.othersGo)))) {
+    const watching = !!this.windowWatcher?.hasActive();
+    if (!launched && !runsOut && !watching && !list.some((a) => a.state === 'working' || (a.state === 'new' && (a.id === this.leader || this.othersGo)))) {
       const status = !tasks.length ? 'empty' : tasks.every((t) => t.status === 'done') && !this.mergeFails.length ? 'done' : 'left';
       // every task done: the check runs on the shared result first (once for each state of it)
       if (status === 'done' && this.checkDue()) {
@@ -1471,6 +1498,7 @@ export class Swarm {
     agent.lastStepLimit = false;
     agent.turnKernelOps = this.kernelOps;
     if (why !== 'wake:task') agent.offer = null;
+    this.windowWatcher?.onAgentTurnStart(agent.id);
     this.emit({ type: 'swarm.agent', agent: agent.id, state: 'working', why, turn: agent.turnN, turns: this.turnCount });
     this.activity();
     const p = this.agentTurn(agent, why).catch(() => {});
@@ -1545,6 +1573,7 @@ export class Swarm {
       scratch,
       inbox: agent.inbox,
       sessionId: this.sessionId || null,
+      swarmAgent: { runId: this.id, agentId: agent.id },
       parentTaskId: this.id || null,
       participants: [...this.agents.values()].filter((a) => a && a.model).map((a) => ({ role: 'swarm_worker', model: a.model })),
       // run_command with background, in the agent's folder with its ports; after it, the files it changed outside
@@ -1630,6 +1659,7 @@ export class Swarm {
       inbox: agent.inbox,
       env: agent.env,
       sessionId: this.sessionId || null,
+      swarmAgent: { runId: this.id, agentId: agent.id },
       parentTaskId: this.id || null,
       participants: [...this.agents.values()].filter((a) => a && a.model).map((a) => ({ role: 'swarm_worker', model: a.model })),
     });
@@ -1745,6 +1775,8 @@ export class Swarm {
     // the board for the others (D-4)
     if (agent.heldUntil > Date.now() && !this.ac.signal.aborted && this.gate && !this.gate.broken) {
       agent.state = 'held';
+      this.windowWatcher?.cancel(agent.id, 'held');
+      await this.releaseAgentMouse(agent.id);
       this.sayHeld(agent);
       await this.releaseAll(agent, 'held').catch(() => {});
       if (this.leader === agent.id) this.letOthersGo();
@@ -1755,7 +1787,8 @@ export class Swarm {
     }
     let state = agent.failures >= 2 ? 'error' : 'idle';
     let holdOthers = false;
-    if (!this.ac.signal.aborted && this.gate && !this.gate.broken && state === 'idle') {
+    const armedWatch = !failed && state === 'idle' && !!this.windowWatcher?.hasArmedWatch(agent.id);
+    if (!this.ac.signal.aborted && this.gate && !this.gate.broken && state === 'idle' && !armedWatch) {
       // it holds a task that could run: reminded once (per task and epoch); a reminded turn that did nothing: stalled
       const tasks = await this.boardTasks().catch(() => []);
       const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -1809,6 +1842,14 @@ export class Swarm {
     }
     if (failed && state === 'idle' && agent.failures === 1) this.emit({ type: 'swarm.agent', agent: agent.id, state: 'error', why: failed, again: true });
     agent.state = state;
+    if (state === 'error') {
+      this.windowWatcher?.cancel(agent.id, 'error');
+      await this.releaseAgentMouse(agent.id);
+    } else if (armedWatch) {
+      this.windowWatcher?.onAgentIdle(agent.id);
+    } else if (failed) {
+      this.windowWatcher?.cancel(agent.id, 'turn_failed');
+    }
     if (this.leader === agent.id && !holdOthers) this.letOthersGo();
     this.emit({ type: 'swarm.agent', agent: agent.id, state, turn: agent.turnN, ...(state === 'error' ? { why: agent.lastError } : {}) });
     this.activity();
@@ -1876,6 +1917,8 @@ export class Swarm {
     }
     // the MCP tokens stop working (a late call of a harness gets 401)
     this.host.tokens.revoke(this);
+    // release only this Swarm run's Crunch Mouse window locks and stop its window watches
+    await this.cleanupMouse();
     // background commands (servers) stop before the merge: nothing writes while the result goes into the folder
     await this.bg.stopAll(this.stopped ? 'stop' : 'end').catch(() => {});
     await this.chain;
@@ -1979,8 +2022,10 @@ export class Swarm {
   async endSuspended() {
     this.ending = true;
     this.over = true;
+    this.windowWatcher?.stopAll();
     this.ac.abort();
     if (this.turns.size || this.procs.size) await Promise.race([Promise.allSettled([...this.turns, ...this.procs]), sleep(STOP_WAIT)]);
+    await this.cleanupMouse();
     await this.bg.stopAll('restart').catch(() => {});
     for (const a of this.agents.values()) if (a.state === 'working') a.state = 'idle';
     if (this.gate) this.gate.close();

@@ -8,6 +8,7 @@
 // - Closes stdin and cleans up only its own spawned child PID on server exit/restart.
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safeEnv } from './tools.js';
@@ -177,11 +178,213 @@ function firstPngInDir(dirPath) {
   }
 }
 
+const SWARM_RUN_RE = /^s[0-9a-f]{6}$/;
+const SWARM_WORKER_RE = /^[A-E]$/;
+const SESSION_ID_RE = /^[a-z0-9._-]{1,128}$/i;
+
+export function normalizeSwarmMouseIdentity(swarm) {
+  if (!swarm || typeof swarm !== 'object') return null;
+  const runId = String(swarm.runId || '').trim();
+  const agentId = String(swarm.agentId || '').trim().toUpperCase();
+  if (!SWARM_RUN_RE.test(runId) || !SWARM_WORKER_RE.test(agentId)) return null;
+  const sessionId = swarm.sessionId != null ? String(swarm.sessionId).trim() : '';
+  if (sessionId && !SESSION_ID_RE.test(sessionId)) return null;
+  return { runId, agentId, ...(sessionId ? { sessionId } : {}) };
+}
+
+// Stable, collision-free crunch-mouse agent_id scoped to (parent session, Swarm run, worker letter).
+export function swarmMouseAgentId(swarm) {
+  const norm = normalizeSwarmMouseIdentity(swarm);
+  if (!norm || !norm.sessionId) return null;
+  return `swarm:${norm.sessionId}:${norm.runId}:${norm.agentId}`;
+}
+
+const MAX_UI_NODES = 500;
+const MAX_UI_DEPTH = 12;
+const MAX_U64 = 18446744073709551615n;
+const U64_DECIMAL_RE = /^(?:0|[1-9]\d{0,19})$/;
+
+function cleanUiStr(v, maxLen) {
+  return String(v == null ? '' : v)
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+// Parse Rust Option<u64> pixel_digest strictly into a canonical string ("u64:<decimal>") or null.
+// Rejects null, missing, unsafe JS floats (> 2^53 - 1 as Number), negatives, overflows (> u64::MAX), and arbitrary text.
+export function normalizePixelDigest(value) {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    return `u64:${value}`;
+  }
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > MAX_U64) return null;
+    return `u64:${value.toString(10)}`;
+  }
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (!U64_DECIMAL_RE.test(s)) return null;
+    try {
+      const n = BigInt(s);
+      if (n < 0n || n > MAX_U64) return null;
+      return `u64:${n.toString(10)}`;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function parseTriBool(value) {
+  if (value === true) return true;
+  if (value === false) return false;
+  return null;
+}
+
+function uiNodeEnabled(node) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.disabled === true) return false;
+  if (typeof node.state === 'string' && /\bdisabled\b/i.test(node.state)) return false;
+  const direct = parseTriBool(node.enabled);
+  if (direct !== null) return direct;
+  const alt = parseTriBool(node.is_enabled);
+  if (alt !== null) return alt;
+  // Unknown (e.g. Rust compact=true elements omit enabled): never assume enabled.
+  return null;
+}
+
+function uiNodeOffscreen(node) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.hidden === true || node.visible === false) return true;
+  const direct = parseTriBool(node.offscreen);
+  if (direct !== null) return direct;
+  const alt = parseTriBool(node.is_offscreen);
+  if (alt !== null) return alt;
+  return null;
+}
+
+function uiNodeRect(node) {
+  if (!node || typeof node !== 'object') return { rect: null, hasRect: null };
+  if (Array.isArray(node.rect) && node.rect.length === 4 && node.rect.every((n) => Number.isSafeInteger(n))) {
+    const [l, t, r, b] = node.rect;
+    const nonEmpty = r > l && b > t;
+    return { rect: nonEmpty ? [l, t, r, b] : null, hasRect: nonEmpty };
+  }
+  const br = node.bounding_rect;
+  if (br && typeof br === 'object' && [br.left, br.top, br.right, br.bottom].every((n) => Number.isSafeInteger(n))) {
+    const nonEmpty = br.right > br.left && br.bottom > br.top;
+    return { rect: nonEmpty ? [br.left, br.top, br.right, br.bottom] : null, hasRect: nonEmpty };
+  }
+  return { rect: null, hasRect: null };
+}
+
+function uiNodePatterns(node) {
+  const raw = Array.isArray(node?.patterns)
+    ? node.patterns
+    : Array.isArray(node?.supported_patterns)
+      ? node.supported_patterns
+      : [];
+  return raw.slice(0, 16).map((p) => cleanUiStr(p, 40)).filter(Boolean);
+}
+
+// Normalize compact (`elements`, Rust compact=true) or nested (`root`, Rust compact=false) get_ui_tree payloads.
+// Produces:
+//   - entries: normalized nodes with 3-state enabled/offscreen (null when absent)
+//   - compactDigest: digest matching Rust's collect_compact_ui_elements projection (consistent across compact=true/false)
+//   - fullDigest: digest including enabled/offscreen/rect across all nodes (non-null only for compact=false root trees)
+//   - digest: fullDigest || compactDigest
+export function normalizeUiTree(tree) {
+  const entries = [];
+  const compactEntries = [];
+  const hasFullState = !!(tree?.root && typeof tree.root === 'object');
+
+  const toCompactProjection = (e) => ({
+    id: e.id,
+    role: e.role,
+    name: e.name,
+    automationId: e.automationId,
+    value: e.value,
+    toggleState: e.toggleState,
+    patterns: e.patterns,
+    rect: e.rect,
+  });
+
+  const buildEntry = (node) => {
+    const id = cleanUiStr(node.element_id ?? node.id ?? '', 80);
+    const role = cleanUiStr(node.control_type ?? node.role ?? node.type ?? '', 40);
+    const name = cleanUiStr(node.name ?? '', 200);
+    const automationId = cleanUiStr(node.automation_id ?? '', 80);
+    const value = cleanUiStr(node.value ?? node.text ?? '', 200);
+    const toggleState = cleanUiStr(node.toggle_state ?? '', 40);
+    const patterns = uiNodePatterns(node);
+    const { rect, hasRect } = uiNodeRect(node);
+    const enabled = uiNodeEnabled(node);
+    const offscreen = uiNodeOffscreen(node);
+    return { id, role, name, automationId, value, toggleState, patterns, rect, hasRect, enabled, offscreen };
+  };
+
+  if (Array.isArray(tree?.elements) && !hasFullState) {
+    for (const el of tree.elements) {
+      if (!el || typeof el !== 'object' || entries.length >= MAX_UI_NODES) continue;
+      const e = buildEntry(el);
+      if (e.id || e.name || e.automationId || e.value || e.role || e.patterns.length) {
+        entries.push(e);
+        compactEntries.push(toCompactProjection(e));
+      }
+    }
+  } else if (hasFullState) {
+    const walk = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > MAX_UI_DEPTH || entries.length >= MAX_UI_NODES) return;
+      const e = buildEntry(node);
+      if (e.id || e.name || e.automationId || e.value || e.role || e.patterns.length) {
+        entries.push(e);
+        // Mirror Rust crates/crunch-mouse-mcp/src/tools.rs collect_compact_ui_elements exactly
+        // so compact=true and compact=false produce the identical compactDigest for the same UI state.
+        const isHiddenEmpty = e.offscreen === true && e.hasRect === false;
+        const keepCompact = !isHiddenEmpty && (e.patterns.length > 0 || !!e.name || !!e.automationId || !!e.value);
+        if (keepCompact) compactEntries.push(toCompactProjection(e));
+      }
+      if (Array.isArray(node.children)) {
+        for (const child of node.children) walk(child, depth + 1);
+      }
+    };
+    walk(tree.root, 0);
+  }
+
+  const haystack = entries
+    .filter((e) => !(e.offscreen === true && e.hasRect === false))
+    .map((e) => `${e.name}\n${e.value}`)
+    .join('\n')
+    .toLowerCase();
+  const compactDigest = crypto.createHash('sha256').update(JSON.stringify(compactEntries)).digest('hex');
+  const fullDigest = hasFullState ? crypto.createHash('sha256').update(JSON.stringify(entries)).digest('hex') : null;
+  return {
+    entries,
+    haystack,
+    hasFullState,
+    compactDigest,
+    fullDigest,
+    digest: fullDigest || compactDigest,
+  };
+}
+
 // Mouse displays character_name on the cursor. Its bitmap font lacks '#'.
-export function cursorSessionLabel(session) {
+export function cursorSessionLabel(session, swarm = null) {
   const seq = session?.seq;
-  if (Number.isSafeInteger(seq) && seq > 0) return `No.${seq}`;
-  return session?.kind === 'gm' ? 'GM' : 'AI';
+  const base = Number.isSafeInteger(seq) && seq > 0
+    ? `No.${seq}`
+    : session?.kind === 'gm'
+      ? 'GM'
+      : 'AI';
+  const rawWorker = typeof swarm === 'string'
+    ? swarm.trim().toUpperCase()
+    : typeof swarm?.agentId === 'string'
+      ? swarm.agentId.trim().toUpperCase()
+      : '';
+  if (SWARM_WORKER_RE.test(rawWorker)) return `${rawWorker} ${base}`;
+  return base;
 }
 
 // Resolve a Crunch Code session's active character profile for crunch-mouse virtual cursor branding.
@@ -302,11 +505,70 @@ export function normalizeAssignedWindows(windowOwners) {
     .map(([window_id, agent_id]) => ({ window_id: String(window_id), agent_id: String(agent_id == null ? '' : agent_id) }));
 }
 
-// Preserve 64-bit u64 precision for process_start_time_100ns (> Number.MAX_SAFE_INTEGER)
-// when parsing crunch-mouse JSON payloads so canonical window_ids match Rust exactly.
-function parseToolJson(text) {
-  const safe = String(text).replace(/"process_start_time_100ns"\s*:\s*(\d{16,})/g, '"process_start_time_100ns":"$1"');
-  return JSON.parse(safe);
+const U64_JSON_KEYS = new Set(['process_start_time_100ns', 'pixel_digest']);
+
+// String-aware JSON scanner that quotes raw unsigned integer literals >= 16 digits
+// for known Rust u64 fields (`process_start_time_100ns`, `pixel_digest`) so values >= 2^53
+// never lose low bits to IEEE-754 double parsing, while leaving string contents untouched.
+function preserveU64JsonFields(raw) {
+  const s = String(raw);
+  const len = s.length;
+  let out = '';
+  let i = 0;
+  let last = 0;
+
+  while (i < len) {
+    if (s[i] !== '"') {
+      i++;
+      continue;
+    }
+    const strStart = i;
+    i++;
+    while (i < len) {
+      const ch = s[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        i++;
+        break;
+      }
+      i++;
+    }
+    const keyToken = s.slice(strStart + 1, i - 1);
+    if (!U64_JSON_KEYS.has(keyToken)) continue;
+
+    // Check if this string is an object key followed by ':'.
+    let j = i;
+    while (j < len && (s[j] === ' ' || s[j] === '\t' || s[j] === '\r' || s[j] === '\n')) j++;
+    if (j >= len || s[j] !== ':') continue;
+    j++;
+    while (j < len && (s[j] === ' ' || s[j] === '\t' || s[j] === '\r' || s[j] === '\n')) j++;
+
+    const numStart = j;
+    if (numStart < len && s[numStart] >= '0' && s[numStart] <= '9') {
+      while (j < len && s[j] >= '0' && s[j] <= '9') j++;
+      const next = j < len ? s[j] : '';
+      const isPlainInt = next === '' || next === ',' || next === '}' || next === ']' ||
+        next === ' ' || next === '\t' || next === '\r' || next === '\n';
+      const digitLen = j - numStart;
+      // Quote only exact 16+ digit unsigned integers (safe integers <= 2^53 - 1 keep exact JS precision;
+      // decimals, exponents, negatives, and nulls are left untouched so validation can reject them).
+      if (isPlainInt && digitLen >= 16) {
+        out += s.slice(last, numStart) + '"' + s.slice(numStart, j) + '"';
+        last = j;
+        i = j;
+      }
+    }
+  }
+  return last === 0 ? s : out + s.slice(last);
+}
+
+// Preserve 64-bit u64 precision for process_start_time_100ns and pixel_digest (> Number.MAX_SAFE_INTEGER)
+// when parsing crunch-mouse JSON payloads so canonical window_ids and pixel digests match Rust exactly.
+export function parseToolJson(text) {
+  return JSON.parse(preserveU64JsonFields(text));
 }
 
 export class ComputerUseClient {

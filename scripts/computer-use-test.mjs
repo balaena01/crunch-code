@@ -38,6 +38,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MOCK_BIN = path.join(ROOT, 'scripts', 'fixtures', 'mock-crunch-mouse.mjs');
 // Exercise cursor profiles and both mock tool paths without the app server or real Mouse.
 const cursorOnly = process.argv.includes('--cursor-only');
+const mockOnly = process.argv.includes('--mock-only') || process.env.CRUNCH_TEST_MOCK_ONLY === '1';
 const SCRATCH_BASE = process.env.CRUNCH_SCRATCH || os.tmpdir();
 const TMP_DIR = path.join(SCRATCH_BASE, `cu-test-${Date.now().toString(36)}-${process.pid}`);
 fs.mkdirSync(TMP_DIR, { recursive: true });
@@ -105,7 +106,7 @@ function pidAlive(pid) {
   }
 }
 
-async function checkMouseHarnesses(host, autoPng) {
+async function checkMouseHarnesses(host, autoPng, calls) {
   const work = path.join(TMP_DIR, 'cli-work');
   fs.mkdirSync(work);
   Object.assign(process.env, {
@@ -138,6 +139,7 @@ async function checkMouseHarnesses(host, autoPng) {
   ]) {
     const messages = [{ role: 'user', content: '[mouse-replay] ' + label }];
     const events = [], approvals = [];
+    calls.length = 0;
     const emit = (e) => events.push(e);
     const scratch = path.join(TMP_DIR, label);
     fs.mkdirSync(scratch);
@@ -158,8 +160,15 @@ async function checkMouseHarnesses(host, autoPng) {
     }
     const results = events.filter((e) => e.type === 'tool.result');
     const byId = (id) => results.find((e) => e.id === id);
-    check(events.some((e) => e.type === 'text.delta' && e.text.includes('mouse-ready')) && approvals.length === 6,
+    check(events.some((e) => e.type === 'text.delta' && e.text.includes('mouse-ready')) && approvals.length === 9,
       label + ' received all four automatic images over MCP and approved each mutation once');
+    const auto = 'get_state,screenshot,get_state';
+    check(calls.join() === ['assign_window', 'click', auto, 'click', auto, 'drag', auto, 'click',
+      'click', 'get_state', 'get_ui_tree', 'screenshot', 'scroll', auto, 'click', 'get_state',
+      'get_ui_tree', 'invoke_element', 'get_ui_tree', 'unassign_window'].join() &&
+      byId('focus')?.ok && !byId('focus').images && byId('uncertain')?.ok === false &&
+      !byId('uncertain').images && byId('next')?.ok && byId('finish')?.ok,
+      label + ' completed distinct steps with fresh snapshot and tree IDs after focus and uncertain delivery, no replay or resume');
     check(['single', 'double', 'drag', 'scroll', 'skip'].every((id) =>
       byId(id)?.ok && !byId(id).images && byId(id).output.includes('"dispatched":true') &&
       events.some((e) => e.type === 'tool.call' && e.id === id && e.name.startsWith('crunch-mouse/'))) &&
@@ -174,7 +183,7 @@ async function checkMouseHarnesses(host, autoPng) {
       inputMessages: messages, events });
     await collector.flush();
     const trace = id && fs.readFileSync(storage.recordPath(id), 'utf8');
-    const leak = /iVBORw0KGgo|data:image|[A-Za-z0-9+/]{128}/;
+    const leak = /mock-private|iVBORw0KGgo|data:image|[A-Za-z0-9+/]{128}/;
     check(trace && !leak.test(trace) && !leak.test(JSON.stringify({ events, approvals, preview: leanEvents(events) })) &&
       fs.readdirSync(TOOL_IMAGE_DIR).every((f) => fs.readFileSync(path.join(TOOL_IMAGE_DIR, f)).toString('base64') !== autoPng),
       label + ' no automatic PNG in events, approval previews, stored trace or attachments');
@@ -186,7 +195,7 @@ fs.writeFileSync(dummyKernel, 'mock-kernel');
 
 try {
   // ── 1. Binary discovery & unavailable graceful fallback ─────────────────
-  if (!cursorOnly) {
+  if (!cursorOnly && !mockOnly) {
     const off = discoverCrunchMouse({ env: { CRUNCH_MOUSE_BIN: 'off' } });
     check(off.available === false && off.source === 'disabled', 'discoverCrunchMouse respects CRUNCH_MOUSE_BIN=off');
 
@@ -473,7 +482,7 @@ try {
   }
 
   // ── 3b. Rust tuple-array window_owners normalization & live status() ────
-  if (!cursorOnly) {
+  if (!cursorOnly && !mockOnly) {
     check(
       formatWindowId({ hwnd: 42666950, pid: 42920, process_start_time_100ns: '134412141438256530' }) === 'win:28b0bc6:42920:134412141438256530',
       'formatWindowId formats Rust WindowId object to lowercase hex canonical string',
@@ -552,7 +561,7 @@ try {
   }
 
   // ── 4. Local-only REST API & 403 guard on isolated test server ──────────
-  if (!cursorOnly) {
+  if (!cursorOnly && !mockOnly) {
     const port = await findFreePort();
     const world = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-cu-world-'));
     const keep = keeper();
@@ -780,6 +789,10 @@ try {
       check(initRes.status === 200 && initRes.json.result.serverInfo.name === 'crunch-mouse', 'MCP initialize returns crunch-mouse serverInfo');
       const listRes = await callMcp(fullLease.token, 'tools/list');
       check(listRes.status === 200 && listRes.json.result.tools.length === 17, 'MCP tools/list returns all 17 tools');
+      const schema = (name) => listRes.json.result.tools.find((t) => t.name === name).inputSchema.properties;
+      check(['click', 'move', 'drag', 'scroll', 'press_key', 'type_text', 'invoke_element'].every((name) =>
+        schema(name).snapshot_id?.type === 'string') && schema('invoke_element').tree_id?.type === 'string',
+        'MCP exposes fresh observation IDs for all input actions');
 
       // list_windows wrapped in <session-output> and forwards verbose flag
       const lw = await callMcp(fullLease.token, 'tools/call', { name: 'list_windows', arguments: { verbose: true } });
@@ -952,6 +965,62 @@ try {
       check(await once({ target: 'desktop', monitor_id: 'other' }) && calls.length === 1, 'extra capture arguments cannot expand the target');
       check((await click({ cursor_id: 'another' })).isError && !calls.includes('screenshot'), 'a rejected cursor never captures');
 
+      for (const [delivery, expected] of [
+        ['uncertain', { delivery: 'uncertain', may_have_executed: true, next_step: 'observe_before_new_action', retry_automatically: false }],
+        ['not_sent', { delivery: 'not_sent', next_step: 'observe_only_until_background', retry_automatically: false }],
+        ['duplicate_suppressed', { delivery: 'duplicate_suppressed', retry_automatically: false }],
+        ['unknown-diagnostic', { retry_automatically: false }],
+      ]) {
+        intercept = (name, args, opts) => rawCall(name, { ...args, mock_delivery: delivery }, opts);
+        calls.length = 0;
+        const result = await click();
+        const { error, ...receipt } = JSON.parse(result.content[0].text);
+        check(result.isError && result.content.length === 1 && calls.join() === 'click' &&
+          typeof error === 'string' && error && !/mock-private|iVBOR|unknown-diagnostic/.test(error) &&
+          JSON.stringify(receipt) === JSON.stringify(expected), 'MCP filters receipt without retry on ' + delivery);
+      }
+      for (const fault of ['old-error', 'bad-flag', 'wrong-step', 'wrong-tool']) {
+        intercept = async (name, args, opts) => {
+          try {
+            return await rawCall(name, { ...args, mock_delivery: 'uncertain' }, opts);
+          } catch (err) {
+            if (fault === 'old-error') err.data = { error: 'input paused' };
+            if (fault === 'bad-flag') err.data.retry_automatically = 'false';
+            if (fault === 'wrong-step') err.data.next_step = 'verify_then_finish_or_take_new_step';
+            if (fault === 'wrong-tool') err.tool = 'screenshot';
+            throw err;
+          }
+        };
+        calls.length = 0;
+        const result = await click();
+        const data = JSON.parse(result.content[0].text);
+        check(result.isError && result.content.length === 1 && calls.join() === 'click' &&
+          data.retry_automatically === false && !data.delivery && !data.next_step &&
+          !/mock-private|iVBOR/.test(data.error), 'recovery rejects conflicting or absent receipt on ' + fault);
+      }
+      for (const fault of ['foreground', 'unknown', 'wrong-window', 'changed-epoch']) {
+        intercept = async (name, args, opts) => {
+          const raw = await rawCall(name, args, opts);
+          if (name === 'screenshot') {
+            raw.parsed.next_step = fault === 'foreground' ? 'observe_only' :
+              fault === 'unknown' ? 'mock-private' : 'verify_then_finish_or_take_new_step';
+            raw.parsed.retry_automatically = false;
+            if (fault === 'wrong-window') raw.parsed.meta.window_id = lwParsed.windows[1].canonical_id;
+            if (fault === 'changed-epoch') mcpClient.observationEpoch++;
+          }
+          return raw;
+        };
+        calls.length = 0;
+        const result = await tool('screenshot', { max_width: 320 });
+        const data = JSON.parse(result.content[0].text);
+        const expired = fault === 'wrong-window' || fault === 'changed-epoch';
+        check(calls.join() === 'screenshot' && !result.content[0].text.includes('mock-private') &&
+          (expired ? result.isError && result.content.length === 1 : data.next_step === 'observe_only' &&
+          data.retry_automatically === false && result.content[1]?.type === 'image'),
+          'recovery screenshot cannot suggest input on ' + fault);
+      }
+      intercept = null;
+
       // Warm cache, identical click wait, same dimensions, loopback HTTP and stdio only.
       const limits = { max_width: 1280, max_height: 900, format: 'png', target: 'window', include_diff: false };
       const measure = async (combined) => {
@@ -974,7 +1043,7 @@ try {
       };
       check(await measure(false) === await measure(true), 'double click returns the same image bytes in one MCP response');
 
-      const during = ['denied', 'timeout', 'wrong-window', 'bad-size', 'lock-change', 'owner-change', 'stale', 'invalid-status', 'partial', 'desktop', 'cursor-change'];
+      const during = ['denied', 'timeout', 'wrong-window', 'bad-size', 'lock-change', 'owner-change', 'stale', 'invalid-status', 'partial', 'desktop', 'cursor-change', 'focus-during'];
       for (const fault of [...during, 'no-permission', 'paused', 'not-sent', 'interrupted', 'stopped', 'human', 'focus', 'unknown', 'wrong-target', 'input-interrupted']) {
         intercept = async (name, args, opts) => {
           if (name === 'screenshot' && fault === 'denied') throw new Error('private capture diagnostic');
@@ -985,6 +1054,7 @@ try {
           if (name === 'screenshot' && fault === 'stale') raw.parsed.meta.generation--;
           if (name === 'screenshot' && fault === 'invalid-status') raw.parsed.status.status = 'unavailable';
           if (name === 'screenshot' && fault === 'partial') raw.parsed.transfer.kind = 'patch';
+          if (name === 'screenshot' && fault === 'focus-during') raw.parsed.next_step = 'observe_only';
           if (name === 'screenshot' && fault === 'desktop') raw.parsed.status.method = 'x11_root_get_image';
           if (name === 'get_state' && calls.includes('screenshot')) {
             if (fault === 'lock-change') raw.parsed.state.locks[0].acquired_at_ms++;
@@ -1144,7 +1214,7 @@ try {
       const askUnassign = await callMcp(askLease.token, 'tools/call', { name: 'unassign_window', arguments: { window_id: winId } });
       check(!askUnassign.json.result.isError && approvals.length === prevApprovals, 'ASK mode runs unassign_window without calling approve()');
       askLease.revoke();
-      await checkMouseHarnesses(host, blocks[1].data);
+      await checkMouseHarnesses(host, blocks[1].data, calls);
     } finally {
       await new Promise((resolve) => mcpSrv.close(resolve));
       await mcpClient.close();
@@ -1152,7 +1222,7 @@ try {
   }
 
   // ── 5. Optional read-only real-binary check (zero writes, zero overlay) ─
-  if (!cursorOnly) {
+  if (!cursorOnly && !mockOnly) {
     const realBin = path.resolve(ROOT, '..', 'crunch-mouse', 'target', 'release', process.platform === 'win32' ? 'crunch-mouse.exe' : 'crunch-mouse');
     if (fs.existsSync(realBin)) {
       const realClient = new ComputerUseClient({
