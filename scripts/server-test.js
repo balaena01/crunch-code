@@ -34,7 +34,6 @@ import { rulesUnitChecks, rulesServerChecks } from './lib/rules-checks.mjs';
 import { suggestUnitChecks, suggestServerChecks } from './lib/rules-suggest-checks.mjs';
 import { backstageUnitChecks, backstageServerChecks } from './lib/backstage-checks.mjs';
 import { crunchUnitChecks, crunchServerChecks } from './lib/crunch-checks.mjs';
-import { crunchServerUnitChecks, crunchServerServerChecks } from './lib/crunch-server-checks.mjs';
 import { acpAgentsUnitChecks, acpAgentsServerChecks, acpOpenErrorChecks } from './lib/acp-agents-checks.mjs';
 import { backdropUnitChecks } from './lib/backdrop-checks.mjs';
 import { fakeAcpAgents } from './lib/testserver.mjs';
@@ -583,8 +582,6 @@ if (!skipTopUnits) await suggestUnitChecks({ check });
 if (!skipTopUnits) await backstageUnitChecks({ check, sleep });
 // CRUNCH: our own loop makes a long conversation shorter (scripts/lib/crunch-checks.mjs)
 if (!skipTopUnits) await crunchUnitChecks({ check, tmp });
-// CrunchServer: outside AI partners as models, their mailbox and our loop with it (scripts/lib/crunch-server-checks.mjs)
-if (!skipTopUnits) await crunchServerUnitChecks({ check, tmp });
 // the trial ACP agents: Antigravity, OpenCode … through the fake ACP CLI (scripts/lib/acp-agents-checks.mjs)
 if (!skipTopUnits) await acpAgentsUnitChecks({ check });
 // the background taken out of drawn character pictures, and the drawing words per backend (scripts/lib/backdrop-checks.mjs)
@@ -2866,8 +2863,6 @@ await gmRestartChecks(gmId, { check, request });
 await restartChecks({ check, root: ROOT });
 // a new version of Crunch Code, on test servers of its own and a fake latest.json (scripts/lib/update-checks.mjs)
 await updateChecks({ check, root: ROOT });
-// CrunchServer with a test server of its own and the fake partner (scripts/fixtures/fake-partner.mjs)
-await crunchServerServerChecks({ check, root: ROOT, tmp });
 // the storage: its rules in a temp folder of its own, and its API on this server (scripts/lib/storage-checks.mjs)
 await storageUnitChecks({ check });
 await storageServerChecks({ check, request, dataDir });

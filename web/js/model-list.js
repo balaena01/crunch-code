@@ -13,8 +13,7 @@
 import { t } from './i18n.js';
 
 const KEY = 'adhd-herness:modelGroups'; // old app name kept on purpose, like the other keys
-// (partner: CrunchServer's outside AI partners, server/crunch-server/)
-const ORDER = ['claude-code', 'codex', 'grok', 'antigravity', 'trial', 'gemini', 'other', 'api', 'partner', 'test'];
+const ORDER = ['claude-code', 'codex', 'grok', 'antigravity', 'trial', 'gemini', 'other', 'api', 'test'];
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -25,7 +24,6 @@ const el = (tag, cls, text) => {
 
 export function groupKeyOf(m) {
   if (m.provider === 'mock') return 'test';
-  if (m.provider === 'crunchserver' || m.partner) return 'partner';
   if (!m.harness) return 'api';
   if (['claude-code', 'codex', 'grok', 'antigravity', 'gemini'].includes(m.provider)) return m.provider;
   return m.trial ? 'trial' : 'other';
@@ -35,6 +33,7 @@ export function groupKeyOf(m) {
 export function groupModels(models) {
   const by = new Map();
   for (const m of models || []) {
+    if (m.provider === 'crunchserver' || m.partner || /^crunchserver\//i.test(String(m.ref || '').trim())) continue;
     const k = groupKeyOf(m);
     if (!by.has(k)) by.set(k, []);
     by.get(k).push(m);

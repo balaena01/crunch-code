@@ -90,8 +90,7 @@ const nameOf = (m) => `${m.id || ''} ${m.label || ''}`;
 // it; askJson reads the JSON out of its text); the others (Gemini CLI, Grok Build) never are
 export const canBackstage = (m, capsOf) => {
   if (!m) return false;
-  // a CrunchServer partner (an outside AI that comes for its work) is not a backstage model (not at first:
-  // docs/internal/crunch-server.md 13)
+  // Historical external model references are never eligible for background processing.
   if (m.provider === 'crunchserver' || m.partner) return false;
   if (!m.harness && m.provider !== 'harness') return true;
   const id = m.harness === true ? m.provider : m.harness;

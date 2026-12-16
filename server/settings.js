@@ -23,6 +23,8 @@ function pickDataDir() {
 export const DATA_DIR = pickDataDir();
 const FILE = path.join(DATA_DIR, 'config.json');
 export const DEFAULT_WORKSPACE = path.resolve(envOf('WORKSPACE') || process.cwd());
+// Reserve the retired namespace even if a provider reuses its name.
+export const retiredModel = (ref) => typeof ref === 'string' && /^crunchserver\//i.test(ref.trim());
 const EFFORTS = ['off', 'low', 'medium', 'high'];
 // the choices for the background work's limit, in minutes (0: none)
 export const BG_LIMITS = [0, 60, 180, 600];
@@ -235,7 +237,7 @@ export class Settings {
     add(BUILTIN.deepseek, saved.deepseek || {});
     if (this.env.extra) add(this.env.extra);
     for (const [id, p] of Object.entries(saved)) {
-      if (BUILTIN[id] || id === 'env' || !p || typeof p !== 'object') continue;
+      if (BUILTIN[id] || id === 'env' || retiredModel(id + '/') || !p || typeof p !== 'object') continue;
       const preset = PRESETS.find((x) => x.id === id) || {};
       add({ id, label: p.label || preset.label || id, baseURL: p.baseURL || preset.baseURL, keyEnv: preset.keyEnv, noKey: preset.noKey, models: [] }, p);
     }
@@ -265,13 +267,11 @@ export class Settings {
         (p.kind === 'mock' ? mock : api).push({ ref: `${p.id}/${m.id}`, provider: p.id, providerLabel: p.label, id: m.id, label: m.label, vision: p.kind === 'mock' || m.vision, efforts: m.efforts, ready, reason: ready ? '' : 'noKey' });
       }
     }
-    // CrunchServer's partners (server/crunch-server/host.js: set by server/index.js), after the API models
-    const partners = this.crunchServer ? this.crunchServer.models() : [];
-    return [...harness, ...api, ...partners, ...mock];
+    return [...harness, ...api, ...mock].filter((m) => !retiredModel(m.ref));
   }
 
   resolve(ref) {
-    if (!ref || typeof ref !== 'string') return null;
+    if (!ref || typeof ref !== 'string' || retiredModel(ref)) return null;
     const i = ref.indexOf('/');
     if (i < 1) return null;
     // a harness model resolves even before (or without) the harness's live model list, so a
@@ -282,8 +282,6 @@ export class Settings {
       const m = h.models.find((x) => x.id === id) || { id, label: id, efforts: null };
       return { ref, label: m.label, provider: 'harness', harness: h.id, providerLabel: h.label, model: m.id, vision: m.vision !== false, efforts: m.efforts || null, ready: h.ready, reason: h.reason };
     }
-    // a CrunchServer partner: crunchserver/<partner id> (null when it was taken off)
-    if (ref.slice(0, i) === 'crunchserver') return this.crunchServer ? this.crunchServer.resolve(ref.slice(i + 1), ref) : null;
     const p = this.providers().find((x) => x.id === ref.slice(0, i));
     const m = p && p.models.find((x) => x.id === ref.slice(i + 1));
     if (!m) return null;
@@ -303,7 +301,8 @@ export class Settings {
 
   get defaultModel() {
     const want = this.env.defaultModel || this.file.defaultModel;
-    if (this.resolve(want)) return want;
+    // Preserve an unresolved selection until the user picks a replacement.
+    if (retiredModel(want) || this.resolve(want)) return want;
     // first usable real model, else the mock
     const first = this.models().find((m) => m.ready && m.provider !== 'mock');
     return first ? first.ref : 'mock/mock-agent';
@@ -322,7 +321,7 @@ export class Settings {
 
   upsertProvider(id, body = {}) {
     if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) throw keyed('err.providerId');
-    if (['mock', 'env', 'claude-code', 'codex', 'grok', 'gemini', ...ACP_AGENT_IDS].includes(id)) throw keyed('err.idReserved');
+    if (['mock', 'env', 'crunchserver', 'claude-code', 'codex', 'grok', 'gemini', ...ACP_AGENT_IDS].includes(id)) throw keyed('err.idReserved');
     const cur = this.file.providers[id] || {};
     const next = { ...cur };
     if (body.label !== undefined) next.label = short(body.label, 40);

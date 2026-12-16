@@ -223,7 +223,6 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[専用シェル（`crunch-sh`）](docs/guide/start.md#起動)**: Rust 製の専用シェルバイナリ。コマンド実行・並列バッチ・バックグラウンドセッション・禁則ガード・ファイルや画像の処理を速く行う（`node scripts/sh-release.mjs fetch` で取得）。バイナリがない場合や `CRUNCH_SH=off` では Node.js にフォールバックする。
 - **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。配布バイナリ（カーネル・`crunch-sh`）は直接 HTTPS を試し、OS の `curl`（プロキシと OS の CA 証明書に対応）と `gh` にフォールバックする。社内ミラー（`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`）も指定でき、すべて SHA-256 で照合する。
 - **[Swarm](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。通常のサーバー再起動ではブランチと記録を保ち、再起動後に途中から再開できる。
-- **[CrunchServer](docs/guide/crunch-server.md)**: 自律型エージェント連携。自分のマシンを持つ自律型エージェントを、モデルの 1 つにする。エージェントは Tailscale を通って（LAN とインターネットには開かない）自分のトークンで頼みを取りに来る。ツールは、ふつうのモデルと同じ許可モード・BOSS・禁則事項のとおりに動く。HTTP API と MCP。
 - **[CRUNCH](docs/guide/sessions.md#会話が長くなったとき-crunch)**: 自前のループの AI で、会話がモデルの上限に近づくと、古いターンを要約 1 つにまとめる。ターンはそのまま続く。`/compact` で、すぐにまとめることもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ 1 行が出る。
 - **[LOG の数式](docs/guide/sessions.md#log-の数式)**: 返答の LaTeX（`$$ … $$`・`$ … $`）を、LOG に数式で出す。PC でもスマホでも、ブラウザが描く。`$5` や `$HOME` は文字のまま出る。
 - **[LOG のリンク](docs/guide/sessions.md#log-のリンク)**: AI の返事の中の URL（http・https）を押すと、新しいタブで開く。コードの中の URL はリンクにしない。

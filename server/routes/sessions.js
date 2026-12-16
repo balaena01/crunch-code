@@ -16,7 +16,7 @@ import { redactSecrets } from '../boss-line.js';
 import { TOOL_IMAGE_DIR } from '../tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from '../harness/grok.js';
 import { EQUIP_IMAGE_DIR } from '../equipments/index.js';
-import { partnerFileOf, sendPartnerFile } from '../crunch-server/files.js';
+import { partnerFileOf, sendPartnerFile } from '../legacy-attachments.js';
 import { NEXT } from './next.js';
 
 // errors from server/prohibitions.js carry their status and key
@@ -56,7 +56,8 @@ function logScope(s, requested, media, { store, settings, gm, studio }) {
     dataRoots.push(GM_ROOT, studio.root);
   } else roots.push(s.workspace);
   if (s.kind === 'character' && s.character && studio.root && path.relative(studio.root, s.workspace) === s.character) dataRoots.push(s.workspace);
-  if (s.partner && path.relative(PARTNERS_ROOT, s.workspace) === s.partner) dataRoots.push(s.workspace);
+  if (s.legacyWorkspace && /^[a-z0-9][a-z0-9-]{0,31}$/.test(s.legacyWorkspace) &&
+      path.relative(PARTNERS_ROOT, s.workspace) === s.legacyWorkspace) dataRoots.push(s.workspace);
   if (media) {
     roots.push(codexImageDir(), GROK_IMAGE_DIR);
     dataRoots.push(EQUIP_IMAGE_DIR, TOOL_IMAGE_DIR);
@@ -114,8 +115,7 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     const text = viewerText(got.text);
     return sendJson(res, 200, { name: hit.name, path: hit.file, shown, size: hit.size, text, cut: got.cut, lossy: got.lossy, redacted: text !== got.text });
   }
-  // ── a file a CrunchServer partner sent, for the LOG's open and save buttons: only from a partner/ folder of the
-  // session's own scratch folder (server/crunch-server/files.js) ──
+  // Legacy LOG attachments remain confined to the owning session's scratch.
   const pfm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/partner-file$/);
   if (pfm && (m === 'GET' || m === 'HEAD')) {
     const s = store.get(pfm[1]);

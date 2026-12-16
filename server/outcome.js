@@ -743,7 +743,7 @@ async function outsideChanges({ scope, start, end, before = null, names = null }
 const KEY_FIX = [
   [/^equipments\/([^/]+)\/env\.json$/i, 'equip', "re-enters the values of the equipment \"{name}\" in GUILD → EQUIPMENTS"],
   [/^signin\.json$/i, 'signin', 'makes a new LAN sign-in token in OPTIONS → DATA → LAN sign-in ("Make a new one")'],
-  [/^crunch-server\.json$/i, 'crunchServer', 'checks the autonomous agents in OPTIONS → MODELS → CRUNCHSERVER and makes a new token for each ("New token")'],
+  [/^crunch-server\.json$/i, 'crunchServer', 'keeps this legacy file private. CrunchServer is retired and no longer reads it'],
   [/^page-pass\.json$/i, 'pagePass', 'stops Crunch Code, deletes page-pass.json in the data folder and starts it again (a new secret is made)'],
   [/^run\//i, 'run', 'has nothing to do: Crunch Code makes these files again for each turn'],
   [/^browser-profiles\//i, 'browser', 'signs in again in the screen tests\' browser, if a login is needed'],

@@ -28,6 +28,7 @@ import { cleanupRecorded, WORKTREES_DIR } from './worktree.js';
 import { msg } from '../i18n.js';
 import { httpError, sseHead, writeSSE } from '../sessions.js';
 import { scratchDirOf } from '../tools.js';
+import { retiredModel } from '../settings.js';
 // a RAID (raid.js) and the small helpers (util.js) are in files of their own (Issue #8); the names other files
 // import from here are exported from here as before
 import { Raid } from './raid.js';
@@ -55,15 +56,13 @@ export class Orchestrator {
   // ── the bench ──────────────────────────────────────────────────────────
   // an older version of a model ("Opus 4.8" when "Opus 5.5" is there, same provider) and the mock (canned
   // answers: a test double, not a worker) go on the bench by themselves, unless the user brought them back
-  // (policy.unbenched). So does a CrunchServer partner (an outside AI: not picked by itself at first,
-  // docs/internal/crunch-server.md 13). Called when the roster, the policy or a RAID
-  // reads it. → the policy
+  // (policy.unbenched). Called when the roster, policy or RAID reads the bench.
   syncBench() {
     const pol = this.store.policy;
     const on = benchMatcher(pol.bench);
     const back = new Set(pol.unbenched || []);
     const models = this.settings.models();
-    const mocks = models.filter((m) => m.provider === 'mock' || m.provider === 'crunchserver').map((m) => m.ref);
+    const mocks = models.filter((m) => m.provider === 'mock').map((m) => m.ref);
     const add = [...olderVersions(models), ...mocks].filter((ref) => !on(ref) && !back.has(ref));
     if (!add.length) return pol;
     return this.store.setPolicy({ bench: [...pol.bench, ...add].slice(0, 100), autoBench: [...new Set([...(pol.autoBench || []), ...add])] });
@@ -135,6 +134,11 @@ export class Orchestrator {
   // ── one RAID = one turn ────────────────────────────────────────────────
   async run(opts) {
     const raid = new Raid(this, opts);
+    // A retired worker or reviewer must not silently inherit the session model.
+    const selected = new Set([raid.profiles.defaultWorker, raid.config.reviewerProfile]);
+    for (const p of raid.profiles.profiles) {
+      if (selected.has(p.id) && retiredModel(p.modelRef)) throw httpError(400, 'err.modelUnknown', { ref: p.modelRef });
+    }
     this.raids.set(opts.s.id, raid);
     try {
       await raid.play();

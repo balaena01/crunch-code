@@ -146,8 +146,7 @@ async function complete({ deps, model, effort, purpose, system, prompt, schema, 
     if (!text && failed) throw new Error(failed);
     return text;
   }
-  // (a CrunchServer partner: its relay, server/crunch-server/host.js resolve)
-  const config = { apiKey: model.apiKey, baseURL: model.baseURL, model: model.model, vision: false, effort, ...(model.relay ? { relay: model.relay } : {}) };
+  const config = { apiKey: model.apiKey, baseURL: model.baseURL, model: model.model, vision: false, effort };
   const messages = [{ role: 'system', content: system }, ...(Array.isArray(history) ? history : []), { role: 'user', content: prompt }];
   const onDelta = (kind, t) => emit({ type: kind === 'thinking' ? 'thinking.delta' : 'text.delta', text: t });
   emit({ type: 'turn.start' });

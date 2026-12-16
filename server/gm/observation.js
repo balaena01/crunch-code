@@ -1,5 +1,6 @@
 // One opt-in, in-memory observation. This module has no access to tools or delivery.
 import { randomUUID } from 'node:crypto';
+import { retiredModel } from '../settings.js';
 import { OBSERVATION_CHECKS } from './observation-checks.js';
 
 const COMMANDS = new Set(['run_command', 'Bash', 'PowerShell', 'shell']);
@@ -69,7 +70,7 @@ export class GmObservation {
   }
 
   readable(s) {
-    return !!(s && this.host.session && this.host.data.shown !== false && !s.archived && !s.partner &&
+    return !!(s && this.host.session && this.host.data.shown !== false && !s.archived && !s.partner && !retiredModel(s.modelRef) &&
       (!s.kind || s.kind === 'chat') && this.host.store.sessions.get(s.id) === s && this.host.watching(s.id));
   }
 

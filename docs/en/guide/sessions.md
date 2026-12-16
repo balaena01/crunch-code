@@ -43,6 +43,7 @@ Open **NEW SESSION** with `Alt`+`N` or `＋`, pick a working folder and a model,
 - **Settings per model**: the display name, 🖼 image input, ◎ thinking level. The thinking level is sent as `reasoning_effort` (off sends nothing).
 - **API key**: write-only; after saving, only the last four characters come back to the screen.
 - **Defaults**: the default model for new sessions and the max steps are set here too.
+- **Retired models (such as legacy CrunchServer)**: Existing sessions require explicitly choosing another model. Old queued messages are not sent automatically and remain manual send only ("SEND NOW" or cancel).
 - **How USAGE is read**: under each card, "USAGE: …" says how USAGE reads that provider's (or linked harness's) usage. The provider is decided by the host of its Base URL, not by its name: this PC (`127.0.0.1`, `localhost`) is "no limit"; `ollama.com`, `api.deepseek.com` and `openrouter.ai` use their official API when there is a key; anything else uses the limit information that came with the last answer (`x-ratelimit-*`). A custom provider pointed at `https://ollama.com/v1` is also read with the Ollama Cloud API.
 
 **OPTIONS → FOLDERS**: the list of working folders you added. You can add folders or choose "Remove from list" (the folders themselves are not deleted).
@@ -280,7 +281,7 @@ All settings are in one place, like a game's pause menu. Changes to sound and lo
 | SOUND | Volume, Mute, RAID BGM, Typing sound. **Sound state** (Playing / Interrupted / Stopped / Not started yet) and the "Play a test sound" button (see "When an iPhone plays no sound" below) |
 | VISUAL | **ULTIMATE CRUNCH UI MODE** (switch between the 3D tavern and 2D; see "[ULTIMATE CRUNCH UI MODE (tavern) and record player](#ultimate-crunch-ui-mode-tavern-and-record-player)" below), Effect strength (FULL / LITE / CALM), Hide ARENA, Screen shake, Reduce strong flashes (for people sensitive to light), Cut-ins and banners, Lock COLOR (AUTO follows the battle's stage; pick MONO to RAINBOW MAX and the screen always has that stage's colours), COLOR stages to show (checks for 4 COLORS to RAINBOW MAX: when the battle reaches a stage without a check, the screen keeps the colours of the checked stage below it. For example, without RAINBOW and RAINBOW MAX it goes up to FULL COLOR. MONO always shows), Show Yaseki Kujira, Phone: go to the arena after sending. Lock COLOR and the stage checks change only the looks: the battle's stage, the words in the COMBO box (RAINBOW MAX +2 and so on) and the score do not change |
 | ALERTS | How you are told about sessions in the background: Toast, Alert sound (with a test), Other sessions' approval cards (ON / OFF), OS notifications, Count in the tab title |
-| MODELS | Providers and models (above), the default model, Max steps, Background work limit, CrunchServer (autonomous agents) |
+| MODELS | Providers and models (above), the default model, Max steps, Background work limit |
 | AGENTS.md | Write the instructions shared by every session (`~/.crunch-code/AGENTS.md`). Up to 64KB. `Ctrl`+`S` saves; saving it empty deletes the file |
 | FOLDERS | The working folders you added |
 | SAFETY | Permissions for new sessions; what you allowed with "Always allow" in this session (commands per head, other tools per tool), with removal; the tools that need approval and the rules for dangerous commands; the state of automatic approval |
@@ -398,7 +399,7 @@ When the AI makes or reads a picture, a small picture of it shows in the LOG. Cl
 When a reply points to a video, a small preview shows in the same place as a picture's.
 
 - **Formats**: mp4 / webm / mov (what the browser plays as it is; nothing is converted; mkv, avi and so on do not show).
-- **Named the same ways as a picture**: `![description](out/demo.mp4)`, a path in backquotes, a path in the text, a `file:///` link. A video file a tool wrote, a video an autonomous agent sent, a video in a WORKER LOG, and a video in GameMaster's chat show the same way. Together with the pictures, one reply shows 8 at most.
+- **Named the same ways as a picture**: `![description](out/demo.mp4)`, a path in backquotes, a path in the text, a `file:///` link. A video file a tool wrote, a video in a WORKER LOG, and a video in GameMaster's chat show the same way. Together with the pictures, one reply shows 8 at most.
 - **The preview**: the video's first frame with a ▶ mark. It does not play by itself. Under it: the name, the size and the length (for example `0:12`).
 - **Playing**: press the preview to show it large and play it (with the browser's usual controls; a phone plays it inside the page). Tap or click outside it, or press ✕ or Esc, to close it. Closing stops it.
 - **Save · share**: SAVE · SHARE at the top right. A phone opens the share menu ("Save Video" puts it in Photos on an iPhone). A video over 100 MB, or a page where the share menu is not there, opens the video in a new tab instead. A computer downloads it.

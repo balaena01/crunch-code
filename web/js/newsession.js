@@ -16,11 +16,9 @@ import { orchSegment, orchLevel, orchPatch, authHelp, noParty } from './orch.js'
 import { mountModelList, groupKeyOf, carryEffort, effortRow, intoEfforts } from './model-list.js';
 
 // a group that holds several AIs or providers (the trial agents, the API models): each row says whose model it is
-const whereOf = (m) => (groupKeyOf(m) === 'partner' ? `${m.status && m.status.connected ? t('opt.cs.modelHere') : t('opt.cs.modelAway')} · ` : ['trial', 'api'].includes(groupKeyOf(m)) && m.providerLabel ? `${m.providerLabel} · ` : '');
-// GET /api/models without the CrunchServer partners (GameMaster's own model)
-const withoutPartners = (data) => ({ ...data, models: data.models.filter((m) => groupKeyOf(m) !== 'partner') });
-// the models a session may pick: GameMaster no partner; a partner's own session (meta.partner) that partner only
-const modelsFor = (data, session, mode) => (mode === 'gm' || (session && session.kind === 'gm') ? withoutPartners(data) : session && session.partner ? { ...data, models: data.models.filter((m) => m.ref === session.modelRef) } : data);
+const whereOf = (m) => (['trial', 'api'].includes(groupKeyOf(m)) && m.providerLabel ? `${m.providerLabel} · ` : '');
+const isLegacyPartnerRef = (ref) => /^crunchserver\//i.test(String(ref || '').trim());
+const activeModels = (data) => ({ ...data, models: (data.models || []).filter((m) => m.provider !== 'crunchserver' && !m.partner && !isLegacyPartnerRef(m.ref)) });
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -207,7 +205,7 @@ export class NewSessionDialog {
     this.root.querySelector('.ns-name').value = '';
     this.root.querySelector('.ns-name').hidden = mode === 'setup' || mode === 'gm';
     this.permBox.hidden = mode === 'gm';
-    this.orchBox.hidden = mode === 'gm' || noParty(session); // (a partner's own session has no PARTY either)
+    this.orchBox.hidden = mode === 'gm' || noParty(session);
     this.groupBox.hidden = mode !== 'new';
     this.root.hidden = false;
     this.closeBrowser();
@@ -220,9 +218,7 @@ export class NewSessionDialog {
     ]);
     this.ws = ws;
     this.groups = Array.isArray(grpRes && grpRes.groups) ? grpRes.groups : [];
-    // GameMaster: no CrunchServer partner among its models at first (the server refuses one too: err.gm.partnerModel);
-    // a partner's own session: that partner only (err.partnerSession.model)
-    this.models = modelsFor(models, session, mode);
+    this.models = activeModels(models);
     this.sel = {
       workspace: session && session.workspace && !session.wsMissing ? session.workspace : ws.last,
       modelRef: session ? session.modelRef : models.defaultModel,
@@ -230,7 +226,8 @@ export class NewSessionDialog {
       permission: (session && session.permission) || models.defaultPermission || 'ask',
       orch: session ? orchLevel(session, { authority: (session.orch && session.orch.authority) || 2 }) : 0, // 0 = off
     };
-    if (!this.models.models.some((m) => m.ref === this.sel.modelRef && m.ready)) {
+    // Do not auto-switch a legacy crunchserver/* selection to another AI; require an explicit pick.
+    if (!isLegacyPartnerRef(this.sel.modelRef) && !this.models.models.some((m) => m.ref === this.sel.modelRef && m.ready)) {
       // the first real model that can run; the mock (for testing) only when nothing else can
       const first = this.models.models.find((m) => m.ready && m.provider !== 'mock') || this.models.models.find((m) => m.ready);
       if (first) {
@@ -507,9 +504,7 @@ export class ModelMenu {
   }
 
   render(all, session) {
-    // GameMaster's own model: no CrunchServer partner at first; a partner's own session: that partner only
-    // (NewSession.open does the same)
-    const data = modelsFor(all, session, null);
+    const data = activeModels(all);
     this.data = data;
     this.sel = { ref: session ? session.modelRef : data.defaultModel, effort: session ? session.effort : data.defaultEffort };
     const curModel = data.models.find((x) => x.ref === this.sel.ref);

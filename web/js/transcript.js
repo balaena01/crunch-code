@@ -51,8 +51,8 @@ function countWait(w) {
   WAITS.add(w);
   if (!waitTimer) waitTimer = setInterval(tickWaits, 1000);
 }
-// a CrunchServer partner's file ({ name, path, kind }): OPEN (a text file or a PDF, in a new tab) and SAVE (any file),
-// from GET /api/sessions/:id/partner-file (server/crunch-server/files.js)
+// legacy partner LOG file ({ name, path, kind }): OPEN (a text file or a PDF, in a new tab) and SAVE (any file),
+// served by GET /api/sessions/:id/partner-file (server/legacy-attachments.js)
 function partnerFileActs(sid, f) {
   const url = `/api/sessions/${encodeURIComponent(sid)}/partner-file?path=${encodeURIComponent(f.path)}`;
   const acts = document.createElement('span');
@@ -135,6 +135,33 @@ export function flushText() {
 }
 // A finished turn drawn at once builds only the blocks it shows (AssistantView.drawStored). The others are
 // placeholders { ghost: true, kind, index } in the folded list until "＋ 作業過程を表示" builds them
+// Remember manual open/close choices per session+turn across reconnects and session switches.
+const WORK_PREF_MAX = 200;
+const workPrefs = new Map(); // `${sid}:${turnId}` -> { work: boolean|null, workAt: number|null, segs: Map<number, boolean> }
+function getWorkPref(sid, turnId) {
+  if (!sid || !turnId) return null;
+  return workPrefs.get(`${sid}:${turnId}`) || null;
+}
+function saveWorkPref(sid, turnId, patch) {
+  if (!sid || !turnId) return;
+  const key = `${sid}:${turnId}`;
+  let entry = workPrefs.get(key);
+  if (!entry) {
+    entry = { work: null, workAt: null, segs: new Map() };
+    if (workPrefs.size >= WORK_PREF_MAX) workPrefs.delete(workPrefs.keys().next().value);
+    workPrefs.set(key, entry);
+  }
+  if (patch.clearWork) {
+    entry.work = null;
+    entry.workAt = null;
+  }
+  if (patch.work !== undefined) {
+    entry.work = patch.work;
+    entry.workAt = patch.workAt != null ? patch.workAt : null;
+  }
+  if (patch.segKey != null) entry.segs.set(patch.segKey, patch.open);
+}
+
 const isGhost = (x) => !!(x && x.ghost);
 // A turn's work folded under one line (AssistantView.paintWork): the LOG shows the prompt, that line and the answer.
 // The blocks of these kinds are not steps of the work (the answer's text, your own lines, choice cards, an error)
@@ -150,6 +177,18 @@ const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card, 
 const isSteerEl = (n) => !!n && n.classList.contains('steer-line') && !n.classList.contains('gm-carry') && !n.classList.contains('gm-notice') && !n.classList.contains('moved');
 // a choice card (.ask-card): stays visible in every state (waiting, answered, skipped, aborted) and divides work
 const isAskEl = (n) => !!n && n.classList.contains('ask-card');
+// Show a bottom close bar only when the expanded work is longer than a couple of compact lines
+// (3+ blocks, older hidden blocks, an opened <details>, or a multi-line text/media/workflow block).
+function needsBottomWork(items, foldRow) {
+  if (items.length >= 3) return true;
+  for (const el of items) {
+    if (el === foldRow) return true;
+    if (el.tagName === 'DETAILS' && el.open) return true;
+    if (el.querySelector && el.querySelector('details[open]')) return true;
+    if (el.classList && (el.classList.contains('md') || el.classList.contains('log-media') || el.classList.contains('wf-run-card'))) return true;
+  }
+  return false;
+}
 // user-facing mid-turn reply detection (structured markdown, substantial multi-paragraph body, or >= 15 s idle gap
 // before the next work step, e.g. reactive subagent wakeup)
 const REPLY_MIN_PARA_LEN = 260;
@@ -539,11 +578,14 @@ export class Transcript {
 
   // put older content in above `anchor` without moving what you are reading
   keepPlace(anchor, insert) {
-    const y0 = anchor && anchor.isConnected && anchor.getBoundingClientRect ? anchor.getBoundingClientRect().top : null;
+    const get = typeof anchor === 'function' ? anchor : () => anchor;
+    const a0 = get();
+    const y0 = a0 && a0.isConnected && a0.getBoundingClientRect ? a0.getBoundingClientRect().top : null;
     insert();
     if (y0 == null) return;
     const keep = () => {
-      if (anchor.isConnected) this.setTop(this.root.scrollTop + anchor.getBoundingClientRect().top - y0);
+      const a1 = get();
+      if (a1 && a1.isConnected) this.setTop(this.root.scrollTop + a1.getBoundingClientRect().top - y0);
     };
     keep();
     requestAnimationFrame(keep);
@@ -552,13 +594,15 @@ export class Transcript {
   // close an expanded work section from its bottom bar: align `topBtn` to where `fromBtn` sat on screen
   // (clamped inside this scroll container) so closing a long section keeps the view anchored cleanly
   keepClosedAt(topBtn, fromBtn, closeFn) {
+    const getTop = typeof topBtn === 'function' ? topBtn : () => topBtn;
     const rootRect = this.root && this.root.getBoundingClientRect ? this.root.getBoundingClientRect() : null;
     const yRaw = fromBtn && fromBtn.isConnected && fromBtn.getBoundingClientRect ? fromBtn.getBoundingClientRect().top : null;
     const targetY = yRaw != null && rootRect ? Math.max(rootRect.top + 12, Math.min(rootRect.bottom - 60, yRaw)) : yRaw;
     closeFn();
-    if (targetY == null || !topBtn) return;
+    if (targetY == null) return;
     const align = () => {
-      if (topBtn.isConnected) this.setTop(this.root.scrollTop + topBtn.getBoundingClientRect().top - targetY);
+      const t1 = getTop();
+      if (t1 && t1.isConnected) this.setTop(this.root.scrollTop + t1.getBoundingClientRect().top - targetY);
     };
     align();
     requestAnimationFrame(align);
@@ -898,6 +942,10 @@ class AssistantView {
     this.root.innerHTML = `<div class="msg-head"><span class="who">AGENT</span><span class="model">${esc(model || '')}</span></div><div class="blocks"></div><div class="msg-foot"></div>`;
     this.blocks = this.root.querySelector('.blocks');
     this.foot = this.root.querySelector('.msg-foot');
+    // Re-evaluate bottom close bar when a single tool/thinking <details> opens or closes (toggle does not bubble).
+    this.blocks.addEventListener('toggle', () => {
+      if (this.folds() && (this.workOpen || this.segOpen.size)) this.paintWorkSoon();
+    }, true);
     this.last = null;
     this.tools = new Map();
     this.wfs = new Map();
@@ -917,22 +965,28 @@ class AssistantView {
     this.stored = false; // a turn that ended, drawn from its record (main.js drawTurns): no waiting time counts on
     this.pwait = null; // a CrunchServer partner's waiting line not picked up yet (partner)
     // the turn's work folded under one line (paintWork): its steps counted, built or not (placeholders too); the
-    // answer's blocks (markFinal); whether you opened it (it stays as you left it, also after the turn ends)
+    // answer's blocks (markFinal); in-progress and incomplete turns stay open by default, only completed turns fold,
+    // and manual open/close choices are kept across updates and session switches
     this.counts = { steps: 0, tool: 0, think: 0, appr: 0, fail: 0 };
-    this.workOpen = false;
+    this.completed = false; // true only after finish() confirms a completed ('ok') turn
+    this.workOpen = tr.foldWork;
+    this.workPref = null; // user's explicit open/close choice in single-bar mode (null = default)
+    this.workPrefAt = null; // nBlocks when workPref was set (so only earlier segments inherit it on split)
     this.workRow = null;
     this.workRowBottom = null;
     this.workQueued = false;
-    this.segMap = new Map(); // segmented mode (steer / ask-card / mid-reply): segment anchor element → top .turn-work button
-    this.segBottomMap = new Map(); // segmented mode: segment anchor element → bottom .turn-work button (while expanded)
+    this.segMap = new Map(); // segmented mode (steer / ask-card / mid-reply): segment anchor element → top .turn-work element
+    this.segBottomMap = new Map(); // segmented mode: segment anchor element → bottom .turn-work element (while expanded)
     this.segOpen = new Set(); // segmented mode: segment anchor elements currently expanded
+    this.segPref = new Map(); // segmented mode: stable segment start block index → user's explicit boolean choice
+    this.segKeyMap = new Map(); // segmented mode: segment anchor element → stable start block index
+    this._prefLoaded = false;
     this.firstDividerBlock = null;
     this.hasMidFinal = false;
     this.lastStepIdx = -1; // probe helper: index of newest non-text/non-think work step before a choice card
     this.finals = [];
     this.lastWork = null;
     this.writing = false;
-    if (tr.foldWork) this.root.classList.add('work-folded');
   }
 
   push(el, kind) {
@@ -1116,17 +1170,76 @@ class AssistantView {
     return String(s).replace(/\s+/g, ' ').trim().slice(0, 160);
   }
 
-  renderWorkBtn(b, c, { live, open, now }) {
-    const parts = [c.tool && t('tr.work.tools', { n: c.tool }), c.think && t('tr.work.thinks', { n: c.think }), c.appr && t('tr.work.bosses', { n: c.appr }), c.fail && t('tr.work.failed', { n: c.fail })].filter(Boolean);
-    if (!parts.length) parts.push(t('tr.work.steps', { n: c.steps }));
-    const sig = `${live ? 1 : 0}|${open ? 1 : 0}|${parts.join(' · ')}|${now}`;
-    if (b._sig === sig) return;
-    b._sig = sig;
-    b.classList.toggle('open', open);
-    b.classList.toggle('run', live);
-    b.setAttribute('aria-expanded', String(open));
-    b.title = t(open ? 'tr.work.closeTitle' : 'tr.work.openTitle');
-    b.innerHTML = `<i class="tw-arrow">${open ? '▾' : '▸'}</i><b class="tw-name">${esc(t(live ? 'tr.work.live' : 'tr.work.label'))}</b><span class="tw-parts">${esc(parts.join(' · '))}</span><span class="tw-now">${now ? esc(t('tr.work.now', { step: now })) : ''}</span><em class="tw-act">${esc(t(open ? 'tr.work.close' : 'tr.work.open'))}</em>`;
+  loadWorkPref() {
+    if (this._prefLoaded || !this.tr.sid || !this.turnId) return;
+    this._prefLoaded = true;
+    const saved = getWorkPref(this.tr.sid, this.turnId);
+    if (!saved) return;
+    if (saved.work !== null && this.workPref === null) {
+      this.workPref = saved.work;
+      this.workPrefAt = saved.workAt;
+    }
+    for (const [k, v] of saved.segs) {
+      if (!this.segPref.has(k)) this.segPref.set(k, v);
+    }
+  }
+
+  // Stable key for a work segment: its earliest block index (invariant across trim(), reveal(), and drawStored())
+  segKeyOf(seg, fallback) {
+    const first = seg.anchor;
+    if (first === this.foldRow) {
+      const oldest = this.folded[0];
+      if (oldest) {
+        if (oldest.index != null) return oldest.index;
+        if (oldest._bi != null) return oldest._bi;
+      }
+      return 0;
+    }
+    return first && first._bi != null ? first._bi : fallback;
+  }
+
+  // Collapsed state renders a full-width 1-line summary <button>; expanded state renders a non-clickable
+  // hairline divider <div> containing a compact upward-chevron pill close <button> so the two cannot be confused.
+  renderWorkEl(cur, c, { live, open, now, seg, bottom, onToggle }) {
+    if (!open) {
+      if (!cur || cur.tagName !== 'BUTTON') {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `turn-work${seg ? ' seg-work' : ''}`;
+        b.addEventListener('click', () => onToggle());
+        if (cur && cur.parentNode) cur.replaceWith(b);
+        cur = b;
+      }
+      const parts = [c.tool && t('tr.work.tools', { n: c.tool }), c.think && t('tr.work.thinks', { n: c.think }), c.appr && t('tr.work.bosses', { n: c.appr }), c.fail && t('tr.work.failed', { n: c.fail })].filter(Boolean);
+      if (!parts.length) parts.push(t('tr.work.steps', { n: c.steps }));
+      const stepNow = live ? now : '';
+      const sig = `0|${live ? 1 : 0}|${parts.join(' · ')}|${stepNow}`;
+      if (cur._sig === sig) return cur;
+      cur._sig = sig;
+      cur.classList.remove('open');
+      cur.classList.toggle('run', live);
+      cur.setAttribute('aria-expanded', 'false');
+      cur.title = t('tr.work.openTitle');
+      cur.innerHTML = `<i class="tw-arrow" aria-hidden="true">▸</i><b class="tw-name">${esc(t(live ? 'tr.work.live' : 'tr.work.label'))}</b><span class="tw-parts">${esc(parts.join(' · '))}</span><span class="tw-now">${stepNow ? esc(t('tr.work.now', { step: stepNow })) : ''}</span><em class="tw-act">${esc(t('tr.work.open'))}</em>`;
+      return cur;
+    }
+    if (!cur || cur.tagName !== 'DIV') {
+      const d = document.createElement('div');
+      d.className = `turn-work open${seg ? ' seg-work' : ''}${bottom ? ' turn-work-bottom' : ''}`;
+      if (cur && cur.parentNode) cur.replaceWith(d);
+      cur = d;
+    }
+    const showLive = live && !bottom;
+    const closeLabel = t('tr.work.close');
+    const liveLabel = showLive ? t('tr.work.live') : '';
+    const sig = `1|${showLive ? 1 : 0}|${bottom ? 1 : 0}|${closeLabel}|${liveLabel}`;
+    if (cur._sig === sig) return cur;
+    cur._sig = sig;
+    cur.classList.add('open');
+    cur.classList.toggle('run', showLive);
+    cur.innerHTML = `${showLive ? `<span class="tw-live">${esc(liveLabel)}</span>` : ''}<span class="tw-rule" aria-hidden="true"></span><button type="button" class="tw-close" aria-expanded="true" title="${esc(t('tr.work.closeTitle'))}"><svg class="tw-chev" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.25 7.75 6 4l3.75 3.75" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>${esc(closeLabel)}</span></button><span class="tw-rule" aria-hidden="true"></span>`;
+    cur.querySelector('.tw-close').addEventListener('click', () => onToggle());
+    return cur;
   }
 
   clearSegWork() {
@@ -1136,39 +1249,58 @@ class AssistantView {
     this.segMap.clear();
     this.segBottomMap.clear();
     this.segOpen.clear();
+    this.segKeyMap.clear();
     for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) n.classList.remove('seg-open');
   }
 
-  // the line: ▸ WORK · its numbers (· now: its newest step, while it runs) · show / hide. No line for a turn without
-  // a step (an answer alone). In a turn with mid-turn steer lines, choice cards or kept mid-turn replies, each
-  // contiguous run of folded work gets its own inline line in chronological order. While expanded, a matching bottom
-  // close bar sits at the end of the work blocks so long logs can be folded without scrolling back up.
+  workItems() {
+    const items = [];
+    for (let n = this.blocks.firstElementChild; n; n = n.nextElementSibling) {
+      if (n.classList.contains('turn-work') || n.matches(STAY_SHOWN)) continue;
+      items.push(n);
+    }
+    return items;
+  }
+
+  // Only completed turns fold by default; in-progress and stopped/failed turns stay expanded unless manually folded.
+  // In a turn with mid-turn steer lines, choice cards or kept mid-turn replies, each contiguous run of work gets its
+  // own inline bar in chronological order. While expanded, the top shows a thin divider with a small close pill;
+  // a matching bottom close pill is added only when the expanded section is longer than a couple of compact lines.
   paintWork() {
     if (!this.folds() || !this.counts.steps) return;
-    const live = this.root.classList.contains('live');
+    this.loadWorkPref();
+    const live = this.root.classList.contains('live') && !this.stored;
+    const defaultOpen = !this.completed;
     if (this.hasDivider()) {
-      this.paintSegWork(live);
+      this.paintSegWork(live, defaultOpen);
       return;
     }
     this.clearSegWork();
-    if (!this.workRow) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'turn-work';
-      b.addEventListener('click', () => this.toggleWork(false));
-      this.root.insertBefore(b, this.blocks);
-      this.workRow = b;
-    }
+    this.workOpen = this.workPref !== null ? this.workPref : defaultOpen;
+    this.root.classList.toggle('work-folded', !this.workOpen);
     const now = live ? this.nowText() : '';
-    this.renderWorkBtn(this.workRow, this.counts, { live, open: this.workOpen, now });
-    if (this.workOpen) {
-      if (!this.workRowBottom) {
-        const bb = document.createElement('button');
-        bb.type = 'button';
-        bb.className = 'turn-work turn-work-bottom';
-        bb.addEventListener('click', () => this.toggleWork(true));
-        this.workRowBottom = bb;
-      }
+    const topEl = this.renderWorkEl(this.workRow, this.counts, {
+      live,
+      open: this.workOpen,
+      now,
+      seg: false,
+      bottom: false,
+      onToggle: () => this.toggleWork(false),
+    });
+    if (topEl !== this.workRow || topEl.parentNode !== this.root || topEl.nextElementSibling !== this.blocks) {
+      this.root.insertBefore(topEl, this.blocks);
+    }
+    this.workRow = topEl;
+    if (this.workOpen && needsBottomWork(this.workItems(), this.foldRow)) {
+      const bb = this.renderWorkEl(this.workRowBottom, this.counts, {
+        live,
+        open: true,
+        now,
+        seg: false,
+        bottom: true,
+        onToggle: () => this.toggleWork(true),
+      });
+      this.workRowBottom = bb;
       // Place bottom bar right after the last work block (just before the trailing .final answer, or at end of .blocks)
       let beforeEl = null;
       if (this.lastWork && this.lastWork.parentNode === this.blocks) {
@@ -1183,19 +1315,20 @@ class AssistantView {
           }
         }
       }
-      if (this.workRowBottom.parentNode !== this.blocks || this.workRowBottom.nextElementSibling !== beforeEl) {
-        this.blocks.insertBefore(this.workRowBottom, beforeEl);
+      if (bb.parentNode !== this.blocks || bb.nextElementSibling !== beforeEl) {
+        this.blocks.insertBefore(bb, beforeEl);
       }
-      this.renderWorkBtn(this.workRowBottom, this.counts, { live, open: true, now });
     } else if (this.workRowBottom) {
       this.workRowBottom.remove();
       this.workRowBottom = null;
     }
   }
 
-  paintSegWork(live) {
-    // Switching from single top bar to per-segment bars: keep already-expanded work open if the user opened it earlier
-    const carryOpen = this.workOpen;
+  paintSegWork(live, defaultOpen) {
+    // Switching from single top bar (or restoring a single-bar choice on a split turn):
+    // carry explicit manual choice ONLY to segments that already existed when the user toggled (key < workPrefAt)
+    const carryPref = this.workPref;
+    const carryAt = this.workPrefAt;
     if (this.workRow) {
       this.workRow.remove();
       this.workRow = null;
@@ -1205,6 +1338,8 @@ class AssistantView {
       this.workRowBottom = null;
     }
     this.workOpen = false;
+    this.workPref = null;
+    this.workPrefAt = null;
     this.root.classList.add('work-folded');
 
     const segs = [];
@@ -1236,43 +1371,59 @@ class AssistantView {
 
     const used = new Set();
     const openEls = new Set();
+    this.segKeyMap.clear();
+    let carriedAny = false;
     segs.forEach((seg, idx) => {
       if (!seg.counts.steps) seg.counts.steps = seg.items.length;
       const anchor = seg.anchor;
+      const segKey = this.segKeyOf(seg, idx);
       used.add(anchor);
-      if (carryOpen) this.segOpen.add(anchor);
-      let b = this.segMap.get(anchor);
-      if (!b) {
-        b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'turn-work seg-work';
-        b.addEventListener('click', () => this.toggleSeg(anchor, b));
-        this.segMap.set(anchor, b);
+      this.segKeyMap.set(anchor, segKey);
+      if (carryPref !== null && !this.segPref.has(segKey) && (carryAt == null || segKey < carryAt)) {
+        this.segPref.set(segKey, carryPref);
+        saveWorkPref(this.tr.sid, this.turnId, { segKey, open: carryPref, clearWork: true });
+        carriedAny = true;
       }
-      if (b.nextElementSibling !== anchor) this.blocks.insertBefore(b, anchor);
-      const open = this.segOpen.has(anchor);
+      const open = this.segPref.has(segKey) ? this.segPref.get(segKey) : defaultOpen;
+      if (open) this.segOpen.add(anchor);
+      else this.segOpen.delete(anchor);
       const isLast = idx === segs.length - 1;
       const segLive = live && isLast && (!seg.followedByDivider || (!this.writing && seg.items.includes(this.lastWork)));
       const now = segLive ? this.nowText() : '';
-      this.renderWorkBtn(b, seg.counts, { live: segLive, open, now });
+      const b = this.renderWorkEl(this.segMap.get(anchor) || null, seg.counts, {
+        live: segLive,
+        open,
+        now,
+        seg: true,
+        bottom: false,
+        onToggle: () => this.toggleSeg(anchor, false),
+      });
+      this.segMap.set(anchor, b);
+      if (b.parentNode !== this.blocks || b.nextElementSibling !== anchor) this.blocks.insertBefore(b, anchor);
       if (open) {
         for (const el of seg.items) openEls.add(el);
-        let bb = this.segBottomMap.get(anchor);
-        if (!bb) {
-          bb = document.createElement('button');
-          bb.type = 'button';
-          bb.className = 'turn-work seg-work turn-work-bottom';
-          bb.addEventListener('click', () => this.toggleSeg(anchor, b, bb));
+        if (needsBottomWork(seg.items, this.foldRow)) {
+          const bb = this.renderWorkEl(this.segBottomMap.get(anchor) || null, seg.counts, {
+            live: segLive,
+            open: true,
+            now,
+            seg: true,
+            bottom: true,
+            onToggle: () => this.toggleSeg(anchor, true),
+          });
           this.segBottomMap.set(anchor, bb);
+          const lastItem = seg.items[seg.items.length - 1];
+          if (bb.parentNode !== this.blocks || lastItem.nextElementSibling !== bb) this.blocks.insertBefore(bb, lastItem.nextElementSibling);
+        } else if (this.segBottomMap.has(anchor)) {
+          this.segBottomMap.get(anchor).remove();
+          this.segBottomMap.delete(anchor);
         }
-        const lastItem = seg.items[seg.items.length - 1];
-        if (lastItem.nextElementSibling !== bb) this.blocks.insertBefore(bb, lastItem.nextElementSibling);
-        this.renderWorkBtn(bb, seg.counts, { live: segLive, open: true, now });
       } else if (this.segBottomMap.has(anchor)) {
         this.segBottomMap.get(anchor).remove();
         this.segBottomMap.delete(anchor);
       }
     });
+    if (carryPref !== null && !carriedAny) saveWorkPref(this.tr.sid, this.turnId, { clearWork: true });
     for (const [anchor, b] of this.segMap) {
       if (!used.has(anchor)) {
         b.remove();
@@ -1289,27 +1440,49 @@ class AssistantView {
     }
   }
 
-  toggleSeg(anchor, topBtn, bottomBtn = null) {
+  focusWorkEl(el) {
+    if (!el || !el.isConnected) return;
+    const btn = el.tagName === 'BUTTON' ? el : el.querySelector('button.tw-close');
+    if (btn) btn.focus({ preventScroll: true });
+  }
+
+  toggleSeg(anchor, fromBottom = false) {
     const closing = this.segOpen.has(anchor);
+    const topEl = this.segMap.get(anchor);
+    const bottomEl = this.segBottomMap.get(anchor);
+    const fromEl = fromBottom && bottomEl ? bottomEl : topEl;
+    const hadFocus = !!fromEl && (document.activeElement === fromEl || fromEl.contains(document.activeElement));
     const apply = () => {
-      if (closing) this.segOpen.delete(anchor);
-      else this.segOpen.add(anchor);
+      const nextOpen = !closing;
+      const segKey = this.segKeyMap.get(anchor);
+      if (segKey != null) {
+        this.segPref.set(segKey, nextOpen);
+        saveWorkPref(this.tr.sid, this.turnId, { segKey, open: nextOpen });
+      }
       this.paintWork();
+      if (hadFocus) this.focusWorkEl(this.segMap.get(anchor));
     };
-    if (closing && bottomBtn) this.tr.keepClosedAt(topBtn, bottomBtn, apply);
-    else this.tr.keepPlace(topBtn, apply);
+    if (closing && fromBottom && bottomEl) this.tr.keepClosedAt(() => this.segMap.get(anchor), bottomEl, apply);
+    else this.tr.keepPlace(() => this.segMap.get(anchor), apply);
   }
 
   // a press on the line: the work shown or folded again, the line kept where it is on the screen
   toggleWork(fromBottom = false) {
     const closing = this.workOpen;
+    const fromEl = fromBottom && this.workRowBottom ? this.workRowBottom : this.workRow;
+    const hadFocus = !!fromEl && (document.activeElement === fromEl || fromEl.contains(document.activeElement));
     const apply = () => {
-      this.workOpen = !this.workOpen;
+      const nextOpen = !closing;
+      this.workPref = nextOpen;
+      this.workPrefAt = this.nBlocks;
+      this.workOpen = nextOpen;
+      saveWorkPref(this.tr.sid, this.turnId, { work: nextOpen, workAt: this.workPrefAt });
       this.root.classList.toggle('work-folded', !this.workOpen);
       this.paintWork();
+      if (hadFocus) this.focusWorkEl(this.workRow);
     };
-    if (closing && fromBottom && this.workRowBottom) this.tr.keepClosedAt(this.workRow, this.workRowBottom, apply);
-    else this.tr.keepPlace(this.workRow, apply);
+    if (closing && fromBottom && this.workRowBottom) this.tr.keepClosedAt(() => this.workRow, this.workRowBottom, apply);
+    else this.tr.keepPlace(() => this.workRow, apply);
   }
 
   // A finished turn drawn at once (a session opened, an older page of it): only the blocks it shows are built.
@@ -2244,7 +2417,7 @@ class AssistantView {
     this.push(div, 'notice');
   }
 
-  // a CrunchServer partner (server/agent.js partnerNote; its notices for these lines are not drawn, main.js viewEvent):
+  // legacy partner LOG events (stored history compatibility; matching notice keys are skipped in main.js viewEvent):
   //   wait · lost  the line with the time the request has waited (⧗ 0:42), counted every second until the partner
   //                picks it up or the turn ends. A turn drawn from its record shows the time it waited (picked's at −
   //                wait's at), or no time when it was never picked up
@@ -2962,6 +3135,7 @@ class AssistantView {
   finish(stats) {
     this.thinkingEnd();
     this.partnerStop(0); // a partner never came for the last request (STOP): its time stops here
+    this.completed = !stats?.failed && !stats?.aborted && (!stats?.outcome || stats.outcome === 'ok');
     this.root.classList.remove('live');
     // the work under its line with the turn's numbers; the answer's place and the pictures it names
     this.markFinal();

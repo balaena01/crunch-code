@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DATA_DIR } from '../settings.js';
+import { DATA_DIR, retiredModel } from '../settings.js';
 import { GM_ROOT } from '../tools.js';
 import { requestApproval, checkProhibited } from '../approvals.js';
 import { pendingQuestions } from '../questions.js';
@@ -837,7 +837,7 @@ export class GmHost {
   // turn, and that session has nothing queued
   lastOfWork(sessionId) {
     const s = sessionId ? this.store.sessions.get(sessionId) : null;
-    if (s && Array.isArray(s.queue) && s.queue.length) return false;
+    if (s && Array.isArray(s.queue) && s.queue.some(q => !q.manualOnly)) return false;
     const gm = this.session;
     for (const id of this.store.runs.keys()) if (id !== sessionId && (!gm || id !== gm.id) && this.watching(id)) return false;
     return true;
@@ -1184,8 +1184,7 @@ export class GmHost {
   // item: the TODO item ticked or unticked (its tiedTitle: the work it was tied to)
   markDone(sessionId, done, item = null) {
     const s = this.store.sessions.get(sessionId);
-    // (a CrunchServer partner's own session keeps the partner's name: no done mark there)
-    if (!s || s.kind === 'gm' || s.partner) return;
+    if (!s || s.kind === 'gm') return;
     const title = String(s.title || '');
     // (another work since the item was tied: its title is not the one the item kept; an item from before tiedTitle
     // was kept counts as the same work)
@@ -1318,8 +1317,7 @@ export class GmHost {
     const s = this.session;
     if (!s) throw Object.assign(new Error('no GameMaster'), { status: 404, key: 'err.gm.none' });
     if (this.store.runs.has(s.id)) throw Object.assign(new Error('running'), { status: 409, key: 'err.gm.running' });
-    // (refused before anything changes: a CrunchServer partner is not one of its models, sessions.js patch)
-    if (modelRef && String(modelRef).startsWith('crunchserver/')) throw Object.assign(new Error('a partner'), { status: 400, key: 'err.gm.partnerModel' });
+    if (retiredModel(modelRef)) throw Object.assign(new Error('Unknown model'), { status: 400, key: 'err.modelUnknown', vars: { ref: modelRef } });
     s.messages = [];
     s.harnessSessions = {};
     this.observation.clear();

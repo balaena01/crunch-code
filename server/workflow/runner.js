@@ -862,8 +862,8 @@ export class WorkflowRunner {
     if (!sessionId) throw httpErr(400, 'sessionId is required', { key: 'err.workflow.sessionRequired' });
     const s = this.sessionOf(sessionId);
     if (!s) throw httpErr(404, `Session not found: ${sessionId}`, { key: 'err.sessionUnknown' });
-    if ((s.kind && s.kind !== 'chat') || s.partner) {
-      const badKind = s.partner ? 'partner' : s.kind;
+    if ((s.kind && s.kind !== 'chat') || s.partner || isPartnerRef(s.modelRef)) {
+      const badKind = s.partner || isPartnerRef(s.modelRef) ? 'partner' : s.kind;
       throw httpErr(409, `Workflows can only run on normal chat sessions (got kind="${badKind}")`, {
         key: 'err.workflow.badSessionKind',
         vars: { kind: badKind },
@@ -2327,8 +2327,8 @@ export class WorkflowRunner {
         vars: { status: 'archived' },
       });
     }
-    if ((s.kind && s.kind !== 'chat') || s.partner) {
-      const badKind = s.partner ? 'partner' : s.kind;
+    if ((s.kind && s.kind !== 'chat') || s.partner || isPartnerRef(s.modelRef)) {
+      const badKind = s.partner || isPartnerRef(s.modelRef) ? 'partner' : s.kind;
       throw httpErr(409, `Workflow AI fix requires a normal chat session (got kind="${badKind}")`, {
         key: 'err.workflow.badSessionKind',
         vars: { kind: badKind },

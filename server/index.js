@@ -15,13 +15,13 @@ import { exampleMatches, sameAs } from './prohibit-match.js';
 import { suggestState } from './rules-suggest.js';
 import { pickAuto, backstageOf, canBackstage, destinationOf, jobView, speedOf, JOBS as BACKSTAGE_JOBS } from './backstage.js';
 import { BossLines } from './boss-line.js';
-import { SessionStore, HttpError, sseHead, writeSSE, acceptsGzip } from './sessions.js';
+import { SessionStore, HttpError, httpError, sseHead, writeSSE, acceptsGzip } from './sessions.js';
 import { msg, reqLang } from './i18n.js';
 import { resolveReplyLang } from './languages.js';
 import { HarnessRegistry, HARNESS_IDS } from './harness/index.js';
 import { setBgLimit } from './harness/claude.js';
 import { usageList, noteLimit, startAutoRecord, nearLimit, limitHolds } from './usage.js';
-import { Settings, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, PRESETS, gitBranch } from './settings.js';
+import { Settings, retiredModel, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, PRESETS, gitBranch } from './settings.js';
 import { envOf } from './env.js';
 import { replyRules, scratchRules, editRules, prohibitionRules, crunchShRules, computerUseMcpRules, GLOBAL_INSTRUCTIONS } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
@@ -54,7 +54,6 @@ import { rewindRoute } from './routes/rewind.js';
 import { storageRoute } from './routes/storage.js';
 import { trajectoryRoute } from './routes/trajectory.js';
 import { createTrajectoryService } from './trajectory/index.js';
-import { crunchServerRoute } from './routes/crunch-server.js';
 import { tailnetRoute } from './routes/tailnet.js';
 import { computerUseRoute } from './routes/computer-use.js';
 import { createComputerUseClient } from './computer-use.js';
@@ -75,8 +74,6 @@ import { migrateHome } from './skills/index.js';
 import { kernelSelection, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { SwarmHost } from './swarm/host.js';
-import { CrunchServer } from './crunch-server/host.js';
-import { PartnerHomes } from './crunch-server/home.js';
 import { mcpRoute } from './swarm/mcp.js';
 import { ShHost, shKit, shBinaryStatus } from './sh/index.js';
 import { GmHost } from './gm/host.js';
@@ -323,15 +320,8 @@ const harnesses = new HarnessRegistry();
 setBgLimit(() => settings.bgLimitMin * 60000);
 settings.harness = harnesses;
 const bootHarnessRefresh = harnesses.refreshAll().catch(() => {});
-// CrunchServer: outside AI partners as models (server/crunch-server/, docs/internal/crunch-server.md). Their models
-// come into settings' lists; a turn of one waits in its partner's mailbox (runTurn below)
-// (CRUNCH_SERVER_LISTEN=127.0.0.1:<port>: tests only, one door there and no Tailscale; never the page's port. A test or
-// demo server — the mock model, CRUNCH_PROVIDER=mock — and CRUNCH_SERVER_TAILSCALE=off never run the tailscale CLI:
-// for them this PC has no Tailscale, so no test opens a real `tailscale serve` entry)
+// Test and demo servers must never run Tailscale Serve for the page.
 const noTailscale = envOf('PROVIDER') === 'mock' || envOf('SERVER_TAILSCALE') === 'off';
-const crunchServer = new CrunchServer({ dataDir: DATA_DIR, port: Number(envOf('SERVER_PORT')) || undefined, version: PKG_VERSION, doorOpts: { testListen: envOf('SERVER_LISTEN') || '', mainPort: PORT, ...(noTailscale ? { run: async () => ({ error: 'the tailscale CLI is not used here (a test server, or CRUNCH_SERVER_TAILSCALE=off)' }) } : {}) } });
-settings.crunchServer = crunchServer;
-
 // one turn with a resolved model in a given folder. The orchestrator's workers add:
 //   maxSteps  a profile's step limit;  system  the worker rules (a harness gets them appended to
 //   its system prompt; our loop reads them from the <system-reminder> in messages)
@@ -349,12 +339,13 @@ settings.crunchServer = crunchServer;
 // an input item of its own; the other harnesses get it in the prompt's words already
 // folders: more folders the AI works in besides its own (GameMaster: the user's folders, server/gm/host.js): Claude
 // Code gets them with --add-dir, our loop's file tools may use them. Each write there is asked as the mode says
-// sessionId: the session the turn belongs to (a CrunchServer partner keeps its memory per conversation: relayFor)
+// sessionId: the session the turn belongs to
 // watched: the outcome guard looks at this turn's commands (sessions.js: our own loop, Claude Code, Codex and the ACP
 // CLIs in a session): the rules for changing files allow commands and scripts (with the harness's own tool names), and
 // AUTO EDIT lets them through (approvals.js O6)
 async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, resumeSessionAt = null, forkSession = false, onHarnessSession, onCheckpoint = null, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null, participants = null }) {
   const m = model || settings.resolve(settings.defaultModel);
+  if (!m) throw httpError(400, 'err.modelUnknownDefault');
   const useSh = settings.crunchSh && shHost.isAvailable();
   // Agent Trace Recorder (server/trajectory/): OFF by default; completely isolated from normal turn execution
   let trajCaptureId = null;
@@ -534,9 +525,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     }
   }
   if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit: trajEmit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit: trajEmit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
-  // a CrunchServer partner: our own loop, with each step's request waiting in the partner's mailbox (config.relay)
-  const partner = m.relay ? { relay: crunchServer.relayFor(m, sessionId), ...(m.contextLimit ? { contextLimit: m.contextLimit } : {}) } : {};
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, sessionId, shClient: shHost.client, crunchSh: useSh, ...partner, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, sessionId, shClient: shHost.client, crunchSh: useSh, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
   return runAgentTurn({ config, messages, emit: trajEmit, signal, approve, inbox });
   };
   try {
@@ -632,9 +621,6 @@ const gm = new GmHost({
   restart: (o) => restarter.request(o),
 });
 store.gm = gm;
-// each CrunchServer partner's own session (server/crunch-server/home.js): made now for the partners that have none, and
-// where a partner's own messages go (POST /v1/messages); its turns start in the language GameMaster saw last
-crunchServer.setHome(new PartnerHomes({ store, registry: crunchServer.registry, lang: () => gm.lang() }));
 // the storage (server/storage.js, OPTIONS → DATA): the scratch of sessions not used for some days is deleted by itself,
 // the sizes on the screen, and a low free space told to every page and to GameMaster
 const storage = new Storage({ store, settings, gm, scratchRoot: SCRATCH_ROOT, dataDir: DATA_DIR, tell: (ev) => store.tell(ev) });
@@ -878,6 +864,7 @@ const wrap = (fn) => {
 // stateless turn: the caller sends the whole history (scripts / recordings)
 async function handleTurn(req, res) {
   const payload = await readJson(req);
+  if (retiredModel(payload.modelRef) || retiredModel(payload.model)) throw httpError(400, 'err.modelUnknownDefault');
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   sseHead(res);
   const ac = new AbortController();
@@ -989,7 +976,7 @@ function serveStatic(req, res, pathname) {
 }
 
 const publicConfig = (req) => {
-  const m = settings.resolve(settings.defaultModel);
+  const m = settings.resolve(settings.defaultModel) || { label: '—', ref: settings.defaultModel, provider: 'unknown', vision: false };
   // setup: the page opens the first-run setup by itself (web/js/setup.js; server/settings.js setupPending)
   // local: true only on genuine PC loopback requests (used to show PC-only Tailnet toggle without remote 403 noise)
   return { model: m.label, modelRef: m.ref, provider: m.provider, workspace: path.basename(DEFAULT_WORKSPACE), vision: m.vision, approvals: approvalState(), setup: settings.setupPending, local: req ? isLocalRequest(req) : false };
@@ -1158,11 +1145,6 @@ async function route(req, res, url) {
   // ── characters: the studio (GUILD → CHARACTERS) ──
   if (p.startsWith('/api/characters')) return characterRoute(req, res, url, p, m, deps);
   if (p === '/api/equipments' || p.startsWith('/api/equipments/')) return equipRoute(req, res, url, p, m, deps);
-  // CrunchServer on the page: the partners, their tokens, the doors (server/routes/crunch-server.js)
-  if (p === '/api/crunch-server' || p.startsWith('/api/crunch-server/')) {
-    const cr = await crunchServerRoute(req, res, url, p, m, deps);
-    if (cr !== NEXT) return cr;
-  }
   // on-demand Tailnet door (server/routes/tailnet.js, server/tailnet-door.js): loopback PC only
   if (p === '/api/tailnet') {
     const tr = await tailnetRoute(req, res, p, m, deps);
@@ -1296,7 +1278,6 @@ const restarter = new Restarter({
     workflows.stopAll();
     shHost.stop();
     computerUseHost.stop();
-    crunchServer.doors.close({ keepServe: true }); // the new server opens the partner doors again (the same entry)
     tailnetDoor.close({ keepServe: true }); // keep tailscale serve intact across self-restart
   },
   tell: (ev) => store.tell(ev),
@@ -1308,7 +1289,7 @@ const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), vers
 
 // what the route files (server/routes/, Issue #8) take from here, made once; each route takes the names it uses
 // (made here, after restarter and updates, and before server.listen: route() runs only after that)
-const deps = { store, settings, harnesses, orchestrator, shHost, workflows, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, crunchServer, tailnetDoor, computerUse, extensions, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
+const deps = { store, settings, harnesses, orchestrator, shHost, workflows, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, tailnetDoor, computerUse, extensions, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
 
 server.on('error', (err) => {
   // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port
@@ -1334,7 +1315,6 @@ function shutdown(reason = 'signal') {
     equipments.pool.stopAll(); // the MCP servers end with us
     shHost.stop();
     computerUseHost.stop();
-    crunchServer.doors.closeNow(); // and the partner doors (the tailscale serve entry they added goes)
     tailnetDoor.closeNow(); // closes secondary Tailnet-IP listener and removes our tailscale serve entry
   } finally {
     releaseDataLock();
@@ -1390,14 +1370,6 @@ if (DESKTOP_SUPERVISED) {
   if (quitPoll.unref) quitPoll.unref();
 }
 
-// CrunchServer's partner doors open once this server listens (again, after a restart that failed: server/restart.js),
-// and the pages hear when a partner comes, goes or waits (GET /api/crunch-server has the same view)
-server.on('listening', () => crunchServer.doors.start());
-crunchServer.onChange(() => {
-  store.tell({ type: 'crunchserver', view: crunchServer.view() });
-  if (store.usesModelPrefix('crunchserver/')) store.broadcastSessions();
-});
-
 server.listen(PORT, HOST, () => {
   // USAGE: the server reads every agent every 30 minutes by itself, so the 7-day graph goes on while no page is
   // open (off: OPTIONS → DATA or CRUNCH_USAGE_AUTO=off; then only an open page records, as before). Tests can
@@ -1435,7 +1407,8 @@ server.listen(PORT, HOST, () => {
     console.log('  ▶ LAN      : another computer or phone signs in with the token in OPTIONS → DATA → LAN sign-in (open it on this PC)');
     console.log(`  ▶ headless : no browser on this machine? Use "ssh -L ${PORT}:127.0.0.1:${PORT} <this-host>" to open locally, or check ${path.join(DATA_DIR, 'signin.json')}`);
   }
-  console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS' : ''}`);
+  if (m) console.log(`  ▶ model    : ${m.label} (${m.ref}) · ${usable} model(s) ready${m.provider === 'mock' ? ' — add a key in OPTIONS → MODELS' : ''}`);
+  else console.log('  ▶ model    : choose a default model in OPTIONS');
   console.log(`  ▶ workspace: ${DEFAULT_WORKSPACE} (default for new sessions)`);
   console.log(`  ▶ sessions : ${store.sessions.size} saved · ${SESSIONS_DIR}`);
   console.log(`  ▶ AGENTS.md: ${GLOBAL_INSTRUCTIONS}${fs.existsSync(GLOBAL_INSTRUCTIONS) ? '' : ' (none yet — OPTIONS → AGENTS.md)'} + each workspace's AGENTS.md / CLAUDE.md`);

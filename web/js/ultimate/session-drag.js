@@ -19,7 +19,7 @@ export function sessionDrag(switcher,hub,setSessionGroup,signal) {
   }
   function movable(row) {
     const s=hub.get(row?.dataset.sessionId);
-    return s && !s.archived && !s.partner && s.kind!=='gm' ? s : null;
+    return s && !s.archived && s.kind!=='gm' ? s : null;
   }
   function destination(x,y) {
     const s=movable(drag.row);

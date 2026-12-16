@@ -398,7 +398,7 @@ export async function summarize({ c, part, focus = '', signal, onChars = null, m
   const one = async (m) => {
     let chars = 0;
     const r = await runCompletion({
-      config: { baseURL: m.baseURL, apiKey: m.apiKey, model: m.model, vision: false, effort: null, ...(m.relay ? { relay: m.relay } : {}) },
+      config: { baseURL: m.baseURL, apiKey: m.apiKey, model: m.model, vision: false, effort: null },
       messages,
       signal,
       onDelta: (_kind, t) => {
