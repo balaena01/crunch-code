@@ -8,6 +8,22 @@ process.env.CRUNCH_IMG = 'off';
 const frames = new Map();
 let snapshotSeq = 0;
 let paintedAt = 0;
+let treeSeq = 0;
+const recovery = new Map();
+const diagnostic = 'mock-private-data:image/png;base64,iVBORw0KGgo';
+const observe = (background) => ({
+  next_step: background ? 'verify_then_finish_or_take_new_step' : 'observe_only',
+  retry_automatically: false, extra: diagnostic,
+});
+
+function deliveryFailure(delivery) {
+  const receipt = { error: diagnostic, delivery, retry_automatically: false, extra: diagnostic };
+  if (delivery === 'uncertain') Object.assign(receipt, { may_have_executed: true, next_step: 'observe_before_new_action' });
+  if (delivery === 'not_sent') receipt.next_step = 'observe_only_until_background';
+  const result = textResult(receipt);
+  result.content.push({ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo' });
+  return { ...result, isError: true };
+}
 function syntheticFrame(args) {
   const scale = Math.min(1, (args.max_width || 1920) / 1920, (args.max_height || 1080) / 1080);
   const width = Math.max(1, Math.round(1920 * scale));
@@ -207,6 +223,7 @@ function handleToolCall(name, args = {}) {
       const curOwner = windowOwners.get(windowId);
       if (curOwner !== agentId) return errResult(`agent ${agentId} does not own ${windowId}`);
       windowOwners.delete(windowId);
+      recovery.delete(windowId);
       cursorsByAgent.delete(agentId);
       return textResult({ unassigned: true, agent_id: agentId, window_id: windowId });
     }
@@ -283,6 +300,11 @@ function handleToolCall(name, args = {}) {
         mime_type: 'image/png',
         png_bytes_len: bytes,
       };
+      const step = recovery.get(args.window_id);
+      if (step) {
+        Object.assign(metaJson, observe(step.background));
+        if (step.background) step.snapshot = metaJson.meta.snapshot_id;
+      }
       const { content } = textResult(metaJson);
       if (args.include_image !== false) {
         content.push({ type: 'image', mimeType: 'image/png', data: pngBase64 });
@@ -293,6 +315,15 @@ function handleToolCall(name, args = {}) {
       const agentId = String(args.agent_id || '');
       const windowId = String(args.window_id || '');
       if (!agentId || !windowId) return errResult('missing agent_id or window_id');
+      const step = recovery.get(windowId);
+      if (step) {
+        step.tree = 'tree-' + (++treeSeq);
+        const hint = observe(step.background);
+        step.background = true;
+        return textResult({ ...hint, tree_id: step.tree, window_id: parseCanonicalWinId(windowId),
+          compact: true, untrusted_external_data: true,
+          elements: [{ element_id: 'el-next', name: step.done ? 'Complete' : 'Next' }] });
+      }
       return textResult({
         window_id: windowId,
         agent_id: agentId,
@@ -318,6 +349,28 @@ function handleToolCall(name, args = {}) {
       if (!cur || cur.cursor_id !== cursorId) return errResult(`invalid cursor_id ${cursorId} for ${agentId}`);
       if (pausedAgents.has(agentId)) return errResult(`agent ${agentId} is paused`);
       if ('after_image' in args) return errResult('unexpected host option');
+      if (args.mock_delivery) return deliveryFailure(args.mock_delivery);
+      if (cur.task_id === 'focus-replay') {
+        const step = recovery.get(windowId);
+        if (step && (!step.background || (name === 'invoke_element'
+          ? !step.tree || args.tree_id !== step.tree || args.element_id !== 'el-next'
+          : !step.snapshot || args.snapshot_id !== step.snapshot))) return deliveryFailure('not_sent');
+        if (step) recovery.delete(windowId);
+        if (name === 'click' && args.x === 41) {
+          recovery.set(windowId, { background: false });
+          return textResult({
+            dispatched: true, verification: { status: 'unverified', reason: diagnostic },
+            side_effects: { changed_foreground_window: true, focus_warning: diagnostic, dispatched_to_target: true,
+              moved_physical_cursor: false, modified_clipboard: false, may_have_executed: true },
+            next_step: 'observe_only_until_background', retry_automatically: false, extra: diagnostic,
+          });
+        }
+        if (name === 'click' && args.x === 42) {
+          recovery.set(windowId, { background: true });
+          return deliveryFailure('uncertain');
+        }
+        if (name === 'invoke_element') recovery.set(windowId, { background: false, done: true });
+      }
       if (name === 'click' && args.mock_paint_ms) paintedAt = performance.now() + args.mock_paint_ms;
       return textResult({
         ok: true,

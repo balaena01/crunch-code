@@ -17,7 +17,16 @@ import crypto from 'node:crypto';
 import { DATA_DIR } from './settings.js';
 import { isLocalRequest } from './security.js';
 import { Tokens, serveMcp, send, rpcError } from './mcp-serve.js';
-import { cursorSessionLabel, formatWindowId, resolveSessionCharacter, normalizeAssignedWindows } from './computer-use.js';
+import {
+  cursorSessionLabel,
+  formatWindowId,
+  normalizePixelDigest,
+  normalizeSwarmMouseIdentity,
+  normalizeUiTree,
+  resolveSessionCharacter,
+  normalizeAssignedWindows,
+  swarmMouseAgentId,
+} from './computer-use.js';
 
 export const CU_MCP_SERVER = 'crunch-mouse';
 export const CU_MCP_CODEX_SERVER = 'crunch_mouse';
@@ -243,6 +252,7 @@ export const CU_MCP_TOOLS = [
         window_id: { type: 'string' },
         text: { type: 'string' },
         cursor_id: { type: 'string', description: 'Optional cursor_id (auto-filled from assign_window).' },
+        snapshot_id: { type: 'string' },
         sensitive: { type: 'boolean' },
         verify: { type: 'boolean' },
       },
@@ -258,6 +268,7 @@ export const CU_MCP_TOOLS = [
         window_id: { type: 'string' },
         key: { type: 'string' },
         cursor_id: { type: 'string', description: 'Optional cursor_id (auto-filled from assign_window).' },
+        snapshot_id: { type: 'string' },
         modifiers: { type: 'array', items: { type: 'string' } },
       },
       required: ['window_id', 'key'],
@@ -272,6 +283,8 @@ export const CU_MCP_TOOLS = [
         window_id: { type: 'string' },
         element_id: { type: 'string' },
         cursor_id: { type: 'string', description: 'Optional cursor_id (auto-filled from assign_window).' },
+        snapshot_id: { type: 'string' },
+        tree_id: { type: 'string', description: 'Use the fresh get_ui_tree ID for this element after a focus change.' },
         action: { type: 'string', enum: ['invoke', 'set_value', 'toggle', 'expand', 'collapse', 'scroll', 'select'] },
         value: { type: 'string' },
         vertical: { type: 'integer' },
@@ -284,7 +297,7 @@ export const CU_MCP_TOOLS = [
   // ── Safety & resume tools (2) ──
   {
     name: 'resume',
-    description: 'Resume this session agent after being paused (Paused or PausedByHuman) so GUI actions can continue (rejected while emergency stop is active).',
+    description: 'Resume a paused agent only on explicit user instruction. Never resume automatically after focus changes or human intervention.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -307,16 +320,11 @@ export const CU_MCP_TOOL_NAMES = new Set(CU_MCP_TOOLS.map((t) => t.name));
 const READ_TOOLS = new Set(['list_windows', 'get_state', 'get_kernel_status', 'screenshot', 'get_ui_tree']);
 const ASK_FREE_TOOLS = new Set([...READ_TOOLS, 'update_task_progress', 'unassign_window']);
 const POINTER_ACTIONS = new Set(['click', 'drag', 'scroll']);
+const INPUT_ACTIONS = new Set([...POINTER_ACTIONS, 'move', 'type_text', 'press_key', 'invoke_element']);
 const FRAME_LIMITS = { max_width: 1280, max_height: 900 };
 const FRAME_BUDGET_MS = 1500;
 const CURSOR_AUTO_TOOLS = new Set([
-  'move',
-  'click',
-  'drag',
-  'scroll',
-  'type_text',
-  'press_key',
-  'invoke_element',
+  ...INPUT_ACTIONS,
   'screenshot',
   'get_ui_tree',
   'update_task_progress',
@@ -355,9 +363,50 @@ function sanitizePreviewArgs(name, args) {
 }
 
 // Compare the complete native identity, including the 64-bit process start time.
-function windowKey(value) {
+export function windowKey(value) {
   const match = /^(?:win|mac|macos|x11|way|wayland|native):([a-f0-9]{1,16}):(\d{1,10}):(\d{1,20})$/i.exec(formatWindowId(value));
   return match ? `${BigInt('0x' + match[1])}:${BigInt(match[2])}:${BigInt(match[3])}` : null;
+}
+
+const SWARM_SCREENSHOT_TARGETS = new Set(['window', 'client', 'sub_rect', 'ui_element']);
+const MAX_TRACKED_OBSERVATIONS = 64;
+
+function watchGrant(state, { agent_id, window_id, mode = 'ui_tree' }) {
+  if (!state || state.mode !== 'STRICT_ISOLATED') return { ok: false, blocked: 'wrong_mode' };
+  if (state.emergency_stopped === true) return { ok: false, blocked: 'emergency_stop', reason: state.emergency_stop_reason || null };
+  if (state.emergency_stopped !== false) return { ok: false, blocked: 'invalid_state' };
+  if (!Array.isArray(state.human_paused_agents) || state.human_paused_agents.some((p) => p && p.agent_id === agent_id)) {
+    return { ok: false, blocked: 'human_paused' };
+  }
+  if (!Array.isArray(state.paused_agents) || state.paused_agents.includes(agent_id)) {
+    return { ok: false, blocked: 'agent_paused' };
+  }
+  const key = windowKey(window_id);
+  if (!key) return { ok: false, blocked: 'invalid_window' };
+  const owners = normalizeAssignedWindows(state.window_owners).filter((o) => windowKey(o.window_id) === key);
+  if (owners.length !== 1 || owners[0].agent_id !== agent_id) return { ok: false, blocked: 'not_owner' };
+  const locks = Array.isArray(state.locks)
+    ? state.locks.filter((l) => l?.resource?.kind === 'window' && windowKey(l.resource.window_id) === key)
+    : [];
+  const lock = locks[0];
+  if (locks.length !== 1 || lock.holder !== agent_id || lock.mode !== 'exclusive_write' || !Number.isSafeInteger(lock.acquired_at_ms)) {
+    return { ok: false, blocked: 'no_lock' };
+  }
+  const cursors = Array.isArray(state.cursors)
+    ? state.cursors.filter((c) => c && c.agent_id === agent_id && windowKey(c.target_window ?? c.window_id) === key)
+    : [];
+  const cursor = cursors[0];
+  if (cursors.length !== 1 || !cursor.cursor_id || !['idle', 'working'].includes(cursor.status)) {
+    return { ok: false, blocked: 'no_cursor' };
+  }
+  const allowed = cursor.permissions?.allowed_ops;
+  if (Array.isArray(allowed)) {
+    const okOp = mode === 'pixel'
+      ? allowed.includes('screenshot')
+      : (allowed.includes('read_ui_tree') || allowed.includes('get_ui_tree'));
+    if (!okOp) return { ok: false, blocked: 'no_permission' };
+  }
+  return { ok: true, cursorId: cursor.cursor_id, acquiredAtMs: lock.acquired_at_ms };
 }
 
 function frameGrant(state, { agent_id, cursor_id, window_id }) {
@@ -378,6 +427,64 @@ function frameGrant(state, { agent_id, cursor_id, window_id }) {
   return lock.acquired_at_ms;
 }
 
+// Mouse diagnostics can contain app text. Only relay complete, known delivery
+// receipts for the failed input. Never infer delivery from an error message.
+function mouseFailure(name, err) {
+  if (!INPUT_ACTIONS.has(name)) {
+    return { error: hasRecovery(err?.data) || name === 'get_ui_tree' || name === 'screenshot'
+      ? 'Mouse observation failed. Check get_state before continuing.' : String(err?.message || err) };
+  }
+  const data = err?.tool === name && err.data;
+  if (data?.retry_automatically === false && typeof data.error === 'string') {
+    const { delivery, next_step, may_have_executed } = data;
+    if (delivery === 'uncertain' && may_have_executed === true && next_step === 'observe_before_new_action') {
+      return { error: 'Delivery uncertain. Check the target before continuing.', delivery,
+        may_have_executed, next_step, retry_automatically: false };
+    }
+    if (delivery === 'not_sent' && may_have_executed === undefined && next_step === 'observe_only_until_background') {
+      return { error: 'Input withheld. Observe until the target is in the background.', delivery,
+        next_step, retry_automatically: false };
+    }
+    if (delivery === 'duplicate_suppressed' && may_have_executed === undefined && next_step === undefined) {
+      return { error: 'Duplicate suppressed. Check the original result.', delivery, retry_automatically: false };
+    }
+  }
+  return { error: 'Mouse input failed. Check get_state and the target before continuing. Never resend.', retry_automatically: false };
+}
+
+function hasRecovery(result) {
+  return result?.next_step !== undefined || result?.retry_automatically !== undefined || result?.delivery !== undefined;
+}
+
+function dispatchSummary(r) {
+  const status = r.verification?.status;
+  return {
+    ...(typeof r.dispatched === 'boolean' ? { dispatched: r.dispatched } : {}),
+    ...(['verified', 'unverified', 'denied', 'failed'].includes(status) ? { verification: { status } } : {}),
+    ...(Number.isFinite(r.latency_ms) ? { latency_ms: r.latency_ms } : {}),
+    ...(r.wait_interrupted === true ? { wait_interrupted: true } : {}),
+  };
+}
+
+function focusResult(r) {
+  const effects = r.side_effects;
+  const side_effects = {};
+  for (const key of ['changed_foreground_window', 'dispatched_to_target', 'may_have_executed', 'moved_physical_cursor', 'modified_clipboard']) {
+    if (typeof effects?.[key] === 'boolean') side_effects[key] = effects[key];
+  }
+  if (effects?.focus_warning || r.focus_warning) side_effects.focus_warning = 'Check target focus before continuing.';
+  return {
+    ...dispatchSummary(r), side_effects, retry_automatically: false,
+    ...(r.interrupted === true ? { interrupted: true } : {}),
+    ...(r.retry_automatically === false && r.next_step === 'observe_only_until_background' &&
+      side_effects.changed_foreground_window ? { next_step: r.next_step } : {}),
+  };
+}
+
+function pickFields(source, fields) {
+  return Object.fromEntries(fields.map((k) => [k, source[k]]));
+}
+
 function observableDispatch(result, input) {
   const effects = result?.side_effects;
   return result?.dispatched === true && !result.error && !result.wait_interrupted && !result.focus_warning &&
@@ -395,7 +502,7 @@ function observableDispatch(result, input) {
 function frameContent({ parsed, images }, input) {
   const meta = parsed?.meta;
   const method = parsed?.status?.method;
-  if (parsed?.status?.status !== 'captured' || parsed.transfer?.kind !== 'full' ||
+  if (hasRecovery(parsed) || parsed?.status?.status !== 'captured' || parsed.transfer?.kind !== 'full' ||
       (parsed.agent_id !== undefined && parsed.agent_id !== input.agent_id) ||
       (parsed.cursor_id !== undefined && parsed.cursor_id !== input.cursor_id) ||
       !/^(?:wgc_(?:hw|warp)(?:_pooled|_cold)?|print_window(?:_fallback \(wgc(?:_pool)?: .+\))?|macos_sck|macos_screencapture|x11_composite_get_image|cdp_page_capture)$/.test(method) ||
@@ -456,13 +563,7 @@ function mouseHistory(emit, resolveCallFirst = false) {
       try {
         const r = JSON.parse(text);
         if (typeof r.dispatched === 'boolean') {
-          const status = r.verification?.status;
-          output = JSON.stringify({
-            dispatched: r.dispatched,
-            ...(['verified', 'unverified', 'denied', 'failed'].includes(status) ? { verification: { status } } : {}),
-            ...(Number.isFinite(r.latency_ms) ? { latency_ms: r.latency_ms } : {}),
-            ...(r.wait_interrupted === true ? { wait_interrupted: true } : {}),
-          });
+          output = JSON.stringify(dispatchSummary(r));
         }
       } catch { /* Never fall back to the raw payload. */ }
       return { type: 'tool.result', id, ok, summary: ok ? 'done' : 'failed', output };
@@ -567,10 +668,16 @@ export class ComputerUseHost {
     this._getStudio = typeof getStudio === 'function' ? getStudio : null;
     this._onTell = typeof onTell === 'function' ? onTell : null;
     this.tokens = new Tokens();
-    // agentId -> { cursorId: string | null, windows: Map<windowId, cursorId> }
+    // agentId -> { cursorId: string | null, windows: Map<windowKey, { windowId, cursorId }>, swarm, observations: Map }
     this.sessionState = new Map();
-    // turnId -> { agentId, windows: Set<windowId> }
+    // swarm runId -> Set<mouseAgentId>
+    this.swarmAgents = new Map();
+    // turnId -> { agentId, windows: Set<windowId>, observation }
     this.turnAssignments = new Map();
+    // Bounded audit map of issued snapshot/tree IDs -> { agentId, windowKey, invalidated }
+    // so stale IDs from ended runs, released windows, or other workers are always rejected.
+    this._recentObservations = new Map();
+    this._actionListeners = new Set();
     this._snapSeq = 0;
   }
 
@@ -582,12 +689,58 @@ export class ComputerUseHost {
     return !!(this.client && this.client.isAvailable());
   }
 
+  addActionListener(fn) {
+    if (typeof fn !== 'function') return () => {};
+    this._actionListeners.add(fn);
+    return () => this._actionListeners.delete(fn);
+  }
+
+  _notifyAction(info) {
+    for (const fn of this._actionListeners) {
+      try {
+        fn(info);
+      } catch {
+        /* listener isolation */
+      }
+    }
+  }
+
+  _ensureState(agentId, swarm = null) {
+    let st = this.sessionState.get(agentId);
+    if (!st) {
+      st = { cursorId: null, windows: new Map(), swarm: swarm || null, observations: new Map() };
+      this.sessionState.set(agentId, st);
+    } else if (swarm && !st.swarm) {
+      st.swarm = swarm;
+    }
+    return st;
+  }
+
   issue(owner, ctx = {}) {
     const turnId = ctx.turnId || String(owner || crypto.randomBytes(6).toString('hex'));
-    const agentId = String(ctx.agentId || ctx.sessionId || turnId);
+    let swarm = null;
+    let agentId;
+    if (ctx.swarm != null) {
+      swarm = normalizeSwarmMouseIdentity({
+        ...ctx.swarm,
+        sessionId: ctx.swarm.sessionId || ctx.sessionId,
+      });
+      const scoped = swarm ? swarmMouseAgentId(swarm) : null;
+      if (!scoped) throw new Error('Invalid Swarm Mouse identity');
+      agentId = scoped;
+      let group = this.swarmAgents.get(swarm.runId);
+      if (!group) {
+        group = new Set();
+        this.swarmAgents.set(swarm.runId, group);
+      }
+      group.add(agentId);
+      this._ensureState(agentId, swarm);
+    } else {
+      agentId = String(ctx.agentId || ctx.sessionId || turnId);
+    }
     const observation = { revision: 0, privateWindows: new Set() };
     if (typeof ctx.emit === 'function') recordedTurns.set(ctx.emit, observation);
-    const data = { ...ctx, turnId, agentId, observation };
+    const data = { ...ctx, turnId, agentId, ...(swarm ? { swarm } : { swarm: null }), observation };
     this.turnAssignments.set(turnId, { agentId, windows: new Set(), observation });
     const token = this.tokens.issue(owner, data);
     return {
@@ -595,6 +748,7 @@ export class ComputerUseHost {
       url: this.mcpUrl,
       turnId,
       agentId,
+      ...(swarm ? { swarm } : {}),
       revoke: () => {
         this.tokens.revokeToken(token);
         if (recordedTurns.get(ctx.emit) === observation) recordedTurns.delete(ctx.emit);
@@ -603,28 +757,326 @@ export class ComputerUseHost {
     };
   }
 
-  _rememberCursor(agentId, windowId, cursorId) {
-    let st = this.sessionState.get(agentId);
-    if (!st) {
-      st = { cursorId: null, windows: new Map() };
-      this.sessionState.set(agentId, st);
-    }
+  _rememberCursor(agentId, windowId, cursorId, swarm = null) {
+    const st = this._ensureState(agentId, swarm);
     if (cursorId) st.cursorId = cursorId;
-    if (windowId) st.windows.set(windowId, cursorId || st.cursorId || null);
+    if (windowId) {
+      const key = windowKey(windowId) || windowId;
+      st.windows.set(key, { windowId, cursorId: cursorId || st.cursorId || null });
+    }
   }
 
   _forgetWindow(agentId, windowId) {
     const st = this.sessionState.get(agentId);
     if (!st) return;
+    const key = windowKey(windowId) || windowId;
+    st.windows.delete(key);
     st.windows.delete(windowId);
+    for (const [obsId, meta] of st.observations) {
+      if (meta.windowKey === key) {
+        st.observations.delete(obsId);
+        const rec = this._recentObservations.get(obsId);
+        if (rec && rec.agentId === agentId) rec.invalidated = true;
+      }
+    }
     if (st.windows.size === 0) st.cursorId = null;
   }
 
   _resolveCursorId(agentId, windowId) {
     const st = this.sessionState.get(agentId);
     if (!st) return null;
-    if (windowId && st.windows.has(windowId)) return st.windows.get(windowId) || st.cursorId;
+    if (windowId) {
+      const key = windowKey(windowId) || windowId;
+      const entry = st.windows.get(key) || st.windows.get(windowId);
+      if (entry) return entry.cursorId || st.cursorId;
+      // For Swarm workers, never fall back to another window's cursor when a specific window is requested.
+      if (st.swarm) return null;
+    }
     return st.cursorId || null;
+  }
+
+  _isOwnedWindow(agentId, windowId) {
+    const st = this.sessionState.get(agentId);
+    const key = windowKey(windowId);
+    return !!(st && key && st.windows.has(key));
+  }
+
+  _isValidCursorFor(agentId, windowId, cursorId) {
+    if (!cursorId) return false;
+    const st = this.sessionState.get(agentId);
+    if (!st) return false;
+    if (windowId) {
+      const key = windowKey(windowId);
+      const entry = key ? st.windows.get(key) : null;
+      return !!(entry && (entry.cursorId === cursorId || (!entry.cursorId && st.cursorId === cursorId)));
+    }
+    if (st.cursorId === cursorId) return true;
+    for (const entry of st.windows.values()) {
+      if (entry.cursorId === cursorId) return true;
+    }
+    return false;
+  }
+
+  _recordObservation(agentId, windowId, id, kind, digests = null) {
+    if (!id || typeof id !== 'string') return;
+    const key = windowKey(windowId);
+    if (!key) return;
+    const st = this._ensureState(agentId);
+    const d = typeof digests === 'string'
+      ? { digest: digests }
+      : digests && typeof digests === 'object'
+        ? {
+          ...(digests.compactDigest ? { compactDigest: digests.compactDigest } : {}),
+          ...(digests.fullDigest ? { fullDigest: digests.fullDigest } : {}),
+          ...(digests.pixelDigest ? { pixelDigest: digests.pixelDigest } : {}),
+          ...(digests.digest ? { digest: digests.digest } : {}),
+        }
+        : {};
+    const entry = { agentId, windowKey: key, kind, at: Date.now(), invalidated: false, ...d };
+    st.observations.set(id, entry);
+    if (st.observations.size > MAX_TRACKED_OBSERVATIONS) {
+      const oldest = st.observations.keys().next().value;
+      if (oldest) st.observations.delete(oldest);
+    }
+    this._recentObservations.set(id, entry);
+    if (this._recentObservations.size > MAX_TRACKED_OBSERVATIONS * 4) {
+      const oldest = this._recentObservations.keys().next().value;
+      if (oldest) this._recentObservations.delete(oldest);
+    }
+  }
+
+  getObservationDigests(agentId, windowId, id) {
+    if (!agentId || !id || typeof id !== 'string') return null;
+    const key = windowKey(windowId);
+    if (!key) return null;
+    const st = this.sessionState.get(agentId);
+    const entry = st?.observations.get(id) || null;
+    if (!entry || entry.invalidated || entry.windowKey !== key) return null;
+    if (!entry.compactDigest && !entry.fullDigest && !entry.pixelDigest && !entry.digest) return null;
+    return {
+      compactDigest: entry.compactDigest || null,
+      fullDigest: entry.fullDigest || null,
+      pixelDigest: entry.pixelDigest || null,
+      digest: entry.fullDigest || entry.compactDigest || entry.pixelDigest || entry.digest || null,
+    };
+  }
+
+  getObservationDigest(agentId, windowId, id) {
+    return this.getObservationDigests(agentId, windowId, id)?.digest || null;
+  }
+
+  _validateObservationRef(agentId, windowId, id) {
+    if (!id || typeof id !== 'string') return true;
+    const key = windowKey(windowId);
+    if (!key) return false;
+    const recent = this._recentObservations.get(id);
+    if (recent && (recent.invalidated || recent.agentId !== agentId || recent.windowKey !== key)) {
+      return false;
+    }
+    for (const [ownerId, st] of this.sessionState) {
+      const meta = st.observations.get(id);
+      if (!meta) continue;
+      if (meta.invalidated || ownerId !== agentId || meta.windowKey !== key) return false;
+    }
+    return true;
+  }
+
+  getAssignedWindows(agentId) {
+    const st = this.sessionState.get(agentId);
+    if (!st) return [];
+    return [...st.windows.entries()].map(([key, v]) => ({
+      windowKey: key,
+      windowId: v.windowId,
+      cursorId: v.cursorId || st.cursorId || null,
+    }));
+  }
+
+  // Release every window owned by a single Mouse agent (leaves all other agents untouched).
+  async releaseAgent(agentId) {
+    if (!agentId) return [];
+    this.tokens.list = this.tokens.list.filter((e) => e.data?.agentId !== agentId);
+    for (const [tid, rec] of this.turnAssignments) {
+      if (rec.agentId === agentId) this.turnAssignments.delete(tid);
+    }
+    const targets = new Map();
+    const st = this.sessionState.get(agentId);
+    if (st) {
+      for (const obsId of st.observations.keys()) {
+        const rec = this._recentObservations.get(obsId);
+        if (rec && rec.agentId === agentId) rec.invalidated = true;
+      }
+      for (const [key, entry] of st.windows) {
+        targets.set(key, entry.windowId);
+      }
+      if (st.swarm?.runId) {
+        const group = this.swarmAgents.get(st.swarm.runId);
+        if (group) {
+          group.delete(agentId);
+          if (group.size === 0) this.swarmAgents.delete(st.swarm.runId);
+        }
+      }
+    }
+    if (this.client && this.client.isRunning()) {
+      try {
+        const res = await this.client.callTool('get_state', {}, { timeoutMs: 3000 });
+        for (const o of normalizeAssignedWindows(res?.state?.window_owners)) {
+          if (o.agent_id !== agentId) continue;
+          const key = windowKey(o.window_id) || o.window_id;
+          if (!targets.has(key)) targets.set(key, o.window_id);
+        }
+      } catch {
+        /* best effort live lookup */
+      }
+    }
+    this.sessionState.delete(agentId);
+    const released = [];
+    for (const windowId of targets.values()) {
+      try {
+        if (this.client && this.client.isRunning()) {
+          await this.client.unassignWindow({ agent_id: agentId, window_id: windowId });
+          released.push(windowId);
+        }
+      } catch {
+        /* already released or process stopped */
+      }
+    }
+    return released;
+  }
+
+  // Release every window owned by workers of one Swarm run (never touches parent session, GM, or other runs).
+  async releaseSwarmRun(runId, sessionId = null) {
+    if (!runId || !/^s[0-9a-f]{6}$/.test(String(runId))) return [];
+    const agents = new Set(this.swarmAgents.get(runId) || []);
+    for (const [aid, st] of this.sessionState) {
+      if (st.swarm?.runId === runId && (!sessionId || st.swarm.sessionId === sessionId)) {
+        agents.add(aid);
+      }
+    }
+    if (this.client && this.client.isRunning()) {
+      try {
+        const res = await this.client.callTool('get_state', {}, { timeoutMs: 3000 });
+        for (const o of normalizeAssignedWindows(res?.state?.window_owners)) {
+          const m = /^swarm:([^:]+):(s[0-9a-f]{6}):([A-E])$/.exec(o.agent_id);
+          if (m && m[2] === runId && (!sessionId || m[1] === sessionId)) {
+            agents.add(o.agent_id);
+          }
+        }
+      } catch {
+        /* best effort live lookup */
+      }
+    }
+    const released = [];
+    for (const aid of agents) {
+      const r = await this.releaseAgent(aid);
+      released.push(...r);
+    }
+    this.swarmAgents.delete(runId);
+    return released;
+  }
+
+  // Read-only observation for Swarm's window-turn watcher. Never starts Mouse, never injects input, never resumes.
+  async observeForWatch({ agentId, windowId, mode = 'ui_tree', compact = true, maxDepth = 5, maxNodes = 200, timeoutMs = 3000 } = {}) {
+    if (!agentId || !windowId) return { ok: false, blocked: 'invalid_args' };
+    if (!this.client || !this.client.isRunning()) return { ok: false, blocked: 'not_running' };
+    const key = windowKey(windowId);
+    if (!key) return { ok: false, blocked: 'invalid_window' };
+    const epoch = this.client.observationEpoch;
+    const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(3000, Math.round(timeoutMs)) : 3000;
+    const deadline = Date.now() + budget;
+    const stepOpts = (capMs) => {
+      const left = deadline - Date.now();
+      if (left <= 0) throw new Error('Watch observation timed out');
+      return { timeoutMs: Math.max(25, Math.min(capMs, left)), observationEpoch: epoch };
+    };
+    try {
+      const beforeRes = await this.client.callTool('get_state', {}, stepOpts(2500));
+      const before = watchGrant(beforeRes?.state, { agent_id: agentId, window_id: windowId, mode });
+      if (!before.ok) return before;
+      const cursorId = before.cursorId;
+      let observed;
+      if (mode === 'pixel') {
+        const raw = await this.client.callToolRaw('screenshot', {
+          agent_id: agentId,
+          cursor_id: cursorId,
+          window_id: windowId,
+          target: 'window',
+          max_width: 640,
+          max_height: 450,
+          format: 'png',
+          include_image: false,
+        }, stepOpts(3000));
+        const r = raw?.parsed;
+        if (!r || r.status?.status !== 'captured') return { ok: false, uncertain: true, reason: 'capture_failed' };
+        if (r.next_step === 'observe_only') return { ok: false, uncertain: true, reason: 'observe_only' };
+        if (!r.meta || windowKey(r.meta.window_id) !== key) return { ok: false, uncertain: true, reason: 'window_mismatch' };
+        if ((r.agent_id !== undefined && r.agent_id !== agentId) || (r.cursor_id !== undefined && r.cursor_id !== cursorId)) {
+          return { ok: false, uncertain: true, reason: 'identity_mismatch' };
+        }
+        const pixelDigest = normalizePixelDigest(r.pixel_digest);
+        if (pixelDigest === null) {
+          return { ok: false, uncertain: true, reason: 'no_pixel_digest' };
+        }
+        observed = {
+          ok: true,
+          mode: 'pixel',
+          windowId,
+          cursorId,
+          snapshotId: typeof r.meta.snapshot_id === 'string' ? r.meta.snapshot_id : null,
+          nextStep: r.next_step || null,
+          capturedAtMs: Number.isSafeInteger(r.meta.captured_at_ms) ? r.meta.captured_at_ms : Date.now(),
+          pixelDigest,
+          acquiredAtMs: before.acquiredAtMs,
+        };
+      } else {
+        const r = await this.client.callTool('get_ui_tree', {
+          agent_id: agentId,
+          cursor_id: cursorId,
+          window_id: windowId,
+          compact: compact !== false,
+          max_depth: maxDepth,
+          max_nodes: maxNodes,
+        }, stepOpts(3000));
+        if (!r || typeof r !== 'object') return { ok: false, uncertain: true, reason: 'empty_tree' };
+        if (r.next_step === 'observe_only') return { ok: false, uncertain: true, reason: 'observe_only' };
+        if (r.window_id !== undefined && windowKey(r.window_id) !== key) return { ok: false, uncertain: true, reason: 'window_mismatch' };
+        if ((r.agent_id !== undefined && r.agent_id !== agentId) || (r.cursor_id !== undefined && r.cursor_id !== cursorId)) {
+          return { ok: false, uncertain: true, reason: 'identity_mismatch' };
+        }
+        observed = {
+          ok: true,
+          mode: 'ui_tree',
+          compact: compact !== false,
+          windowId,
+          cursorId,
+          treeId: typeof r.tree_id === 'string' ? r.tree_id : null,
+          nextStep: r.next_step || null,
+          capturedAtMs: Number.isSafeInteger(r.captured_at_ms) ? r.captured_at_ms : Date.now(),
+          tree: r,
+          acquiredAtMs: before.acquiredAtMs,
+        };
+      }
+      const afterRes = await this.client.callTool('get_state', {}, stepOpts(2500));
+      const after = watchGrant(afterRes?.state, { agent_id: agentId, window_id: windowId, mode });
+      if (!after.ok) return after;
+      if (after.cursorId !== cursorId || after.acquiredAtMs !== before.acquiredAtMs || this.client.observationEpoch !== epoch) {
+        return { ok: false, uncertain: true, reason: 'state_changed' };
+      }
+      if (observed.treeId) {
+        const norm = normalizeUiTree(observed.tree);
+        this._recordObservation(agentId, windowId, observed.treeId, 'tree', {
+          compactDigest: norm.compactDigest,
+          fullDigest: norm.fullDigest,
+        });
+      }
+      if (observed.snapshotId) {
+        this._recordObservation(agentId, windowId, observed.snapshotId, 'snapshot', {
+          pixelDigest: observed.pixelDigest || null,
+        });
+      }
+      return observed;
+    } catch {
+      return { ok: false, uncertain: true, reason: 'observe_error' };
+    }
   }
 
   // Called when a turn is aborted (signal.aborted): releases every window newly assigned during that turn.
@@ -751,6 +1203,63 @@ export class ComputerUseHost {
     const afterImage = args.after_image;
     delete args.after_image;
 
+    // Enforce strict per-worker window, cursor, and observation isolation for Swarm agents.
+    if (ctx.swarm) {
+      const suppliedCursor = typeof args.cursor_id === 'string' && args.cursor_id.trim() ? args.cursor_id.trim() : null;
+      if (INPUT_ACTIONS.has(name)) {
+        if (!this._isOwnedWindow(agentId, args.window_id)) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'Window is not assigned to this Swarm worker. Call assign_window first.', retry_automatically: false }) }],
+          };
+        }
+        if (suppliedCursor && !this._isValidCursorFor(agentId, args.window_id, suppliedCursor)) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'Unauthorized or stale cursor_id for this Swarm worker.', retry_automatically: false }) }],
+          };
+        }
+        if ((args.snapshot_id && !this._validateObservationRef(agentId, args.window_id, args.snapshot_id)) ||
+            (args.tree_id && !this._validateObservationRef(agentId, args.window_id, args.tree_id))) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'Stale or mismatched observation ID for this Swarm worker or window.', retry_automatically: false }) }],
+          };
+        }
+      } else if (name === 'unassign_window') {
+        if (!this._isOwnedWindow(agentId, args.window_id)) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'Cannot unassign a window not owned by this Swarm worker.' }) }],
+          };
+        }
+      } else if (name === 'screenshot' || name === 'get_ui_tree') {
+        if (name === 'screenshot' && args.target !== undefined && !SWARM_SCREENSHOT_TARGETS.has(String(args.target))) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'Swarm workers may only capture their own assigned window.' }) }],
+          };
+        }
+        if (!this._isOwnedWindow(agentId, args.window_id)) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'Swarm workers may only observe their own assigned window.' }) }],
+          };
+        }
+        if (suppliedCursor && !this._isValidCursorFor(agentId, args.window_id, suppliedCursor)) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ error: 'Unauthorized or stale cursor_id for this Swarm worker.' }) }],
+          };
+        }
+      } else if (name === 'update_task_progress' && suppliedCursor && !this._isValidCursorFor(agentId, null, suppliedCursor)) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ error: 'Unauthorized or stale cursor_id for this Swarm worker.' }) }],
+        };
+      }
+    }
+
     // Auto-fill cursor_id from session state when omitted.
     if (CURSOR_AUTO_TOOLS.has(name) && !args.cursor_id) {
       const remembered = this._resolveCursorId(agentId, args.window_id || null);
@@ -815,7 +1324,7 @@ export class ComputerUseHost {
           window_id: windowId,
           auto_create_cursor: true,
           character_id: profile.character_id,
-          character_name: cursorSessionLabel(ctx.session),
+          character_name: cursorSessionLabel(ctx.session, ctx.swarm || null),
           ...(profile.icon_path ? { icon_path: profile.icon_path } : {}),
           ...(args.task_id ? { task_id: String(args.task_id) } : {}),
           ...(Array.isArray(args.allowed_ops) ? { allowed_ops: args.allowed_ops.map(String) } : {}),
@@ -823,8 +1332,9 @@ export class ComputerUseHost {
         };
         const res = await this.client.assignWindow(payload);
         const cursorId = (res && res.cursor && res.cursor.cursor_id) || null;
-        this._rememberCursor(agentId, windowId, cursorId);
+        this._rememberCursor(agentId, windowId, cursorId, ctx.swarm || null);
         this.turnAssignments.get(ctx.turnId)?.windows.add(windowId);
+        this._notifyAction({ agentId, swarm: ctx.swarm || null, windowId, name });
         return {
           content: [{ type: 'text', text: JSON.stringify({ ...res, agent_id: agentId, character: profile }) }],
         };
@@ -837,19 +1347,65 @@ export class ComputerUseHost {
         this._forgetWindow(agentId, windowId);
         const rec = ctx.turnId ? this.turnAssignments.get(ctx.turnId) : null;
         if (rec) rec.windows.delete(windowId);
+        this._notifyAction({ agentId, swarm: ctx.swarm || null, windowId, name });
         return { content: [{ type: 'text', text: JSON.stringify(res) }] };
       }
 
-      if (name === 'get_ui_tree') {
+      if (name === 'get_ui_tree' || name === 'screenshot') {
+        if (ctx.swarm && this.client?.isRunning()) {
+          const stRes = await this.client.callTool('get_state', {}, { timeoutMs: 2500 });
+          const reqKey = windowKey(args.window_id);
+          const owners = normalizeAssignedWindows(stRes?.state?.window_owners).filter((o) => windowKey(o.window_id) === reqKey);
+          if (!reqKey || owners.length !== 1 || owners[0].agent_id !== agentId) {
+            this._forgetWindow(agentId, args.window_id);
+            return {
+              isError: true,
+              content: [{ type: 'text', text: JSON.stringify({ error: 'Window is no longer exclusively owned by this Swarm worker.' }) }],
+            };
+          }
+        }
         const payload = { ...args, agent_id: agentId };
-        const res = await this.client.callTool('get_ui_tree', payload);
-        return { content: [{ type: 'text', text: wrapUntrusted(JSON.stringify(res)) }] };
-      }
-
-      if (name === 'screenshot') {
-        const payload = { ...args, agent_id: agentId };
-        const raw = await this.client.callToolRaw('screenshot', payload);
-        const meta = raw.parsed && typeof raw.parsed === 'object' ? { ...raw.parsed } : { text: raw.text };
+        const tree = name === 'get_ui_tree';
+        const epoch = this.client.observationEpoch;
+        const revision = ctx.observation.revision;
+        const raw = tree ? null : await this.client.callToolRaw(name, payload);
+        const r = tree ? await this.client.callTool(name, payload) : raw.parsed;
+        let hint;
+        if (hasRecovery(r)) {
+          // Never promote a stale, mismatched or malformed observation to a new input.
+          const key = windowKey(args.window_id);
+          const id = tree ? r.tree_id : r.meta?.snapshot_id;
+          if (!key || windowKey(tree ? r.window_id : r.meta?.window_id) !== key ||
+              (r.agent_id !== undefined && r.agent_id !== agentId) ||
+              (r.cursor_id !== undefined && r.cursor_id !== args.cursor_id) ||
+              ctx.signal?.aborted || this.turnAssignments.get(ctx.turnId)?.observation !== ctx.observation ||
+              epoch !== this.client.observationEpoch || revision !== ctx.observation.revision ||
+              typeof id !== 'string' || !(tree ? /^tree-\d+$/.test(id) : /^snap-\d+$/.test(id))) {
+            throw new Error('Invalid Mouse observation');
+          }
+          const confirmed = r.retry_automatically === false && r.next_step === 'verify_then_finish_or_take_new_step' &&
+            r.delivery === undefined && (tree || r.status?.status === 'captured');
+          hint = { retry_automatically: false, next_step: confirmed ? r.next_step : 'observe_only' };
+          if (tree && confirmed) hint.tree_id = id;
+        }
+        if (tree) {
+          if (typeof r?.tree_id === 'string') {
+            const norm = normalizeUiTree(r);
+            this._recordObservation(agentId, args.window_id, r.tree_id, 'tree', {
+              compactDigest: norm.compactDigest,
+              fullDigest: norm.fullDigest,
+            });
+          }
+          // Separate recovery instructions from untrusted app text.
+          const data = hint ? pickFields(r, ['window_id', 'captured_at_ms', 'untrusted_external_data', 'compact',
+            'total_nodes', 'shown_nodes', 'elements', 'element_count', 'root']) : r;
+          const prefix = hint ? JSON.stringify(hint) + '\n' : '';
+          return { content: [{ type: 'text', text: prefix + wrapUntrusted(JSON.stringify(data)) }] };
+        }
+        if (typeof r?.meta?.snapshot_id === 'string') this._recordObservation(agentId, args.window_id, r.meta.snapshot_id, 'snapshot');
+        const meta = hint ? { ...hint, ...pickFields(r, ['untrusted_external_data', 'status', 'transfer', 'base64_bytes_len',
+          'meta', 'mime_type', 'pixel_digest', 'diff', 'png_bytes_len', 'image_bytes_len']) }
+          : r && typeof r === 'object' ? { ...r } : { text: raw.text };
         const firstImg = raw.images[0] || null;
         if (firstImg && ctx.scratch) {
           try {
@@ -889,8 +1445,16 @@ export class ComputerUseHost {
         (args.sensitive === undefined || args.sensitive === false) &&
         Object.keys(args).every((k) => Object.hasOwn(schema, k));
       const res = await this.client.callTool(name, payload);
+      if (INPUT_ACTIONS.has(name) && res?.dispatched === true) {
+        this._notifyAction({ agentId, swarm: ctx.swarm || null, windowId: args.window_id, name });
+      }
+      if (INPUT_ACTIONS.has(name) && (hasRecovery(res) || res?.side_effects?.changed_foreground_window ||
+          res?.side_effects?.focus_warning || res?.focus_warning)) {
+        return { content: [{ type: 'text', text: JSON.stringify(focusResult(res)) }] };
+      }
       if (capture && observableDispatch(res, payload)) {
         const { info, image } = await this._afterAction(ctx, payload, revision, epoch);
+        if (info?.snapshot_id) this._recordObservation(agentId, args.window_id, info.snapshot_id, 'snapshot');
         const attach = image && canAttach();
         const content = [{ type: 'text', text: JSON.stringify({ ...res, after_image: image && !attach ? { status: 'skipped' } : info }) }];
         if (attach) {
@@ -903,7 +1467,7 @@ export class ComputerUseHost {
     } catch (err) {
       return {
         isError: true,
-        content: [{ type: 'text', text: JSON.stringify({ error: String((err && err.message) || err) }) }],
+        content: [{ type: 'text', text: JSON.stringify(mouseFailure(name, err)) }],
       };
     }
   }
@@ -944,6 +1508,9 @@ export class ComputerUseHost {
     this.tokens.list.length = 0;
     this.turnAssignments.clear();
     this.sessionState.clear();
+    this.swarmAgents.clear();
+    this._recentObservations.clear();
+    this._actionListeners.clear();
     if (this.client) this.client.stop();
   }
 }

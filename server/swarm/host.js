@@ -29,12 +29,13 @@ function keepAlive(res) {
 export class SwarmHost {
   // settings: the model registry; runner: server/index.js runTurn; config(): the orchestrator config (GUILD → SETTINGS)
   // mcpUrl: where Claude Code / Codex agents reach the board (POST /api/swarm/mcp, server/swarm/mcp.js)
-  constructor({ settings, runner, config, harnesses = null, mcpUrl = '' }) {
+  constructor({ settings, runner, config, harnesses = null, mcpUrl = '', mouse = null }) {
     this.settings = settings;
     this.runner = runner;
     this.harnesses = harnesses;
     this.config = typeof config === 'function' ? config : () => ({});
     this.mcpUrl = mcpUrl;
+    this.mouse = mouse;
     this.tokens = new SwarmTokens(); // each Claude Code / Codex agent's own token
     this.bySession = new Map();
     this.resuming = new Set();
@@ -51,6 +52,7 @@ export class SwarmHost {
       await sw.play();
     } finally {
       this.tokens.revoke(sw);
+      await sw.cleanupMouse?.().catch(() => {});
       if (this.bySession.get(opts.s.id) === sw) this.bySession.delete(opts.s.id);
       // the AGENT LOGs' live readers: the Swarm is over
       for (const a of sw.agents.values()) {
