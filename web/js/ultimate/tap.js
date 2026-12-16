@@ -199,8 +199,8 @@ function castDial(parent,uniforms) {
 }
 
 export class CounterBell {
-  constructor({scene,moving,uniforms,defines,arena,button,canvas,pick,clear,signal,redraw,guide,onStrike}) {
-    Object.assign(this,{arena,button,canvas,clear,redraw,guide,onStrike});
+  constructor({scene,moving,uniforms,defines,arena,button,canvas,pick,clear,signal,redraw,guide,onStrike,drinks}) {
+    Object.assign(this,{arena,button,canvas,clear,redraw,guide,onStrike,drinks});
     this.kit=new Objects3D(scene,uniforms,{...defines,COUNTERTOP:1},768,256);
     this.group=this.kit.group;
     position(this.kit);
@@ -238,7 +238,7 @@ export class CounterBell {
       if (name!=='tap' && !name?.startsWith('pin-')) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       this.id=e.pointerId;
-      this.strike(name);
+      this.strike(name,null,e.currentTarget===button);
     };
     const wheel=e=>{
       if (this.disabled || !this.clear() || e.ctrlKey) return;
@@ -251,6 +251,9 @@ export class CounterBell {
       a.lastWheel=a.t;
       a.wheelAttack(a.h*(e.clientY-canvas.getBoundingClientRect().top)/canvas.clientHeight);
     };
+    button.addEventListener('keydown',e=>{
+      if (e.repeat && (e.key==='Enter' || e.key===' ')) e.preventDefault();
+    },{signal});
     for (const el of [button,canvas]) {
       el.addEventListener('pointerdown',start,{signal});
       el.addEventListener('wheel',wheel,{passive:false,signal});
@@ -271,7 +274,7 @@ export class CounterBell {
     this.button.removeAttribute('data-held');
     this.redraw();
   }
-  strike(key='tap',contact=null) {
+  strike(key='tap',contact=null,fromButton=false) {
     if (this.disabled || !this.clear() || (contact && this.held)) return;
     const a=this.arena;
     const pin=key!=='tap'?targets(a)[Number(key.slice(4))]:null;
@@ -281,6 +284,9 @@ export class CounterBell {
     this.pressed=key;
     if (this.held) this.button.setAttribute('data-held','');
     const bounds=a.c.getBoundingClientRect();
+    // Reserve the old rack before a.click can serve a new RUSH glass.
+    const count=fromButton ? this.drinks.takeAll(this.down/1000) : 0;
+    const reward=this.batchReward=count ? [] : null;
     // Only attach an immediate payout to the touch. Delayed loot belongs
     // on the bell meter and must never reuse a stale pointer position.
     this.contact=contact;
@@ -290,7 +296,12 @@ export class CounterBell {
     } finally {
       this.contact=null;
       this.striking=false;
+      this.batchReward=null;
       if (!this.held) a.cancelHold();
+    }
+    if (count) {
+      this.drinks.countSips(count);
+      this.showRush(...reward);
     }
     this.redraw();
   }
@@ -318,7 +329,8 @@ export class CounterBell {
         {opacity:1,transform:'translate(-50%,calc(-100% - 30px))',offset:.62},
         {opacity:0,transform:'translate(-50%,calc(-100% - 57px))'}],{duration:750,easing:'ease-out'});
     }
-    this.showRush(plus,crit);
+    if (this.batchReward) this.batchReward.push(plus,crit);
+    else this.showRush(plus,crit);
   }
   showRush(plus='',crit=false) {
     const a=this.arena;

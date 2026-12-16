@@ -44,7 +44,7 @@ export class ArenaWrite {
     this.pop(x, y, `JACKPOT ×${Wr.jackpots}`, C.lemon, 26);
     // each jackpot in a turn escalates: JACKPOT → DOUBLE → TRIPLE → ...
     const JP = ['JACKPOT!', 'DOUBLE JACKPOT!!', 'TRIPLE JACKPOT!!!'];
-    this.celebrate(Math.min(4, 1 + Wr.jackpots), JP[Wr.jackpots - 1] || `JACKPOT ×${Wr.jackpots}!!!!`, { sub: `+${fmt(Math.ceil(15 * Wr.jackpots * this.econ.effect('dividend')))} ◆`, color: '#ffd23f', rainbow: Wr.jackpots >= 4, x, y, kind: 'money' });
+    this.celebrate(Math.min(4, 1 + Wr.jackpots), JP[Wr.jackpots - 1] || `JACKPOT ×${Wr.jackpots}!!!!`, { sub: `+${fmt(Math.ceil(15 * Wr.jackpots * this.econ.effect('dividend')))} ◆`, color: '#ffd23f', rainbow: Wr.jackpots >= 4, x, y, kind: 'money', award: 'jackpot' });
     this.spawn(x, y, 50, { colors: [C.lemon, '#fff3a8', C.orange], speed: 420, g: 600, life: 1.4, kind: 'coin' });
     this.spawn(x, y, 30, { colors: [C.lemon, '#fff'], speed: 300, g: 100, life: 0.8 });
     this.loot(Math.ceil(15 * Wr.jackpots * this.econ.effect('dividend')), x, y, 12);
@@ -74,7 +74,7 @@ export class ArenaWrite {
     Wr.peak = 0;
     Wr.glow = 1;
     this.pop(this.w / 2, this.h * 0.45, `CASH OUT! +${fmt(bonus)}`, C.lemon, 24);
-    this.celebrate(3, 'CASH OUT!', { sub: `+${fmt(bonus)} ◆`, color: '#ffd23f', x: this.w / 2, y: this.h * 0.6, kind: 'money' });
+    this.celebrate(3, 'CASH OUT!', { sub: `+${fmt(bonus)} ◆`, color: '#ffd23f', x: this.w / 2, y: this.h * 0.6, kind: 'money', award: 'cashout' });
     this.shake = Math.max(this.shake, 10);
     this.loot(bonus, this.w / 2, this.h * 0.7, 20);
   }

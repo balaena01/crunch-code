@@ -23,11 +23,14 @@ import { HostMotion, customNeck, eyelids, setCustomHead, touchesHost } from '../
 import { Shift } from '../web/js/ultimate/shift.js';
 import { jobs,patterns } from '../web/js/ultimate/activity.js';
 import { testEffects } from './lib/ultimate-effects.mjs';
+import { testAwardRecipes,checkAwardNotices } from './lib/ultimate-awards.mjs';
 import { testDynamics } from './lib/ultimate-dynamics.mjs';
 import { Drinks } from '../web/js/ultimate/drinks.js';
+import { CounterBell } from '../web/js/ultimate/tap.js';
 import { Arena } from '../web/js/arena.js';
 
 testEffects();
+testAwardRecipes();
 testDynamics();
 
 // Stage six and overdrive are separate awards even though audio stops at five.
@@ -43,7 +46,7 @@ for (const track of ['combo','chain','battle']) {
     assert.equal(cup.material.uniforms.phase.value,Math.max(0,stage-6)/6);
     assert.equal(cup.geometry,bar.shapes.get(recipe.type));
     shapes.add(recipe.type);
-    assert.equal(bar.row.length,Math.min(stage,6));
+    assert.equal(bar.row.length,stage);
   }
   assert.equal(shapes.size,4);
   bar.resize(390/844,true,true);
@@ -51,7 +54,7 @@ for (const track of ['combo','chain','battle']) {
     bar.serve({track,stage:6,look},10,true);
     assert.equal(bar.row.at(-1).material.uniforms.finishTier.value,look);
   }
-  assert.equal(bar.row.length,3);
+  assert.equal(bar.row.length,track==='battle'?10:8);
   bar.serve({rush:3},11,true);
   assert.equal(bar.row.at(-1).material.uniforms.finishTier.value,0);
   assert.equal(bar.row.at(-1).material.uniforms.phase.value,0);
@@ -77,6 +80,167 @@ for (const aspect of [1024/768,1.5,1459/880,16/9,390/844]) {
   bar.dispose();
 }
 
+// Probe the actual triangles under the foot, independently of the target calculation.
+function onWood(bar,cup) {
+  const pos=cup.position.clone();
+  cup.geometry.computeBoundingBox();
+  pos.y+=cup.geometry.boundingBox.min.y*cup.scale.y;
+  assert(Math.abs(pos.y-.86)<1e-6,'foot rests directly on the walnut');
+  const radius=.4*cup.scale.x;
+  assert(pos.z-radius>.367 && pos.z+radius<.968);
+  assert(pos.x-radius>printer.x+.13 || pos.z-radius>printer.z+.12,'clear of the ticket printer');
+  assert(pos.x>-.46 || pos.z-radius>.68,'clear of the card stand');
+  assert(pos.x+cup.scale.x*.52<.158 || pos.z+radius<.65,'clear of the bell');
+  for (const trim of [.348,.364,.789,.798,.971])
+    assert(Math.abs(pos.z-trim)>.335*cup.scale.x+.0025,'foot clear of brass inlay');
+  for (const other of bar.row) {
+    if (other===cup || !other.visible || other.position.y>.861) continue;
+    assert(pos.distanceTo(other.position)>.9*Math.max(cup.scale.x,other.scale.x),'separate places and landings');
+  }
+}
+
+// The front glass can cover the wax without touching the letter on the wood.
+for (const [aspect,phone,log] of [[390/844,true,false],[1065/1054,false,false],[1459/880,false,true]]) {
+  const sliding={value:0},seal={value:new T.Vector3()};
+  const paid=[];
+  const bar=new Drinks(new T.Group(),{sliding,seal},{tapBase:()=>2,countRush:()=>false,econ:{add:n=>paid.push(n)}});
+  bar.resize(aspect,phone,phone);
+  for (let i=0;i<bar.limit;i++) bar.serve(i%2?{rarity:3}:{rush:1},0,true);
+  bar.update(1,true,false,log);
+  const seats=bar.row.map(m=>m.position.clone());
+  const eye=new T.Vector3(bar.front.x,bar.front.y,bar.front.z);
+  const wax=new T.Vector3(-.08,.872,.705);
+  const front=bar.row.filter(m=>m.position.z===seats[0].z);
+  const distance=m=>Math.abs(m.position.x-eye.x-(wax.x-eye.x)*(eye.z-m.position.z)/(eye.z-wax.z));
+  const blocker=front.sort((a,b)=>distance(a)-distance(b))[0];
+  const ray=new T.Ray(eye,blocker.position.clone().add(new T.Vector3(0,.035,0)).sub(eye).normalize());
+  const queue=[];
+  enqueue(queue,'report',0);
+  let fades=0;
+  for (let i=158;i<=311;i++) {
+    const action=handoff(queue,i/100);
+    if (action.seal) seal.value.fromArray(action.seal);
+    sliding.value=action.envelope?action.slide*(1-action.leave):0;
+    const before=blocker.visible;
+    bar.update(i/100,true,false,log);
+    if (before && !blocker.visible) fades++;
+    if (i===245) {
+      assert(!blocker.visible && blocker.material.uniforms.clearance.value<=.01);
+      assert.notEqual(bar.pick(ray),blocker.userData.action);
+      assert(!bar.sip(blocker.userData.action,2.45));
+      assert(front.some(m=>m.material.uniforms.clearance.value===1),'unrelated glasses remain opaque');
+    }
+  }
+  assert.equal(fades,1,'no second blink while the letter leaves');
+  assert(bar.row.every((m,i)=>m.visible && m.position.equals(seats[i])));
+  assert.equal(bar.pick(ray),blocker.userData.action);
+  sliding.value=1;
+  seal.value.set(-.08,.866,.705);
+  bar.update(4,true,false,log);
+  assert.equal(bar.takeAll(4),bar.limit);
+  assert(bar.flying.every(m=>m.material.uniforms.clearance.value===1));
+  bar.serve({rush:1},4,true);
+  sliding.value=0;
+  bar.update(6,true,false,log);
+  assert.deepEqual(paid,Array(bar.limit).fill(20));
+  assert(bar.row.length===1 && bar.row[0].position.equals(seats[0]));
+  bar.dispose();
+}
+
+// A place belongs to its cup until pickup. Order changes must not move a neighbour.
+for (const [aspect,portrait,lite,columns] of [[1459/880,false,false,9],[1065/1054,false,false,8],[4/3,false,false,8],[1.7,false,true,8],[390/844,true,true,5],[.38,true,true,4]]) {
+  const paid=[];
+  const arena={t:1,rush:{n:0,at:-9,stage:0,best:0},countRush:Arena.prototype.countRush,
+    tapBase:()=>2,econ:{add:n=>paid.push(n)}};
+  const sliding={value:0}, seal={value:new T.Vector3(-.08,.866,.705)};
+  const bar=new Drinks(new T.Group(),{sliding,seal},arena);
+  bar.resize(aspect,portrait,lite);
+  assert.equal(bar.limit,3*columns);
+  const positions=new Map(),survivors=new Map();
+  function stationary() {
+    for (const [cup,{place,position}] of survivors) {
+      assert(bar.row.includes(cup),'unpicked cup must stay on the counter');
+      assert.equal(cup.userData.place,place,'same cup keeps its place');
+      assert.equal(cup.position.distanceTo(position),0,'same cup keeps its coordinates');
+    }
+    for (const m of bar.row) {
+      const place=m.userData.place;
+      if (!survivors.has(m)) survivors.set(m,{place,position:m.position.clone()});
+      if (!positions.has(place)) positions.set(place,m.position.clone());
+      assert.equal(m.position.distanceTo(positions.get(place)),0,'fixed place '+place);
+    }
+    assert.equal(new Set(bar.row.map(m=>m.userData.place)).size,bar.row.length);
+  }
+  for (let i=0;i<bar.limit;i++) {
+    bar.serve({rush:i%5+1},0,true);
+    bar.update(1,true,false);
+    stationary();
+  }
+  for (const log of portrait?[false]:[true,false]) {
+    bar.update(1,true,false,log);
+    assert.equal(bar.root.children.length,bar.pool.length+2,'only glasses and two particle meshes');
+    const f=framing(aspect,log?'log':'desk',portrait);
+    const eye=new T.Vector3(f.x,f.y,f.z);
+    for (const m of bar.row) {
+      onWood(bar,m);
+      const aim=m.position.clone();
+      aim.y+=m.scale.y*.55;
+      assert.equal(bar.pick(new T.Ray(eye,aim.sub(eye).normalize())),m.userData.action,'each row is reachable');
+    }
+  }
+  sliding.value=1;
+  bar.update(1,true,false);
+  assert(bar.row.some(m=>!m.visible) && bar.row.some(m=>m.visible),'clear just the path of the letter');
+  sliding.value=0;
+  bar.update(1,true,false);
+  assert(bar.row.every(m=>m.visible));
+  stationary();
+  const middle=columns+Math.floor(columns/2);
+  const holes=new Set();
+  for (const place of [middle,0,bar.limit-1]) {
+    const cup=bar.row.find(m=>m.userData.place===place);
+    assert(bar.sip(cup.userData.action,2));
+    survivors.delete(cup);
+    holes.add(place);
+    bar.update(2.01,true,false);
+    stationary();
+  }
+  let now=2.02;
+  while (holes.size) {
+    bar.serve({rarity:4},now,false);
+    const next=bar.row.at(-1);
+    const place=next.userData.place;
+    assert(holes.delete(place),'only an empty place can be refilled');
+    assert(!bar.flying.includes(next));
+    bar.update(now+.1,true,false);
+    if (!next.userData.slide) assert(next.position.y>positions.get(place).y);
+    else assert(next.position.x<positions.get(place).x);
+    now+=.18;
+  }
+  bar.update(3.3,true,false);
+  stationary();
+  assert.equal(bar.flying.length,3);
+  assert.equal(paid.length,0);
+  bar.serve({rush:3},3.3,true);
+  bar.update(3.9,true,false);
+  stationary();
+  assert.deepEqual(paid,[20,20,20,20]);
+  const selected=bar.row.find(m=>m.userData.place===middle);
+  assert(bar.sip(selected.userData.action,4));
+  survivors.delete(selected);
+  bar.update(5.6,true,false);
+  stationary();
+  bar.serve({rush:4},6,true);
+  bar.update(6,true,false);
+  assert.equal(bar.row.at(-1).userData.place,middle);
+  stationary();
+  bar.result({scene:'clear',res:{cleared:true}},7,false);
+  assert.equal(bar.spray.material.uniforms.amount.value,bar.limit);
+  assert(bar.spray.geometry.drawRange.count<=bar.spray.geometry.attributes.position.count);
+  assert.equal(paid.length,5);
+  bar.dispose();
+}
+
 for (const phone of [false,true]) {
   const hits=[];
   const paid=[];
@@ -99,52 +263,55 @@ for (const phone of [false,true]) {
   assert.equal(new Set(bar.row.map(m=>m.geometry)).size,3);
   assert.equal(bar.row.length,3,'one glass per reveal');
   const gold=bar.row[1];
-  const ray=new T.Ray(new T.Vector3(gold.position.x,.9,2),new T.Vector3(0,0,-1));
+  const ray=new T.Ray(new T.Vector3(gold.position.x,gold.position.y+gold.scale.y*.55,2),new T.Vector3(0,0,-1));
   bar.sip(bar.pick(ray),2);
   bar.sip(gold.userData.action,2.1);
   assert.equal(arena.rush.n,1,'count immediately and ignore a second hit on the same glass');
   bar.update(2.4,true,false);
   const fill=gold.material.uniforms.fill;
   assert(gold.rotation.x>0 && fill.value>0 && fill.value<.5);
-  assert.equal(gold.scale.x,bar.size);
+  assert.equal(gold.scale.x,bar.places[1].size);
   const hand=gold.position.clone();
   bar.update(2.83,true,false);
   assert.equal(fill.value,0);
   assert(gold.visible && gold.rotation.x===0);
   bar.update(3.16,true,false);
   assert(gold.position.z<hand.z && gold.position.y>hand.y && !fill.value);
-  assert(!hits.length && !bar.shards.visible);
+  assert.deepEqual(hits,['glassPickup']);
+  assert(!bar.shards.visible);
   assert.deepEqual(paid,[],'no credit before landing');
   assert.deepEqual(impacts,[]);
   bar.update(3.47,true,false);
   assert.deepEqual(paid,[[20,'click']],'a double click pays once');
   assert(bar.shards.visible && !bar.spray.visible && !gold.visible);
-  assert.deepEqual(hits,['glass']);
+  assert.deepEqual(hits,['glassPickup','glass']);
   assert.deepEqual(impacts,[[gold.userData.target,3470]]);
   bar.update(3.85,true,false);
   assert(!bar.shards.visible);
   assert.equal(bar.row.length,2);
   assert(!bar.row.includes(gold) && bar.row.includes(mug));
-  for (let i=0;i<12;i++) bar.serve({rarity:5,id:i+1},3.9,false);
+  while (bar.row.length<bar.limit) bar.serve({rarity:5,id:bar.row.length+1},3.9,false);
   bar.update(5.3,true,false);
   const flying=bar.row[0];
   bar.sip(flying.userData.action,5.3);
   bar.serve({rush:2},5.4,true);
   bar.update(6.4,true,false);
-  assert(bar.row.includes(flying) && !flying.material.uniforms.fill.value);
+  assert(bar.flying.includes(flying) && !flying.material.uniforms.fill.value);
+  assert.equal(bar.row.at(-1).userData.place,flying.userData.place);
   arena.scene='clear';
   for (const res of [{failed:true},{aborted:true}]) {
     arena.res=res;
     bar.result(arena,6.4,false);
-    assert.equal(bar.row.length,phone?3:6);
+    assert.equal(bar.row.length,phone?15:27);
     assert(!bar.spray.visible);
   }
   arena.res={cleared:true};
   bar.result(arena,6.4,false);
   bar.update(6.8,true,false);
-  assert.equal(bar.spray.material.uniforms.amount.value,bar.limit-1);
+  assert.equal(bar.spray.material.uniforms.amount.value,bar.limit);
+  assert(bar.spray.geometry.drawRange.count<=3*(phone?228:480));
   assert.equal(paid.length,2,'CLEAR pays only the accepted throw');
-  assert(!bar.shards.visible && hits.length===1);
+  assert(!bar.shards.visible && hits.length===3);
   assert(!bar.row.length && bar.spray.visible);
   bar.serve({rush:2},7,true);
   bar.result(arena,7,false);
@@ -155,12 +322,13 @@ for (const phone of [false,true]) {
     if (mode==='view') bar.cancelThrows();
     if (mode!=='stalled') bar.update(10,mode!=='hidden',mode==='quiet');
     bar.update(mode==='stalled'?12:10.5,true,false);
-    assert(!bar.row.length && !bar.shards.visible && hits.length===1,mode);
+    assert(!bar.row.length && !bar.shards.visible && hits.at(-1)==='glassPickup',mode);
     bar.serve({rush:2},9,true);
     bar.update(9,true,false);
   }
   bar.dispose();
-  assert.equal(paid.length,6,'hidden, quiet, view and stalled settle without audio');
+  assert.equal(paid.length,6,'hidden, quiet, view and stalled settle without impact audio');
+  assert.equal(hits.filter(key=>key==='glassPickup').length,6);
   assert(!parent.children.length);
   const again=new Drinks(parent,{},arena);
   again.resize(1.65,false,false);
@@ -187,12 +355,12 @@ for (const phone of [false,true]) {
   for (const event of [{rush:1},{rarity:4,id:'rare'},...['combo','chain','battle'].map(track=>({track,stage:6,look:6})),{rush:2}])
     bar.serve(event,0,true);
   bar.update(1,true,false);
-  for (const cup of bar.row) bar.sip(cup.userData.action,1);
+  for (const cup of [...bar.row]) bar.sip(cup.userData.action,1);
   base=5;
   bar.serve({rush:3},1.1,true);
-  assert.deepEqual(paid,[[30,'click']],'all slots in flight: settle before reuse');
+  assert.deepEqual(paid,[],'new orders never interrupt flight');
   bar.resize(.46,true,true);
-  assert.equal(paid.length,4,'resize settles removed glasses');
+  assert.equal(bar.flying.length,6,'resize leaves pending throws separate');
   bar.update(1.2,true,false);
   bar.sip(bar.row.at(-1).userData.action,1.2);
   bar.dispose();
@@ -215,7 +383,8 @@ for (const phone of [false,true]) {
   for(const cup of [...bar.row]) bar.sip(cup.userData.action,1);
   assert.deepEqual(steps,[1],'eighth hit serves once even when all three cups are in flight');
   assert.equal(a.rush.n,8);
-  assert.equal(bar.row.length,3);
+  assert.equal(bar.row.length,1);
+  assert.equal(bar.flying.length,3);
   assert.equal(bar.row.at(-1).userData.sip,null);
   assert.equal(tap(),3);
   bar.update(2.5,true,false);
@@ -226,6 +395,260 @@ for (const phone of [false,true]) {
   assert.equal(a.rush.stage,0);
   assert.equal(a.rush.best,9);
   bar.dispose();
+}
+// Only the HTML shortcut takes the old round. Both the ordinary strike and
+// the extra hits may synchronously serve another round.
+for (const phone of [false,true]) {
+  const hits=[],paid=[],gains=[],steps=[];
+  const a=Object.assign(Object.create(Arena.prototype),{
+    t:1,w:300,h:200,c:{getBoundingClientRect:()=>({left:0,top:0})},
+    rush:{n:0,stage:0,best:0,at:-5},reduceMotion:true,
+    econ:{effect:()=>1,add:n=>paid.push(n)},
+    pop(){},cancelHold(){},sfx:{tapHit(){},tavern:key=>hits.push(key)},
+    celebrate(level,title,{drink}) {steps.push(level);bar.serve(drink,1,true);},
+    click() {this.amount=this.tapStrike(0,0,false,this.tapBase()).amount;},
+  });
+  const bar=new Drinks(new T.Group(),{},a,n=>gains.push(n));
+  bar.resize(phone?390/844:1.65,phone,phone);
+  const bell=Object.assign(Object.create(CounterBell.prototype),{
+    drinks:bar,arena:a,id:null,clear:()=>true,redraw(){},showRush(){},
+  });
+  const shortcut=()=>bell.strike('tap',null,true);
+  shortcut();
+  assert.equal(a.amount,2);
+  assert.equal(a.rush.n,1);
+  while(bar.row.length<bar.limit) bar.serve({rush:1},1,true);
+  bar.update(1,true,false);
+  const seated=bar.row.slice();
+  bell.strike('tap',{});
+  bell.strike();
+  assert.equal(a.rush.n,3);
+  bell.disabled=true;
+  shortcut();
+  bell.disabled=false;
+  assert.equal(a.rush.n,3);
+  assert.equal(bar.row.length,bar.limit);
+  a.rush.n=7;
+  shortcut();
+  assert.equal(a.amount,3,'the bell earns the eighth hit before the glasses');
+  assert.equal(a.rush.n,8+bar.limit);
+  assert.equal(a.rush.best,a.rush.n);
+  assert.deepEqual(steps,[1,2]);
+  assert(bar.flying.every((m,i)=>seated[i]===m));
+  assert.equal(bar.row.length,2);
+  assert(bar.row.every(m=>!seated.includes(m)));
+  assert.deepEqual(hits,['glassPickup']);
+  const t=bell.down/1000;
+  bar.update(t+.5,true,false);
+  assert.equal(paid.length,0);
+  bar.update(t+1.39,true,false);
+  assert(seated.every(m=>m.position.y>m.userData.target.y));
+  bar.update(t+1.45,true,false);
+  for (const m of seated) {
+    onWood(bar,m);
+    assert(m.position.distanceTo(m.userData.target)<1e-6);
+  }
+  assert.equal(paid.length,0);
+  bar.update(t+1.47,true,false);
+  assert.deepEqual(hits,['glassPickup','glass']);
+  assert.deepEqual(gains,[20*bar.limit]);
+  assert.deepEqual(paid,Array(bar.limit).fill(20));
+  const shards=bar.shards.material.uniforms;
+  const bursts=shards.origins.value.filter((_,i)=>shards.ages.value[i]<.32);
+  assert(bursts.length<=(phone?3:6));
+  assert(bursts.every(p=>seated.some(m=>m.userData.target.equals(p))));
+  if (phone) {
+    assert.equal(seated.length,15);
+    assert(bursts.some(p=>p.x<0) && bursts.some(p=>p.x>0),'shards on both sides of the nameplate');
+  }
+  const nextRound=bar.row.map(m=>m.position.clone());
+  bar.update(t+2.6,true,false);
+  assert(bar.row.every((m,i)=>m.position.equals(nextRound[i])));
+  shortcut();
+  shortcut();
+  assert.equal(a.rush.n,12+bar.limit);
+  assert.equal(bar.flying.length,2,'a second press cannot collect airborne cups');
+  bar.update(bell.down/1000,true,true);
+  bar.cancelThrows();
+  assert.deepEqual(gains,[20*bar.limit,40]);
+  assert.equal(paid.length,bar.limit+2);
+  // One previous sip and one automatic overflow are already travelling.
+  // The new shortcut must leave both alone, even before the next frame.
+  a.t+=2;
+  while (bar.row.length<bar.limit) bar.serve({rush:1},2,true);
+  bar.update(3,true,false);
+  bar.serve({rush:2},3,false);
+  assert(bar.sip(bar.row[0].userData.action,3));
+  const active=bar.flying.slice();
+  shortcut();
+  assert.equal(bar.flying.length,bar.limit+1);
+  assert(active.every((m,i)=>bar.flying[i]===m && !m.userData.batch));
+  assert.equal(a.rush.n,bar.limit+1);
+  bar.result({scene:'clear',res:{cleared:true}},3.1,false);
+  bar.cancelThrows();
+  bar.update(6,true,false);
+  assert.equal(paid.length,2*bar.limit+3,'CLEAR settles each flight once and no new servings');
+  bar.dispose();
+}
+
+// Pick up both sliding and falling glasses before they reach their places.
+for (const phone of [false,true]) {
+  const aspect=phone?390/844:1459/880;
+  const f=framing(aspect,'desk',phone);
+  const bar=new Drinks(new T.Group(),{},{tapBase:()=>2,countRush:()=>false,econ:{add(){}}});
+  bar.resize(aspect,phone,phone);
+  const screenX=p=>(p.x-f.x)/(f.z-p.z);
+  const targets=[];
+  for (const [place,age] of [[0,.48],[1,.18],[1,.18]]) {
+    while (bar.row.length<place) bar.serve({rush:1},0,true);
+    bar.serve({rush:2},1,false);
+    bar.update(1+age,true,false);
+    const cup=bar.row.at(-1), start=cup.position.clone();
+    assert(bar.sip(cup.userData.action,1+age));
+    assert(cup.userData.from.equals(start));
+    bar.update(1+age+.21,true,false);
+    assert(cup.position.y>start.y && cup.position.z>start.z);
+    assert(Math.abs(screenX(start)-screenX(cup.position))<1e-8);
+    targets.push(cup.userData.target);
+    bar.update(1+age+1.38,true,false);
+    bar.update(1+age+1.47,true,false);
+    assert(cup.visible,'show contact even when a frame skips over impact');
+    onWood(bar,cup);
+    bar.update(1+age+1.49,true,false);
+    assert(!cup.visible && bar.shards.visible);
+    bar.update(3,true,false);
+  }
+  assert(targets[1].distanceTo(targets[2])>.001,'repeat throws vary at the same place');
+  bar.dispose();
+}
+
+// Every throw lands on the same counter, including after a refill or CLEAR.
+for (const phone of [false,true]) {
+  for (const direct of [false,true]) for (const rows of [1,2,3]) {
+    const paid=[];
+    const bar=new Drinks(new T.Group(),{},{tapBase:()=>2,countRush:()=>false,econ:{add:n=>paid.push(n)}});
+    bar.resize(phone?390/844:1459/880,phone,phone);
+    const fill=n=>{while(bar.row.length<n) bar.serve({rush:1},0,true);};
+    const count=rows===3?bar.limit:(rows-1)*bar.columns+1;
+    fill(count);
+    bar.update(1,true,false);
+    if (rows===3 && direct) {
+      // Leave a hole between two neighbours on the back row.
+      assert(bar.sip(bar.row.at(-2).userData.action,1));
+    } else if (direct) assert(bar.sip(bar.row.at(-1).userData.action,1));
+    else assert.equal(bar.takeAll(1),count);
+    const survivors=bar.row.map(m=>[m,m.position.clone()]);
+    const point=new T.Vector3();
+    for (let frame=1;frame<=180;frame++) {
+      const age=frame/60;
+      bar.update(1+age,true,false);
+      if (!direct && rows===3 && (frame<18 || (frame>72 && frame<87))) {
+        // Sample the moving rim and foot against the printer housing.
+        for (const m of bar.flying) {
+          m.updateMatrix();
+          const vertices=m.geometry.attributes.position;
+          for (let v=0;v<vertices.count;v+=12) {
+            point.fromBufferAttribute(vertices,v).applyMatrix4(m.matrix);
+            assert(point.y>=.85999);
+            assert(point.y>.984 || point.x>printer.x+.122 || point.x<printer.x-.122 ||
+              point.z>printer.z+.12 || point.z<printer.z-.085,'throw clears printer');
+          }
+        }
+      }
+      if (frame===87) for (const m of bar.flying) {
+        onWood(bar,m);
+        assert(m.position.z<m.userData.from.z,'land behind the original place');
+      }
+      for (const [m,pos] of survivors) assert(m.position.equals(pos));
+    }
+    assert.equal(paid.length,direct?1:count);
+    bar.dispose();
+  }
+  const bar=new Drinks(new T.Group(),{},{tapBase:()=>2,countRush:()=>false,econ:{add(){}}});
+  bar.resize(phone?390/844:1459/880,phone,phone);
+  bar.serve({rush:1},0,true);
+  bar.update(1,true,false);
+  bar.takeAll(1);
+  for (let i=0;i<=bar.columns;i++) bar.serve({rush:1},1.2,false);
+  bar.update(1.3,true,false);
+  bar.update(2,true,false);
+  bar.takeAll(2);
+  for (const t of [2.45,3.45]) {
+    bar.update(t,true,false);
+    onWood(bar,bar.flying[0]);
+  }
+  bar.update(3.5,true,false);
+  bar.serve({rush:1},3.51,true);
+  bar.update(4,true,false);
+  bar.result({scene:'clear',res:{cleared:true}},4,false);
+  bar.update(4.1,true,false);
+  assert(bar.spray.visible);
+  bar.dispose();
+}
+
+// A full counter accepts new rewards without recycling a single seated cup.
+for (const phone of [true,false]) {
+  const hits=[], paid=[], impacts=[];
+  const arena={t:1,rush:{n:0,at:-9,stage:0,best:0},countRush:Arena.prototype.countRush,
+    sfx:{tavern:(key,p)=>hits.push([key,p])},tapBase:()=>3,econ:{add:n=>paid.push(n)}};
+  const bar=new Drinks(new T.Group(),{},arena,(n,p,ms)=>impacts.push([n,p,ms]));
+  const aspect=phone?390/844:1459/880;
+  bar.resize(aspect,phone,phone);
+  for(let i=0;i<bar.limit;i++) bar.serve({rush:1},0,true);
+  bar.update(1,true,false);
+  const seats=bar.row.map(m=>[m,m.position.clone(),m.userData.place]);
+  assert(new Set(seats.slice(0,3).map(([,p])=>p.z)).size===3);
+  for(const [m] of seats) {
+    onWood(bar,m);
+    assert.equal(m.scale.x,phone?.063:.078,'same physical size in every row');
+  }
+  const card={id:'overflow',rarity:5};
+  bar.serve(card,1,false);
+  bar.serve(card,1,false);
+  bar.update(1.2,true,false);
+  assert.equal(bar.flying.length,1);
+  const drop=bar.flying[0], first=drop.position.clone();
+  bar.update(1.46,true,false);
+  onWood(bar,drop);
+  assert(drop.position.y<first.y && drop.position.x===first.x && !drop.rotation.x);
+  assert(!hits.length && !paid.length && !arena.rush.n);
+  bar.update(1.48,true,false);
+  assert.deepEqual(hits,[['glass',drop.userData.target]]);
+  assert.deepEqual(impacts,[[30,drop.userData.target,1480]]);
+  assert.deepEqual(paid,[30]);
+  for(const [m,p,i] of seats) {
+    assert.equal(bar.row[i],m);
+    assert.equal(m.userData.place,i);
+    assert(m.position.equals(p));
+  }
+  for(let i=0;i<30;i++) bar.serve({rush:1},2,false);
+  assert(bar.flying.length<=(phone?3:6) && bar.pool.length<=bar.limit+(phone?4:7));
+  assert.equal(arena.rush.n,0);
+  const middle=bar.row[Math.floor(bar.limit/2)];
+  assert(bar.sip(middle.userData.action,2.1));
+  assert(!bar.sip(middle.userData.action,2.1));
+  bar.serve({rush:2},2.15,false);
+  const refill=bar.row.at(-1);
+  assert.equal(refill.userData.place,middle.userData.place);
+  bar.update(2.5,true,false);
+  assert.equal(paid.reduce((a,b)=>a+b,0),31*30);
+  assert.equal(bar.flying.length,1);
+  assert.equal(arena.rush.n,1);
+  assert.equal(hits.filter(([key])=>key==='glassPickup').length,1);
+  assert.equal(hits.find(([key])=>key==='glassPickup')[1],middle.userData.from);
+  bar.result({scene:'clear',res:{cleared:true}},2.6,false);
+  bar.update(5,true,false);
+  assert.equal(paid.reduce((a,b)=>a+b,0),32*30,'only accepted throws and overflow pay');
+  bar.dispose();
+  const again=new Drinks(new T.Group(),{},arena);
+  again.resize(aspect,phone,phone);
+  for (let i=0;i<130;i++) {
+    again.serve({rarity:3,id:'other-'+i},6,true);
+    again.result({scene:'clear',res:{cleared:true}},6,true);
+  }
+  again.serve(card,6,false);
+  assert(!again.row.length && !again.flying.length);
+  again.dispose();
 }
 console.log('ok   counter drinks, shared rush, impacts, picking, limits, clear, re-entry and reduced motion');
 
@@ -1119,6 +1542,41 @@ async function check(page, base) {
           .observe(document.querySelector('#ult-room'),{attributeFilter:['data-play','data-travelling']});
       })()`);
       await wait('window.testBell','3D bell');
+      if (flag('calm')) {
+        await E(`(async()=>{
+          const {Rewards}=await import('/js/ultimate/rewards.js');
+          const bar=testBell.drinks;
+          const update=bar.update, glass=Rewards.prototype.glass;
+          window.glassCheck={coins:0,bursts:0};
+          testBell.arena.tavernServe({track:'battle',stage:7,look:6,title:'RAINBOW MAX +1',sub:'BATTLE'});
+          const cup=bar.row.at(-1);
+          glassCheck.served=!!cup && !cup.userData.quiet;
+          Rewards.prototype.glass=function(...args){
+            glass.call(this,...args);
+            glassCheck.bursts++;
+            const coins=this.particles.filter(p=>p.kind==='glass');
+            glassCheck.coins=coins.length;
+            glassCheck.sparkle=coins.some(p=>p.shine);
+          };
+          // Sample real room callbacks at fixed ages, independent of the test GPU.
+          const ages=[.41,1.14,1.45,1.47,1.56];
+          bar.update=function(t,...args){
+            if (cup.userData.sip===null) return update.call(this,t,...args);
+            const age=ages.shift();
+            update.call(this,cup.userData.sip+age,...args);
+            if (age===.41) glassCheck.tilt=cup.visible && cup.rotation.x>0;
+            if (age===1.14) glassCheck.thrown=cup.visible && cup.rotation.x<0;
+            if (age===1.45) glassCheck.touch=cup.visible && cup.position.distanceTo(cup.userData.target)<1e-6;
+            if (!ages.length) {
+              glassCheck.shards=bar.shards.visible && bar.spark.value<1;
+              Rewards.prototype.glass=glass;
+              bar.update=update;
+              glassCheck.done=true;
+            }
+          };
+        })()`);
+        assert(await E('glassCheck.served'),'CALM preserves the MAX serving animation');
+      }
       assert(await E('testBell.arena.w>100 && testBell.arena.h>100'),'ARENA coordinates stay available');
       const ready=()=>wait(q('.ult-rush:not([hidden])')+'?.textContent.startsWith("+")','TAP reward on contact');
       const shortcut=q('#ult-ui [data-action="tap"]');
@@ -1135,6 +1593,12 @@ async function check(page, base) {
       else await page.send('Input.dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',clickCount:1});
       await sleep(180);
       assert(await E('!testBell.held && !testBell.arena.hold && bellHits===1'),'release ends hold without a second strike');
+      if (flag('calm')) {
+        await wait('glassCheck.done','glass impact under CALM');
+        assert(await E('glassCheck.tilt && glassCheck.thrown && glassCheck.touch && glassCheck.shards'));
+        assert(await E('glassCheck.bursts===1 && glassCheck.coins===4 && !glassCheck.sparkle'),
+          'low flash keeps the landing reward without star flashes');
+      }
       if (!phone) {
         await prop('tap');
         await ready();
@@ -1367,9 +1831,9 @@ async function check(page, base) {
     }
     await E(`(async()=>{
       const {showBanner}=await import('/js/celebrate.js');
-      showBanner('BATTLE END',{level:3,kind:'combo',sub:'RANK A',entrance:'letters',hold:2000});
+      showBanner('BATTLE END',{level:3,kind:'combo',sub:'RANK A',entrance:'letters',hold:6000});
     })()`);
-    await inspect('#banner','result');
+    await inspect('.ult-flight','result');
     await E(`(async()=>{
       const {toast}=await import('/js/toast.js');
       toast('02 / Side B  ·  Signal & Rain',undefined,()=>{window.tapped=true});
@@ -1377,7 +1841,7 @@ async function check(page, base) {
     await inspect('#toast.clickable','toast');
     assert(await E(`(()=>{
       const a=document.getElementById('toast').getBoundingClientRect();
-      const b=document.getElementById('banner').getBoundingClientRect();
+      const b=document.querySelector('.ult-flight').getBoundingClientRect();
       return a.top>=b.bottom || a.bottom<=b.top || a.left>=b.right || a.right<=b.left;
     })()`),'toast and result do not overlap');
     await click('#toast');
@@ -1409,6 +1873,7 @@ async function check(page, base) {
     await click('.xb:not([hidden]) .xb-btn.deny');
     await wait('window.decision==="test-only"','answer card');
     await E('window.fixtureCard.hideCard()');
+    await checkAwardNotices(E);
     await action('back');
     await mode('desk');
     assert.equal(page.errors.length,0);

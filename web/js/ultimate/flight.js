@@ -3,13 +3,18 @@ const flights={
   combo:[0,4,3,5,4,5],
   chain:[3,0,5,4,3,5],
   battle:[4,3,0,5,4,5],
+  prize:[0,3,4,5,4,5],
+  milestone:[3,0,3,4,5,5],
+  victory:[0,3,0,4,5,5],
+  payout:[4,3,5],
 };
 const cordial=[0xe2eafa,0x48caff,0x40ffab,0xff445c,0xffbc26,0xf65bd8,0xffeb83];
 export function flight({track,stage,look}) {
   if (!Object.hasOwn(flights,track) || !Number.isInteger(stage) || stage<1 || !Number.isInteger(look) || !cordial[look]) return;
   // Above MAX, rotate the spectrum once per six rounds without changing the stage label.
   const phase=look===6 && stage>6 ? (stage-6)%6/6 : 0;
-  return {type:flights[track][Math.min(stage,6)-1],color:cordial[look],look,phase};
+  const types=flights[track];
+  return {type:types[Math.min(stage,types.length)-1],color:cordial[look],look,phase};
 }
 
 // A small counterpart to the poured glass, also visible while phone WebGL sleeps.
@@ -20,7 +25,7 @@ const bowls={
   5:'M9 10H31Q36 27 20 27Q4 27 9 10Z M20 27V36M11 36H29',
 };
 
-export function flightNotice(signal) {
+export function flightNotice(signal,header) {
   const plate=document.createElement('div');
   plate.setAttribute('role','status');
   plate.innerHTML=`<svg viewBox="0 0 40 40" aria-hidden="true">
@@ -32,26 +37,62 @@ export function flightNotice(signal) {
     <path fill="white" d="M6 0L7 4L11 5L7 6L6 10L5 6L1 5L5 4Z M33 23L34 28L39 29L34 30L33 35L32 30L27 29L32 28Z"/>
     <path class="crown" fill="#ffd576" d="M11 2L16 5L20 0L24 5L29 2L27 8H13Z"/>
   </svg><div><strong></strong><small></small></div><i aria-hidden="true"></i>`;
-  let timer;
+  let timer,frame,locked=false;
+  const pending=[];
   function clear() {
     clearTimeout(timer);
+    cancelAnimationFrame(frame);
+    locked=false;
     plate.remove();
   }
-  signal.addEventListener('abort',clear);
-  document.addEventListener('visibilitychange',clear,{signal});
-  return ({title,sub,stage,soft,quiet},{type,color,look,phase},header)=>{
+  function reset() {
+    pending.length=0;
+    clear();
+  }
+  signal.addEventListener('abort',reset);
+  document.addEventListener('visibilitychange',reset,{signal});
+  function show(event,recipe,lowFlash) {
+    const {title,sub,stage,soft,quiet,track,hold,counter}=event;
+    const {type,color,look,phase}=recipe;
+    if (locked && track!=='payout') {
+      // Queue only the labels. Serving again would pay overflow twice.
+      if (!soft && !event.noticeOnly && pending.length<6) pending.push([event,recipe,lowFlash]);
+      return;
+    }
     if (soft && plate.isConnected && !plate.classList.contains('soft')) return;
     clear();
-    plate.className='ult-flight'+(soft?' soft':'')+(look>=5?' prism':'')+(look===6?' royal':'')+(quiet || soft?' still':'');
+    locked=track==='payout';
+    plate.className='ult-flight'+(soft?' soft':'')+(look>=5?' prism':'')+(look===6?' royal':'')+(quiet || soft || lowFlash?' still':'');
+    plate.classList.toggle('award',!!event.award);
+    plate.classList.toggle('table',!!event.table);
+    plate.classList.toggle('payout',locked);
+    plate.classList.toggle('counting',!!counter);
     plate.style.setProperty('--pour','#'+color.toString(16).padStart(6,'0'));
     plate.style.setProperty('--steps',Math.min(6,stage));
     plate.querySelector('linearGradient').setAttribute('gradientTransform',`rotate(${phase*360} .5 .5)`);
     plate.querySelector('path').setAttribute('d',bowls[type]);
     plate.querySelector('strong').textContent=title;
-    plate.querySelector('small').textContent=sub;
-    (header || document.body).append(plate);
-    if (!quiet && !soft && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+    const detail=plate.querySelector('small');
+    detail.textContent=sub;
+    (header() || document.body).append(plate);
+    if (counter) {
+      const tick=()=>{
+        detail.textContent=counter();
+        frame=requestAnimationFrame(tick);
+      };
+      tick();
+    }
+    if (!quiet && !soft)
       plate.animate([{opacity:.4,translate:'-16px 0'},{opacity:1,translate:'0 0'}],{duration:190});
-    timer=setTimeout(clear,soft?1450:2150);
+    timer=setTimeout(()=>{
+      clear();
+      if (pending.length) show(...pending.shift());
+    },hold ?? (soft?1450:2150));
+  }
+  show.place=()=>{
+    if (!plate.isConnected) return;
+    const parent=header() || document.body;
+    if (plate.parentElement!==parent) parent.append(plate);
   };
+  return show;
 }
