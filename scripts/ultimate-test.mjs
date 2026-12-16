@@ -1949,7 +1949,8 @@ async function check(page, base) {
           const why=await E(`import('/js/music-signal.js').then(m=>{
             const f=m.musicFrame(), a=${audio};
             return {phase:${q('#phase')}?.textContent,hidden:document.hidden,visibility:document.visibilityState,
-              activated:navigator.userActivation?.hasBeenActive,signal:{playing:f.playing,active:f.active,level:+f.level.toFixed(3)},
+              activated:navigator.userActivation?.hasBeenActive,analysis:m.musicSignalState?.(),
+              signal:{playing:f.playing,active:f.active,level:+f.level.toFixed(3)},
               media:{paused:a.paused,muted:a.muted,volume:+a.volume.toFixed(3),ready:a.readyState,capture:typeof a.captureStream}};
           })`).catch(e=>({diagnostic:String(e.message||e).slice(0,120)}));
           error.message+=' '+JSON.stringify(why);

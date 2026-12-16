@@ -400,6 +400,47 @@ test('prefixed capture is never used and the first nonzero FFT ramp is not a bea
   assert.equal(musicFrame().beat,0);
 });
 
+test('a capture that stays silent is taken again; a resume that never settles is tried again', async () => {
+  const { musicSignalState } = await import('../web/js/music-signal.js');
+  const p = create();
+  let captures = 0, loud = false;
+  p.audio.captureStream = () => { captures++; return {getTracks:()=>[{stop(){}}]}; };
+  const ctx = p.sfx.ctx = {
+    sampleRate:48000, state:'running',
+    createMediaStreamSource:()=>({ connect(){}, disconnect(){} }),
+    createAnalyser() { return { context:this, frequencyBinCount:1024, disconnect(){},
+      getByteFrequencyData(bins) { bins.fill(0); if (loud) bins[3]=200; } }; },
+  };
+  p.toggle();
+  assert(!musicFrame().active && captures===1);
+  // seeking: silence is expected, no new capture
+  p.audio.seeking = true;
+  await wait(1600);
+  assert(!musicFrame().active && captures===1);
+  p.audio.seeking = false;
+  await wait(40);
+  musicFrame();
+  await wait(1600);
+  musicFrame();
+  const before = musicSignalState().recaptures;
+  loud = true;
+  await wait(40); // (a read within 33 ms gives the last sample)
+  assert(musicFrame().active && captures===2 && before>=1, `captured again after silence (${captures}, ${before})`);
+  // a resume() that never settles: tried again after its time, not once only
+  let resumes = 0;
+  ctx.state = 'suspended';
+  ctx.resume = () => { resumes++; return new Promise(() => {}); };
+  musicFrame();
+  await wait(1100);
+  musicFrame();
+  assert.equal(resumes, 1, 'one resume while the first may still settle');
+  await wait(2100);
+  musicFrame();
+  assert.equal(resumes, 2, 'a resume that never settled is tried again');
+  assert.equal(musicSignalState().context, 'suspended');
+  p.toggle();
+});
+
 test('conditional GET preserves playback, position and an unfinished tag batch; POST waits', async () => {
   storage.clear();
   const revision='a'.repeat(32);

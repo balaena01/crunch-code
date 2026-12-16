@@ -5,9 +5,14 @@ const frame = {
   playing: false, active: false, track: 0,
   bass: 0, beat: 0, level: 0, bands: new Float32Array(32),
 };
-let media, effects, stream, input, analyser, bins, waking;
+let media, effects, stream, input, analyser, bins, waking, wakingAt = 0;
 let sampled = -Infinity, requested = -Infinity, retry = 0;
 let previous = 0, armedAt = Infinity;
+// A capture can stay silent although the element plays: taken while it seeks (a resumed bookmark), seen on a
+// Windows machine with no audio output device. Capture again after this long with only zeros.
+const SILENT_MS = 1500;
+const WAKE_MS = 3000; // a resume() that never settles must not stop the next try
+let silentAt = 0, recaptures = 0;
 
 function clear() {
   if (sampled === -Infinity) return frame;
@@ -26,7 +31,13 @@ function disconnect() {
     for (const track of stream?.getTracks() || []) track.stop();
   } catch { /* Analysis must never block a player action. */ }
   stream = input = analyser = bins = null;
+  silentAt = 0;
   clear();
+}
+
+// For checks and diagnostics only: the analysis's state, without touching it.
+export function musicSignalState() {
+  return { context: effects?.ctx?.state || 'none', connected: !!analyser, recaptures };
 }
 
 // Called by the single player on media events, never by a view.
@@ -75,9 +86,10 @@ export function musicFrame() {
   if (!ctx?.createMediaStreamSource) return clear();
   try {
     if (ctx.state !== 'running') {
-      if (ctx.state !== 'closed' && now >= retry && waking !== ctx) {
+      if (ctx.state !== 'closed' && now >= retry && (waking !== ctx || now - wakingAt > WAKE_MS)) {
         retry = now + 1000;
         waking = ctx;
+        wakingAt = now;
         ctx.resume().catch(() => {}).finally(() => { if (waking === ctx) waking = null; });
       }
       return clear();
@@ -99,6 +111,14 @@ export function musicFrame() {
       }
       frame.bands[i] = value / 255;
       peak = Math.max(peak, value);
+    }
+    if (peak) silentAt = 0;
+    else if (!silentAt) silentAt = now;
+    else if (now - silentAt >= SILENT_MS && !media.seeking) {
+      // the next read captures the element again (a new stream and source)
+      recaptures++;
+      disconnect();
+      return frame;
     }
     frame.active = peak > 0;
     frame.level = peak / 255;
