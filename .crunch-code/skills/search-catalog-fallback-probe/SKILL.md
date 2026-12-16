@@ -1,11 +1,26 @@
 ---
 name: search-catalog-fallback-probe
-description: Web 検索の出典を内蔵索引で補う条件や件数上限を変えたときに使う。同じ合成応答で補完の前後を比べ、正解の有無、無関係な候補数、推定トークン数、通信の呼び出し回数を表にする。
+description: GM の Web 検索で no_match_in_scope の原因を調べるときや、内蔵索引の補完条件・件数上限を変えたときに使う。合成応答で MCP の一致と共有可否を一覧にし、補完の前後で正解、無関係な候補数、推定トークン数、呼び出し回数を比べる。
 metadata:
   crunch-icon: "🔍"
 ---
 
-# 検索の内蔵索引補完を比較する
+# GM の一致と共有を調べる
+
+1. リポジトリ直下の PowerShell で、`$skill` にこの SKILL.md のあるフォルダの絶対パスを入れる。`CRUNCH_SCRATCH` が現在のセッションの作業場所を指すことを確認する。未設定や別の場所なら実行しない。
+2. 修正の前後で同じコマンドを実行する。実際の検索 API、モデル、本番サーバーは使わない。
+
+   ```powershell
+   Get-Item -LiteralPath $env:CRUNCH_SCRATCH | Select-Object FullName, LinkType
+   node "$skill/scripts/match-probe.mjs"
+   ```
+
+3. 先頭の `FAIL` 行から調べる。`screen/count` は共有前の状態と件数。`terms` は候補の題名か抜粋に一致した語。`match` は一致語があり、検索側が不一致と判定しなかった場合に true になる。`MCP/shared/share` は返答の状態、共有件数、共有の有無。`ranks` は共有順に並べた元の順位。`excerpt` は抜粋の共有を示す。
+4. `q` と `size` は合成応答に届いた引数。各例で「ミツハルナ」を1回、20件要求する。空、不適格 URL、無関係を区別する。全角・半角、抜粋のみ、15位の一致は共有される。`nosnippet` では抜粋のみの一致は消え、題名で一致した候補は抜粋なしで残る。`PASS cases=9 failed=0` と終了コード 0 を確認し、差があれば例名と変わった列を報告する。
+
+`scripts/match-probe.mjs` は読み込み前にデータと一時フォルダを scratch 内に設定し、プロバイダを mock にする。更新確認と自動取得を止め、GM の `tools/call` をメモリ内で `server/search/mcp.js` に渡す。外部通信もポートの待ち受けも行わない。
+
+## 内蔵索引の補完を比較する
 
 1. リポジトリ直下で PowerShell を開く。`$skill` にこの SKILL.md があるフォルダの絶対パスを入れる。一時ファイルは不要。
 2. 次のコマンドを実行する。実際の検索 API、モデル、サーバーは使わない。
