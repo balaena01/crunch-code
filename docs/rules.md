@@ -116,7 +116,7 @@ GameMaster は、ユーザーの全部のフォルダで働く。フォルダの
 |---|---|---|
 | `builtin:prohibitions` | 禁則事項のファイルを書き換えない | そのリポジトリの `.crunch-code/prohibitions.json`（移す前の `.crunch/prohibitions.json` も） |
 | `builtin:instructions` | AGENTS.md・CLAUDE.md を書き換えない | 名前が `AGENTS.md`・`CLAUDE.md` のファイル（どのフォルダでも。大文字・小文字は見ない） |
-| `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）・`signin.json`（LAN のサインインのトークン）・`page-pass.json`（画面の通行証の元）・`crunch-server.json`（CrunchServer の自律型エージェントのトークンのハッシュ）。読み取りにも当たる |
+| `builtin:keys` | アプリの鍵のファイルを、読まない・書かない・写さない・消さない | データフォルダ（`~/.crunch-code`。テスト用のサーバーでは、そのサーバーのデータフォルダと `~/.crunch-code` の両方）の `config.json`（モデルの API キー）・`push.json`（Web Push の秘密鍵）・`equipments/*/env.json`（装備のトークン）・`run/`（Claude Code のターンに渡す装備の設定。トークンを含む）・`browser-profiles/`（画面のテストのブラウザのログイン）・`signin.json`（LAN のサインインのトークン）・`page-pass.json`（画面の通行証の元）・`crunch-server.json`（旧 CrunchServer 連携の鍵ファイル）。読み取りにも当たる |
 | `builtin:skills` | ホームのスキルを書き換えない・消さない・名前を変えない | データフォルダの `skills/`・`skill-links/`（`server/skills/guard.js`）。読むこととスクリプトを動かすことには当たらない |
 | `builtin:gamemaster` | GameMaster のフォルダを書き換えない・消さない・名前を変えない（GameMaster のほかのセッション） | データフォルダの `gamemaster/`（メモと `instructions.md`）、そのフォルダ自身、データフォルダ自身（消す・動かすとフォルダも一緒に動くため）。テスト用のサーバーでは、`~/.crunch-code/gamemaster/` も（`server/gm/folder-guard.js`）。読むことには当たらない |
 
@@ -458,14 +458,14 @@ To ask for a change to a prohibition, call request_prohibition_change.
 | `model` | `auto`（自動、最初の設定）・`off`（使わない）・`<provider>/<model>` |
 | `jobs.prohibitions`・`jobs.bossLine`・`jobs.skills` | `same`（上と同じ）・`auto`・`off`・`<provider>/<model>` |
 
-- 「自動」の順番: 自前のループで動く小さいモデル（id か名前に small・mini・nano・lite・flash・haiku・tiny を1語として含む）→ Claude Code の Haiku → Codex の小さいモデル。USAGE で一番使った枠が 90% 以上のもの、上限で止まっているものは飛ばす。偽の AI と CrunchServer のエージェントは選ばない。どれもなければ、裏方の仕事をしない。
+- 「自動」の順番: 自前のループで動く小さいモデル（id か名前に small・mini・nano・lite・flash・haiku・tiny を1語として含む）→ Claude Code の Haiku → Codex の小さいモデル。USAGE で一番使った枠が 90% 以上のもの、上限で止まっているものは飛ばす。偽の AI は選ばない。どれもなければ、裏方の仕事をしない。
 - 仕事ごとに使う段: 禁則事項の候補とスキルの候補は3段とも。BOSS の1行説明は1段目（API の小さいモデル）だけ。Claude Code・Codex は1回ごとにプログラムを起動するので数秒かかり、BOSS が開いている間に間に合わないため。決めたモデル（`auto` でない）は、どの仕事でもそのまま使う。
 - 同じ段に使えるモデルが2つ以上あるときは、速いものを先に選ぶ。
   - 呼び出しのたびにかかった時間を `DATA_DIR/backstage/speed.json` に残す（モデルごとの平均。前の平均を 70%、新しい1回を 30% で混ぜるので、最近の速さに寄っていく）。時間切れは待った時間（上限）で数える。途中で止めた呼び出しは数えない。
   - まだ測っていないモデルは、測るために1回先に使う。そのあとは速い順。
   - GUILD → SETTINGS の選ぶ欄と「自動」の段の行に、平均の時間を出す。
 - 決めたモデルは、上限で止まっている間だけ使わない。
-- ACP ハーネス（Gemini CLI・Grok Build など）は原則選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れないため）。ただし `CAPS.backstage.chosen` が真のハーネス（現在は試用の Antigravity）は、GUILD → SETTINGS または SETUP で明示的に選んだときだけ使える（「自動」では選ばない）。CrunchServer の自律型エージェントも選べない。
+- ACP ハーネス（Gemini CLI・Grok Build など）は原則選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れないため）。ただし `CAPS.backstage.chosen` が真のハーネス（現在は試用の Antigravity）は、GUILD → SETTINGS または SETUP で明示的に選んだときだけ使える（「自動」では選ばない）。
 - モデルにはツールを渡さない。作業フォルダは空のフォルダ（`DATA_DIR/backstage/room/`）で、ハーネスがリポジトリの CLAUDE.md・設定を自分で読まない。仕事に要る文はプロンプトに入れる。
   - 自前のループ: もともとツールを渡さない。`response_format: json_object`。
   - Claude Code: `--tools ""`（組み込みのツールを全部切る）、`--strict-mcp-config`、`--no-session-persistence`、`--json-schema`。許可の問い合わせは全部断る。

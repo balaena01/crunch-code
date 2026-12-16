@@ -8,7 +8,6 @@ const names = {
   'ult.tagStudio': 'STUDIO',
   'ult.tagRaid': 'RAID',
   'ult.tagSwarm': 'SWARM',
-  'ult.tagAgent': 'AGENT',
   'ult.tagFull': 'FULL',
   'ult.tagRead': 'READ',
   'ult.tagDraft': 'DRAFT',

@@ -37,7 +37,7 @@
 | DeepSeek / OpenRouter | 許可 | 許可 | 制限（不可） | 制限（不可） |
 | Local Runtime（Ollama / vLLM / Local） | 許可 | 許可 | 未確認（不可） | 未確認（不可） |
 | Mock Agent | 許可 | 許可 | 制限（不可） | 制限（不可） |
-| CrunchServer / ACP / 未知プロバイダー | 許可 | 許可 | 未確認（不可） | 未確認（不可） |
+| ACP / 未知プロバイダー | 許可 | 許可 | 未確認（不可） | 未確認（不可） |
 
 ### 個別契約による許諾上書き（`DATA_DIR/trace-policy-overrides.json`）
 

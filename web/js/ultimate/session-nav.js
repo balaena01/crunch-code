@@ -433,7 +433,7 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
     root.addEventListener('auxclick',e=>{
       if (e.button!==1) return;
       const s=hub.get(target(e)?.dataset.sessionId);
-      if (!s || s.kind==='gm' || s.partner || s.archived) return;
+      if (!s || s.kind==='gm' || s.archived) return;
       e.preventDefault();
       closeSession(s.id);
     },{signal});

@@ -11,7 +11,8 @@
 //               "provider/*" for a whole provider): no candidate, no suggestion, no retry, no
 //               workflow pin. The player can still put one in a slot by hand.
 
-import { msg } from '../i18n.js';
+import { msg, keyed } from '../i18n.js';
+import { retiredModel } from '../settings.js';
 
 export const providerOf = (ref) => String(ref || '').split('/')[0] || '?';
 const pct = (x) => `${Math.round(x * 100)}%`;
@@ -219,6 +220,7 @@ export function assign(tasks, ctx, { lang = 'ja', fill = true, existing = [], bu
     suggestions[t.id] = ranked.list.slice(0, 3).map((c) => suggestionOf(c, lang));
     const have = existing.find((s) => s.taskId === t.id);
     if (have) {
+      if (retiredModel(have.modelRef)) throw keyed('err.modelUnknown', { ref: have.modelRef });
       slots.push(have);
       continue;
     }
@@ -226,6 +228,7 @@ export function assign(tasks, ctx, { lang = 'ja', fill = true, existing = [], bu
     if (t.profile) {
       const p = ctx.profiles.profiles.find((x) => x.id === t.profile);
       const ref = p && (p.modelRef || ctx.sessionModelRef);
+      if (retiredModel(ref)) throw keyed('err.modelUnknown', { ref });
       const m = ref && !benched(ref) && ctx.resolve(ref);
       if (p && m && m.ready) {
         slots.push({ taskId: t.id, profileId: p.id, modelRef: ref, effort: p.effort || null, assignedBy: 'workflow', reason: p.name });
@@ -233,6 +236,11 @@ export function assign(tasks, ctx, { lang = 'ja', fill = true, existing = [], bu
       }
     }
     if (!fill) continue;
+    const rule = ctx.policy.rules?.[t.type] || ctx.policy.rules?.['*'];
+    for (const id of rule?.prefer || []) {
+      const ref = ctx.profiles.profiles.find(p => p.id === id)?.modelRef;
+      if (retiredModel(ref)) throw keyed('err.modelUnknown', { ref });
+    }
     const c = pick(t, ranked, ctx, { bumpRR });
     if (!c) continue;
     note(run, c);

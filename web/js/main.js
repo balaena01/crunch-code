@@ -60,7 +60,6 @@ import { GmTodo, waitCount } from './gm-todo.js';
 import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { StorageBar } from './storage-bar.js';
-import { crunchServerFeed } from './crunch-server.js';
 import { TailnetPanel } from './tailnet.js';
 import { Splitter } from './split.js';
 import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, setLastCelebration, logPage, setLogPage, recPage, setRecPage, setLastScore, queueEditId, setQueueEditId, catchingUp, setCatchingUpState } from './app-state.js';
@@ -805,7 +804,7 @@ function viewEvent(v, ev) {
     case 'approval.explain':
       onExplain(ev); // the BOSS's one line (a live turn, one joined late, or one shown again)
       break;
-    // a CrunchServer partner (server/agent.js partnerNote): the waiting line and its time, a file and its buttons
+    // legacy partner LOG event: waiting line and elapsed time, or a file and its buttons
     case 'partner':
       v.partner(ev);
       break;
@@ -1366,7 +1365,7 @@ async function sendWhileBusy(text, { steer = false } = {}) {
   if (r.mode === 'queued') {
     localQueue(id, (q) => (q.some((x) => x.id === r.item.id) ? q : [...q, r.item]));
     if (focusId === id) renderQueue(hub.get(id), r.item);
-    const n = queueOf(hub.get(id), r.item).length;
+    const n = queueOf(hub.get(id), r.item).filter((x) => !x.manualOnly).length;
     if (steer) toast(t('main.steer.queuedInstead', { n, max: QUEUE_MAX }), C.cyan);
   } else if (r.mode === 'started') {
     // the turn had already ended: the prompt started the next one (this page joins it when the session says it runs)
@@ -1409,7 +1408,7 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   // while the running turn takes words mid-turn (meta.canSteer), each row can be told to it now, by the same way as
   // the TELL NOW button: TELL NOW, ASK during a RAID (the desk), TO BOARD during a Swarm (queueAct 'steer')
   const tell = busy && !REPLAY && s && s.canSteer ? (s.steerKind === 'desk' || s.steerKind === 'board' ? s.steerKind : 'steer') : '';
-  const key = JSON.stringify([busy, tell, queueNoteText, held && held.at, q.map((x) => [x.id, x.text || '', attachCount(x)])]);
+  const key = JSON.stringify([busy, tell, queueNoteText, held && held.at, q.map((x) => [x.id, x.text || '', attachCount(x), !!x.manualOnly])]);
   if (key === queueKey) return;
   queueKey = key;
   if (!q.length && !queueNoteText) {
@@ -1424,7 +1423,9 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   const head = document.createElement('div');
   head.className = 'ql-head';
   head.innerHTML = '<b></b><span></span>';
-  head.querySelector('b').textContent = `⏭ ${t('main.queue.count', { n: q.length, max: QUEUE_MAX })}`;
+  const slotCount = q.filter((x) => !x.manualOnly).length;
+  const manualCount = q.length - slotCount;
+  head.querySelector('b').textContent = `⏭ ${manualCount ? t('main.queue.countManual', { n: slotCount, max: QUEUE_MAX, m: manualCount }) : t('main.queue.count', { n: slotCount, max: QUEUE_MAX })}`;
   head.querySelector('span').textContent = t(busy ? 'main.queue.headBusy' : held ? 'main.queue.headHeld' : 'main.queue.headIdle');
   const rows = q.map((item, i) => {
     if (editing && item.id === queueEditId) return editing;
@@ -1432,11 +1433,13 @@ function renderQueue(s = hub.get(focusId), extra = null) {
     row.className = 'ql-row';
     row.dataset.id = item.id;
     const att = attachCount(item); // the server sends the number (queueView)
-    row.innerHTML = `<i class="ql-n">${i + 1}</i><span class="ql-text"></span>${att ? `<small class="ql-att">📎${att}</small>` : ''}` +
+    row.innerHTML = `<i class="ql-n">${i + 1}</i><span class="ql-text"></span>${item.manualOnly ? '<small class="ql-att ql-manual"></small>' : ''}${att ? `<small class="ql-att">📎${att}</small>` : ''}` +
       `<button type="button" class="ql-btn" data-act="edit"></button><button type="button" class="ql-btn" data-act="del"></button>` +
       (!busy ? '<button type="button" class="ql-btn go" data-act="send"></button>' : tell ? '<button type="button" class="ql-btn go" data-act="steer"></button>' : '');
     row.querySelector('.ql-text').textContent = String(item.text || '').replace(/\s+/g, ' ').trim() || t('main.queue.attachOnly');
     row.querySelector('.ql-text').title = item.text || '';
+    const manual = row.querySelector('.ql-manual');
+    if (manual) manual.textContent = t('main.queue.manualOnly');
     row.querySelector('[data-act="edit"]').textContent = t('main.queue.edit');
     row.querySelector('[data-act="del"]').textContent = t('main.queue.cancel');
     const go = row.querySelector('[data-act="send"]');
@@ -2245,7 +2248,7 @@ function renderHistory(d) {
       `<img class="welcome-logo" src="/assets/branding/logo/crunch-logo.png" alt="Crunch Code" width="420" height="140">` +
         `${t('main.empty.intro', { name: `${escHtml(s.sigil)} ${escHtml(s.title)}` })}<br>` +
         `<span class="setup-line">📁 <code title="${escHtml(s.workspace || '')}">${escHtml(s.workspace || t('main.folder.unset'))}</code> <button class="chip mini" data-act="setup">${t('main.empty.changeSetup')}</button></span>` +
-        `<span class="setup-line">🤖 <b>${escHtml(s.modelLabel)}</b>${s.modelReady ? '' : ` <span class="c-red">${t('main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button></span><br>${readyHtml}`,
+        `<span class="setup-line">🤖 <b>${escHtml(s.modelLabel)}</b>${s.modelReady ? '' : ` <span class="c-red">${t(isRetiredModelRef(s.modelRef) ? 'main.empty.retired' : 'main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button></span><br>${readyHtml}`,
     );
     div.classList.add('empty-hint');
     return;
@@ -2282,7 +2285,7 @@ function drawTurns(turns, canRewind = false) {
     } else if (rec.outcome === 'interrupted') v.error(t('main.err.interrupted'));
     else if (rec.outcome === 'aborted') v.error('aborted');
     v.palette(rec.battle ? rec.battle.color : 0); // the colour stage kept with the stored turn (older turns: the lowest colour stage)
-    v.finish({ ...turnStats(rec), at: rec.endedAt }); // (at: its time in the row's bottom right corner)
+    v.finish({ ...turnStats(rec), at: rec.endedAt, outcome: rec.outcome }); // (at: its time in the row's bottom right corner)
   }
 }
 
@@ -2441,19 +2444,25 @@ async function refreshCtxChip(id) {
   b.title = [t('main.ctx.title'), ...lines].join('\n');
 }
 
+const isRetiredModelRef = (ref) => /^crunchserver\//i.test(String(ref || '').trim());
+
 // the folder + model chips under the chat input
 function updateComposerMeta(s) {
   const ws = $('btn-ws');
   const mb = $('btn-model');
   if (!s) return;
+  const retired = isRetiredModelRef(s.modelRef);
   ws.textContent = `📁 ${s.folder}${s.branch ? ` ⎇ ${s.branch}` : ''}`;
   ws.title = `${s.workspace || t('main.folder.unset')}\n${s.turns ? t('main.ws.locked') : t('main.ws.clickToChange')}`;
   ws.classList.toggle('warn', !!s.wsMissing);
-  mb.innerHTML = `🤖 <span></span>${s.effort ? ` <small>◎${s.effort}</small>` : ''} ▾`;
-  mb.querySelector('span').textContent = s.modelHarness ? `${s.modelHarness} · ${s.modelLabel}` : s.modelLabel;
-  mb.classList.toggle('harness', !!s.modelHarness);
+  mb.innerHTML = `🤖 <span></span>${!retired && s.effort ? ` <small>◎${s.effort}</small>` : ''} ▾`;
+  mb.querySelector('span').textContent = retired ? t('main.model.choose') : s.modelHarness ? `${s.modelHarness} · ${s.modelLabel}` : s.modelLabel;
+  mb.classList.toggle('harness', !retired && !!s.modelHarness);
+  mb.classList.toggle('retired', retired);
   paintKnob(s);
-  mb.title = `${s.modelRef}${s.modelVision ? t('main.model.vision') : ''}\n${t('main.model.clickToSwap')}`;
+  mb.title = retired
+    ? `${s.modelRef} ${t('main.empty.retired')}\n${t('main.model.clickToSwap')}`
+    : `${s.modelRef}${s.modelVision ? t('main.model.vision') : ''}\n${t('main.model.clickToSwap')}`;
   mb.classList.toggle('warn', !s.modelReady);
   updateOrchChip(s);
   paintEquipChip($('btn-equip'), s, equipStore, s.equipWorks === false);
@@ -2490,7 +2499,7 @@ async function verifyModelSendable(cached) {
   // A harness probe is still running right after server boot: let POST /turn wait for it
   // instead of blocking locally with an "API key not set" toast.
   if (s.modelReason === 'checking') return true;
-  toast(t('main.toast.modelNoKey', { model: s.modelLabel }), C.red);
+  toast(isRetiredModelRef(s.modelRef) ? t('main.toast.modelRetired') : t('main.toast.modelNoKey', { model: s.modelLabel }), C.red);
   modelMenu.open(s);
   return false;
 }
@@ -3199,12 +3208,6 @@ dial($('btn-orch'), turnLever, () => {
 async function closeSession(id) {
   const s = hub.get(id);
   if (!s) return;
-  // a CrunchServer partner's own session stays in the tab strip (taking the partner off makes it an ordinary one)
-  if (s.partner) {
-    toast(t('main.toast.partnerPinned'), C.dim);
-    bar.ping(id);
-    return;
-  }
   if (isRunning(s)) {
     toast(t('main.toast.closeBusy'), C.red);
     bar.ping(id);
@@ -3339,7 +3342,7 @@ function sessionAlert(kind, meta) {
 }
 
 function boardEntryChanged(meta, prev) {
-  return !prev || ['state', 'title', 'group', 'archived', 'seq', 'folder', 'gmWatched', 'partner', 'kind', 'permission', 'runKind'].some(key => prev[key] !== meta[key])
+  return !prev || ['state', 'title', 'group', 'archived', 'seq', 'folder', 'gmWatched', 'kind', 'permission', 'runKind'].some(key => prev[key] !== meta[key])
     || !!prev.gmBy !== !!meta.gmBy
     || ['round', 'maxRounds', 'state', 'verdict'].some(key => prev.review?.[key] !== meta.review?.[key])
     || prev.gm?.shown !== meta.gm?.shown;
@@ -3367,7 +3370,7 @@ function refreshSessionViews({ boardChanged, initial = false, meta, prev }) {
   if (meta.id === focusId && prev && !meta.turns && (prev.modelReady !== meta.modelReady || prev.modelLabel !== meta.modelLabel)) {
     const hint = transcript.el.querySelector('.msg.sys.empty-hint');
     const ml = hint && hint.querySelectorAll('.setup-line')[1];
-    if (ml) ml.innerHTML = `🤖 <b>${escHtml(meta.modelLabel)}</b>${meta.modelReady ? '' : ` <span class="c-red">${t('main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button>`;
+    if (ml) ml.innerHTML = `🤖 <b>${escHtml(meta.modelLabel)}</b>${meta.modelReady ? '' : ` <span class="c-red">${t(isRetiredModelRef(meta.modelRef) ? 'main.empty.retired' : 'main.empty.noKey')}</span>`} <button class="chip mini" data-act="model">${t('main.empty.swap')}</button> <button class="chip mini" data-act="models">${t('main.empty.addModels')}</button>`;
   }
   // the session on screen runs a turn this page does not follow, or finished turns while this page was away
   if (meta.id === focusId && !REPLAY && !turn && sendingTo !== meta.id && focusLoading !== meta.id && !focusFailed) {
@@ -3658,8 +3661,6 @@ const hub = new SessionHub({
     if (ev.type === 'update') return updates.state(ev.update);
     // a drive's free space went under the line of OPTIONS → DATA, or back over it (web/js/storage-bar.js)
     if (ev.type === 'storage') return storageBar.state(ev.storage);
-    // CrunchServer's partners changed (a partner came, went, took a request): OPTIONS → MODELS draws it at once
-    if (ev.type === 'crunchserver') return crunchServerFeed(ev.view);
     // On-demand Tailnet door changed (another PC tab toggled it): sync HUD dot and modal
     if (ev.type === 'tailnet') return tailnetPanel.onFeed(ev);
     // a notice line in GameMaster's chat while it does not run (a skill candidate): drawn now when its LOG is on screen
@@ -4094,7 +4095,7 @@ const setup = new SetupGuide($('setup'), {
   onPref: (key) => applyPref(key),
   onDefaultModel: async (ref) => {
     const cur = hub.get(focusId);
-    if (!cur || cur.kind || cur.turns || isRunning(cur) || cur.modelRef === ref) return;
+    if (!cur || cur.kind || cur.turns || isRunning(cur) || cur.modelRef === ref || isRetiredModelRef(cur.modelRef)) return;
     try {
       hub.upsert(await api('PATCH', `/api/sessions/${cur.id}`, { modelRef: ref }));
     } catch {

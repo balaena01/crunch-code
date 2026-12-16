@@ -11,7 +11,6 @@ import { listing as skillListing, SKILL_TOOL_DEFS, useSkill } from './skills/ind
 import { envOf } from './env.js';
 import { askUserTool } from './questions.js';
 import { Cruncher, tooLong, learnLimit } from './crunch.js';
-import { relayCompletion, PARTNER_NOTE } from './crunch-server/relay.js';
 import { isCrunchShAvailable, getSharedShClient, RUN_BATCH_TOOL_DEF, runGuarded, runBatchGuarded } from './sh/index.js';
 
 // How long a model may stay silent (Issue #5): before its first byte, and between two pieces of the stream
@@ -170,8 +169,7 @@ export async function runCompletion({ config, messages, signal, json = false, on
   };
   if (json) body.response_format = { type: 'json_object' };
   if (config.effort && config.effort !== 'off') body.reasoning_effort = config.effort;
-  // a CrunchServer model (config.relay): the request waits in its partner's mailbox (server/crunch-server/relay.js)
-  const r = config.relay ? await relayCompletion({ config, body, signal, onFirst: () => {}, onDelta, kind: 'complete' }) : await streamCompletion({ config, body, signal, onFirst: () => {}, onDelta });
+  const r = await streamCompletion({ config, body, signal, onFirst: () => {}, onDelta });
   return { content: r.content || '', reasoning: r.reasoning || '', usage: r.usage };
 }
 
@@ -304,8 +302,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     if (n < 2) return res;
     return { ...res, output: `${res.output}\n\n(This exact call has now failed ${n} times. Do not repeat it: change the tool, its name or its arguments, or ask the user.)` };
   };
-  // (a CrunchServer partner, config.relay: it may also use its own machine and tools, and sends what it makes as files)
-  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null, watched: !!config.watched }) + (config.relay ? `\n\n${PARTNER_NOTE}` : '') };
+  const sys = { role: 'system', content: systemPrompt({ workspace: config.workspace, replyLang: config.replyLang, permission: config.permission, scratch: config.scratch || null, watched: !!config.watched }) };
   // the session's scratch folder counts as inside for the file tools (server/tools.js); in FULL (approve.full: the
   // session's mode now, read at each call) they reach the app's data folder too, except its key files
   // the folders the file tools may use besides the workspace: the scratch folder, and the folders the turn was given
@@ -341,7 +338,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // shift: how many messages the head of convo grew by (a summary replaced old turns); cold: the next request's
   // prefix is new to the provider's cache. A Swarm agent (its run_command comes from server/swarm/run.js) only gets its
   // older tool results shortened: the Swarm starts its conversation again by itself
-  const cruncher = new Cruncher({ c: { baseURL: config.baseURL, apiKey: config.apiKey, model: config.model, contextLimit: config.contextLimit, ...(config.relay ? { relay: config.relay } : {}) }, emit, signal, prompt: messages[messages.length - 1], fixed: toolTokens, summaries: typeof config.runCommand !== 'function' });
+  const cruncher = new Cruncher({ c: { baseURL: config.baseURL, apiKey: config.apiKey, model: config.model, contextLimit: config.contextLimit }, emit, signal, prompt: messages[messages.length - 1], fixed: toolTokens, summaries: typeof config.runCommand !== 'function' });
   let shift = 0;
   let cold = false;
   const crunched = (cr) => {
@@ -354,29 +351,6 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     ctxTokens = 0;
   };
 
-  // CrunchServer (config.relay, server/crunch-server/relay.js): the words the user sends while a step's request still
-  // waits for the partner go into that request when the partner takes it (read then, as at the head of a step), and
-  // the LOG hears where the request is (waiting, taken, back in the mailbox after the partner's connection ended)
-  const takeWaiting = (body) => {
-    if (!inbox) return null;
-    const got = inbox.take({ userOnly: true });
-    if (!got.length) return null;
-    for (const it of got) {
-      const msg = { role: 'user', content: it.content };
-      convo.push(msg);
-      committed.push(msg);
-    }
-    emit({ type: 'steer.read', ids: got.map((it) => it.id) });
-    return { ...body, messages: apiMessages(convo, config.vision).messages };
-  };
-  const NOTE_TEXT = { wait: (v) => `Waiting for ${v.label} to pick this up`, picked: (v) => `${v.label} picked it up`, lost: (v) => `The connection to ${v.label} ended. Waiting for ${v.label} to come back`, file: (v) => `Received a file from ${v.label}: ${v.name} (${v.size})` };
-  // (at: when it happened, for the LOG's waiting time; a file: its name in the session's scratch partner/ folder, which
-  // GET /api/sessions/:id/partner-file serves)
-  const partnerNote = (kind, vars) => {
-    emit({ type: 'partner', state: kind, label: vars.label, at: Date.now(), ...(kind === 'file' ? { name: vars.name, path: vars.path, size: vars.size, kind: vars.kind || '' } : {}) });
-    if (NOTE_TEXT[kind]) emit({ type: 'notice', level: kind === 'lost' ? 'warn' : 'info', key: `srv.notice.partner.${kind}`, vars: { label: vars.label, ...(kind === 'file' ? { name: vars.name, size: vars.size } : {}) }, message: NOTE_TEXT[kind](vars) });
-  };
-
   emit({ type: 'turn.start' });
   if (!config.vision && lastSplit.images) {
     emit({ type: 'notice', level: 'warn', key: 'srv.notice.imagesDropped', vars: { n: lastSplit.images }, message: `images not sent: this model has no image input (${lastSplit.images})` });
@@ -387,7 +361,6 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // (an orchestrator worker's report is its last text; without it the task had no summary).
   let stepLimitReached = false;
   let steerOnly = false;
-  if (config.relay) inbox?.closeNotices?.();
   for (let step = 1; step <= config.maxSteps + 1; step++) {
     const last = step > config.maxSteps;
     if (last) stepLimitReached = true;
@@ -411,7 +384,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     crunched(await cruncher.beforeRequest(convo));
     // Recheck after any wait for compression. No asynchronous work between
     // this check and the request. A withdrawn packet cannot buy another step.
-    const notices = step > 1 && !config.relay && !signal?.aborted && inbox?.takeNotices ? inbox.takeNotices().filter(beginSteer) : [];
+    const notices = step > 1 && !signal?.aborted && inbox?.takeNotices ? inbox.takeNotices().filter(beginSteer) : [];
     const noticeOnly = steerOnly;
     if (noticeOnly && !notices.length) break;
     steerOnly = false;
@@ -456,12 +429,11 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       // a model that declares reasoning levels gets the session's chosen effort ("off" sends nothing)
       if (config.effort && config.effort !== 'off') body.reasoning_effort = config.effort;
       try {
-        r = await (config.relay ? relayCompletion : streamCompletion)({
+        r = await streamCompletion({
           config,
           body,
           signal,
           searchPrivate: current !== outgoing,
-          ...(config.relay ? { step, refresh: () => takeWaiting(body), onNote: partnerNote } : {}),
           onFirst: () => {
             prefillDone = true;
             emit({ type: 'prefill.end' });

@@ -1023,11 +1023,11 @@ export class GuildWorkflows {
       }
       ed.append(h('div.gd-json-help', t('guild.wf.jsonHelp')), jsonTa);
     } else {
-      // Model datalist for agent / review steps (excludes partner crunchserver/* models)
+      // Model datalist for agent / review steps (excludes legacy crunchserver/* refs)
       const dlId = 'gd-pipe-models-list';
       const dl = h('datalist', { id: dlId });
       for (const m of this.models()) {
-        if (!m || !m.modelRef || String(m.modelRef).startsWith('crunchserver/')) continue;
+        if (!m || !m.modelRef || /^crunchserver\//i.test(String(m.modelRef).trim())) continue;
         const opt = document.createElement('option');
         opt.value = m.modelRef;
         if (m.label) opt.label = m.label;

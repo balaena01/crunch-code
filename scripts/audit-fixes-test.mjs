@@ -4,20 +4,16 @@
 // Verifies:
 //   1. web/js/settings.js htmlText() escapes &, <, >, ", ' and no partial .replace(/[&<>]/g, '') remains.
 //   2. web/js/diffview.js esc() escapes &, <, >, ", '.
-//   3. server/crunch-server/api.js readBody() returns 413 too_large for both (> limit) and (> limit * 2)
-//      without hanging or turning into a 500, and createRateLimiter() prunes disconnected expired partners.
 //   4. server/index.js (tested via isolated child server on a free port) gzips multi-byte UTF-8 JSON
 //      whose byteLength >= 32 KB even when UTF-16 string length < 32768, serves static files under
 //      WEB_ROOT, and blocks path traversal with 403.
 //   5. desktop/tauri.conf.json defines a non-null CSP without unsafe-eval.
-import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { readBody, createRateLimiter } from '../server/crunch-server/api.js';
 import { keeper, portAnswers, request, startServer, DAILY_PORT } from './lib/testserver.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,94 +59,6 @@ check(esc(null) === '' && esc(undefined) === '', 'diffview.js esc() handles null
 
 const settingsSrc = fs.readFileSync(path.join(ROOT, 'web/js/settings.js'), 'utf8');
 check(!/\.replace\(\/\[\&\<\>\]\/g/.test(settingsSrc), 'web/js/settings.js has no remaining partial .replace(/[&<>]/g, ...)');
-
-// ── 3a. server/crunch-server/api.js readBody() 413 handling ──
-function mockReq() {
-  const req = new EventEmitter();
-  req.destroyed = false;
-  req.destroy = () => {
-    req.destroyed = true;
-    queueMicrotask(() => req.emit('close'));
-  };
-  return req;
-}
-
-{
-  // Normal body <= limit
-  const r = mockReq();
-  const p = readBody(r, 100);
-  r.emit('data', Buffer.from('{"ok":true}'));
-  r.emit('end');
-  const text = await p;
-  check(text === '{"ok":true}', 'readBody resolves normal body <= limit');
-}
-{
-  // Body over limit (limit < size <= limit * 2): drains and rejects with 413 too_large
-  const r = mockReq();
-  const p = readBody(r, 100);
-  r.emit('data', Buffer.alloc(150, 0x61));
-  r.emit('end');
-  let err = null;
-  try {
-    await p;
-  } catch (e) {
-    err = e;
-  }
-  check(err && err.status === 413 && err.code === 'too_large' && !r.destroyed, `readBody (> limit) rejects with 413 too_large (${err && err.status} ${err && err.code})`);
-}
-{
-  // Huge body (> limit * 2): rejects immediately with 413 too_large AND destroys stream
-  const r = mockReq();
-  const p = readBody(r, 100);
-  r.emit('data', Buffer.alloc(250, 0x61));
-  let err = null;
-  try {
-    await p;
-  } catch (e) {
-    err = e;
-  }
-  check(err && err.status === 413 && err.code === 'too_large' && r.destroyed === true, `readBody (> limit * 2) rejects immediately with 413 too_large and destroys stream (${err && err.status} ${err && err.code})`);
-}
-{
-  // Stream emits error after exceeding limit * 2: still 413 too_large, never generic 500
-  const r = mockReq();
-  r.destroy = () => {
-    r.destroyed = true;
-    r.emit('error', new Error('socket hang up'));
-  };
-  const p = readBody(r, 100);
-  r.emit('data', Buffer.alloc(300, 0x61));
-  let err = null;
-  try {
-    await p;
-  } catch (e) {
-    err = e;
-  }
-  check(err && err.status === 413 && err.code === 'too_large', `readBody (> limit * 2 with stream error) still rejects as 413 too_large (${err && err.status} ${err && err.code})`);
-}
-
-// ── 3b. server/crunch-server/api.js createRateLimiter() memory pruning ──
-{
-  const lim = createRateLimiter({ windowMs: 60000, max: 3, pruneAt: 4 });
-  const t0 = 1_000_000;
-  check(!lim.check('p1', t0) && !lim.check('p1', t0 + 1) && !lim.check('p1', t0 + 2), 'rate limiter allows up to max requests');
-  check(lim.check('p1', t0 + 3) === true, 'rate limiter blocks request max + 1');
-  check(lim.map.get('p1').length === 3, 'rate limiter does not grow rejected partner list past max');
-
-  // Add disconnected partners, then advance time past window
-  lim.check('p2', t0 + 10);
-  lim.check('p3', t0 + 20);
-  lim.check('p4', t0 + 30);
-  check(lim.map.size === 4, 'rate limiter tracks 4 active partners');
-
-  // After window expires, a request from a new partner triggers sweep and removes stale partners
-  check(!lim.check('p5', t0 + 61000), 'rate limiter accepts new partner after window expires');
-  check(lim.map.size === 1 && lim.map.has('p5') && !lim.map.has('p1') && !lim.map.has('p2'), `rate limiter deletes expired disconnected partners (size=${lim.map.size})`);
-
-  // Direct sweep empties map completely when all entries expired
-  lim.sweep(t0 + 130000);
-  check(lim.map.size === 0, 'rate limiter sweep removes all expired entries');
-}
 
 // ── 4. server/index.js GZIP byteLength & serveStatic path check (via isolated child server) ──
 const indexSrc = fs.readFileSync(path.join(ROOT, 'server/index.js'), 'utf8');

@@ -1600,6 +1600,7 @@ html.is-narrow body.busy :is(.send, .steer, .stop) { font-size: 14px; }
 @media (max-width: 800px) {
   html.is-narrow .input-tools .tool-btn { padding: 3px 7px; }
   html.is-narrow .input-tools :is(.ws-btn, .model-btn, .ctx-btn) { max-width: 9em; }
+  html.is-narrow .input-tools .model-btn.retired { max-width: 100%; }
 }
 @media (max-height: 760px) {
   html.is-narrow .side-row .kj-face { width: 48px; height: 48px; }
@@ -2258,6 +2259,7 @@ html:is(.is-mobile, .is-duo) .input-tools { flex-wrap: wrap; overflow: visible; 
 html:is(.is-mobile, .is-duo) .composer > .input-tools { grid-column: 1 / -1; grid-row: 2; }
 html:is(.is-mobile, .is-duo) .input-tools > * { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 html:is(.is-mobile, .is-duo) .input-tools .tool-btn { max-width: 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html:is(.is-mobile, .is-duo) .input-tools .model-btn.retired { max-width: 100%; }
 /* OPTIONS: the sections become a block of buttons on top, the page below gets the full width */
 html.is-mobile .opt-card { height: calc(100dvh - 24px); }
 html.is-mobile .opt-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -2475,22 +2477,36 @@ html.is-mobile .banner .b-title, html.is-mobile .banner .b-sub { overflow-wrap: 
    open, a request still waiting for a partner, a GameMaster tool held for you, a RAID's report, a Swarm to resume, what
    a SAVE POINT wrote back, the pictures the answer names. A press on the line shows every block again */
 .msg.ai.work-folded > .blocks > :not(.final, .turn-work, .seg-open, .err, .steer-line, .desk, .appr.pending, .ask-card, .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named, .wf-run-card) { display: none; }
-.turn-work { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; margin: 0 0 8px; padding: 6px 10px; font: 11px var(--mono); color: var(--dim); background: none; border: 1px solid var(--line); text-align: left; cursor: pointer; }
-.blocks > .turn-work { margin: 0; }
-.turn-work:hover, .turn-work:focus-visible { color: var(--ink); border-color: var(--ink2); outline: none; }
+/* collapsed: full-width 1-line summary button (clickable to open) */
+button.turn-work { display: flex; align-items: baseline; gap: 8px; width: 100%; min-width: 0; margin: 0 0 8px; padding: 6px 10px; font: 11px var(--mono); color: var(--dim); background: none; border: 1px solid var(--line); text-align: left; cursor: pointer; }
+.blocks > button.turn-work { margin: 0; }
+button.turn-work:hover, button.turn-work:focus-visible { color: var(--ink); border-color: var(--ink2); outline: none; }
+button.turn-work:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
 .turn-work .tw-arrow { font-style: normal; color: var(--cyan); }
 .turn-work .tw-name { font-weight: 400; color: var(--ink2); letter-spacing: 0.06em; white-space: nowrap; }
 .turn-work .tw-parts { white-space: nowrap; }
 .turn-work .tw-now { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink2); }
 .turn-work .tw-now:empty { display: none; }
 .turn-work .tw-act { margin-left: auto; font-style: normal; color: var(--cyan); white-space: nowrap; }
-.turn-work.open { border-style: dashed; }
+/* expanded: non-clickable thin divider + compact pill close button (distinct shape, label and hit area) */
+div.turn-work.open { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; margin: 2px 0 8px; padding: 2px 0; font: 11px var(--mono); color: var(--dim); background: none; border: 0; cursor: default; }
+.blocks > div.turn-work.open { margin: 4px 0; }
+div.turn-work.open.turn-work-bottom { margin: 6px 0 4px; }
+.turn-work .tw-rule { flex: 1 1 auto; height: 1px; background: var(--line); opacity: 0.85; pointer-events: none; }
+.turn-work .tw-live { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--ink2); letter-spacing: 0.06em; white-space: nowrap; flex: none; pointer-events: none; }
+.turn-work .tw-close { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 3px 10px; min-height: 24px; font: 11px/1.2 var(--mono); color: var(--ink2); background: var(--panel, var(--bg)); border: 1px solid var(--line); border-radius: 999px; white-space: nowrap; cursor: pointer; touch-action: manipulation; }
+.turn-work .tw-close:hover { color: var(--ink); border-color: var(--ink2); }
+.turn-work .tw-close:focus-visible { color: var(--ink); border-color: var(--cyan); outline: 2px solid var(--cyan); outline-offset: 2px; }
+.turn-work .tw-chev { width: 12px; height: 12px; flex: none; color: var(--dim); }
+.turn-work .tw-close:hover .tw-chev, .turn-work .tw-close:focus-visible .tw-chev { color: var(--ink); }
 /* while the turn runs: a dot that beats before its name */
-.turn-work.run .tw-name::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--cyan); vertical-align: middle; animation: pulse 0.9s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { .turn-work.run .tw-name::before { animation: none; } }
+button.turn-work.run .tw-name::before, div.turn-work.open.run .tw-live::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--cyan); vertical-align: middle; animation: pulse 0.9s ease-in-out infinite; }
+button.turn-work.run .tw-name::before { margin-right: 6px; }
+@media (prefers-reduced-motion: reduce) { button.turn-work.run .tw-name::before, div.turn-work.open.run .tw-live::before { animation: none; } }
 /* a phone or duo narrow pane: the numbers go under the name when the line is narrow */
-html:is(.is-mobile, .is-duo) .turn-work { flex-wrap: wrap; row-gap: 2px; }
-html:is(.is-mobile, .is-duo) .turn-work .tw-now { flex-basis: 100%; order: 5; }
+html:is(.is-mobile, .is-duo) button.turn-work { flex-wrap: wrap; row-gap: 2px; }
+html:is(.is-mobile, .is-duo) button.turn-work .tw-now { flex-basis: 100%; order: 5; }
+html:is(.is-mobile, .is-duo) .turn-work .tw-close { min-height: 32px; padding: 5px 12px; font-size: 11.5px; }
 /* the turn's connection was lost (main.js showLink): a box over the ARENA and a line at the bottom of the LOG */
 .conn-box { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 8px 12px; background: rgba(0, 0, 0, 0.86); border: 1px solid var(--orange); color: var(--ink); font: 12px/1.45 var(--body); z-index: 5; }
 .conn-box[hidden] { display: none; }
@@ -3652,3 +3668,24 @@ html.review-mode .input-wrap::before { visibility: hidden; }
   overflow: auto;
 }
 .wfp-prev-meta { font-size: 11px; color: var(--dim); }
+
+/* legacy partner LOG display (transcript.js): waiting lines, sent files, partner messages */
+.notice.partner-wait { color: var(--cyan); border-left-color: var(--cyan); background: color-mix(in srgb, var(--cyan) 6%, transparent); overflow-wrap: anywhere; }
+.notice.partner-wait.lost { color: var(--orange); border-left-color: var(--orange); background: color-mix(in srgb, var(--orange) 6%, transparent); }
+.notice.partner-wait.done { color: var(--dim); border-left-color: var(--line); background: none; }
+.notice .pw-clock { font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 8px; }
+.notice.partner-file { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+.notice.partner-file .pf-icon { display: inline-flex; flex: 0 0 auto; }
+.notice.partner-file .pf-icon svg { width: 12px; height: 12px; }
+.notice.partner-file .pf-text { flex: 1 1 220px; min-width: 0; }
+.notice.partner-file .pf-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.notice.partner-file .pf-acts .chip { text-decoration: none; white-space: nowrap; }
+.msg.user.from-partner { border-left-style: double; }
+.msg.user.from-partner .who { background: var(--cyan); color: var(--on); }
+.pf-files { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.pf-file { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font: 11px var(--mono); overflow-wrap: anywhere; }
+.pf-file .pf-icon { display: inline-flex; flex: 0 0 auto; }
+.pf-file .pf-icon svg { width: 12px; height: 12px; }
+.pf-file .pf-text { flex: 1 1 200px; min-width: 0; }
+.pf-file .pf-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.pf-file .pf-acts .chip { text-decoration: none; white-space: nowrap; }

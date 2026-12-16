@@ -53,7 +53,7 @@ import { captureBefore, captureAfter, watchSessionsDir } from './checkpoints.js'
 import { listSessionRewinds, planSessionRewind, executeSessionRewind, undoSessionRewind } from './rewind.js';
 import { crunchSession, crunchDeps } from './crunch.js';
 import { prohibitionRules } from './prompt.js';
-import { gitBranch } from './settings.js';
+import { gitBranch, retiredModel } from './settings.js';
 import { contextUpdate, inspect, replyRules, scratchRules, editRules } from './prompt.js';
 import { SCRATCH_ROOT, scratchDirOf } from './tools.js';
 import { toolDiff } from './diffs.js';
@@ -126,10 +126,10 @@ const SIGILS = [
 ];
 const FALLBACK_SIGILS = ['🗡', '🛡', '🔮', '🧭', '🪄', '🏹', '💎', '🗝'];
 
-// a CrunchServer partner's model ref (server/crunch-server/): crunchserver/<partner id>
-const isPartnerRef = (ref) => String(ref || '').startsWith('crunchserver/');
-// the sigil of a partner's own session (s.partner, server/crunch-server/home.js): a plain symbol, not an emoji
-const PARTNER_SIGIL = '◈';
+// An obsolete selection must never fall through to another provider.
+function requireCurrent(ref) {
+  if (retiredModel(ref)) throw httpError(400, 'err.modelUnknown', { ref });
+}
 
 export function pickSigil(text, seq = 0) {
   for (const [re, s] of SIGILS) if (re.test(text)) return s;
@@ -167,8 +167,7 @@ function sanitizeDisplay(d = {}) {
   return {
     text: String(d.text || '').slice(0, 20000),
     // from: who sent it when it was not the user typing: 'gm' (GameMaster's task), 'notice' (GameMaster woken),
-    // 'partner' (a CrunchServer partner's own message: its name, and the files it sent with their place, for the LOG's
-    // buttons: server/crunch-server/home.js)
+    // Keep historical sender and attachment metadata for the LOG.
     ...(d.from === 'gm' || d.from === 'notice' || d.from === 'partner' ? { from: d.from } : {}),
     ...(d.from === 'partner' ? { partner: short(d.partner, 40), files: partnerFilesView(d.files) } : {}),
     // GameMaster's notices as data (server/gm/prompts.js noticeView): the page words them in its language
@@ -325,7 +324,7 @@ function withText(content, text) {
   return [{ type: 'text', text: body(contentText(content)) }, ...content.filter((p) => p && p.type !== 'text')];
 }
 // what meta(s).queue shows of an item
-const queueView = (q) => ({ id: q.id, text: String(q.text || '').slice(0, 4000), attachments: attachCount(q), createdAt: q.createdAt });
+const queueView = (q) => ({ id: q.id, text: String(q.text || '').slice(0, 4000), attachments: attachCount(q), createdAt: q.createdAt, ...(q.manualOnly ? { manualOnly: true } : {}) });
 
 // run.inbox: steers for the running turn. sessions.js pushes; the runner takes them right before it shows the
 // model something new (and emits steer.read with their ids); onPush is for a runner that writes them at once
@@ -402,8 +401,7 @@ function anySignal(signals) {
 // kind: 'raid' (PARTY Ⅰ–Ⅲ) or 'swarm' (🐝: no planner, the agents organise themselves, server/swarm/);
 // swarm: { agents: 2–5, models: [modelRef | null per agent] } (null: the session's model)
 const ORCH_OFF = { enabled: false, authority: null, workflowId: null, kind: 'raid', swarm: null };
-// (a CrunchServer partner's own session has no PARTY lever, as GameMaster's: always off, whatever was saved before)
-const orchOf = (s) => (s && s.partner ? { ...ORCH_OFF } : { ...ORCH_OFF, ...(s.orch && typeof s.orch === 'object' ? s.orch : {}) });
+const orchOf = (s) => ({ ...ORCH_OFF, ...(s.orch && typeof s.orch === 'object' ? s.orch : {}) });
 
 // {enabled?, authority?, workflowId?, kind?, swarm?} → a clean orch setting, or a 400
 function cleanOrch(cur, body) {
@@ -423,6 +421,7 @@ function cleanOrch(cur, body) {
       if (agents != null && !(Number.isInteger(agents) && agents >= 2 && agents <= 5)) throw httpError(400, 'err.orch.field', { field: 'swarm.agents' });
       const models = sw.models == null ? [] : sw.models;
       if (!Array.isArray(models) || models.length > 5 || models.some((m) => m !== null && (typeof m !== 'string' || !m || m.length > 200))) throw httpError(400, 'err.orch.field', { field: 'swarm.models' });
+      models.forEach(requireCurrent);
       out.swarm = { agents, models: models.map((m) => m || null) };
     }
   }
@@ -586,7 +585,20 @@ export class SessionStore {
         s.partial = null;
         // the queue comes back as it was; nothing in it is sent until a turn ends (or you press send)
         s.queue = Array.isArray(s.queue) ? s.queue.filter((q) => q && q.id && q.content != null) : [];
-        if (!s.modelRef) s.modelRef = this.settings.defaultModel; // sessions from before models were per session
+        // Detach old fixed chats in memory. Do not rewrite the LOG or auto-send
+        // their pending messages, even after a model switch or another restart.
+        if (s.partner) {
+          s.legacyWorkspace = s.partner;
+          if (!retiredModel(s.modelRef)) s.modelRef = 'crunchserver/' + s.partner;
+          delete s.partner;
+          s.titleSource = 'user';
+          s.orch = { ...ORCH_OFF };
+        }
+        if (!s.modelRef) s.modelRef = s.partnerWas ? 'crunchserver/' + s.partnerWas : this.settings.defaultModel;
+        const retired = retiredModel(s.modelRef) || (Array.isArray(s.orch?.swarm?.models) && s.orch.swarm.models.some(retiredModel));
+        for (const item of s.queue) {
+          if (retired || item.display?.from === 'partner' || retiredModel(item.modelRef)) item.manualOnly = true;
+        }
         // summaries saved in Japanese before the UI had two languages
         if (!s.summaryKey && s.lastSummary === '■ 中断しました') s.summaryKey = 'aborted';
         if (!s.summaryKey && /^✗ 中断: サーバー/.test(s.lastSummary || '')) s.summaryKey = 'interrupted';
@@ -695,8 +707,6 @@ export class SessionStore {
       ...((p) => (p ? { party: p } : {}))(run && (run.kind === 'orch' || run.kind === 'swarm') ? partyProgress(this, s, run) : null),
       kind: s.kind || 'chat',
       ...(s.kind === 'review' ? { review: reviewView(s) } : {}),
-      // a CrunchServer partner's own session: the partner's id (pinned in the tab strip, never archived or deleted)
-      partner: s.partner || null,
       // GameMaster (server/gm/host.js): on its own session, its state (shown, wake, held notices); on the others,
       // whether it made them (gmBy) or watches them
       ...(s.kind === 'gm' && this.gm ? { gm: this.gm.view() } : {}),
@@ -889,7 +899,8 @@ export class SessionStore {
 
   // kind 'gm': GameMaster (server/gm/host.js start; never from POST /api/sessions). quiet: the user's defaults (the
   // last folder, model and permission) stay as they are (a session GameMaster makes)
-  create({ title, workspace, modelRef, effort, permission, orch, register = true, kind = null, quiet = false, partner = null, group = null, groupName = null } = {}) {
+  create({ title, workspace, modelRef, effort, permission, orch, register = true, kind = null, quiet = false, group = null, groupName = null } = {}) {
+    requireCurrent(modelRef);
     const orchSet = orch && kind !== 'gm' && kind !== 'review' ? cleanOrch(ORCH_OFF, orch) : { ...ORCH_OFF };
     const ws = workspace ? (register && !quiet ? this.settings.addWorkspace(workspace, { last: true }) : path.resolve(workspace)) : this.settings.lastWorkspace;
     if (!dirOk(ws)) throw httpError(400, 'err.folderNotFound', { path: ws });
@@ -907,8 +918,7 @@ export class SessionStore {
     if (picked && !quiet) this.settings.setDefaultModel(picked, effort);
     if (PERMISSION_MODES.includes(permission) && !quiet) this.settings.setDefaultPermission(permission); // FULL is not remembered
     const ref = picked || this.settings.defaultModel;
-    // GameMaster never runs on a CrunchServer partner at first (the default model may be one: then it is refused too)
-    if (kind === 'gm' && isPartnerRef(ref)) throw httpError(400, 'err.gm.partnerModel');
+    requireCurrent(ref);
     this.seq++;
     const now = Date.now();
     const s = {
@@ -926,9 +936,7 @@ export class SessionStore {
       branch: gitBranch(ws),
       modelRef: ref,
       effort: effort || (ref === this.settings.defaultModel ? this.settings.defaultEffort : null),
-      // a CrunchServer partner's new session starts in ASK, whatever was asked for or remembered (the user may raise
-      // it afterwards, as in any session: docs/internal/crunch-server.md, decided 3)
-      permission: isPartnerRef(ref) ? 'ask' : PERMISSION_MODES.includes(permission) ? permission : this.settings.defaultPermission,
+      permission: PERMISSION_MODES.includes(permission) ? permission : this.settings.defaultPermission,
       orch: orchSet,
       equipments: this.equipments ? this.equipments.defaults() : [],
       createdAt: now,
@@ -948,8 +956,6 @@ export class SessionStore {
       s.kind = 'review';
       s.permission = 'read';
     }
-    // a CrunchServer partner's own session (server/crunch-server/home.js): named as the partner, kept in the tab strip
-    if (partner) Object.assign(s, { partner: String(partner), titleSource: 'partner', sigil: PARTNER_SIGIL });
     this.sessions.set(s.id, s);
     this.save(s, true);
     this.broadcast(s);
@@ -960,26 +966,15 @@ export class SessionStore {
   patch(id, body = {}) {
     const s = this.get(id);
     const quiet = body.quiet === true;
+    requireCurrent(body.modelRef);
     // GameMaster (server/gm/host.js): never archived, its permission is edit or full, no PARTY, its folder is fixed
     if (s.kind === 'gm') {
       if (body.archived === true) throw httpError(409, 'err.gm.archive');
       if (typeof body.permission === 'string' && !['edit', 'full'].includes(body.permission)) throw httpError(400, 'err.gm.permission');
       if (body.orch !== undefined) throw httpError(400, 'err.gm.party');
       if (body.workspace !== undefined) throw httpError(400, 'err.gm.folder');
-      // a CrunchServer partner is not one of GameMaster's own models at first (docs/internal/crunch-server.md)
-      if (typeof body.modelRef === 'string' && isPartnerRef(body.modelRef)) throw httpError(400, 'err.gm.partnerModel');
       if ((body.group !== undefined && body.group !== null && body.group !== '') || (typeof body.groupName === 'string' && body.groupName.trim())) throw httpError(400, 'err.gm.group');
       if (body.gmWatched !== undefined) throw httpError(400, 'err.gm.watch');
-    }
-    // a CrunchServer partner's own session (server/crunch-server/home.js): never archived, named as the partner, its
-    // model that partner, no PARTY lever (as GameMaster's: a lever turned on is refused; one left off changes nothing,
-    // so SESSION SETUP still sends its form). Its folder and permission change as in any session
-    if (s.partner) {
-      if (body.archived === true) throw httpError(409, 'err.partnerSession.archive');
-      if (typeof body.title === 'string' && body.title.trim() && short(body.title, 40) !== s.title) throw httpError(400, 'err.partnerSession.title');
-      if (typeof body.modelRef === 'string' && body.modelRef !== s.modelRef) throw httpError(400, 'err.partnerSession.model');
-      if (body.orch !== undefined && body.orch && body.orch.enabled === true) throw httpError(400, 'err.partnerSession.party');
-      delete body.orch;
     }
     if (s.kind === 'review') {
       if (typeof body.permission === 'string' && body.permission !== 'read') throw httpError(409, 'err.review.readOnly');
@@ -1102,7 +1097,6 @@ export class SessionStore {
   remove(id) {
     const s = this.get(id);
     if (s.kind === 'gm') throw httpError(409, 'err.gm.delete');
-    if (s.partner) throw httpError(409, 'err.partnerSession.delete');
     if (this.runs.has(id)) throw httpError(409, 'err.deleteRunning');
     searchHost(this).forget(id);
     this.gm?.unobserve(id);
@@ -1154,6 +1148,7 @@ export class SessionStore {
   async ensureModelReady(id, timeoutMs = 5000) {
     const s = this.sessions.get(id);
     if (!s) return;
+    if (retiredModel(s.modelRef)) return;
     const model = this.settings.resolve(s.modelRef) || this.settings.resolve(this.settings.defaultModel);
     if (!model || model.ready || model.provider !== 'harness' || model.reason !== 'checking') return;
     if (this.settings.harness && typeof this.settings.harness.waitProbe === 'function') {
@@ -1164,6 +1159,12 @@ export class SessionStore {
   startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null, permission = null, modelRef = null, receipt } = {}) {
     const s = this.get(id);
     if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
+    requireCurrent(s.modelRef);
+    requireCurrent(modelRef);
+    if (Array.isArray(swarmResume?.record?.models)) swarmResume.record.models.forEach(requireCurrent);
+    if (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && s.orch?.enabled && s.orch.kind === 'swarm')) {
+      if (Array.isArray(s.orch?.swarm?.models)) s.orch.swarm.models.forEach(requireCurrent);
+    }
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
     if (s.kind === 'character') return this.startStudioTurn(s, { content, display, character }, { uiLang });
     if (s.kind === 'review') {
@@ -1193,10 +1194,8 @@ export class SessionStore {
     if (!s.wsOk) throw httpError(409, 'err.workFolderPickAgain', { path: s.workspace });
     let model;
     if (modelRef) {
-      if (isPartnerRef(modelRef)) throw new HttpError(400, `Partner model "${modelRef}" cannot be used as a turn override`);
       model = this.settings.resolve(modelRef);
       if (!model) throw new HttpError(400, `Unknown modelRef "${modelRef}"`);
-      if (model.provider === 'crunchserver') throw new HttpError(400, `Partner model "${modelRef}" cannot be used as a turn override`);
       const baseModel = this.settings.resolve(s.modelRef);
       if (baseModel && (model.provider === 'harness' || baseModel.provider === 'harness')) {
         if (model.provider !== baseModel.provider || model.harness !== baseModel.harness) {
@@ -1206,13 +1205,12 @@ export class SessionStore {
     } else {
       model = this.settings.resolve(swarmResume ? swarmResume.record.models[0] : s.modelRef);
       if (!model) {
+        requireCurrent(this.settings.defaultModel);
         s.modelRef = this.settings.defaultModel;
         model = this.settings.resolve(s.modelRef);
       }
     }
     if (!model.ready && model.provider === 'harness') throw httpError(400, model.reason === 'notInstalled' ? 'err.harnessNotInstalled' : model.reason === 'checking' ? 'err.harnessChecking' : 'err.harnessNotLoggedIn', { harness: model.providerLabel });
-    // (a CrunchServer partner has no key: it is switched off, or no door is open)
-    if (!model.ready && model.provider === 'crunchserver') throw httpError(400, model.reason === 'partnerOff' ? 'err.partner.off' : 'err.partner.notReady', { label: model.label });
     if (!model.ready) throw httpError(400, 'err.noKey', { provider: model.providerLabel });
     s.branch = gitBranch(s.workspace);
     const effort = model.efforts && model.efforts.includes(s.effort) ? s.effort : null;
@@ -1292,16 +1290,13 @@ export class SessionStore {
       orch: null,
       uiLang, // the language of the page that sent it (the BOSS's one-line description is written in it)
       searchMode: turnPerm, // also cap the local panel before the runner and during turns without AI tools
-      // 'notice': GameMaster woken by the notices of the sessions it watches (server/gm/host.js); 'partner': a
-      // CrunchServer partner's own message (partnerSend)
-      origin: origin === 'queue' || origin === 'notice' || origin === 'partner' ? origin : null,
+      origin: origin === 'queue' || origin === 'notice' ? origin : null,
       inbox: null, // B: steers for this turn, when it can read them (set below, before the first broadcast)
     };
     // a Swarm (🐝): mode 'swarm', or the session's PARTY setting on SWARM (server/swarm/host.js)
     // (GameMaster's turns are never a RAID or a Swarm: it starts those in other sessions)
-    // (nor a CrunchServer partner's own session's: they are always normal turns, whatever form was asked)
-    const swarmTurn = !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && !s.partner && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
-    const orchestrate = !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && !s.partner && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    const swarmTurn = !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
+    const orchestrate = !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (manual) run.activity = '🔨 CRUNCH…';
     if (orchestrate) {
       run.kind = 'orch';
@@ -1423,7 +1418,7 @@ export class SessionStore {
         if (manual) {
           // /compact: the CRUNCH line is the whole turn; its event's replace makes the conversation shorter (onEvent)
           emit({ type: 'turn.start' });
-          const done = await crunchSession({ c: { baseURL: model.baseURL, apiKey: model.apiKey, model: model.model, mock: model.provider === 'mock', ...(model.relay ? { relay: model.relay } : {}) }, messages: s.messages.slice(), emit, signal: run.ac.signal, focus: manual.focus });
+          const done = await crunchSession({ c: { baseURL: model.baseURL, apiKey: model.apiKey, model: model.model, mock: model.provider === 'mock' }, messages: s.messages.slice(), emit, signal: run.ac.signal, focus: manual.focus });
           if (done) run.answer = `CRUNCH ${fmtK(done.before)} → ${fmtK(done.after)} tok`;
           emit({ type: 'turn.end', messages: [] });
         } else if (swarmTurn) {
@@ -1693,7 +1688,7 @@ export class SessionStore {
     if (s.kind === 'review') throw httpError(409, 'err.review.readOnly');
     if (!this.runs.has(id)) return { mode: 'started', ...this.startTurn(id, { content: body.content, display: body.display, ...(body.mode ? { mode: body.mode } : {}) }, { uiLang, origin: 'queue', receipt }) };
     if (!Array.isArray(s.queue)) s.queue = [];
-    if (s.queue.length >= QUEUE_MAX) throw httpError(409, 'err.queueFull', { n: QUEUE_MAX });
+    if (s.queue.filter((q) => !q.manualOnly).length >= QUEUE_MAX) throw httpError(409, 'err.queueFull', { n: QUEUE_MAX });
     const item = this.queueItem(body, uiLang);
     s.queue.push(item);
     if (s.kind === 'gm' && this.gm) {
@@ -1702,24 +1697,6 @@ export class SessionStore {
     }
     this.save(s, true);
     this.broadcast(s);
-    return { mode: 'queued', item: queueView(item) };
-  }
-
-  // a CrunchServer partner's own message for its own session (server/crunch-server/home.js deliver): a normal turn now
-  // when none runs (the session's permission switch decides its tools, as for any turn), else the end of the queue. The
-  // queue's cap (QUEUE_MAX) is not for these: nothing limits how many a partner sends (decided with the user)
-  partnerSend(id, { content, display } = {}, { uiLang = 'ja' } = {}) {
-    const s = this.get(id);
-    if (!s.partner) throw httpError(409, 'err.partnerSession.none');
-    // (always a normal turn: a partner's own session has no PARTY lever, orchOf)
-    if (!this.runs.has(id) && !(Array.isArray(s.queue) && s.queue.length)) return { mode: 'started', ...this.startTurn(id, { content, display, mode: 'normal' }, { uiLang, origin: 'partner' }) };
-    if (!Array.isArray(s.queue)) s.queue = [];
-    const item = this.queueItem({ content, display, mode: 'normal' }, uiLang);
-    s.queue.push(item);
-    this.save(s, true);
-    this.broadcast(s);
-    // (nothing runs, only older items wait: the queue sends them in order, this one after them)
-    if (!this.runs.has(id) && !s.queueHold) setImmediate(() => this.sendNext(s));
     return { mode: 'queued', item: queueView(item) };
   }
 
@@ -1803,7 +1780,7 @@ export class SessionStore {
     if (this.sessions.get(s.id) !== s || this.runs.has(s.id) || s.queueHold || !Array.isArray(s.queue) || !s.queue.length) return;
     // Older builds could save an unread automatic steer as a regular prompt.
     // Its original keys cannot be proved. Leave it visible for manual review.
-    const index = s.kind === 'gm' ? s.queue.findIndex((q) => q.display?.from !== 'notice') : 0;
+    const index = s.queue.findIndex((q) => !q.manualOnly && (s.kind !== 'gm' || q.display?.from !== 'notice'));
     if (index === -1) return;
     const [q] = s.queue.splice(index, 1);
     try {
@@ -2143,16 +2120,6 @@ export class SessionStore {
         run.activity = `⛏ PREFILL ${fmtK(tok)} tok`;
         break;
       }
-      // a CrunchServer partner (server/crunch-server/relay.js): its request waits until the partner comes for it
-      case 'partner':
-        if (ev.state === 'wait' || ev.state === 'lost') {
-          run.phase = 'partner';
-          run.activity = `⧗ WAITING · ${short(ev.label || '', 30)}`;
-        } else if (ev.state === 'picked' && run.phase === 'partner') {
-          run.phase = 'prefill';
-          run.activity = `◇ ${short(ev.label || '', 30)}`;
-        }
-        break;
       case 'thinking.start': // a thinking block whose text may never come (Opus 5.5)
         run.phase = 'think';
         run.activity = run.tokThink ? `◎ THINKING ${fmtK(run.tokThink)} tok` : '◎ THINKING';

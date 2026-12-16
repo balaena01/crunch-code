@@ -1,4 +1,4 @@
-// The files a CrunchServer partner sent (relay.js addFile: a partner/ folder in the session's scratch folder), for the
+// Read-only access to attachments from historical conversations.
 // LOG's buttons: GET /api/sessions/:id/partner-file?path=<the event's path>[&save=1] (server/routes/sessions.js).
 //   open    a text file as plain text, a PDF as a PDF, a picture as a picture, a video as a video. Nothing else opens: a
 //           page or a script from a partner never runs on this page's origin (text/plain, nosniff, CSP sandbox)
@@ -8,11 +8,11 @@
 // file's place (server/keyfiles.js).
 import fs from 'node:fs';
 import path from 'node:path';
-import { keyShapeIn } from '../keyfiles.js';
-import { VIDEO_TYPES as VIDEO } from '../media.js';
+import { keyShapeIn } from './keyfiles.js';
+import { VIDEO_TYPES as VIDEO } from './media.js';
 
 export const PARTNER_FOLDER = 'partner';
-const MAX_BYTES = 25 * 1024 * 1024; // relay.js LIMITS.fileBytes is 20 MB
+const MAX_BYTES = 25 * 1024 * 1024;
 const IMAGE = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 // (VIDEO: mp4, webm, mov, as the LOG plays them: server/media.js)
 const TEXT = /\.(txt|text|md|markdown|json|jsonl|ndjson|csv|tsv|log|ya?ml|toml|ini|cfg|conf|xml|html?|svg|css|scss|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|sql|diff|patch|tex|rst|srt|vtt)$/i;
@@ -24,23 +24,6 @@ export const openKindOf = (name) => {
   const ext = path.extname(String(name || '')).toLowerCase();
   return IMAGE[ext] ? 'image' : VIDEO[ext] ? 'video' : TEXT.test(ext) ? 'text' : ext === '.pdf' ? 'pdf' : '';
 };
-
-// a partner's file into dir (a partner/ folder): a plain name (letters, digits, ".", "_", "-"; never a path), "-2",
-// "-3" … when the name is taken. data: a Buffer. → { file, name, size (words: "12 KB"), kind }
-const MIME_EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov' };
-export function saveFile(dir, { name, mime, data }) {
-  let base = path.basename(String(name || '').replace(/\\/g, '/')).normalize('NFC').replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 100);
-  if (!base || /^[._]+$/.test(base)) base = `file${MIME_EXT[String(mime || '').toLowerCase()] || '.bin'}`;
-  if (base.startsWith('.')) base = `_${base}`;
-  fs.mkdirSync(dir, { recursive: true });
-  const ext = path.extname(base);
-  const stem = base.slice(0, base.length - ext.length);
-  let file = path.join(dir, base);
-  for (let n = 2; fs.existsSync(file); n++) file = path.join(dir, `${stem}-${n}${ext}`);
-  fs.writeFileSync(file, data);
-  const size = data.length >= 1024 * 1024 ? `${(data.length / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(data.length / 1024))} KB`;
-  return { file, name: path.basename(file), size, kind: openKindOf(file) };
-}
 
 const real = (p) => {
   try {

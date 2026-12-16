@@ -62,8 +62,7 @@ export async function loadOrchConfig() {
 export function updateOrchChip(s) {
   if (leverTurn && leverTurn.id !== s.id) setLeverTurn(null);
   // GameMaster has no PARTY lever: its turns are never a RAID or a Swarm (it starts those in other sessions); and no
-  // folder button: its folder is fixed (server/gm/host.js). A CrunchServer partner's own session (meta.partner) has no
-  // PARTY lever either: its turns are always normal ones
+  // folder button: its folder is fixed (server/gm/host.js)
   $('btn-orch').style.display = noParty(s) ? 'none' : '';
   $('btn-ws').style.display = s.kind === 'gm' ? 'none' : '';
   const lv = orchChip($('btn-orch'), s, orchConfig, leverTurn ? leverTurn.level : null);

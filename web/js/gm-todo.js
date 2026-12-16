@@ -313,7 +313,7 @@ export class GmTodo {
       b.addEventListener('click', fn);
       return b;
     };
-    const ordinary = kids.filter((s) => s.kind === 'chat' && !s.partner);
+    const ordinary = kids.filter((s) => s.kind === 'chat');
     const chosen = ordinary.find((s) => s.id === o.sessionId);
     const choices = ordinary.filter((s) => s.runKind === 'turn' && s.running?.turnId &&
       (s.id !== o.sessionId || s.running.turnId !== o.turnId));
@@ -375,7 +375,7 @@ export class GmTodo {
       const g = this.hub.gm()?.gm;
       const s = this.hub.get(o.sessionId);
       return g?.shown !== false && g?.observation?.generation === o.generation && g.observation.state === 'end_seen' &&
-        s?.gmWatched && !s.archived && s.kind === 'chat' && !s.partner;
+        s?.gmWatched && !s.archived && s.kind === 'chat';
     };
     try {
       const query = new URLSearchParams({ generation: o.generation });

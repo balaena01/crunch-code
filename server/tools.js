@@ -32,8 +32,7 @@ export { READ_ONLY };
 // prohibition builtin:skills, server/skills/guard.js), <data folder>/skill-links, the links a turn gets to them, and
 // <data folder>/gamemaster, GameMaster's own work folder (server/gm/host.js: its notes; it writes files only there
 // and in its scratch folder, approvals.js fence). Any other session's write there is the built-in prohibition
-// builtin:gamemaster (server/gm/folder-guard.js). And <data folder>/partners, the work folders of the CrunchServer
-// partners' own sessions (partners/<id>, server/crunch-server/home.js).
+// builtin:gamemaster (server/gm/folder-guard.js). Keep historical session workspaces accessible.
 // A repository's own .crunch-code/ folder (rules, prohibitions, skills) is an ordinary folder of the repository.
 export const DEFAULT_DATA_DIR = path.join(os.homedir(), '.crunch-code');
 const sameDir = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
@@ -42,7 +41,7 @@ export const SCRATCH_ROOT = path.join(DATA_DIR, 'scratch');
 export const SKILLS_ROOT = path.join(DATA_DIR, 'skills');
 export const SKILL_LINKS_ROOT = path.join(DATA_DIR, 'skill-links');
 export const GM_ROOT = path.join(DATA_DIR, 'gamemaster');
-// a CrunchServer partner's own session works in partners/<id> (server/crunch-server/home.js)
+// Existing sessions can still own workspaces in partners/<id>.
 export const PARTNERS_ROOT = path.join(DATA_DIR, 'partners');
 export const OFF_LIMITS_EXCEPT = [path.join(DATA_DIR, 'worktrees'), SCRATCH_ROOT, SKILLS_ROOT, SKILL_LINKS_ROOT, GM_ROOT, PARTNERS_ROOT];
 const EXCEPTION_NAMES = OFF_LIMITS_EXCEPT.map((p) => path.basename(p));

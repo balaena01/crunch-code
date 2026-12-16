@@ -1363,7 +1363,8 @@ try {
   const sGm = gmStore.create({ title: 'GM', workspace: repoDir, modelRef: 'mock/crunch-mock', kind: 'gm' });
   const sArch = gmStore.create({ title: 'Archived', workspace: repoDir, modelRef: 'mock/crunch-mock' });
   sArch.archived = true;
-  const sPart = gmStore.create({ title: 'Partner', workspace: repoDir, modelRef: 'mock/crunch-mock', partner: { peerId: 'p1' } });
+  const sPart = gmStore.create({ title: 'Legacy', workspace: repoDir, modelRef: 'mock/crunch-mock' });
+  sPart.modelRef = 'crunchserver/retired';
   const sNormal = gmStore.create({ title: 'Normal Idle', workspace: repoDir, modelRef: 'mock/crunch-mock' });
   const gmWfRunner = new WorkflowRunner({
     runsDir: path.join(tmpDir, 'gm-r6-runs'),

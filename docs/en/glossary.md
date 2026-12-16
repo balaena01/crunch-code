@@ -305,11 +305,12 @@ change it here and in the guide.
 |---|---|---|
 | レコード / レコードプレーヤー | VINYL / Record player | tavern button / panel title |
 | フォルダを選ぶ / 曲を再読み込み / フォルダの登録を解除 | Choose folder / Reload tracks / Forget folder | record player |
+| Crunch Search を使う | Enable Crunch Search | OPTIONS → EXTENSIONS → Crunch Search (default off) |
 | 検索・設定を開く | Search and settings | OPTIONS → EXTENSIONS → Crunch Search |
 | AI の送信先と許可モード | Where AI sends requests by permission mode | automatic requests and confirmations by permission mode |
 | 検索 / 検索の確認 N 件 | Search / Search requests (N) | manual search / requests waiting in the conversation |
 | 次の依頼を見る | Next request | switch between pending cards in the conversation |
-| このセッションで AI の検索を使う（有効化は次のターンから） | Allow AI search in this session (starts next turn when enabled) | on by default for supported AI turns |
+| このセッションで AI の検索を使う（有効化は次のターンから） | Allow AI search in this session (starts next turn when enabled) | per-session toggle when Crunch Search is on |
 | このセッションでは AI の検索をオフにしています。 | AI search is off for this session. | manual search remains available |
 | 開発資料 / 論文の書誌 / 一般のウェブ | Developer docs / Research papers / General web | search scope |
 | 検索先の設定 / 標準の検索先を使う / ウェブ検索をオフにする | Search provider settings / Use the default provider / Turn off web search | General web |

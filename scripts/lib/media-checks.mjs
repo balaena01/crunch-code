@@ -210,7 +210,7 @@ export async function textChecks({ check, rawGet, tmp, dataDir, sid, wide, made 
 export async function videoChecks({ check, request, rawGet, tmp, dataDir, sid }) {
   const J = JSON.stringify;
   const { MAX_VIDEO_BYTES, rangeOf } = await import('../../server/media.js');
-  const { openKindOf, saveFile } = await import('../../server/crunch-server/files.js');
+  const { openKindOf } = await import('../../server/legacy-attachments.js');
   const { listFiles } = await import('../../server/scratch-files.js');
   // 64 bytes: a webm's first four (its EBML mark), then 4, 5, 6 … so that every part can be compared
   const CLIP = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, ...Array.from({ length: 60 }, (_, i) => i + 4)]);
@@ -297,11 +297,13 @@ export async function videoChecks({ check, request, rawGet, tmp, dataDir, sid })
     // an autonomous agent's video (CrunchServer: a partner/ folder of the session's scratch)
     const kinds = ['a.mp4', 'b.WEBM', 'c.mov', 'd.mkv'].map(openKindOf);
     const pdir = path.join(dataDir, 'scratch', sid, 'partner');
-    const saved = saveFile(pdir, { name: '', mime: 'video/mp4', data: CLIP });
+    fs.mkdirSync(pdir, { recursive: true });
+    const saved = { file: path.join(pdir, 'file.mp4') };
+    fs.writeFileSync(saved.file, CLIP);
     made.push(saved.file);
     const opened = await rawGet(`/api/sessions/${sid}/partner-file?path=${encodeURIComponent(saved.file)}`);
     const shown = await vid(sid, saved.file, { Range: 'bytes=0-3' });
-    check(J(kinds) === J(['video', 'video', 'video', '']) && saved.name === 'file.mp4' && saved.kind === 'video' && opened.status === 200 && opened.headers['content-type'] === 'video/mp4' && shown.status === 206, `video: an autonomous agent's video is kind "video" (a nameless one gets .mp4), opens as a video and shows in the LOG with its parts (${J({ kinds, name: saved.name, open: `${opened.status} ${opened.headers['content-type']}`, shown: shown.status })})`);
+    check(J(kinds) === J(['video', 'video', 'video', '']) && opened.status === 200 && opened.headers['content-type'] === 'video/mp4' && shown.status === 206, 'legacy video attachment opens and supports ranges');
 
     // the WORKER LOG's list marks a video
     const listDir = path.join(tmp, 'clips');

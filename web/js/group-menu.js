@@ -76,7 +76,7 @@ export class GroupMenu {
   // menu for a normal session tab: put in group, create new group & add, remove from group, rename, close
   openSession(sessionId, anchor, tools = {}) {
     const s = this.hub.get(sessionId);
-    if (!s || s.kind === 'gm' || (s.partner && !tools.pin)) return;
+    if (!s || s.kind === 'gm') return;
     const key = `session:${sessionId}`;
     if (this.isOpen && this.popAnchor === anchor && this.modeKey === key) return this.close();
     this.modeKey = key;
@@ -85,49 +85,47 @@ export class GroupMenu {
     this.addHead(`${s.sigil || '◆'} ${s.title}`, s.seq ? `#${s.seq}` : '');
     if (tools.pin) this.addItem(tools.pin.label, tools.pin.toggle);
 
-    if (!s.partner) {
-      const groups = this.hub.groupList();
-      if (groups.length) {
-        this.addSec(t('grp.menu.putIn'));
-        for (const g of groups) {
-          const on = s.group === g.id;
-          this.addItem(g.name, async () => {
-            if (on) return;
-            const m = await api('PATCH', `/api/sessions/${s.id}`, { group: g.id });
-            this.hub.upsert(m);
-            this.toast(t('grp.toast.added', { name: g.name }), this.colors.mint);
-            if (this.onAfterChange) this.onAfterChange();
-          }, { check: on });
-        }
-      }
-      this.addItem(t('grp.menu.newGroup'), () => this.askCreateGroup(s, anchor, tools), { keep: true });
-      if (s.group) {
-        this.addItem(t('grp.menu.removeFrom'), async () => {
-          const m = await api('PATCH', `/api/sessions/${s.id}`, { group: null });
+    const groups = this.hub.groupList();
+    if (groups.length) {
+      this.addSec(t('grp.menu.putIn'));
+      for (const g of groups) {
+        const on = s.group === g.id;
+        this.addItem(g.name, async () => {
+          if (on) return;
+          const m = await api('PATCH', `/api/sessions/${s.id}`, { group: g.id });
           this.hub.upsert(m);
-          this.toast(t('grp.toast.removed'), this.colors.mint);
+          this.toast(t('grp.toast.added', { name: g.name }), this.colors.mint);
           if (this.onAfterChange) this.onAfterChange();
-        });
+        }, { check: on });
       }
-      this.addSep();
-      if (!s.archived && (this.hub.gm() || s.gmWatched)) {
-        const next = !s.gmWatched;
-        this.addItem(t(next ? 'grp.menu.gmWatch' : 'grp.menu.gmUnwatch'), async () => {
-          const m = await api('PATCH', `/api/sessions/${s.id}`, { gmWatched: next });
-          this.hub.upsert(m);
-          this.toast(t(next ? 'grp.toast.gmWatched' : 'grp.toast.gmUnwatched'), this.colors.mint);
-          if (this.onAfterChange) this.onAfterChange();
-        });
-      }
-      this.addItem(t('grp.menu.renameSession'), () => {
-        if (tools.rename) return this.editSession(s.id, anchor, tools.rename);
-        if (this.onRenameSession) this.onRenameSession(s.id);
+    }
+    this.addItem(t('grp.menu.newGroup'), () => this.askCreateGroup(s, anchor, tools), { keep: true });
+    if (s.group) {
+      this.addItem(t('grp.menu.removeFrom'), async () => {
+        const m = await api('PATCH', `/api/sessions/${s.id}`, { group: null });
+        this.hub.upsert(m);
+        this.toast(t('grp.toast.removed'), this.colors.mint);
+        if (this.onAfterChange) this.onAfterChange();
       });
-      if (s.state !== 'working' && s.state !== 'blocked') {
-        this.addItem(t('grp.menu.archiveSession'), () => {
-          if (this.onCloseSession) this.onCloseSession(s.id);
-        });
-      }
+    }
+    this.addSep();
+    if (!s.archived && (this.hub.gm() || s.gmWatched)) {
+      const next = !s.gmWatched;
+      this.addItem(t(next ? 'grp.menu.gmWatch' : 'grp.menu.gmUnwatch'), async () => {
+        const m = await api('PATCH', `/api/sessions/${s.id}`, { gmWatched: next });
+        this.hub.upsert(m);
+        this.toast(t(next ? 'grp.toast.gmWatched' : 'grp.toast.gmUnwatched'), this.colors.mint);
+        if (this.onAfterChange) this.onAfterChange();
+      });
+    }
+    this.addItem(t('grp.menu.renameSession'), () => {
+      if (tools.rename) return this.editSession(s.id, anchor, tools.rename);
+      if (this.onRenameSession) this.onRenameSession(s.id);
+    });
+    if (s.state !== 'working' && s.state !== 'blocked') {
+      this.addItem(t('grp.menu.archiveSession'), () => {
+        if (this.onCloseSession) this.onCloseSession(s.id);
+      });
     }
 
     if (this.tick) this.tick();
@@ -137,7 +135,7 @@ export class GroupMenu {
   // Sessions in the room have no visible 2D tab for the inline editor.
   editSession(id, anchor, save) {
     const s = this.hub.get(id);
-    if (!s || s.partner || s.kind === 'gm' || s.archived) return;
+    if (!s || s.kind === 'gm' || s.archived) return;
     const label = t('grp.menu.renameSession');
     this.modeKey = `rename:${id}`;
     this.root.setAttribute('aria-label', label);

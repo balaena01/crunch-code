@@ -166,6 +166,7 @@ jobs:
         run: |
           "CRUNCH_SCRATCH=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - run: npm run test:feature-routes
+      - run: node scripts/retired-model-test.mjs
       - run: node scripts/trajectory-test.mjs
       # Use junctions in runner temp. Only the DOS alias cases skip when 8.3 names are unavailable.
       - run: node scripts/guard-short-path-test.mjs
