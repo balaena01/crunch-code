@@ -1,45 +1,4 @@
-/* The viewer never renders remote markup or embeds remote assets. */
-.cs-modes { font: 12px/1.5 var(--body, sans-serif); overflow-wrap: anywhere; }
-.cs-modes summary { cursor: pointer; color: var(--mint); }
-.cs-modes small { display: block; margin-top: 5px; }
-dialog.cs-panel .cs-mode:not(:empty) { color: var(--ink); border-left: 2px solid var(--orange); padding-left: 8px; }
-dialog.cs-panel {
-  box-sizing: border-box; width: min(760px, 96vw); max-height: 90dvh; margin: auto;
-  padding: 18px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line);
-  background: var(--bg, #10121b); color: var(--ink, #eef4ff); font: 14px/1.55 var(--body, sans-serif);
-  border-radius: 10px; overflow-wrap: anywhere; text-align: start; color-scheme: dark;
-}
-dialog.cs-panel::backdrop { background: rgb(0 0 0 / 72%); }
-:is(.cs-panel,.cs-inbox) :is(h2,p,fieldset,pre) { margin: 6px 0; }
-:is(.cs-panel,.cs-inbox) h2 { margin-right: auto; font-size: 18px; }
-:is(.cs-panel,.cs-inbox) fieldset { padding: 0; border: none; min-width: 0; }
-:is(.cs-panel,.cs-inbox) .cs-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-:is(.cs-panel,.cs-inbox) :is(input,select,button) {
-  padding: 7px 10px; border: 1px solid var(--line, #565a76); border-radius: 5px;
-  font: inherit; color: inherit; background: var(--bg2, #222635); max-width: 100%;
-}
-:is(.cs-panel,.cs-inbox) input[type=text] { flex: 1 1 230px; min-width: 0; }
-:is(.cs-panel,.cs-inbox) select { flex: 1 1 130px; min-width: 0; }
-:is(.cs-panel,.cs-inbox) label { display: flex; gap: 6px; padding: 4px 0; align-items: center; cursor: pointer; }
-:is(.cs-panel,.cs-inbox) input[type=checkbox] { accent-color: var(--mint); width: 16px; height: 16px; flex-shrink: 0; }
-:is(.cs-panel,.cs-inbox) :is(button,summary) { cursor: pointer; }
-:is(.cs-panel,.cs-inbox) button.cs-primary { color: var(--mint, #77fadc); border-color: currentColor; font-weight: 700; }
-:is(.cs-panel,.cs-inbox) :is(input,select,button,summary):focus-visible { outline: 2px solid var(--mint, #77fadc); outline-offset: 2px; }
-:is(.cs-panel,.cs-inbox) button:enabled:hover { border-color: currentColor; }
-:is(.cs-panel,.cs-inbox) :disabled { opacity: .62; cursor: default; }
-:is(.cs-panel,.cs-inbox) :is(article,details) { border-top: 1px solid var(--line); padding: 10px 0; margin-top: 8px; }
-:is(.cs-panel,.cs-inbox) small { display: block; font-size: 12px; color: var(--dim, #bbc6d4); }
-:is(.cs-panel,.cs-inbox) :is(code,pre) { display: block; user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 monospace; }
-:is(.cs-panel,.cs-inbox) code { color: var(--mint, #77fadc); }
-:is(.cs-panel,.cs-inbox) pre { border-left: 2px solid var(--line); padding: 6px 12px; max-height: 36dvh; overflow: auto; }
-:is(.cs-panel,.cs-inbox) .cs-confirm { padding: 12px; border: 1px solid var(--orange, #ffc07d); margin-top: 10px; border-radius: 6px; }
-:is(.cs-panel,.cs-inbox) .cs-web { padding: 10px 12px; margin: 8px 0; background: var(--bg2, #222635); border-radius: 6px; }
-:is(.cs-panel,.cs-inbox) .cs-web details { padding-bottom: 0; }
-:is(.cs-panel,.cs-inbox) .cs-web button[hidden] { display: none; }
-:is(.cs-panel,.cs-inbox) a { color: var(--mint, #77fadc); text-decoration: underline; }
-:is(.cs-panel,.cs-inbox) .cs-candidate { color: var(--orange, #ffc07d); }
-:is(.cs-panel,.cs-inbox) :is(.cs-confirm pre, article strong) { unicode-bidi: isolate; }
-:is(.cs-panel,.cs-inbox) [role=status] { margin-right: auto; font-weight: bold; }
+/* The confirmation bar never renders remote markup or embeds remote assets. */
 .cs-inbox {
   flex: 0 1 auto; box-sizing: border-box; max-height: min(52%, 420px); min-height: 0;
   margin: 0 10px 9px; padding: 8px 12px; border: 1px solid var(--line);
@@ -49,6 +8,26 @@ dialog.cs-panel::backdrop { background: rgb(0 0 0 / 72%); }
   scrollbar-width: thin; user-select: text;
 }
 .cs-inbox[hidden] { display: none; }
+.cs-inbox :is(p, pre) { margin: 6px 0; }
+.cs-inbox .cs-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.cs-inbox button {
+  padding: 7px 10px; border: 1px solid var(--line, #565a76); border-radius: 5px;
+  font: inherit; color: inherit; background: var(--bg2, #222635); max-width: 100%;
+  min-height: 36px; cursor: pointer; touch-action: manipulation;
+}
+.cs-inbox button.cs-primary { color: var(--mint, #77fadc); border-color: currentColor; font-weight: 700; }
+.cs-inbox button:enabled:hover { border-color: currentColor; }
+.cs-inbox :is(input, button, summary):focus-visible { outline: 2px solid var(--mint, #77fadc); outline-offset: 2px; }
+.cs-inbox :disabled { opacity: .62; cursor: default; }
+.cs-inbox label { display: flex; gap: 6px; padding: 4px 0; align-items: center; cursor: pointer; }
+.cs-inbox input[type=checkbox] { accent-color: var(--mint); width: 16px; height: 16px; flex-shrink: 0; }
+.cs-inbox summary { cursor: pointer; }
+.cs-inbox :is(article, details) { border-top: 1px solid var(--line); padding: 10px 0; margin-top: 8px; }
+.cs-inbox small { display: block; font-size: 12px; color: var(--dim, #bbc6d4); }
+.cs-inbox :is(code, pre) { display: block; user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.6 monospace; }
+.cs-inbox code { color: var(--mint, #77fadc); }
+.cs-inbox pre { border-left: 2px solid var(--line); padding: 6px 12px; }
+.cs-inbox [role=status] { margin-right: auto; font-weight: bold; }
 .cs-inbox > .cs-row { margin: 0; color: var(--orange, #ffc07d); }
 .cs-inbox:has(.cs-queue:not(:empty)) { display: flex; flex-direction: column; }
 .cs-inbox .cs-queue { display: contents; }
@@ -56,41 +35,47 @@ dialog.cs-panel::backdrop { background: rgb(0 0 0 / 72%); }
   display: flex; flex-direction: column; min-height: 0; padding: 0; border: 0; margin-top: 4px;
 }
 .cs-queue section.cs-confirm:not(:first-child) { display: none; }
-.cs-panel .cs-confirm { display: flex; flex-direction: column; box-sizing: border-box; max-height: 72dvh; }
-:is(.cs-inbox,.cs-panel) .cs-body { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.cs-panel .cs-confirm .cs-row { flex: none; margin-bottom: 0; }
-.cs-panel .cs-audit code { white-space: normal; padding: 6px 0; }
-.cs-panel .cs-audit code + code { border-top: 1px solid var(--line); }
+.cs-inbox .cs-body { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .cs-inbox .cs-confirm .cs-row {
   flex: none; flex-wrap: nowrap; gap: 6px; margin: 4px 0 0; padding-top: 4px;
   border-top: 1px solid var(--line);
 }
 .cs-message .cs-row { justify-content: space-between; }
-.cs-inbox button { min-height: 36px; }
 .cs-preview article { margin: 4px 0; padding: 4px 0; }
 .cs-inbox .cs-confirm details { margin: 2px 0; padding: 3px 0; border: 0; }
-.cs-inbox .cs-confirm pre { margin: 2px 0; padding: 1px 8px; }
+.cs-inbox .cs-confirm pre { margin: 2px 0; padding: 1px 8px; max-height: none; overflow: visible; }
 .cs-inbox .cs-confirm .cs-row button { padding-inline: 8px; white-space: normal; }
-:is(.cs-panel,.cs-inbox) .cs-confirm :is(pre, code, strong) {
+.cs-inbox .cs-confirm :is(pre, code, strong) {
   unicode-bidi: isolate; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
 }
-:is(.cs-panel,.cs-inbox) .cs-confirm pre { max-height: none; overflow: visible; }
-:is(.cs-panel,.cs-inbox) .cs-confirm code { direction: ltr; }
-:is(.cs-panel,.cs-inbox) .cs-confirm button { touch-action: manipulation; }
+.cs-inbox .cs-confirm code { direction: ltr; }
+.cs-inbox .cs-share-total { color: var(--ink); font-variant-numeric: tabular-nums; margin-top: 2px; }
+.cs-inbox .cs-meta-stats { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line, #565a76); border-radius: 6px; background: var(--bg2, #222635); }
+.cs-inbox .cs-meta-summary { color: var(--ink); font-weight: 700; margin-bottom: 6px; }
+.cs-inbox .cs-meta-summary.is-partial { color: var(--orange, #ffc07d); }
+.cs-inbox .cs-meta-summary.is-fail { color: var(--red, #ff7b89); }
+.cs-inbox .cs-meta-stats ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cs-inbox .cs-meta-stats li { padding-left: 8px; border-left: 2px solid var(--line, #565a76); }
+.cs-inbox .cs-meta-stats li.is-ok { border-left-color: var(--mint, #77fadc); }
+.cs-inbox .cs-meta-stats li.is-fail { border-left-color: var(--orange, #ffc07d); }
+.cs-inbox .cs-meta-stats li.is-not-sent { border-left-style: dashed; }
 @media (max-width: 540px) {
-  dialog.cs-panel { padding: 12px; }
-  .cs-inbox { margin: 0 5px 6px; padding: 8px; max-height: min(64%, 390px); }
+  .cs-inbox { margin: 0 5px 6px; padding: 6px 8px; max-height: min(64%, 390px); }
   /* A single request already has its own heading. Keep the queue controls for multiple requests. */
   .cs-inbox:has(.cs-confirm:only-child .cs-body > strong) > .cs-row { display: none; }
   .cs-queue section.cs-confirm { margin-top: 0; }
-  .cs-inbox .cs-body { line-height: 1.3; }
+  .cs-inbox .cs-body { display: flex; flex-direction: column; line-height: 1.3; }
+  .cs-inbox .cs-body > * { flex: none; }
   .cs-inbox .cs-body > strong { display: block; color: var(--orange, #ffc07d); }
+  /* Place excerpt totals after the preview in the compact inbox so the first candidate fits before scrolling. */
+  .cs-inbox .cs-body > .cs-share-total { order: 1; }
   .cs-inbox .cs-confirm :is(code, pre) { line-height: 1.35; }
-  .cs-inbox .cs-confirm .cs-preview article { display: flex; flex-direction: column; }
+  .cs-inbox .cs-confirm .cs-preview article { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; }
   .cs-inbox .cs-confirm .cs-preview article:first-child { margin-top: 2px; padding-top: 2px; }
-  /* A long URL must not push the snippet below the action bar. */
-  .cs-inbox .cs-confirm .cs-preview code { order: 1; }
-  .cs-inbox button { min-height: 42px; }
+  /* Keep URL ahead of long excerpts while bounding multi-line URLs so both first lines fit before scrolling. */
+  .cs-inbox .cs-confirm .cs-preview code { max-height: 2.75em; overflow: auto; }
+  .cs-inbox .cs-confirm .cs-preview pre { max-height: 28dvh; overflow: auto; }
+  .cs-inbox button { min-height: 38px; }
+  .cs-inbox .cs-confirm .cs-row { margin-top: 3px; padding-top: 3px; }
   .cs-inbox .cs-confirm .cs-row button { flex: 1; min-width: 0; padding: 4px; line-height: 1.3; }
-  .cs-panel input[type=text] { flex-basis: 100%; font-size: 16px; }
 }

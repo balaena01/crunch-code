@@ -29,7 +29,7 @@ const table = (host) => {
 export function attachSearch(store, session, run, { model, caps, mode, turnRef, kit, extras, system }) {
   const host = searchHost(store);
   if (!host.eligible(session) || store.runs.get(session.id) !== run || run.ac.signal.aborted ||
-      (run.kind && run.kind !== 'turn') || run.origin === 'partner' || host.enabledDuring.has(run) ||
+      (run.kind && run.kind !== 'turn') || run.origin === 'partner' ||
       (turnRef && turnRef !== session.modelRef) || (run.model?.ref && run.model.ref !== session.modelRef) ||
       ['mock', 'crunchserver'].includes(model.provider) || model.relay) return null;
   const harness = model.provider === 'harness';
@@ -38,7 +38,7 @@ export function attachSearch(store, session, run, { model, caps, mode, turnRef, 
   if ((kit?.ids || []).some((key) => /^crunch[-_]search$/i.test(key))) return null;
   const state = host.state(session);
   if (state.turn?.over()) state.turn.dispose();
-  if (!state.enabled || state.turn) return null;
+  if (state.turn) return null;
   const ctl = new AbortController(), calls = new Map();
   const { turnId, kind, origin } = run;
   const role = session.kind;
@@ -47,7 +47,7 @@ export function attachSearch(store, session, run, { model, caps, mode, turnRef, 
     kind: session.kind === 'gm' ? 'gm' : harness ? 'mcp' : 'builtin', mode, signal: ctl.signal, calls,
     over: () => store.runs.get(session.id) !== run || run.turnId !== turnId || run.kind !== kind || run.origin !== origin ||
       session.kind !== role || !host.eligible(session) ||
-      session.modelRef !== modelRef || (run.model?.ref && run.model.ref !== modelRef) || state.turn !== actor || !state.enabled ||
+      session.modelRef !== modelRef || (run.model?.ref && run.model.ref !== modelRef) || state.turn !== actor ||
       state.workspace !== session.workspace || run.ac.signal.aborted || ctl.signal.aborted,
     dispose() {
       if (ctl.signal.aborted) return;

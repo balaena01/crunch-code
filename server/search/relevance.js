@@ -99,6 +99,31 @@ export function analyze(query, { forRequest = false } = {}) {
   return { terms, single, required, focus, phrases, comparison, codes, recent, topics, active: !single || !!(required.length || focus.length || latin) };
 }
 
+// Limit the ambiguous two-word hint to repeated consonant/vowel groups.
+// Do not expand a dictionary of technical exceptions or infer a translation.
+// Only the standard web projection uses this hint, never the outgoing query.
+export function webIntent(query) {
+  const intent = analyze(query);
+  const { terms } = intent;
+  // A short prefix may not trigger name detection. Require both kana
+  // terms in one field, without imposing their order or guessing a reading.
+  if (!intent.focus.length && /^[ァ-ヺー]{2} +[ァ-ヺー]{3,}$/u.test(normalize(query))) {
+    return { ...intent, required: [0, 1], kanaPair: true };
+  }
+  if (terms.length !== 2 || !/^[A-Z]{4,} +[A-Z]{4,}$/.test(query.normalize('NFKC'))) return intent;
+  if (!terms.every(word => /^(?:[^aeiou][aeiou]+){2,}$/.test(word))) return intent;
+  const [a, b] = terms;
+  const compare = '(?: +vs\\.? +| *と *)';
+  const pair = '(?:' + a + '(?: +|[・-])?' + b + '|' + a + compare + b + '|' + b + compare + a + ')';
+  // A separate quantity or calendar label is not a model revision.
+  const amount = '\\d+(?:\\.\\d+)? *(?:ml|cl|dl|l|kg|mg|g|ミリリットル|リットル)(?![a-z0-9._+#-])';
+  const calendar = '(?:\\d{4}年|\\d{4}[-/.](?:0?[1-9]|1[012])(?=[-/.]|\\b))';
+  const revision = '(?!(?:' + amount + '|' + calendar + '))\\d';
+  const namePair = new RegExp('(?<![\\p{sc=Latin}0-9._+#–−-])' + pair +
+    '(?![\\p{sc=Latin}0-9_+#–−-]|\\.[a-z0-9]| +(?:' + revision + '|(?:pro|plus|max|mini|ultra)\\b))', 'u');
+  return { ...intent, required: [0, 1], namePair };
+}
+
 // A complete reading in a different script is only a possible alias. Keep numbers,
 // punctuation inside model names and partial syllables out of phonetic matching.
 const syllables = new Map();
@@ -170,12 +195,11 @@ const joined = (a, b) => (/[a-z0-9+#]/.test(a) && /[a-z0-9+#]/.test(b)) ||
 export function hits(text, intent, title = false) {
   const { terms, single, focus } = intent;
   if (!text) return terms.map(() => 0);
-  // At the title or snippet cap a longer identifier could share the entire
-  // visible prefix. Do not inspect the hidden suffix to decide whether it matches.
-  const capped = title ? Array.from(text).length >= 100 : text.length >= 140;
+  // Inputs are complete titles or complete, policy-approved passages.
   const visible = normalize(text);
-  const complete = value => dates(capped ? value.replace(/[\p{sc=Latin}0-9ぁ-ゖァ-ヺー+#._-]+$/u, '') : value);
-  const raw = complete(visible);
+  // Both parts must survive in the same projected field.
+  if (intent.namePair) return Array(terms.length).fill(intent.namePair.test(visible) ? FULL : 0);
+  const raw = dates(visible);
   // Ignore spacing but keep word boundaries, including the transition to a Japanese particle.
   const edges = new Set(), found = new Set();
   let compact = '';
@@ -202,7 +226,7 @@ export function hits(text, intent, title = false) {
   }
   const { exact, aliases, readings } = nameForms(raw);
   const identifiers = terms.some(model) && /[–−]|\d[\s・]+\d/u.test(visible)
-    ? nameForms(complete(modelText(visible)), true).exact : exact;
+    ? nameForms(dates(modelText(visible)), true).exact : exact;
   return terms.map((term, i) => {
     if (date.test(term)) return raw.includes(' ' + term + ' ') ? FULL : 0;
     if (intent.codes.has(i)) {
@@ -264,14 +288,34 @@ function visibleHits(intent, item) {
   return hits(title, intent, true).map((value, i) => Math.max(value, extra[i]));
 }
 
+// Once a complete kana lead is visible, do not pad the shared list with
+// matches on the publisher alone. Keep partial discovery when no lead exists.
+export function focusedWebItems(intent, items) {
+  if (items.length < 2) return items;
+  const names = intent.focus.filter(i => katakana.test(intent.terms[i]));
+  if (!names.length || names.length !== intent.focus.length) return items;
+  const reviews = unofficial.test(items[0].title);
+  const strong = items.filter(item => {
+    const best = visibleHits(intent, item);
+    return names.every(i => best[i] >= READING) ||
+      (reviews && publication.test(item.title) && !unofficial.test(item.title) && names.some(i => best[i] === FULL));
+  });
+  return strong.length && strong.length < items.length ? strong : items;
+}
+
 export function matchesRequired(intent, item) {
   if (!intent.required.length && !intent.recent) return true;
+  if (intent.kanaPair) {
+    return hits(item.title, intent, true).every(hit => hit === FULL) ||
+      hits(item.excerpt, intent).every(hit => hit === FULL);
+  }
   if (!supports(intent, visibleHits(intent, item))) return false;
   if (!item.excerpt || item.title === new URL(item.url).hostname) return true;
   // A comparison in a snippet cannot turn a different model, date or status
   // in the title into the requested one. A neutral title is still eligible.
   const title = normalize(item.title);
   const main = hits(item.title, intent, true);
+  if (intent.namePair && !main[0] && title.replace(/[ ・-]/gu, '').includes(intent.terms.join(''))) return false;
   for (const i of intent.required) {
     if (main[i] === FULL) continue;
     const term = intent.terms[i];

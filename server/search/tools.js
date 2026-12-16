@@ -1,6 +1,5 @@
-// One closed set of parameters for the page, MCP, and built-in function calling.
-// The caller cannot choose a session, authorization, headers, transport or file path.
-import { bibliographic, fail, pageUrl, plain, sensitiveLocal, sourceOf } from './policy.js';
+// Closed parameter schemas for the page, MCP, and built-in function calling.
+import { bibliographic, fail, pageUrl, plain, sourceOf } from './policy.js';
 import { catalogUrl, contents, scopeFor } from './catalog.js';
 import { expression } from './terms.js';
 import { planWeb } from './web.js';
@@ -20,11 +19,11 @@ function definition(name, description, properties, required = []) {
 }
 
 export const TOOLS = [
-  definition('search', 'Use source "web" for public keywords, including Japanese. No setup. EDIT/FULL query the default index once and share safe sources and short snippets. ASK confirms sending and sharing separately. READ and local searches stay offline. Candidates are unread. Prefer a relevant primary source. Similar spellings, dates, products or a company alone do not establish identity. For facts use read with q on the first page request. no_match_in_scope means no usable match here, not absence on the web. A timeout is a failed request. Suggest alternative words without sending them. No automatic retries. Stop on refusal or local_only.', {
+  definition('search', 'Use source "web" for web search, including Japanese. Built-in multi-source web search requires no setup. EDIT/FULL query built-in web sources in parallel and return results. ASK confirms sending and sharing separately. READ and local searches stay offline. Candidates are unread. Use read with q to inspect a page. no_match_in_scope means no match here, not absence on the web. Never guess missing facts from results or failed reads.', {
     q, source: choice('auto', 'docs', 'python', 'http', 'crossref', 'web'), lang: choice('ja', 'en'),
     refresh: flag, related: flag, limit: integer(1, 10), budget,
   }, ['q']),
-  definition('read', 'Read one public HTTPS page by URL or catalog candidate. For a specific fact, include a distinctive term from the question in q on the first read. It searches the page locally and is never sent to the site. Cite only shared excerpts that support the claim. EDIT/FULL fetch once without saving and share safe excerpts. ASK confirms retrieval and sharing separately. Saving requires confirmation. READ stays offline. For page_http_403, report HTTP 403 and no retrieved text. Stop on refusal or local_only. Never guess the cause, retry or bypass a refusal.', target),
+  definition('read', 'Read one HTTP/HTTPS page by URL or catalog candidate. Include a distinctive term in q to search the fetched page locally. EDIT/FULL fetch once without saving and return excerpts. ASK confirms retrieval and sharing separately. Saving requires confirmation. READ stays offline. Report upstream HTTP errors or failed reads honestly without guessing.', target),
   definition('crawl', 'Read a scoped Python library section after confirmation. Optional mode notes counts matching lines. No browser.', {
     ...target, max_pages: integer(1, 50), depth: integer(0, 3), pages: flag,
   }),
@@ -47,8 +46,7 @@ function validated(name, input) {
     if (spec.type === 'integer') {
       if (!Number.isInteger(value) || value < spec.minimum || value > spec.maximum) fail('invalid_input');
     } else if (typeof value !== spec.type || (spec.enum && !spec.enum.includes(value))) fail('invalid_input');
-    // pageUrl validates URLs including official chapter links below. The paper adapter rechecks q strictly.
-    a[key] = spec.maxLength && key !== 'url' ? plain(value, spec.maxLength, key === 'q' ? sensitiveLocal : undefined) : value;
+    a[key] = spec.maxLength && key !== 'url' ? plain(value, spec.maxLength) : value;
   }
   if (required.some((key) => !a[key])) fail('invalid_input');
   if (name === 'find' && !a.q && a.mode !== 'notes') fail('invalid_input');
@@ -81,16 +79,16 @@ export function prepare(name, input, web) {
   const source = sourceOf(u);
   const crawl = name === 'crawl';
   if (crawl && source !== 'python') fail('scope_denied');
-  if (args.save === 'session' && !source) fail('storage_denied');
   return { ...plan, network: true, host: u.hostname, url: u.href, fragment, source,
     path: crawl ? new URL('.', u).pathname : u.pathname, ttl: crawl ? 540000 : 90000 };
 }
 
 export function disclosure(plan) {
+  const urls = plan.webUrl ? [plan.webUrl] : plan.urls || (plan.url ? [plan.url] : []);
   return {
-    tool: plan.name, host: plan.host, urls: plan.webUrl ? [plan.webUrl] : plan.urls || (plan.url ? [plan.url] : []),
+    tool: plan.name, host: plan.host, urls,
     ...(plan.query ? { query: plan.query } : {}),
-    ...(plan.web ? { web: plan.web } : {}),
+    ...(plan.web ? { web: plan.activeWeb || plan.web } : {}),
     ...(plan.name === 'crawl' ? { path: plan.path, pages: plan.args.max_pages || 50, depth: plan.args.depth ?? 3,
       full: !plan.args.pages && plan.args.depth !== 0 } : {}),
     seconds: plan.ttl / 1000, save: plan.args.save === 'session', unregistered: !!plan.url && !plan.source,

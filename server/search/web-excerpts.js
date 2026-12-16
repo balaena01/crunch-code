@@ -1,12 +1,12 @@
 // Rank and share only the fields the common projection accepts. Keep the
 // original rows intact for the local search screen.
-import { analyze, hits, matchesRequired } from './relevance.js';
+import { webIntent, hits, matchesRequired, focusedWebItems } from './relevance.js';
 import { sentenceParts, webExcerpt } from './web.js';
 
 const guarded = /[\p{N}]|[一二三四五六七八九十〇]+[年月日時]|ない|なく|ません|なかった|せず|禁止|不可|中止|延期|未定|訂正|対象外|除く|以外|ただし|しかし|\b(?:no|not|never|without|except|but|unless|cancelled|canceled)\b|n['’]t\b/iu;
 const lengthOf = text => Array.from(text).length;
 
-// The input has already passed the full-field, word and character limits.
+// The full field has passed the source policy and safety checks.
 // Keep one contiguous passage, never splice sentences or truncate a fact.
 function passage(intent, item) {
   const text = item.excerpt;
@@ -36,11 +36,19 @@ function passage(intent, item) {
     if (window !== item.title && /\p{L}/u.test(window) && webExcerpt(window) === window &&
         hits(window, intent).every((value, i) => value === matches[i])) short = window;
   }
-  return { short, relevant };
+  const repeated = parts.length > 1 && new Set(parts.map(part => part.segment.trim())).size < parts.length;
+  return { short, relevant, repeated };
 }
 
-export function projectWeb(plan, result, project, maxItems, maxTotal) {
-  const intent = analyze(plan.query || plan.args.q || '');
+export function projectWeb(plan, result, project, maxItems) {
+  const intent = webIntent(plan.query || plan.args.q || '');
+  const output = allocate(intent, plan, result, project, maxItems);
+  if (!output.items) return output;
+  const items = focusedWebItems(intent, output.items);
+  return items === output.items ? output : Object.freeze({ ...output, items: Object.freeze(items) });
+}
+
+function allocate(intent, plan, result, project, maxItems) {
   const preview = items => project(plan, { ...result, items });
   if (!intent.required.length && !intent.recent && !result.items.some(row => row.excerpt)) return preview(result.items);
   const accepted = [], optional = [], expand = [], seen = new Set();
@@ -49,7 +57,6 @@ export function projectWeb(plan, result, project, maxItems, maxTotal) {
   // trial for which that projection drops a source or cuts a passage again.
   let output;
   const fit = () => {
-    if (accepted.reduce((n, row) => n + lengthOf(row.excerpt), 0) > maxTotal) return false;
     const attempt = preview(accepted);
     if (attempt.items?.length !== accepted.length || attempt.items.some((item, i) =>
       item.url !== accepted[i].url || (item.excerpt || '') !== accepted[i].excerpt)) return false;
@@ -58,7 +65,7 @@ export function projectWeb(plan, result, project, maxItems, maxTotal) {
   };
   for (const row of result.items) {
     if (seen.has(row.url)) continue;
-    const checked = !row.excerpt || (row.excerpt.length <= 140 && webExcerpt(row.excerpt) === row.excerpt);
+    const checked = !row.excerpt || webExcerpt(row.excerpt) === row.excerpt;
     let single = preview(checked ? [row] : [{ ...row, excerpt: '' }]);
     const clipped = single.items?.[0]?.excerpt;
     if ((!single.items && row.excerpt) || (clipped && webExcerpt(clipped) !== clipped)) {
@@ -74,7 +81,7 @@ export function projectWeb(plan, result, project, maxItems, maxTotal) {
       return item.excerpt === item.title ? preview([{ ...row, excerpt: '' }]) : single;
     }
     const text = item.excerpt && item.excerpt !== item.title ? item.excerpt : '';
-    const { short, relevant } = text ? passage(intent, item) : { short: '' };
+    const { short, relevant, repeated } = text ? passage(intent, item) : { short: '' };
     // Preserve matches that could affect rank before adding lower-ranked rows.
     const entry = { ...row, excerpt: relevant ? short : '' };
     accepted.push(entry);
@@ -87,7 +94,7 @@ export function projectWeb(plan, result, project, maxItems, maxTotal) {
     }
     seen.add(row.url);
     if (short && !entry.excerpt) optional.push({ entry, value: short });
-    if (text !== short) expand.push({ entry, value: text });
+    if (text !== short && !repeated) expand.push({ entry, value: text });
     if (accepted.length === maxItems) break;
   }
   // Offer every source a complete passage before spending spare room on

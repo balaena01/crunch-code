@@ -1,6 +1,6 @@
 // Original bilingual search terms and technical identifiers, not copies of documentation.
 // See each entry's source and version. Refresh requests only the fixed public tables of contents.
-import { ABORT_ARTICLE, CONTROL, hash, plain, rights, sensitive, sourceOf, VERSION } from './policy.js';
+import { ABORT_ARTICLE, CONTROL, hash, plain, rights, sourceOf, VERSION } from './policy.js';
 import { fold, relevance, expression, questionTerms, postings, narrow } from './terms.js';
 
 const python = 'https://docs.python.org/';
@@ -123,7 +123,7 @@ export function refreshed(source, links) {
   for (const { url, label } of links) {
     const u = new URL(url);
     u.hash = '';
-    if (!kind || kind !== sourceOf(u) || source === u.href || !label || CONTROL.test(label) || sensitive(label)) continue;
+    if (!kind || kind !== sourceOf(u) || source === u.href || !label || CONTROL.test(label)) continue;
     if (kind === 'python' ? !u.href.startsWith(new URL('.', source).href) : !u.href.startsWith(source + '/')) continue;
     const found = item(u.href, label.slice(0, 96), lang, source, label.slice(0, 256), 'toc');
     // Dynamic candidates can be reopened by URL only. No private query-to-URL registry.
@@ -168,7 +168,7 @@ export function papers(data, limit) {
   for (const record of records.slice(0, 5)) {
     const doi = record?.DOI;
     if (typeof doi !== 'string' || !/^10\.\d{4,9}\/[a-z0-9._;()/:+-]{1,180}$/i.test(doi) ||
-        doi.split('/').some((p) => !p || p === '.' || p === '..') || sensitive(doi) || seen.has(fold(doi))) continue;
+        doi.split('/').some((p) => !p || p === '.' || p === '..') || seen.has(fold(doi))) continue;
     seen.add(fold(doi));
     const url = 'https://doi.org/' + doi.split('/').map(encodeURIComponent).join('/');
     let title = doi;

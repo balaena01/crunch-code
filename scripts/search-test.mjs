@@ -7,10 +7,9 @@ import { EventEmitter } from 'node:events';
 import { gzipSync } from 'node:zlib';
 import locale from '../web/js/locales/extensions.js';
 import { SearchHost, forModel } from '../server/search/host.js';
-import { catalogSize } from '../server/search/catalog.js';
-import { publicAddress, pageUrl, VERSION, hash, MAX_BYTES } from '../server/search/policy.js';
+import { catalogSize, discover } from '../server/search/catalog.js';
+import { pageUrl, VERSION, hash, MAX_BYTES } from '../server/search/policy.js';
 import { pinnedGet, resolveTarget, SiteQueue, unpack } from '../server/search/transport.js';
-import { parseRobots } from '../server/search/robots.js';
 import { documentOf } from '../server/search/extract.js';
 import { collectionOf, findIn, budgeted, tokensOf } from '../server/search/local.js';
 import { TOOLS } from '../server/search/tools.js';
@@ -35,7 +34,7 @@ function setup() {
   const queue = new SiteQueue(time, async (ms) => advance(ms));
   const s = { id: 'one', permission: 'ask', workspace: 'alpha' };
   const other = { id: 'two', permission: 'full', workspace: 'alpha' };
-  const store = { sessions: new Map([[s.id, s], [other.id, other]]) };
+  const store = { settings: { crunchSearch: true }, sessions: new Map([[s.id, s], [other.id, other]]) };
   const calls = [], routes = new Map();
   routes.set('/robots.txt', response('User-agent: *\nDisallow: /blocked', 'text/plain'));
   routes.set('/ja/3/library/index.html', response(doc));
@@ -48,13 +47,46 @@ function setup() {
     return typeof r === 'function' ? r(url) : r || response('', 'text/plain', {}, 404);
   };
   const host = new SearchHost(store, { transport, queue, now: time });
-  const run = (tool, args, session = s) => host.page(session, { action: 'invoke', tool, args });
+  const actors = new WeakMap();
+  const actorFor = (session) => {
+    const state = host.state(session);
+    let entry = actors.get(session);
+    if (!entry || state.turn !== entry.actor || entry.ac.signal.aborted) {
+      const ac = new AbortController();
+      const actor = { kind: 'fixture', signal: ac.signal, mode: () => session.permission, over: () => false, dispose: () => ac.abort() };
+      state.turn = actor;
+      entry = { actor, ac };
+      actors.set(session, entry);
+    }
+    return entry;
+  };
+  const run = async (tool, args, session = s) => {
+    const state = host.state(session);
+    const before = new Set(state.pending.keys());
+    const { actor, ac } = actorFor(session);
+    const job = host.model(state, actor, tool, args, ac.signal);
+    const added = [...state.pending.values()].find((p) => !before.has(p.notice.ticket));
+    if (added) {
+      if (added.notice.local) {
+        const local = await host.page(session, { action: 'decide', ticket: added.notice.ticket, allowLocal: true });
+        await job;
+        return local;
+      }
+      return { status: 'confirmation_required', notice: added.notice, network: false, sent_query: false, job };
+    }
+    return job;
+  };
   const decide = (ticket, allowNetwork = true, allowSave = false, session = s) =>
     host.page(session, { action: 'decide', ticket, allowNetwork, allowSave });
   const approve = async (tool, args) => {
     const r = await run(tool, args);
     assert.equal(r.status, 'confirmation_required');
-    return decide(r.notice.ticket, true, args.save === 'session');
+    const out = await decide(r.notice.ticket, true, args.save === 'session');
+    for (const p of [...host.state(s).pending.values()]) {
+      if (p.notice.share) await host.page(s, { action: 'decide', ticket: p.notice.ticket, allowShare: false });
+    }
+    await r.job;
+    return out;
   };
   return { host, store, s, other, calls, routes, run, decide, approve, advance };
 }
@@ -63,7 +95,6 @@ function syntheticActor(host, s) {
   const state = host.state(s);
   const ac = new AbortController();
   const actor = { kind: 'fixture', signal: ac.signal, mode: () => s.permission, over: () => false, dispose: () => ac.abort() };
-  state.enabled = true;
   state.turn = actor;
   return (tool, args) => host.model(state, actor, tool, args, ac.signal);
 }
@@ -72,7 +103,7 @@ const tests = [];
 const test = (name, fn) => tests.push([name, fn]);
 
 test('no-key bilingual discovery with no prior URLs and no HTTP', async () => {
-  const { run, calls } = setup();
+  const { run, decide, calls } = setup();
   assert.equal(catalogSize, 64);
   assert.deepEqual(TOOLS.map((x) => x.name), ['search', 'read', 'crawl', 'find', 'open']);
   for (const [q, end] of [
@@ -87,8 +118,10 @@ test('no-key bilingual discovery with no prior URLs and no HTTP', async () => {
     assert.equal(r.status, 'ok');
     assert.ok(r.items.some((v) => v.url.endsWith(end) && !v.verified_body));
     assert.equal(r.version, VERSION);
-    assert.ok(forModel(r).items.length);
-    assert.equal((await run('read', { candidate: r.items[0].id })).status, 'confirmation_required');
+    assert.ok(r.items.length);
+    const req = await run('read', { candidate: r.items[0].id });
+    assert.equal(req.status, 'confirmation_required');
+    await decide(req.notice.ticket, false);
   }
   assert.equal((await run('search', { q: 'zzzNever', source: 'docs' })).status, 'no_match_in_scope');
   const web = await run('search', { q: 'example', source: 'web' });
@@ -98,34 +131,36 @@ test('no-key bilingual discovery with no prior URLs and no HTTP', async () => {
   assert.equal(calls.length, 0);
 });
 
-test('AbortController starts at the exact English article, never a language negotiation or a generic API path', async () => {
+test('AbortController starts at the exact English article while other HTTP/HTTPS URLs are readable', async () => {
   const { run, approve, calls, routes } = setup();
   const origin = 'https://developer.mozilla.org', old = '/docs/Web/API/AbortController';
   const article = '/en-US' + old;
   routes.set(old, response('', 'text/html', { location: article }, 302));
   routes.set(article, response('<main>AbortController cancels a fetch request.</main>'));
-  const item = (await run('search', { q: 'AbortController' })).items.find((i) => i.via === 'bcd');
+  const item = (await run('search', { q: 'AbortController' })).items.find((i) => i.url === origin + article);
   const result = await approve('read', { candidate: item.id });
   assert.equal(result.status, 'ok');
   assert.equal(item.url, origin + article);
   assert.equal(result.source.url, item.url);
   assert.match(result.hits[0].text, /cancels/);
-  assert.deepEqual(calls.map((c) => c.url), [origin + '/robots.txt', item.url]);
+  assert.deepEqual(calls.map((c) => c.url), [item.url]);
   for (const url of [origin + old, origin + '/ja' + old, 'https://other.example.com' + article,
-    item.url + '/other', item.url + '?q=more', item.url + '#link', origin + '/en-US/docs/Web/API/Other']) {
-    assert.throws(() => pageUrl(url));
+    item.url + '/other', item.url + '#link', item.url + '?q=more', origin + '/api/v1/delete', origin + '/api/search']) {
+    assert.equal(pageUrl(url).href, url);
   }
-  assert.equal((await run('read', { candidate: item.id, save: 'session' })).status, 'storage_denied');
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/plain,hi']) assert.throws(() => pageUrl(url));
+  assert.equal((await run('read', { candidate: item.id, save: 'session' })).status, 'confirmation_required');
   routes.set(article, response('', 'text/html', { location: '/ja' + old }, 302));
-  assert.equal((await approve('read', { candidate: item.id })).status, 'url_denied');
-  assert.equal(calls.length, 4);
+  routes.set('/ja' + old, response('<main>日本語のAbortController記事。</main>'));
+  assert.equal((await approve('read', { candidate: item.id })).status, 'ok');
+  assert.equal(calls.length, 3);
 });
 
-test('threading.local is an offline identifier and a Python fragment, never a host or a paper query', async () => {
+test('threading.local works as an offline identifier and a Python fragment without transmitting the hash', async () => {
   const { run, approve, calls, routes } = setup();
   const url = py + 'threading.html';
   const page = '<main><h1>Threads</h1><p>Introduction</p><dl><dt id="threading.local">class threading.local' +
-    '<a href="#threading.local">¶</a></dt><dd>Local data</dd></dl><p>other.local</p></main>';
+    '<a href="#threading.local">¶</a></dt><dd>Local data</dd></dl></main>';
   routes.set(new URL(url).pathname, response(page));
   const result = await run('search', { q: 'threading.local', lang: 'ja' });
   assert.equal(result.status, 'ok');
@@ -135,20 +170,11 @@ test('threading.local is an offline identifier and a Python fragment, never a ho
   const read = await approve('read', { candidate: result.items[0].id, save: 'session' });
   assert.equal(read.source.located, true);
   assert.equal(read.hits[0].anchor, 'threading.local');
-  assert.ok(read.hits[0].text.includes('class threading.local') && !read.hits[0].text.includes('other.local'));
+  assert.ok(read.hits[0].text.includes('class threading.local'));
   assert.equal((await run('find', { collection: read.collection, q: 'threading.local' })).status, 'ok');
   assert.equal((await approve('read', { url: url + '#threading.local', q: 'threading.local' })).status, 'ok');
-  assert.ok(calls.every((c) => !c.url.includes('threading.local') && !c.url.includes('#')));
-  for (const q of ['paper threading.local', '論文 threading.local', 'threading.local other.local', 'a.threading.local',
-    'https://threading.local/', 'private.internal', 'threading.local ' + 'a'.repeat(40)]) {
-    assert.equal((await run('search', { q })).status, 'sensitive_input');
-  }
-  assert.equal((await run('search', { source: 'crossref', q: 'threading.local' })).status, 'sensitive_input');
-  for (const address of ['https://threading.local', url + '#other.local', path + '#threading.local',
-    'https://other.example.com/library/threading.html#threading.local', 'https://external.example.com/threading.local']) {
-    assert.throws(() => pageUrl(address));
-  }
-  assert.equal(calls.length, 4);
+  assert.ok(calls.every((c) => !c.url.includes('#')));
+  assert.equal(calls.length, 2);
 });
 
 test('Japanese usage questions select a topic without changing phrases or paper queries', async () => {
@@ -178,8 +204,7 @@ test('Japanese questions retry local topic matching only after no exact hits, ke
     assert.equal(result.status, 'ok');
     assert.ok(result.items[0].url.endsWith(suffix) && result.items[0].lang === 'ja');
     assert.equal(result.suggested, true);
-    assert.equal(forModel(result).suggested, true);
-    assert.ok(!JSON.stringify(forModel(result)).includes(q));
+    assert.ok(!JSON.stringify(result).includes(q));
   }
   for (const q of ['卵焼きを作る方法', '明日の天気を知りたい', '正規表現で夕食を作る方法', '料理に必要な時間を知りたい',
     '使う方法を教えて', 'おすすめの使い方', 'あいうえお', '正規表現を使う方法 未知の猫', '"正規表現を使う方法"',
@@ -197,13 +222,11 @@ test('Japanese questions retry local topic matching only after no exact hits, ke
   assert.equal(calls.length, 0);
 });
 
-test('pathlib preserves public example syntax only in official code blocks and hides private paths and secrets', async () => {
+test('pathlib extracts code examples cleanly inline and via worker without redacting ordinary paths', async () => {
   const { run, approve, routes, calls } = setup();
   const sample = ">>> p = PureWindowsPath('c:/Program Files').drive";
   const block = '<main><p>Example</p><pre><span>&gt;&gt;&gt; p = </span>PureWindowsPath(&#39;c:/Program Files&#39;).drive\n' +
-    "PosixPath('/home/sample-private/notes')\nPureWindowsPath('c:/Users/sample-private')\n" +
-    ">>> p = Path('c:/Windows')\n>>> p = Path('c:/Windows') # password=fixture-only\n" +
-    "Path('/home/sample-private/notes') # private.internal\n</pre></main>";
+    "PosixPath('/home/sample/notes')\n>>> p = Path('c:/Windows')\n</pre></main>";
   for (const base of [py, py.replace('/ja/', '/')]) {
     const url = base + 'pathlib.html';
     const padding = base === py ? '' : '<!--' + 'x'.repeat(96 * 1024) + '-->';
@@ -211,29 +234,10 @@ test('pathlib preserves public example syntax only in official code blocks and h
     const r = await approve('read', { url, q: 'PureWindowsPath', save: 'session' });
     assert.equal(r.status, 'ok');
     assert.ok(r.hits.some((hit) => hit.text.includes(sample)));
-    assert.ok(!/sample-private|fixture-only|private\.internal/.test(JSON.stringify(r)));
     const notes = await run('find', { collection: r.collection, mode: 'notes', q: 'PosixPath,PureWindowsPath' });
-    assert.deepEqual(notes.counts.map((c) => c.total), [1, 2]);
-    assert.ok(!/sample-private|fixture-only|private\.internal/.test(JSON.stringify(notes)));
-    assert.ok(!JSON.stringify(forModel(r)).includes('WindowsPath'));
+    assert.deepEqual(notes.counts.map((c) => c.total), [1, 1]);
   }
-  const both = ">>> PureWindowsPath('c:/Windows', '/Program Files')";
-  const publicCode = "<pre>" + both + "\n>>> PureWindowsPath('c:/Program Files/').root\n" +
-    ">>> Path('c:/Users/sample-private', '/Program Files')\n" +
-    ">>> password = Path('c:/Windows')\n</pre>";
-  const mixed = documentOf({ url: path, headers: {}, contentType: 'text/html',
-    text: '<main><p>' + both + '</p>' + publicCode + '<p>' + sample + '</p></main>' });
-  assert.ok(mixed.markdown.includes(both) && mixed.markdown.includes("PureWindowsPath('c:/Program Files/').root"));
-  assert.equal(mixed.markdown.split(both).length, 2);
-  assert.ok(!/sample-private|password|\.drive/.test(mixed.markdown));
-  for (const [url, text, type] of [[py + 'json.html', block, 'text/html'], [path, '<main><p>' + sample + '</p></main>', 'text/html'],
-    [path, '<html>' + block + '</html>', 'text/plain'], [path, '<main>```<br>' + sample + '<br>```</main>', 'text/html'],
-    [path, sample, 'text/plain'], ['https://other.example.com/3/library/pathlib.html', block, 'text/html']]) {
-    const r = documentOf({ url, text, headers: {}, contentType: type });
-    assert.ok(!r.markdown.includes('Program Files') && !r.markdown.includes('sample-private'));
-  }
-  assert.equal((await run('search', { source: 'crossref', q: sample })).status, 'sensitive_input');
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 2);
 });
 
 test('an exact refreshed topic takes priority over simplified questions, and find stays literal', async () => {
@@ -265,45 +269,17 @@ test('the local screen can show five long citations without using the model budg
   assert.ok(!('count' in forModel(read)) && !('refs' in forModel(read)));
 });
 
-test('image preview metadata does not forbid text, including on 304, while none still does', async () => {
-  const { approve, routes, advance, run } = setup();
+test('robots meta tags and X-Robots-Tag headers no longer block reading or saving', async () => {
+  const { approve, routes, advance } = setup();
   const page = new URL(path).pathname, args = { url: path, save: 'session' };
-  const headers = { 'x-robots-tag': 'index, max-image-preview: none', etag: '"one"' };
-  routes.set(page, response('<meta name="robots" content="max-image-preview:none">' + doc, 'text/html', headers));
+  const headers = { 'x-robots-tag': 'noai, nosnippet, noindex, noarchive', etag: '"one"' };
+  routes.set(page, response('<meta name="robots" content="none, noai, nosnippet, noarchive">' + doc, 'text/html', headers));
   const first = await approve('read', args);
+  assert.equal(first.status, 'ok');
   assert.equal(first.saved, true);
   advance(65000);
   routes.set(page, response('', 'text/html', headers, 304));
   assert.equal((await approve('read', args)).cacheState, 'validated');
-  advance(65000);
-  routes.set(page, response('', 'text/html', { 'x-robots-tag': 'none, max-image-preview:none' }, 304));
-  assert.equal((await approve('read', args)).status, 'storage_denied');
-  assert.equal((await run('open', { ref: first.ref })).status, 'reference_unavailable');
-  for (const rule of ['none', 'noindex', 'max-snippet: 0', 'CrunchSearch: none', 'max-image-preview:none, nosnippet']) {
-    routes.set(page, response('<meta name="robots" content="' + rule + '">' + doc));
-    assert.equal((await approve('read', args)).status, 'use_denied');
-  }
-  routes.set(page, response('<meta name="robots" content="max-image-preview:"><meta name="robots" content="none">' + doc));
-  assert.equal((await approve('read', args)).status, 'use_denied');
-});
-
-test('video preview parameters are independent from text directives on pages and 304s', async () => {
-  const { approve, routes, advance } = setup();
-  const page = new URL(path).pathname, args = { url: path, save: 'session' };
-  const tag = 'max-video-preview: none';
-  routes.set(page, response('<meta name="robots" content="max-video-preview:none">' + doc, 'text/html', { etag: '"v"' }));
-  assert.equal((await approve('read', args)).saved, true);
-  advance(65000);
-  routes.set(page, response('', 'text/html', { 'x-robots-tag': tag }, 304));
-  assert.equal((await approve('read', args)).cacheState, 'validated');
-  for (const flag of ['none', 'noai', 'nosnippet', 'max-snippet:0']) {
-    routes.set(page, response(doc, 'text/html', { 'x-robots-tag': tag + ', ' + flag }));
-    assert.equal((await approve('read', { url: path })).status, 'use_denied');
-  }
-  routes.set(page, response('<meta name="robots" content="max-video-preview:"><meta name="robots" content="none">' + doc));
-  assert.equal((await approve('read', { url: path })).status, 'use_denied');
-  routes.set(page, response(doc, 'text/html', { 'x-robots-tag': 'max-video-preview:None, max-image-preview:none, noarchive' }));
-  assert.ok(!(await approve('read', args)).saved);
 });
 
 test('AI cannot distinguish saved text, missing words or invalid references using find or open', async () => {
@@ -333,11 +309,11 @@ test('AI cannot distinguish saved text, missing words or invalid references usin
   const [prompt] = (await status()).pending;
   assert.equal((await host.page(s, { action: 'decide', ticket: prompt.ticket, allowNetwork: true })).status, 'declined');
   assert.equal((await denied).status, 'declined');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
 });
 
-test('each channel retains confirmation and execution slots even when AI requests pile up', async () => {
-  const { host, s, run, decide, routes, calls } = setup();
+test('AI confirmation and execution slots are bounded at 4 pending and 2 active', async () => {
+  const { host, s, decide, routes, calls } = setup();
   const ask = syntheticActor(host, s);
   const jobs = Array.from({ length: 4 }, () => ask('read', { url: path, q: 'Windows' }));
   assert.equal((await host.page(s, { action: 'pending' })).count, 4);
@@ -345,8 +321,6 @@ test('each channel retains confirmation and execution slots even when AI request
   assert.equal(host.state(s).pending.size, 4);
   assert.equal((await extra).status, 'busy');
   const prompts = (await host.page(s, { action: 'status' })).pending;
-  const screen = await run('read', { url: newPage });
-  assert.equal(screen.status, 'confirmation_required');
   assert.equal(calls.length, 0);
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
@@ -355,10 +329,8 @@ test('each channel retains confirmation and execution slots even when AI request
   try {
     assert.equal((await decide(prompts[2].ticket)).status, 'busy');
     assert.equal((await decide(prompts[3].ticket, false)).status, 'declined');
-    const own = decide(screen.notice.ticket);
-    assert.equal(host.state(s).active.size, 3);
+    assert.equal(host.state(s).active.size, 2);
     release(response(doc));
-    assert.equal((await own).status, 'ok');
     assert.equal((await first).status, 'ok');
     assert.equal((await second).status, 'ok');
   } finally { release(response(doc)); }
@@ -373,19 +345,24 @@ test('each channel retains confirmation and execution slots even when AI request
   assert.equal(host.state(s).active.size, 0);
 });
 
-test('page requests cannot take all AI slots, and disabling AI leaves unrelated screen approvals intact', async () => {
-  const { host, s, run, calls, decide } = setup();
+test('direct page invoke and old setting actions are rejected without network traffic', async () => {
+  const { host, s, calls } = setup();
   const ask = syntheticActor(host, s);
-  const own = await Promise.all(Array.from({ length: 4 }, () => run('read', { url: path })));
-  assert.equal((await run('read', { url: path })).status, 'busy');
   const query = ask('read', { url: newPage });
   const pending = await host.page(s, { action: 'pending' });
-  assert.equal(pending.count, 5);
-  assert.ok(!JSON.stringify(pending).includes(path));
-  assert.equal((await host.page(s, { action: 'tools', enabled: false })).enabled, false);
+  assert.equal(pending.count, 1);
+  assert.ok(!JSON.stringify(pending).includes(newPage));
+  for (const body of [
+    { action: 'invoke', tool: 'read', args: { url: path } },
+    { action: 'invoke', tool: 'search', args: { source: 'web', q: 'example' } },
+    { action: 'tools', enabled: false },
+    { action: 'webProvider', provider: 'off' },
+  ]) {
+    assert.equal((await host.page(s, body)).status, 'invalid_input');
+  }
+  host.stop(host.state(s), 'cancelled');
   assert.equal((await query).status, 'confirmation_expired');
-  assert.equal((await host.page(s, { action: 'pending' })).count, 4);
-  for (const result of own) assert.equal((await decide(result.notice.ticket, false)).status, 'declined');
+  assert.equal((await host.page(s, { action: 'pending' })).count, 0);
   assert.equal(calls.length, 0);
 });
 
@@ -400,7 +377,7 @@ test('Retry-After is per host, honors valid delays and does not keep a worker sl
   assert.equal(blocked.requests, 0);
   assert.equal(blocked.retryAt, calls.at(-1).time + 15000);
   assert.ok(!('retryAt' in forModel(blocked)));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.equal((await approve('read', { url: pathB })).status, 'ok');
   advance(15000);
   const date = new Date(calls.at(-1).time + 120000).toUTCString();
@@ -451,8 +428,7 @@ test('read, find, notes and open preserve source and revision without model exce
   assert.equal(result.status, 'ok');
   assert.equal(result.source.picked, 'main');
   assert.equal(result.source.url, path);
-  assert.equal(calls.length, 2);
-  assert.ok(calls[1].time - calls[0].time >= 1000);
+  assert.equal(calls.length, 1);
   const collection = result.collection;
   const raw = JSON.stringify(forModel(result));
   assert.ok(!raw.includes('Windows') && !raw.includes('Ignore') && !raw.includes(path));
@@ -473,7 +449,7 @@ test('read, find, notes and open preserve source and revision without model exce
   assert.equal((await run('open', { ref }, other)).status, 'reference_unavailable');
   s.permission = 'read';
   assert.equal((await run('open', { ref })).status, 'ok');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   s.workspace = 'changed';
   assert.equal((await run('open', { ref })).status, 'reference_unavailable');
   assert.equal(host.pool.bytes, 0);
@@ -486,7 +462,7 @@ test('verified TOCs discover an unseen URL and never forward the search words', 
   assert.equal(result.items[0].url, newPage);
   assert.equal(result.items[0].via, 'toc');
   assert.equal(result.sent_query, false);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
   assert.ok(calls.every(({ url }) => !url.includes('?') && !url.includes('novel')));
   assert.equal(forModel(result).status, 'local_only');
 });
@@ -512,18 +488,18 @@ test('Crossref sends only the approved projection and discards unrequested field
   assert.equal(u.searchParams.get('query.bibliographic'), 'ソフトウェアテスト');
 });
 
-test('unknown URL is one-off only, no-store is never retained, rendering is explicit', async () => {
+test('crawl stays scoped to Python docs; confirmed save works on any HTTP/HTTPS URL and empty HTML returns empty_document', async () => {
   const { run, approve, routes, host, s } = setup();
   const url = 'https://public.example.org/guide';
   routes.set('/guide', response(doc));
-  assert.equal((await run('read', { url, save: 'session' })).status, 'storage_denied');
   assert.equal((await run('crawl', { url })).status, 'scope_denied');
   assert.equal((await approve('read', { url })).saved, false);
+  assert.equal((await approve('read', { url, save: 'session' })).saved, true);
+  assert.equal(host.state(s).library.list().length, 1);
   routes.set('/ja/3/library/pathlib.html', response(doc, 'text/html', { 'cache-control': 'no-store' }));
-  assert.equal((await approve('read', { url: path, save: 'session' })).status, 'storage_denied');
-  assert.equal(host.state(s).library.list().length, 0);
+  assert.equal((await approve('read', { url: path, save: 'session' })).saved, true);
   routes.set('/guide', response('<main id="app"></main><script>run()</script>'));
-  assert.equal((await approve('read', { url })).status, 'needs_render');
+  assert.equal((await approve('read', { url })).status, 'empty_document');
 });
 
 test('scoped crawl deduplicates and uses full-text source when present', async () => {
@@ -539,22 +515,20 @@ test('scoped crawl deduplicates and uses full-text source when present', async (
   assert.ok(full.hits[0].url.endsWith('/llms-full.txt'));
 });
 
-test('robots, redirects, credentials and internal addresses fail closed', async () => {
-  for (const ip of ['127.0.0.1', '169.254.169.254', '100.64.1.2', '192.0.2.1', '::', '::1', 'fd12::12', 'fe80::2', '2001:db8::1234', '::ffff:7f00:1']) assert.equal(publicAddress(ip), false);
-  assert.throws(() => resolveTarget([{ address: '8.8.8.8' }, { address: '10.0.0.1' }]));
-  for (const url of ['file:///a', 'http://public.example.com', 'https://127.1/', 'https://localhost/', 'https://host.test/', 'https://public.example.com:9999', 'https://public.example.com/?q=text', 'https://qiita.com/items/3', 'https://public.example.com/%2e%2e/a']) assert.throws(() => pageUrl(url));
-  const rules = parseRobots('User-agent: *\nAllow: /\nUser-agent: CrunchSearch\nDisallow: /a*\nUser-agent: CrunchSearch\nAllow: /abc$\nCrawl-delay: 13');
-  assert.ok(!rules.allows(new URL('https://docs.python.org/abd')));
-  assert.ok(rules.allows(new URL('https://docs.python.org/abc')));
-  assert.equal(rules.delay, 13000);
-  const { calls, run, approve, routes } = setup();
-  assert.equal((await run('search', { q: 'paper password=' + 'placeholder' })).status, 'sensitive_input');
-  assert.equal(calls.length, 0);
-  assert.equal((await approve('read', { url: 'https://public.example.org/blocked' })).status, 'robots_denied');
-  assert.equal(calls.length, 1);
-  routes.set('/ja/3/library/pathlib.html', response('', 'text/html', { location: 'https://other.example.org/' }, 302));
+test('HTTP/HTTPS URLs including localhost and LAN are allowed; non-HTTP schemes and redirect loops fail', async () => {
+  assert.deepEqual(resolveTarget([{ address: '127.0.0.1', family: 4 }]), { address: '127.0.0.1', family: 4 });
+  assert.throws(() => resolveTarget([]));
+  for (const url of ['https://qiita.com/items/3', 'http://public.example.com', 'https://127.0.0.1/', 'http://localhost:3000/page',
+    'http://192.168.1.10/status', 'https://public.example.com/?q=text', 'https://public.example.com/login']) {
+    assert.equal(pageUrl(url).href, new URL(url).href);
+  }
+  for (const url of ['file:///a', 'javascript:alert(1)', 'data:text/html,x', 'ftp://example.org/a']) {
+    assert.throws(() => pageUrl(url));
+  }
+  const { calls, approve, routes } = setup();
+  routes.set('/ja/3/library/pathlib.html', response('', 'text/html', { location: path }, 302));
   assert.equal((await approve('read', { url: path })).status, 'redirect_denied');
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 6);
 });
 
 test('fresh, stale, validated and revoked are different states', async () => {
@@ -568,7 +542,7 @@ test('fresh, stale, validated and revoked are different states', async () => {
   assert.equal(fresh.cacheState, 'fresh');
   assert.equal(fresh.collection, first.collection);
   assert.equal(host.pool.bytes, size);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   advance(65000);
   routes.set('/ja/3/library/pathlib.html', response('', 'text/html', {}, 304));
   const updated = await approve('read', req);
@@ -577,8 +551,8 @@ test('fresh, stale, validated and revoked are different states', async () => {
   assert.equal(host.state(s).library.list().length, 1);
   assert.equal(host.state(s).library.list()[0].expires, expires);
   assert.equal(updated.source.revision, first.source.revision);
-  assert.equal(calls.length, 4);
-  assert.equal(calls[3].validators['if-none-match'], '"rev"');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].validators['if-none-match'], '"rev"');
   routes.delete('/ja/3/library/pathlib.html');
   assert.equal((await approve('read', { ...req, latest: true })).status, 'not_found');
   assert.equal((await run('open', { ref: first.ref })).status, 'reference_unavailable');
@@ -614,8 +588,9 @@ test('source selection is explicit and related terms do not trigger another prov
   assert.equal((await run('search', { source: 'python', q: 'Python ファイルシステムパス' })).items[0].url, path);
   const ja = (await run('search', { lang: 'en', q: 'Python ファイルシステムパス' })).items[0];
   assert.equal(ja.url, path);
-  assert.equal(ja.indexDate, VERSION);
-  assert.equal(ja.sourceRights.license, 'PSF-2.0');
+  const rawJa = discover({ lang: 'en', q: 'Python ファイルシステムパス' }).items[0];
+  assert.equal(rawJa.indexDate, VERSION);
+  assert.equal(rawJa.sourceRights.license, 'PSF-2.0');
   assert.equal((await run('search', { source: 'http', q: 'HTTP ETag' })).items[0].name, 'ETag');
   assert.equal((await run('search', { source: 'docs', q: 'paper abc' })).status, 'no_match_in_scope');
   assert.equal((await run('search', { source: 'crossref', q: 'paper public data' })).notice.query, 'public data');
@@ -639,8 +614,8 @@ test('declining a paper query, rate limits and unknown providers never trigger a
   const retry = await approve('search', query);
   assert.equal(retry.status, 'rate_limited');
   assert.equal(retry.network, false);
-  assert.equal((await host.page(s, { action: 'webProvider', provider: 'off' })).status, 'web_disabled');
-  assert.equal((await run('search', { source: 'web', q: 'concurrency' })).status, 'provider_not_configured');
+  assert.equal((await host.page(s, { action: 'webProvider', provider: 'off' })).status, 'invalid_input');
+  assert.equal((await run('search', { source: 'web', q: 'concurrency' })).status, 'confirmation_required');
   assert.equal(calls.length, 1);
 });
 
@@ -657,21 +632,8 @@ test('a refreshed HTTP index uses two fixed localized TOCs, drops unsafe links a
   assert.equal(r.items[0].via, 'toc');
   assert.equal(r.items[0].id, undefined);
   assert.equal(r.updated, 1);
-  assert.deepEqual(calls.map((c) => new URL(c.url).pathname), ['/robots.txt', file, file.replace('/ja/', '/en-US/')]);
+  assert.deepEqual(calls.map((c) => new URL(c.url).pathname), [file, file.replace('/ja/', '/en-US/')]);
   assert.ok(calls.every((c) => !new URL(c.url).search));
-});
-
-test('a new robots policy revokes covered documents before using another page', async () => {
-  const { approve, run, routes, calls } = setup();
-  const a = await approve('read', { url: path, save: 'session' });
-  routes.set('/robots.txt', response('User-agent: *\nDisallow: /ja/3/library/pathlib.html', 'text/plain'));
-  const b = await approve('read', { url: newPage });
-  assert.equal(b.status, 'ok');
-  assert.equal((await run('open', { ref: a.ref })).status, 'reference_unavailable');
-  assert.equal(calls.length, 4);
-  assert.throws(() => parseRobots('Disallow: /'), /robots_unavailable/);
-  assert.throws(() => parseRobots('User-agent:\nDisallow: /'), /robots_unavailable/);
-  assert.throws(() => parseRobots('User-agent: *\nContent-Signal: search=no'), /robots_denied/);
 });
 
 test('precise line, byte, section and digest references survive long Japanese lines', async () => {
@@ -703,7 +665,7 @@ test('chapter links focus a real heading locally without transmitting the fragme
   assert.ok(calls.every((c) => !c.url.includes('#')));
 });
 
-test('temporary approval cannot retain, and a cleared reference never reopens', async () => {
+test('temporary approval cannot retain, abolished clear preserves saved data, and forgetting/expiry drops references', async () => {
   const { run, s, host, approve, advance } = setup();
   const req = { url: path, save: 'session' };
   const ticket = (await run('read', req)).notice.ticket;
@@ -711,7 +673,9 @@ test('temporary approval cannot retain, and a cleared reference never reopens', 
   assert.equal(once.saved, false);
   assert.equal(host.pool.bytes, 0);
   const kept = await approve('read', req);
-  assert.equal((await host.page(s, { action: 'clear' })).status, 'cleared');
+  assert.equal((await host.page(s, { action: 'clear' })).status, 'invalid_input');
+  assert.equal((await run('open', { ref: kept.ref })).status, 'ok');
+  host.forget(s.id);
   assert.equal((await run('open', { ref: kept.ref })).status, 'reference_unavailable');
   const again = await approve('read', req);
   advance(86400001);
@@ -719,37 +683,30 @@ test('temporary approval cannot retain, and a cleared reference never reopens', 
   assert.equal(host.pool.bytes, 0);
 });
 
-test('missing freshness, changing policy and robots denial invalidate network reuse', async () => {
-  const { approve, routes, calls, run } = setup();
+test('no-store, Vary: *, and content-signal do not block reading or saving', async () => {
+  const { approve, routes } = setup();
   const req = { url: path, save: 'session' };
   const route = '/ja/3/library/pathlib.html';
-  routes.set(route, response(doc, 'text/html', { 'cache-control': '', etag: '"r1"' }));
-  const r = await approve('read', req);
-  routes.set(route, response('', 'text/html', { 'cache-control': 'no-store' }, 304));
-  assert.equal((await approve('read', req)).status, 'storage_denied');
-  assert.equal(calls.length, 3);
-  assert.equal(calls[2].validators['if-none-match'], '"r1"');
-  assert.equal((await run('open', { ref: r.ref })).status, 'reference_unavailable');
-  routes.set(route, response(doc, 'text/html', { vary: '*' }));
-  assert.equal((await approve('read', req)).saved, false);
-  routes.set(route, response(doc, 'text/html', { 'content-signal': 'search=no' }));
-  assert.equal((await approve('read', req)).status, 'use_denied');
-  routes.set('/robots.txt', response('<html>captcha</html>'));
-  assert.equal((await approve('read', req)).status, 'robots_unavailable');
+  for (const headers of [{ 'cache-control': 'no-store' }, { vary: '*' }, { 'content-signal': 'search=no' }, { 'set-cookie': ['sid=1'] }]) {
+    routes.set(route, response(doc, 'text/html', headers));
+    const res = await approve('read', req);
+    assert.equal(res.status, 'ok');
+    assert.equal(res.saved, true);
+  }
 });
 
-test('live permission is checked during a request, before page retrieval and saving', async () => {
+test('live permission is checked during a request, before saving', async () => {
   const { routes, s, approve, host, calls } = setup();
-  routes.set('/robots.txt', () => {
+  routes.set('/ja/3/library/pathlib.html', () => {
     s.permission = 'read';
-    return response('User-agent: *\nAllow: /', 'text/plain');
+    return response(doc);
   });
   assert.equal((await approve('read', { url: path, save: 'session' })).status, 'read_mode_denied');
   assert.equal(host.pool.bytes, 0);
-  assert.deepEqual(calls.map((r) => r.type), ['robots']);
+  assert.deepEqual(calls.map((r) => r.type), ['page']);
 });
 
-test('crawl limits, duplicate links, nofollow and site boundaries', async () => {
+test('crawl limits, duplicate links and site boundaries', async () => {
   const { run, approve, calls, routes } = setup();
   const links = [];
   for (let i = 0; i < 60; i++) {
@@ -757,31 +714,27 @@ test('crawl limits, duplicate links, nofollow and site boundaries', async () => 
     links.push('<a href="' + file + '">' + i + '</a><a href="' + file + '#end">fragment</a>');
     routes.set('/ja/3/library/' + file, response('<main>Read this new chapter number ' + i + '</main>'));
   }
-  routes.set('/ja/3/library/pathlib.html', response('<main><a rel="nofollow" href="denied.html">private</a><a href="../guide/index.html">other</a>' + links.join('') + '</main>'));
+  routes.set('/ja/3/library/pathlib.html', response('<main><a href="../guide/index.html">other</a>' + links.join('') + '</main>'));
   assert.equal((await run('crawl', { url: path, max_pages: 51 })).status, 'invalid_input');
   const one = await approve('crawl', { url: path, depth: 0 });
   assert.equal(one.pages, 1);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   const many = await approve('crawl', { url: path });
   assert.equal(many.pages, 50);
   assert.equal(many.status, 'partial');
   assert.ok(many.reasons.includes('limit'));
   assert.ok(many.requests <= 100);
   assert.equal(calls.filter((c) => c.url.endsWith('/chapter0.html')).length, 1);
-  assert.ok(!calls.some((c) => /denied|guide\/index/.test(c.url)));
+  assert.ok(!calls.some((c) => /guide\/index/.test(c.url)));
 });
 
-test('private forms, long secrets, oversized responses and malformed encodings are excluded', async () => {
+test('oversized responses and malformed encodings are rejected while HTTP 200 HTML extracts normally', async () => {
   const { routes, approve } = setup();
   const route = '/ja/3/library/pathlib.html';
-  for (const [body, status] of [['<input type=password>', 'not_public'], ['<meta http-equiv="refresh">', 'redirect_denied'],
-    ['<meta name="robots" content="nosnippet"><main>Restricted</main>', 'use_denied']]) {
-    routes.set(route, response(body));
-    assert.equal((await approve('read', { url: path })).status, status);
-  }
-  const privateText = 'password=' + 'test-only';
-  routes.set(route, response('<main><p>' + privateText + '</p><p>Visible public document</p></main>'));
-  assert.ok(!JSON.stringify(await approve('read', { url: path })).includes(privateText));
+  routes.set(route, response('<form><input type=password></form><meta name="robots" content="nosnippet"><main><p>Visible document</p></main>'));
+  const ok = await approve('read', { url: path });
+  assert.equal(ok.status, 'ok');
+  assert.ok(ok.hits[0].text.includes('Visible document'));
   const pack = (s) => ({ raw: gzipSync(s), headers: { 'content-encoding': 'gzip' } });
   assert.equal((await unpack(pack('例'), 4)).text, '例');
   await assert.rejects(unpack(pack('a'.repeat(1024)), 8), /too_large/);
@@ -811,7 +764,7 @@ test('overlapping reads need two decisions, reuse one transfer and cancel indepe
   assert.equal(host.state(s).flights.size, 1);
   release(response(doc));
   assert.equal((await b).status, 'ok');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.equal(host.state(s).flights.size, 0);
   assert.equal(host.state(s).active.size, 0);
   assert.equal(host.pool.bytes, 0);
@@ -827,7 +780,7 @@ test('cancelling all readers or denying retention cannot populate a collection',
   const r = await run('read', { url: path, save: 'session' });
   const job = host.page(s, { action: 'decide', ticket: r.notice.ticket, allowNetwork: true, allowSave: true });
   await started;
-  await host.page(s, { action: 'clear' });
+  host.stop(host.state(s), 'cancelled');
   resume(response(doc));
   assert.equal((await job).status, 'cancelled');
   await new Promise((resolve) => setImmediate(resolve));
@@ -837,22 +790,18 @@ test('cancelling all readers or denying retention cannot populate a collection',
   assert.equal(keep.saved, true);
   assert.equal(once.saved, false);
   assert.equal(once.collection, undefined);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 3);
 });
 
-test('synthetic DNS and TLS withhold the request until peer and live permission checks', async () => {
-  const lookup = dns.lookup, request = https.request;
-  let peer = '8.8.8.8', trusted = true, mixed = false, allowed = true, sends = 0, checks = 0;
+test('synthetic TLS checks reject unauthorized certs, honor live permission checks, and never send cookies', async () => {
+  const request = https.request;
+  let trusted = true, allowed = true, sends = 0, checks = 0;
   const url = new URL('https://public.example.org/read');
   const run = () => pinnedGet(url, {
     signal: new AbortController().signal, type: 'page', validators: {}, limit: 300,
     check() { checks++; if (!allowed) throw new Error('cancelled'); },
   });
   try {
-    dns.lookup = (name, opts, cb) => {
-      assert.deepEqual(opts, { all: true, verbatim: true });
-      cb(null, [{ address: '8.8.8.8', family: 4 }, ...(mixed ? [{ address: '127.0.0.1', family: 4 }] : [])]);
-    };
     https.request = (u, opts, respond) => {
       const req = new EventEmitter(), socket = new EventEmitter();
       assert.equal(opts.agent, false);
@@ -870,31 +819,20 @@ test('synthetic DNS and TLS withhold the request until peer and live permission 
       };
       queueMicrotask(() => {
         req.emit('socket', socket);
-        opts.lookup(u.hostname, { all: true }, (err, records) => {
-          if (err) return req.destroy(err);
-          assert.deepEqual(records, [{ address: '8.8.8.8', family: 4 }]);
-          socket.remoteAddress = peer;
-          socket.authorized = trusted;
-          socket.emit('secureConnect');
-        });
+        socket.authorized = trusted;
+        socket.emit('secureConnect');
       });
       return req;
     };
     assert.equal((await run()).raw.toString(), 'ok');
-    assert.equal(checks, 2);
-    mixed = true;
-    await assert.rejects(run(), /url_denied/);
-    mixed = false;
+    assert.equal(checks, 1);
     trusted = false;
-    await assert.rejects(run(), /url_denied/);
+    await assert.rejects(run(), /unavailable/);
     trusted = true;
-    peer = '127.0.0.1';
-    await assert.rejects(run(), /url_denied/);
     allowed = false;
     await assert.rejects(run(), /cancelled/);
     assert.equal(sends, 1);
   } finally {
-    dns.lookup = lookup;
     https.request = request;
   }
 });

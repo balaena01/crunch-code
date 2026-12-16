@@ -23,7 +23,7 @@ function sample(bytes) {
 
 function sandbox(bytes = 100 * K, timed = false) {
   const session = { id: 'synthetic', permission: 'ask', workspace: 'fixture' };
-  const store = { sessions: new Map([[session.id, session]]) };
+  const store = { settings: { crunchSearch: true }, sessions: new Map([[session.id, session]]) };
   const rules = Buffer.from('User-agent: *\nAllow: /\n'.padEnd(K));
   const page = sample(bytes);
   assert.equal(page.length, bytes);

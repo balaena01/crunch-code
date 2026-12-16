@@ -1,5 +1,5 @@
 // Literal, bounded query language. Normalization never changes the cited text.
-import { fail, plain, sensitiveLocal } from './policy.js';
+import { fail, plain } from './policy.js';
 
 export const fold = (text) => text.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 const aliases = [['サーバー', 'サーバ'], ['キャッシュ制御', 'cache-control'], ['リクエスト中断', 'abortcontroller']];
@@ -32,7 +32,7 @@ export function questionTerms(q) {
 }
 
 export function expression(q, expand = false) {
-  const s = plain(q, 256, sensitiveLocal);
+  const s = plain(q, 256);
   if (!s || (s.match(/"/g) || []).length % 2) fail('invalid_input');
   const groups = [[]];
   const words = s.match(/"[^"]*"|[^\s"]+/gu) || [];

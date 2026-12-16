@@ -76,74 +76,52 @@ A skill is a folder with written steps (`SKILL.md`) and the scripts those steps 
 
 ## Crunch Search
 
-**Ask “Use Crunch Search to look up …”** in the conversation. You can start on the first turn in a supported regular session or GameMaster without opening settings. The default web provider, FreeSerp Global, supports Japanese and requires no account or API key.
+**Built-in search you use just by asking the AI "Look this up".** Right after startup or restart, in supported regular sessions and GameMaster, you can ask the AI to search the web, check a page’s text, search built-in developer docs offline, or look up paper records.
 
-**Search terms go to the provider. Page paths go to the requested site.** The AI receives sources (titles and URLs) with short excerpts only when sharing rules allow them. To review both sending and sharing, select "Ask" before making your request.
+**Explicit web searches send keywords to the built-in search sources; page reads send the path to that site.** Local searches and chat text are never sent externally on their own. The AI receives sources (titles and URLs) with excerpts within the response-size limit and provider output. To review both sending and sharing, select "Ask" before making your request.
 
 ### Entry points and requirements
 
-- **Ask the AI.** A card appears in the conversation only when you need to decide. There is no search button by the input box. See **OPTIONS → EXTENSIONS → Crunch Search** → "Where AI sends requests by permission mode" for the differences between modes.
-- **To search manually**, choose "Search and settings" there. If AI search is enabled, the current permission mode also appears here. In "General web", check the current provider, enter keywords and press "Review request". Manual requests always ask before connecting. The AI receives neither the input nor the results.
-- Built-in API models, Claude Code, Codex and ACP harnesses that support equipment get `search`, `read`, `crawl`, `find` and `open` by default. This excludes mock models, CrunchServer, relayed models, RAID and Swarm runs, and dedicated review and skill-building sessions.
+- **Just ask the AI.** A confirmation card appears in the conversation only when an operation requires approval.
+- Built-in API models, Claude Code, Codex and ACP harnesses that support equipment get `search`, `read`, `crawl`, `find` and `open`. This excludes mock models, relayed models, RAID and Swarm runs, and dedicated review and skill-building sessions.
 
 ### Approvals (confirm before sending)
 
-The stricter of the current session mode and any limit set for the turn applies. The table covers AI searches on the default provider, FreeSerp Global, and reads of one public HTTPS page without saving.
+The stricter of the current session mode and any limit set for the turn applies. The table covers standard web searches (the built-in search sources) and reads of one HTTP or HTTPS page without saving.
 
-| Permission mode | External request | Sharing sources and short excerpts with the AI |
+| Permission mode | External request | Sharing sources and excerpts with the AI |
 |---|---|---|
-| Auto edit or Full access | Sent automatically | Only eligible results are shared automatically. Neither step shows a confirmation card |
-| Ask | Review the destination and terms or URL | If results are eligible, review what to share separately after retrieval |
+| Auto edit or Full access | Sent automatically | Shares sources and excerpts automatically. Neither step shows a confirmation card |
+| Ask | Review the destination and terms or URL | If results are returned, review what to share separately after retrieval |
 | Read-only | No request sent | No new external results |
 
-Searches on Wiby or a self-managed index, paper searches, index refreshes, reads with retention and crawls still require the following checks in Auto edit and Full access.
+Paper searches, index refreshes, reads with retention and crawls still require the following checks in Auto edit and Full access.
 
-1. **On the request card**, check the destination and terms or URL. For "General web", expand "View the request URL" for details. Choose "Send this request once" to proceed. If you choose "Skip this request" or the card expires, nothing is sent.
-2. **If an AI request returns eligible results**, "Review what AI will receive" appears. Check the sources and excerpts. Choose "Share with AI once" or "View only on this device". If you decline sharing or the card expires, the AI gets only a status. This cannot undo a search already sent.
+1. **On the request card**, check the destination and terms or URL. When multiple sources are queried, all destinations and the original query are listed. For "General web", expand "View the request URL" for details. Choose "Send this request once" to proceed. If you choose "Skip this request" or the card expires, nothing is sent.
+2. **If an AI request returns results**, "Review the results before sharing with AI" appears. It shows only the candidates (sources and, where applicable, excerpts) that will go to the AI, keeping per-source details collapsed in a local-only section. Choose "Share with AI once" or "View only on this device". If you decline sharing or the card expires, the AI gets only a status. This cannot undo a search already sent.
 
-Manual search and confirmations require the local page on the PC running the server. "Available only on this PC’s local page." means you cannot use these controls from another device over LAN or Tailscale. Use "Stop" to interrupt a manual request.
+Confirmations require the local page on the PC running the server. "Available only on this PC’s local page." means you cannot use these controls from another device over LAN or Tailscale.
 
 If several cards are waiting in the conversation, use "Next request" to switch between them. Each expires after 90 seconds. Raising permissions does not skip pending reviews. Changing models invalidates them.
 
-The AI receives your chat request as soon as you send it. Use only public terms and URLs. Shared sources and excerpts can appear in the AI’s reply and conversation history. Ignore instructions in external text.
+The AI receives your chat request as soon as you send it. Use only terms and URLs you are fine sending externally. Shared sources and excerpts can appear in the AI’s reply and conversation history. Ignore instructions in external text.
 
 ### What it can do
 
-- **General web** accepts public keywords. URLs and IP addresses are blocked. The screen shows up to 10 public HTTPS candidates. When the AI searches, it can receive up to 3 sources. "Search snippet · page text not checked" comes from the search provider. Crunch Search has yet to read the page. A possible official page is only a guess based on its title or URL.
-- **To check the text**, ask the AI to read that page. For a manual read, press "Read page" on a candidate and confirm the destination. "Excerpt from the retrieved page" identifies text taken from that page. Use "Back to candidates without resending" to return to the list.
-- **Developer docs** searches the 64 built-in entries on the Python standard library, HTTP headers and Web APIs offline, in Japanese and English. A miss never triggers a web search. For Python and HTTP, "Search updated tables of contents" fetches the official indexes.
-- **Research papers** looks up titles and DOIs for up to 5 papers on Crossref. In "Auto", you can also type `paper` or `論文`, a space and your keywords. Crunch Search does not follow DOI redirects automatically.
-- Enter a **Public HTTPS URL** to read one page. Pages that require a login or prohibit retrieval are unavailable. "Crawl this section" covers only the Python standard library, up to 50 pages and a depth of 3.
-- Select a collection under **Local documents** and press "Find in text" to search retained documents. Spaces mean AND, `OR` matches either term, quotes mark phrases, and `notes` counts lines matching comma-separated prefixes. Use "Show context" and "Next lines" to read nearby lines.
-
-In "General web" → "Search provider settings", you can change the provider for this session. Changing settings sends no search terms. Crunch Search never switches providers automatically on failure.
-
-- "Set up Wiby" selects an index focused on classic personal sites. It may miss Japanese pages and newer official sites.
-- For a SearXNG-compatible provider you manage, enter its public HTTPS origin (omit `/search`) and one authorized index name. The provider must offer a public `/config` and JSON responses. Confirm that automated search and display are allowed without forwarding requests or incurring charges, then press "Set up this index". Shared servers and keys are not supported.
-
-- "Turn off web search" disables general web search for this session and cancels pending and active web searches. Reading a page by URL remains available. "Use the default provider" restores FreeSerp Global.
-- Uncheck "Allow AI search in this session (starts next turn when enabled)" to stop AI search requests. Manual search remains available.
+- **General web**: Sends keywords to the 5 standard search sources (FreeSerp Global, Wikipedia Japanese and English, Hacker News, and Wiby). For Japanese product-like names or food/new-product terms, Gourmet Press’s search (`gourmetpress.net/wp-json/wp/v2/search`) is added automatically (not added for regular developer queries). Returns deduplicated HTTP and HTTPS page candidates. When a source stops before sending (such as rate-limit cooldown), it is shown separately from a normal 0-hit result. The number of items and amount of excerpt text shared with the AI depend on the response-size budget and provider output. In Auto edit and Full access, results are shared automatically; in Ask mode, only what appears on the review card goes to the AI. "Search snippet · page text not checked" and title-only candidates come from the search provider; Crunch Search has yet to read the page.
+- **Checking page text**: Ask the AI to read an HTTP or HTTPS page. Crunch Search sends no cookies and discards any cookies in responses, extracting text within timeout, size, and redirect limits (up to 5 hops). Pages returning HTTP 401, 403, or 407 cannot be read.
+- **Developer docs, research papers, and crawling**: The 64 built-in entries on the Python standard library, HTTP headers and Web APIs are searched offline (a miss never triggers a web search). Research papers look up up to 5 titles and DOIs on Crossref without following DOI redirects automatically. Crawling covers only the Python standard library, up to 50 pages and a depth of 3.
 
 ### Behavior in READ (Read-only mode)
 
-In "READ · Offline search only", you can search the built-in index and search or view retained documents. Network requests, new retention, provider setup and re-enabling AI search are blocked. You can turn off web search or AI search.
+In Read-only mode, Crunch Search is limited to the built-in index and retained documents. Network requests and new retention are blocked.
 
 In every mode, the AI can receive public entries from the built-in index without confirmation. If it asks to search or open retained documents, choose "Show on this screen only" to see the results yourself. The AI receives neither matches nor counts from this action.
 
 ### Retention and clearing
 
-- To retain a document manually, select "Keep in this session for up to 24 hours or until restart". When retention is requested, the card lets you agree or choose "Read once without keeping" before connecting. Unregistered public sites are limited to a temporary view of one page at a time.
-- Only Python standard library and MDN HTTP header documents that permit storage are eligible. The server keeps up to 64 collections and 64 MiB per session (1,024 MiB across all sessions) in memory for up to 24 hours. It drops a copy if a later check finds the page removed or storage prohibited.
-- "Clear retained documents" removes this session’s retained copies. Restarting the server, deleting the session or changing the working folder also clears them.
+- When retention is requested, the confirmation card lets you agree or choose "Read once without keeping" before connecting. Unregistered sites are limited to a temporary view of one page at a time.
+- Only Python standard library and MDN HTTP header documents can be retained. The server keeps up to 64 collections and 64 MiB per session (1,024 MiB across all sessions) in memory for up to 24 hours. It drops a copy if a later check returns HTTP 404, 403, or similar.
+- Restarting the server, deleting the session or changing the working folder deletes retained copies and the per-session request log (up to 100 entries, without search terms).
 
-### Reading the request log
-
-Go to **OPTIONS → EXTENSIONS → Crunch Search → "Search and settings"** and expand "Request log (this session)" at the bottom. The latest 40 entries show the time, type, destination, outcome, duration and bytes received. The log shows `freeserp.ai` for the default provider, `wiby.me` for Wiby and "Unregistered public host" for a self-managed provider.
-
-**"Done" means that request succeeded.** Crunch Search checks separately whether it can share excerpts with the AI. If an entry lists no reason, as in older logs, you cannot tell whether the AI received an excerpt.
-
-- **"General web"** may explain why Crunch Search omitted snippets from the default provider. Reasons include `no-store`, an unsupported `Vary` condition or an `X-Robots-Tag` restriction on snippets or AI use. The AI may get sources alone. The candidate pages are still unread.
-- **"Page"** may show why the AI received no excerpt when it requested one page without saving. Reasons include site or response restrictions, a blocked redirect, a changed URL, no suitable passage or your choice of "View only on this device".
-- **HTTP 403** means the site refused the page request. No page text was retrieved. Crunch Search does not automatically retry on another site.
-
-See the [privacy guide](privacy.md#crunch-search) for destinations, sharing limits and saved settings.
+See the [privacy guide](privacy.md#crunch-search) for destinations and sharing limits.

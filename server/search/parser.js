@@ -6,7 +6,6 @@ import { documentOf } from './extract.js';
 let busy = 0;
 const waiting = new Set();
 
-// Four distinct sites may finish together. Limit workers without discarding completed downloads.
 async function acquire(signal) {
   if (busy < 2) { busy++; return; }
   if (waiting.size >= 8) fail('busy');
@@ -39,9 +38,8 @@ export async function parsePage(page, signal, via = 'http') {
 }
 
 async function parseLarge(page, signal, via) {
-  const { url, requested, redirects, text, contentType, checked, fetched, storable, excerptAllowed, headers } = page;
-  const input = { url, requested, redirects, text, contentType, checked, fetched, storable, excerptAllowed,
-    headers: { 'x-robots-tag': headers['x-robots-tag'] } };
+  const { url, requested, redirects, text, contentType, checked, fetched } = page;
+  const input = { url, requested, redirects, text, contentType, checked, fetched };
   const worker = new Worker(new URL(import.meta.url), {
     workerData: { input, via }, env: {}, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 96 },
   });
@@ -51,7 +49,10 @@ async function parseLarge(page, signal, via) {
       onAbort = () => reject(new SearchFault('cancelled'));
       signal.addEventListener('abort', onAbort, { once: true });
       timeout = setTimeout(() => reject(new SearchFault('timeout')), 5000);
-      worker.once('message', (msg) => msg.error ? reject(new SearchFault(msg.error)) : resolve(msg.doc));
+      worker.once('message', (msg) => {
+        if (msg.error) return reject(new SearchFault(msg.error));
+        resolve(msg.doc);
+      });
       worker.once('error', () => reject(new SearchFault('invalid_document')));
       worker.once('exit', () => reject(new SearchFault('invalid_document')));
     });
@@ -64,5 +65,7 @@ async function parseLarge(page, signal, via) {
 
 if (!isMainThread && workerData?.input && workerData?.via) {
   try { parentPort.postMessage({ doc: documentOf(workerData.input, workerData.via) }); }
-  catch (error) { parentPort.postMessage({ error: codeOf(error) }); }
+  catch (error) {
+    parentPort.postMessage({ error: codeOf(error) });
+  }
 }
