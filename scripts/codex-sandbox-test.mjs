@@ -164,9 +164,16 @@ async function turn({
     }),
   });
   const reports = [];
+  // The real prompt path: a typed prompt carries the receipt the POST route issues (inputReceipt), and only then does
+  // userTurn take the inbox's notices (freshInput, acceptInput).
+  const P = GmHost.prototype;
   store.gm = {
-    userTurn: GmHost.prototype.userTurn, picked: () => [], pickText: () => '', markWorking() {}, deferredBrief: () => [],
-    inbox: { setState() {}, drop() {}, get size() { return reports.length; }, take: () => reports.splice(0) },
+    userTurn: P.userTurn, inputReceipt: P.inputReceipt, freshInput: P.freshInput, acceptInput: P.acceptInput, inputs: new Map(), session: null, queue: [],
+    picked: () => [], pickText: () => '', markWorking() {}, deferredBrief: () => [], stillWaits: () => true,
+    inbox: {
+      state: { noticeEpoch: 0 }, setState() {}, drop() {}, acknowledge: () => true, putBack: (items) => reports.unshift(...items),
+      get size() { return reports.length; }, take: () => reports.splice(0),
+    },
     ensureFolder() {}, userActed() {}, turnSetup: () => ({}), carryFor: () => null, view: () => ({}), turnEnded() {}, onChild() {}, seePush() {},
   };
   const session = (kind, thread, id = 'codex') => {
@@ -180,7 +187,9 @@ async function turn({
   const pending = (s) => s.raidNote?.text === 'SAMPLE_RAID_RESULT' && s.blockedNotes?.[0] === 'SAMPLE_BLOCKED_OPERATION';
   const send = async (s, content, { reject = '', blocked = [] } = {}) => {
     rejectCodexMethod = reject;
-    const { turnId } = store.startTurn(s.id, { content, display: { text: content } });
+    // (a whole request that arrived: only GameMaster's own session gets a receipt, as from server/routes/sessions.js)
+    const receipt = store.gm.inputReceipt(s.id, { complete: true });
+    const { turnId } = store.startTurn(s.id, { content, display: { text: content } }, { receipt });
     // Simulate the guard reporting more actions while a turn that carries no notice runs.
     if (blocked.length) store.runs.get(s.id).blocked.push(...blocked);
     for (let i = 0; store.runs.has(s.id) && i < 1000; i++) await sleep(20);
@@ -213,6 +222,7 @@ async function turn({
   check(later.outcome === 'ok' && later.copies === '0,0' && !later.count('SAMPLE_EXTRA_BLOCK'), 'the following prompt does not repeat any notice');
 
   const gm = session('gm', 'sample-gm-thread');
+  store.gm.session = gm;
   const direct = await send(gm, '/compact');
   check(direct.phases === 'start,done' && pending(gm), 'GameMaster keeps both notices on a bare /compact');
   reports.push({ kind: 'end', id: 'sample', title: 'SAMPLE_REPORT', seq: 7, outcome: 'ok' });

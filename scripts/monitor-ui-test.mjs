@@ -212,10 +212,23 @@ try {
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       })()`);
       if (mobile) {
-        await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
-        // A one-frame synthetic touch after a swipe can end without a browser click.
-        await sleep(65);
-        await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        // Chrome can use the first tap after a swipe to stop the scroll and send no click at all (touchend arrives,
+        // nothing prevented it). Watch for the browser's click before any page handler (window, capture) and touch
+        // again only when none came, so a delivered tap is never repeated.
+        await run(`(() => {
+          window.tapClicked = false;
+          if (window.tapWatch) removeEventListener('click', window.tapWatch, true);
+          window.tapWatch = (e) => { if (e.target.closest && e.target.closest('${selector}')) window.tapClicked = true; };
+          addEventListener('click', window.tapWatch, true);
+        })()`);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+          // A one-frame synthetic touch after a swipe can end without a browser click.
+          await sleep(65);
+          await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          for (let i = 0; i < 8 && !await run('window.tapClicked'); i++) await sleep(50);
+          if (await run('window.tapClicked')) break;
+        }
       } else {
         for (const type of ['mousePressed', 'mouseReleased']) {
           await page.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
@@ -226,7 +239,11 @@ try {
       for (const type of ['rawKeyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key, code: key });
     };
     const switchTo = async (id) => {
-      await click(id === gm.id ? '.gmaster-tab' : `.stab[data-id="${id}"]`);
+      const tab = JSON.stringify(id === gm.id ? '.gmaster-tab' : `.stab[data-id="${id}"]`);
+      // On a phone, a session picked in the menu turns the pager to the LOG 60 ms later (web/js/mobile.js). Wait in the
+      // page past that timer, registered first, so a following goPage(2) is not undone on a slow renderer (Windows CI).
+      if (mobile) await run(`(async () => { document.querySelector(${tab}).click(); await new Promise((r) => setTimeout(r, 100)); })()`);
+      else await click(JSON.parse(tab));
       await wait(`location.hash === '#${id}' && document.querySelector('#transcript .msg')`);
     };
     async function switchInTavern(id) {
