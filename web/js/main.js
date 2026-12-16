@@ -231,7 +231,7 @@ econ.on('gain', () => {
 econ.on('levelup', (lv) => {
   const t = hudTarget();
   cutin.show('win', { stage: Number(root.dataset.tier || 0), text: `LV ${lv}` });
-  celebrate(lv % 5 === 0 ? 4 : 3, 'LEVEL UP!', { sub: `LV ${lv}`, color: C.mint, x: t.x + 120, y: t.y + 40, kind: 'level' });
+  celebrate(lv % 5 === 0 ? 4 : 3, 'LEVEL UP!', { sub: `LV ${lv}`, color: C.mint, x: t.x + 120, y: t.y + 40, kind: 'level', award: 'level', receipt: `level:${lv}` });
   refreshShopBadge();
 });
 
@@ -270,7 +270,7 @@ const arena = new Arena($('arena'), {
     phaseEl.style.setProperty('--c', toVar(info.color));
     phaseEl.animate([{ transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'cubic-bezier(.2,1.6,.4,1)' });
   },
-  onPartyPayout: (total, tier) => payoutFinale(total, tier),
+  onPartyPayout: (total, tier) => payoutFinale(total, tier, undefined, arena.pm?.tally?.turnId),
 });
 transcript.onScrollActivity = (active) => arena.noteScroll(active);
 // A table can cover the current scene while the session and its rewards keep running.
@@ -287,7 +287,7 @@ casino = new Casino({
   },
   onTabs: (shown) => (arena.idleTop = shown ? 30 : 0),
   flyCoins: (n, from) => flyCoins(n, from),
-  celebrate: (level, title, opts) => celebrate(level, title, opts),
+  celebrate: (level, title, opts) => celebrate(level, title, { ...opts, table: true }),
   toast: (m) => toast(m, C.orange),
   // the dealer is the mascot (GUILD → CHARACTERS): its face at the table, its cut-ins at the big moments
   mascot: settings.mascot || 'kujira',
@@ -600,7 +600,7 @@ function playBonus(r) {
   if (!here) return;
   setTimeout(() => {
     const level = stages >= 4 ? 4 : stages >= 2 ? 3 : 2;
-    if (arena.tavernFx) return celebrate(level, title, { sub, color: C.lemon, kind: 'combo', tier: Math.min(MAX_COLOR, r.to.stage) });
+    if (arena.tavernFx) return celebrate(level, title, { sub, color: C.lemon, kind: 'combo', tier: Math.min(MAX_COLOR, r.to.stage), award: stages && !params.has('bonus') ? 'restore' : undefined });
     if (stages >= 4) cutin.show('peak', { stage: Math.min(MAX_COLOR, r.to.stage), text: title });
     if (!stages) return celebrate(level, title, { sub, color: C.lemon, kind: 'combo' });
     // colour stages came back: the band of that stage's palette carries the title (one label on the screen, not a
@@ -1105,6 +1105,7 @@ function handle(ev) {
         orchEvent(T, ev);
         if (ev.type === 'orch.end' && arena.pm && arena.pm.tally && arena.pm.tally.kind === 'win') {
           T.partyFinale = true;
+          arena.pm.tally.turnId = T.turnId;
           T.holdFinale = Math.round(arena.pm.tally.span * 1000);
         }
       } else if (ev.type.startsWith('swarm.')) swarmEvent(T, ev);
@@ -1118,11 +1119,11 @@ function handle(ev) {
 
 // what the Swarm board (swarm.js) asks of the page: the kernel's rule in words, whether the page is catching up (no
 // effects then), the cut-in when the goal is reached, and the payout finale after its count-up
-const swarmHooks = () => ({
+const swarmHooks = (turnId = turn?.turnId, preview = false) => ({
   refusal: refusalText,
   quiet: () => catchingUp,
   onWin: () => cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'SWARM CLEAR' }),
-  onPayout: (total, tier) => payoutFinale(total, tier),
+  onPayout: (total, tier) => payoutFinale(total, tier, undefined, turnId, preview),
 });
 
 // A live Swarm turn uses the arena board and reports failures in the progress panel.
@@ -2154,11 +2155,12 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   }
   if (!cleared) sfx.fail();
   else if (finale) {
-    setTimeout(() => payoutFinale(dopa, finale, rank), 600 + (T.holdFinale || 0)); // let a RAID rank-up banner finish first
+    setTimeout(() => payoutFinale(dopa, finale, rank, T.turnId), 600 + (T.holdFinale || 0)); // let a RAID rank-up banner finish first
   } else if (!T.swarmFinale && !T.partyFinale) {
     sfx.clear(rank);
-    if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank' });
-    else if (rank === 'A') celebrate(2, 'A RANK!', { sub: `+${fmt(dopa)} ◆`, color: C.pink, kind: 'rank' });
+    if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank', award: 'result', turnId: T.turnId });
+    else if (rank === 'A') celebrate(2, 'A RANK!', { sub: `+${fmt(dopa)} ◆`, color: C.pink, kind: 'rank', award: 'result', turnId: T.turnId });
+    else if (arena.tavernServe) showBanner(`RANK ${rank}`, { kind: 'rank', sub: `+${fmt(dopa)} ◆` });
   }
   if (score && score.score) {
     setLastScore(score.score);
@@ -2166,7 +2168,7 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   }
   if (streak >= 2) {
     setTimeout(() => sfx.streakUp(streak), 1500);
-    if (STREAK_MARKS.includes(streak)) setTimeout(() => celebrate(streak >= 10 ? 3 : 2, `STREAK ${streak}!`, { sub: `SCORE ×${streakMult(streak).toFixed(1)}${streakFloor(streak) > streakFloor(streak - 1) ? ` · FLOOR ${STAGE_TAG[streakFloor(streak)]}` : ''}`, color: C.orange, kind: 'rank' }), 2600 + (T.holdFinale || 0));
+    if (STREAK_MARKS.includes(streak)) setTimeout(() => celebrate(streak >= 10 ? 3 : 2, `STREAK ${streak}!`, { sub: `SCORE ×${streakMult(streak).toFixed(1)}${streakFloor(streak) > streakFloor(streak - 1) ? ` · FLOOR ${STAGE_TAG[streakFloor(streak)]}` : ''}`, color: C.orange, kind: 'rank', award: 'streak', turnId: T.turnId }), 2600 + (T.holdFinale || 0));
   }
   if (lostStreak >= 2) {
     setTimeout(() => sfx.streakBreak(), 700);
@@ -2712,7 +2714,9 @@ function lootEffect(list, from) {
   flyCoins(Math.min(28, 14 * paid.length), from ? { x: from.left + from.width / 2, y: from.top + from.height / 2 } : arenaCenter(), C.cyan);
   sfx.chestOpen();
   const sub = paid.length === 1 ? t('main.loot.idleSub', { amount: fmtBig(total) }) + stageOf(paid[0].loot) : t('gmaster.loot.allSub', { amount: fmtBig(total), n: paid.length });
-  celebrate(2, 'LOOT COLLECTED!', { kind: 'money', color: C.cyan, sub });
+  const ids = paid.map(({ meta }) => meta?.lastTurn?.id);
+  const receipt = ids.every(Boolean) ? 'loot:' + ids.sort().join(',') : undefined;
+  celebrate(2, 'LOOT COLLECTED!', { kind: 'money', award: 'loot', receipt, color: C.cyan, sub });
 }
 
 async function createSession() {
@@ -3893,7 +3897,7 @@ const rulesReview = new RulesReview({ sfx, quest, toast });
 const smithUI = new SkillSmithUI({ openSession: (id) => focusSession(id), celebrate, quest, toast, sfx, off: REPLAY });
 // the PARTY / RAID screen (party-ui.js): it gets this page's objects here, once the session hub and the rules review
 // are made; none of its functions runs before (they run from events, from the stream and from boot)
-initPartyUi({ sfx, arena, party, hub, REPLAY, cutin, root, workerLog, transcript, fx, reward, econ, celebrate, pushPrompt, updateComposerMeta, paintSendBtn, paintInputHint, renderQueue, backToInput, params, rulesReview, orchMenu, crewMenu });
+initPartyUi({ sfx, arena, party, hub, REPLAY, cutin, root, workerLog, transcript, fx, reward, econ, celebrate: (level, title, opts) => celebrate(level, title, { ...opts, award: opts.kind === 'rank' ? 'hero' : 'merge' }), pushPrompt, updateComposerMeta, paintSendBtn, paintInputHint, renderQueue, backToInput, params, rulesReview, orchMenu, crewMenu });
 // the permission knob and the PARTY lever (knobs.js): the same, once the session hub is made
 initKnobs({ sfx, fx, hub });
 
@@ -4561,7 +4565,7 @@ async function startSwarm() {
     toast(t('main.swarm.noKernel'), C.red);
     return;
   }
-  const board = new SwarmBoard(arena, swarmHooks());
+  const board = new SwarmBoard(arena, swarmHooks(null, true));
   arena.swarmBoard = board;
   arena.setScene('swarm');
   mobile.showStatus();
@@ -4729,7 +4733,7 @@ if (params.has('tier')) {
   composer.lastKey = performance.now() + 1e9; // keep the chain from draining while previewing
   composer.render();
 }
-if (params.has('finale')) setTimeout(() => payoutFinale(12345, Math.max(1, Math.min(3, Number(params.get('finale')) || 3)), 'S'), 500);
+if (params.has('finale')) setTimeout(() => payoutFinale(12345, Math.max(1, Math.min(3, Number(params.get('finale')) || 3)), 'S', null, true), 500);
 if (params.has('celebrate')) {
   const lv = Number(params.get('celebrate')) || 3;
   setTimeout(() => celebrate(lv, ['', 'NICE', 'GREAT', 'JACKPOT!', 'MEGA WIN!!', 'HYPERFOCUS'][Math.min(5, lv)], { sub: `LEVEL ${lv} PREVIEW`, color: TIERS[Math.min(5, lv)].color, rainbow: lv >= 5 }), 400);

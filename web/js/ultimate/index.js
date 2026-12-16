@@ -1,6 +1,8 @@
 // The room owns the camera and navigation. The existing chat, composer, approval
 // controls and viewers stay mounted. Games share the casino's move handlers.
 import { t } from '../i18n.js';
+import { catchingUp } from '../app-state.js';
+import { claimTavernReceipt } from '../celebrate.js';
 import { openTavernLoading } from '../ultimate-loading.js';
 import { swipeLog, toolPages } from './swipe.js';
 import { sessionNavigation } from './session-nav.js';
@@ -301,14 +303,26 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   keyboard();
   const celebrate=(...args)=>room?.celebrate(...args);
   arena.tavernFx=celebrate;
-  const announce=flightNotice(signal.signal);
+  const announce=flightNotice(signal.signal,()=>phone.matches && view==='log' && app.querySelector('.log-panel'));
+  const pendingGlasses=[];
   const serve=event=>{
-    if (!event.track) return room?.serve(event);
-    if (document.hidden) return true;
-    const order={...event,quiet:!!(settings.lowFlash || settings.fx)};
-    const recipe=room ? room.serve(order) : flight(order);
+    if (document.hidden || catchingUp) return true;
+    if (!event.track) {
+      // Cards and RUSH retain their own glass shape, tint and duplicate guard.
+      if (event.rarity && event.id && !claimTavernReceipt('card:'+event.id)) return true;
+      if (room) room.serve(event);
+      else if (!startup.signal.aborted) pendingGlasses.push(event);
+      if (event.title) {
+        const stage=event.rush || event.rarity;
+        const recipe={type:event.rush?0:event.rarity,color:event.rush?0xffac53:0xffdf80,look:stage,phase:0};
+        announce({...event,stage},recipe,settings.lowFlash);
+      }
+      return true;
+    }
+    const recipe=room && !event.noticeOnly ? room.serve(event) : flight(event);
     if (!recipe) return false;
-    announce(order,recipe,phone.matches && view==='log' && app.querySelector('.log-panel'));
+    if (!room && !startup.signal.aborted && !event.noticeOnly) pendingGlasses.push(event);
+    announce(event,recipe,settings.lowFlash);
     return true;
   };
   arena.tavernServe=serve;
@@ -345,6 +359,7 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
       status(false);
     }
     placeHome();
+    announce.place?.();
     clearNotice();
     camera();
   }
@@ -398,6 +413,7 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     music.show(view === 'music');
     html.toggleAttribute('data-tavern-game',playing(view));
     placeHome();
+    announce.place?.();
     status(view === 'todo');
     showMore(false);
     camera();
@@ -536,6 +552,7 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     });
     if (startup.signal.aborted) return result.dispose();
     room = result;
+    for (const event of pendingGlasses.splice(0)) room.serve(event);
     await setHost(hostChoice);
     if (startup.signal.aborted) return;
     clearTimeout(deadline);
@@ -564,6 +581,7 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
       room?.reward(amount,crit);
     },
     settleGlasses() {
+      pendingGlasses.length=0;
       room?.settleGlasses();
     },
     open(changed) {

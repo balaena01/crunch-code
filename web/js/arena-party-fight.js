@@ -465,7 +465,7 @@ export class ArenaPartyFight {
     const sws = this.pmSfx();
     if (sws) sws.superLaser(1.4);
     this.sfx.titanShatter();
-    this.celebrate(3, 'MERGED!', { sub: T.commit, color: TITAN_COLOR, x: tp.x, y: tp.y, kind: 'raid' });
+    this.celebrate(3, 'MERGED!', { sub: T.commit, color: TITAN_COLOR, x: tp.x, y: tp.y, kind: 'raid', award: 'merge' });
     this.loot(Math.ceil(15 * this.econ.effect('dividend')), tp.x, tp.y, 14);
     this.pmReleaseCharge('merge', { x: tp.x, y: tp.y });
   }

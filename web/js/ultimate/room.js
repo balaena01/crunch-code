@@ -186,8 +186,7 @@ export async function createRoom(host, options) {
   }
   function glassGain(amount,target,impactMs) {
     if (stopped || document.hidden || (view!=='desk' && view!=='log')) return;
-    const still=reduced.matches || options.soft() || settings.fx===2;
-    if (impactMs!==null && !still && !catchingUp) rewards.glass(target,aspect,impactMs);
+    if (impactMs!==null && !catchingUp) rewards.glass(target,aspect,impactMs);
     const p=target.clone().project(camera);
     const gain=document.createElement('span');
     gain.className='ult-gain';
@@ -205,7 +204,7 @@ export async function createRoom(host, options) {
     gains.set(slot,gain);
     const start='translate(-50%,calc(-100% - 6px))';
     gain.animate([{opacity:1,transform:start},{opacity:1,offset:.72},
-      {opacity:0,transform:still?start:'translate(-50%,calc(-100% - 30px))'}],
+      {opacity:0,transform:'translate(-50%,calc(-100% - 30px))'}],
       {duration:1250,easing:'ease-out'}).onfinish=()=>{
       gain.remove();
       if (gains.get(slot)===gain) gains.delete(slot);
@@ -222,6 +221,7 @@ export async function createRoom(host, options) {
   }
   options.casino.tableReward=tableReward;
   const gong=new CounterBell({
+    drinks,
     scene,moving:lensPass.moving,uniforms,defines,arena:options.arena,button:options.tapButton,guide:options.guide,
     onStrike:(host,crit,stage)=>rewards.tap(host?contact:null,camera,crit,stage),
     canvas,pick,clear:options.allowLook,signal:navigation.signal,redraw:games.redraw,
@@ -374,10 +374,11 @@ export async function createRoom(host, options) {
     if (view==='desk' || view==='board' || view==='sessions') board.sync();
     const front=view==='desk' && Math.abs(heading)<=.06 && Math.abs(elevation)<=.06;
     const tapping=gong.animate(ms,view==='desk' || view==='log',front,view==='log');
-    const quiet=reduced.matches || options.soft();
+    // The bar keeps moving independently of 2D FX. Dim the flash at impact.
+    drinks.spark.value=options.soft()?.55:1;
     const glasses=(view==='desk' || view==='log') && !gong.rack.group.visible;
-    drinks.result(options.arena,ms/1000,quiet || !glasses || catchingUp);
-    drinks.update(ms/1000,glasses,quiet,view==='log');
+    drinks.result(options.arena,ms/1000,!glasses || catchingUp);
+    drinks.update(ms/1000,glasses,catchingUp,view==='log');
     if (host.hasAttribute('data-drinks')!==!!drinks.row.length) host.toggleAttribute('data-drinks',!!drinks.row.length);
     turntable.animate(ms);
     const unfolding=board.open && board.animate(ms,!!source);
@@ -664,17 +665,19 @@ export async function createRoom(host, options) {
       shiftState.events.celebrate(performance.now()/1000,...args);
     },
     settleGlasses() {
-      // A still LOG can outlive the entire CLEAR scene, including the next turn.
-      if (view==='phone') drinks.result({scene:'clear',res:options.arena.res},performance.now()/1000,true);
+      // Settle the old rack synchronously, before showTurnResult serves the rank.
+      // The frame loop sees the same result object and won't clear it twice.
+      const quiet=catchingUp || (view!=='desk' && view!=='log') || gong.rack.group.visible;
+      drinks.result({scene:'clear',res:options.arena.res},performance.now()/1000,quiet);
     },
     serve(event) {
       if (stopped || document.hidden || catchingUp) return;
       const now=performance.now()/1000;
-      const recipe=drinks.serve(event,now,reduced.matches || options.soft() || view==='phone' || event.soft || event.quiet);
+      const recipe=drinks.serve(event,now,view==='phone' || event.soft || event.quiet);
       if (view!=='phone') schedule();
       return recipe;
     },
-    tap() { if (view==='desk' || view==='log') gong.strike(); },
+    tap() { if ((view==='desk' || view==='log') && !gong.held) gong.strike('tap',null,true); },
     reward(amount,crit) { if (view==='desk' || view==='log') gong.reward(amount,crit); },
     setView(next) {
       if (next === view) return;

@@ -92,7 +92,7 @@ export function onGoal(g) {
   }
   quest('🏆', `GOAL · ${text}`, C.lemon);
   const level = g.step >= 5 ? 4 : g.step >= 3 ? 3 : 2;
-  celebrate(level, `GOAL · ${goalName(g.id)}`, { sub: `${goalValue(g.id, g.threshold)} · STEP ${g.step}${g.reward ? ` · +${fmtBig(g.reward)} ◆` : ''}`, color: C.lemon, kind: 'rank' });
+  celebrate(level, `GOAL · ${goalName(g.id)}`, { sub: `${goalValue(g.id, g.threshold)} · STEP ${g.step}${g.reward ? ` · +${fmtBig(g.reward)} ◆` : ''}`, color: C.lemon, kind: 'rank', award: 'goal', receipt: `goal:${g.id}:${g.step}` });
   if (g.step >= 5) cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'GOAL' });
   if (g.reward > 0) setTimeout(() => flyCoins(Math.min(14, 3 + Math.floor(Math.log2(g.reward + 1))), arenaCenter(), C.lemon), 500);
   if (!$('records').hidden) renderRecords();

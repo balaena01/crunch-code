@@ -434,7 +434,7 @@ export class ArenaSolo {
     this.lockUntil = this.t + 1.6;
     this.spawn(this.w / 2, this.h / 2, 70, { colors: [C.pink, C.lemon, C.mint, C.cyan], speed: 380, g: 250, life: 1.1 });
     this.pop(this.w / 2, this.h * 0.42, 'RAID CLEAR!', C.lemon, 28);
-    this.celebrate(3, 'RAID CLEAR!', { sub: Wf.title, color: C.lemon, x: this.w / 2, y: this.h / 2, kind: 'raid' });
+    this.celebrate(3, 'RAID CLEAR!', { sub: Wf.title, color: C.lemon, x: this.w / 2, y: this.h / 2, kind: 'raid', award: 'workflow' });
   }
 
   updateRaid(dt, { background = false } = {}) {

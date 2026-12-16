@@ -7,7 +7,7 @@ import { $ } from './dom.js';
 import { C, fmt, fmtBig, toVar } from './theme.js';
 import { t } from './i18n.js';
 import { encounter, decide } from './boss-ui.js';
-import { lastCelebration, setLastCelebration, appShake, setAppShake, settings, busy, catchingUp } from './app-state.js';
+import { lastCelebration, setLastCelebration, appShake, setAppShake, settings, busy, catchingUp, turn } from './app-state.js';
 
 // main.js's objects (initCelebrate: the HUD and the celebrations; initDemo: the demo)
 let econ = null;
@@ -73,6 +73,33 @@ export function flyCoins(n, from, color = C.lemon) {
 // A smaller moment never stomps on a bigger one that is still playing.
 let finaleUntil = 0;
 
+// Receipts belong to the tab, not to a particular WebGL room. Never use the
+// amount alone as an identity: different turns can earn exactly the same prize.
+const receiptKey = 'adhd-herness:tavern-receipts:v1';
+let receipts;
+export function claimTavernReceipt(key) {
+  if (!key) return true;
+  if (!receipts) {
+    receipts = new Set();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(receiptKey));
+      if (Array.isArray(saved)) receipts = new Set(saved);
+    } catch { /* Storage may be unavailable. */ }
+  }
+  if (receipts.has(key)) return false;
+  receipts.add(key);
+  if (receipts.size > 256) receipts.delete(receipts.values().next().value);
+  try { sessionStorage.setItem(receiptKey, JSON.stringify([...receipts])); } catch { /* Keep the in-memory guard. */ }
+  return true;
+}
+
+// Unknown kinds still get a plate, but only confirmed milestones earn a glass.
+function achievement(kind, title, sub, level, rainbow, award, hold) {
+  const track = kind === 'money' ? 'prize' : kind === 'raid' || kind === 'special' ? 'victory' : 'milestone';
+  const stage = Math.max(1, Math.min(6, Math.round(level) + (rainbow ? 1 : 0)));
+  return { track, stage, look: stage, title, sub, hold, award: true, noticeOnly: !award };
+}
+
 // Each kind of moment has its own visual vocabulary; combo/chain tiers get a fixed,
 // escalating look per tier (so "spiral" comes to mean GREAT), other kinds rotate without
 // repeating back to back. Level 4+ adds the slot-cabinet marquee, level 5 adds fireworks.
@@ -110,9 +137,26 @@ export function pickStyles(kind, level, tier) {
 // banner with a kind-specific entrance, full-screen styles, and a screen shake.
 // A smaller moment never stomps on a bigger one that is still playing, and nothing interrupts
 // the payout finale.
-export function celebrate(level, title, { color = C.lemon, rainbow = false, sub = '', x, y, kind = '', tier, entrance, drink } = {}) {
+export function celebrate(level, title, { color = C.lemon, rainbow = false, sub = '', x, y, kind = '', tier, entrance, drink, award, turnId, receipt, table } = {}) {
   if (catchingUp) return; // what happened while the connection was lost is replayed without banners
   // Serve the actual achievement before applying the five sound levels.
+  if (arena?.tavernServe) {
+    if (document.hidden) return;
+    if (!drink) {
+      // Loot can be collected for another session during the focused turn.
+      const id = turnId || (award !== 'loot' && turn?.turnId);
+      const key = receipt || (id && award + ':' + id);
+      if (demoBot.on) award = undefined;
+      if (award && !claimTavernReceipt(key)) {
+        // Repeatable attacks can grow stronger in one turn. Keep the label,
+        // but cap the rack at one glass per kind for that turn.
+        if (!['jackpot', 'cashout', 'grand', 'restore'].includes(award)) return;
+        award = undefined;
+      }
+      drink = achievement(kind, title, sub, level, rainbow, award);
+      drink.table = table;
+    } else if (!drink.track) drink = { ...drink, title, sub };
+  }
   const served = drink && arena?.tavernServe?.(drink);
   level = Math.max(1, Math.min(5, Math.round(level)));
   const now = performance.now();
@@ -123,7 +167,7 @@ export function celebrate(level, title, { color = C.lemon, rainbow = false, sub 
   }
   setLastCelebration({ at: now, level });
   const hit = sfx.celebrate(level, kind, { tier });
-  if (!served || !drink.track) showBanner(title, { level, color, rainbow, sub, kind, drink, entrance: entrance || ENTRANCE[kind] || 'slam' });
+  if (!served) showBanner(title, { level, color, rainbow, sub, kind, entrance: entrance || ENTRANCE[kind] || 'slam' });
   if (arena?.tavernFx) {
     arena.tavernFx(level, kind, pickStyles(kind, level, tier), tier, hit);
     return;
@@ -152,26 +196,18 @@ const BANNER_IN = {
   ],
 };
 
-export function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '', kind = '', entrance = 'slam', hold, drink } = {}) {
-  const tavern = document.documentElement.hasAttribute('data-tavern');
-  if (settings.cutin === false && !tavern) return;
+export function showBanner(title, { level = 2, color = C.pink, rainbow = false, sub = '', kind = '', entrance = 'slam', hold } = {}) {
+  if (arena?.tavernServe) {
+    if (!catchingUp) arena.tavernServe(achievement(kind, title, sub, level, rainbow, false, hold));
+    return;
+  }
+  if (settings.cutin === false) return;
   const el = $('banner');
   const titleEl = el.querySelector('.b-title');
   el.getAnimations({ subtree: true }).forEach((a) => a.cancel());
   el.className = `banner lv-${level}${rainbow ? ' rainbow' : ''}${kind ? ` k-${kind}` : ''}${entrance === 'letters' ? ' letters' : ''}`;
   el.style.setProperty('--c', toVar(color));
-  if (tavern) {
-    if (drink) el.classList.add(drink.rush ? 'k-mug' : 'k-flute');
-    titleEl.textContent = title;
-    el.querySelector('.b-sub').textContent = sub;
-    el.animate([
-      { opacity:0, translate:'0 -6px' },
-      { opacity:1, translate:'0', offset:.09 },
-      { opacity:1, offset:.83 },
-      { opacity:0, translate:'0 -3px' },
-    ],{duration:(hold??(720+level*225))+370,easing:'ease-out'});
-    return;
-  }
+
   titleEl.textContent = '';
   if (entrance === 'letters') {
     Array.from(title).forEach((ch, i) => {
@@ -212,8 +248,12 @@ export function showBanner(title, { level = 2, color = C.pink, rainbow = false, 
 // The turn's payout climax, slot-machine style: the cabinet marquee chases, "TOTAL WIN" drops
 // in and the counter rolls up under a siren and riser, then the tier name lands with a huge hit,
 // fireworks, a coin fountain and a long fanfare over a victory beat.
-export function payoutFinale(total, tier, rank) {
+export function payoutFinale(total, tier, rank, turnId, preview = false) {
   if (!arena?.tavernFx && settings.fx === 2 && settings.cutin === false) return;
+  const serve = arena?.tavernServe;
+  const demo = preview || demoBot.on;
+  const id = turnId || (rank ? arena?.res?.at : turn?.turnId || arena?.res?.at);
+  if (serve && (catchingUp || document.hidden || (!demo && !claimTavernReceipt(id && 'result:' + id)))) return;
   const NAMES = ['', 'BIG WIN!', 'MEGA WIN!!', 'GRAND JACKPOT!!!'];
   const COLORS = ['', '#ffd23f', '#ff3b5c', '#ffd23f'];
   const hit = sfx.jackpotFinale(tier);
@@ -227,17 +267,31 @@ export function payoutFinale(total, tier, rank) {
     fx.celebrate({ level: 2, styles: ['starfall'], color: '#ffd23f' });
     setAppShake(Math.max(appShake, 4));
   }
-  showBanner('TOTAL WIN', { level: 3, kind: 'money', color: '#ffd23f', sub: '0 ◆', entrance: 'drop', hold: hit * 1000 - 200 });
-  const subEl = $('banner').querySelector('.b-sub');
-  const start = performance.now();
-  const roll = () => {
-    const k = Math.min(1, (performance.now() - start) / (hit * 1000));
-    subEl.textContent = `${fmt(total * k * k)} ◆`;
-    if (k < 1) requestAnimationFrame(roll);
+  const prize = { track: 'payout', stage: tier, look: tier * 2, award: true };
+  const counter = () => {
+    const k = Math.min(1, (performance.now() - now) / (hit * 1000));
+    return `${fmt(total * k * k)} ◆`;
   };
-  requestAnimationFrame(roll);
+  let frame;
+  if (!serve) {
+    showBanner('TOTAL WIN', { level: 3, kind: 'money', color: '#ffd23f', sub: '0 ◆', entrance: 'drop', hold: hit * 1000 - 200 });
+    const subEl = $('banner').querySelector('.b-sub');
+    const roll = () => {
+      subEl.textContent = counter();
+      if (performance.now() < now + hit * 1000) frame = requestAnimationFrame(roll);
+    };
+    frame = requestAnimationFrame(roll);
+  } else {
+    serve({ ...prize, title: 'TOTAL WIN', sub: '0 ◆', counter, noticeOnly: true, hold: hit * 1000 + 500 });
+  }
   setTimeout(() => {
-    showBanner(NAMES[tier], { level: 3 + tier, kind: 'finale', rainbow: tier >= 3, color: COLORS[tier], sub: `+${fmt(total)} ◆${rank ? `  ·  RANK ${rank}` : ''}`, entrance: 'letters', hold: 2200 + tier * 400 });
+    cancelAnimationFrame(frame);
+    const sub = `+${fmt(total)} ◆${rank ? `  ·  RANK ${rank}` : ''}`;
+    const hold = 2200 + tier * 400;
+    if (serve) {
+      if (serve !== arena.tavernServe || document.hidden || catchingUp) return;
+      serve({ ...prize, title: NAMES[tier], sub, hold, noticeOnly: demo });
+    } else showBanner(NAMES[tier], { level: 3 + tier, kind: 'finale', rainbow: tier >= 3, color: COLORS[tier], sub, entrance: 'letters', hold });
     const styles = ['fireworks', 'fountain', 'sunburst'];
     if (tier >= 2) styles.push('starfall', 'ripple');
     if (tier >= 3) styles.push('lightning', 'spiral');

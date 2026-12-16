@@ -104,7 +104,7 @@ export class ArenaSpells {
   // the result of a grown spell (GRAND CAST stage s): the words, the sound, and the bonus by the stage (grandBonus)
   grandRelease(s, bonus, x, y, col) {
     this.sfx.grandRelease(s);
-    this.celebrate(Math.min(5, 1 + Math.ceil(s / 2)), 'SPELL RELEASE!', { sub: `GRAND CAST LV ${s} · +${fmt(bonus)} ◆`, color: col, rainbow: s >= 6, x, y, kind: 'money' });
+    this.celebrate(Math.min(5, 1 + Math.ceil(s / 2)), 'SPELL RELEASE!', { sub: `GRAND CAST LV ${s} · +${fmt(bonus)} ◆`, color: col, rainbow: s >= 6, x, y, kind: 'money', award: bonus > 0 ? 'grand' : undefined });
     this.pop(x, y - 20, `+${fmt(bonus)}`, C.lemon, 26 + Math.min(6, s) * 4);
     if (!this.reduceMotion) {
       this.flashAll = Math.max(this.flashAll, 0.14 + Math.min(6, s) * 0.02);

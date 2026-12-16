@@ -258,7 +258,7 @@ export class ArenaCards {
         if (c.r.tier >= 3) this.pop(c.px, c.py - ch * 0.72, `${c.r.label}${'!'.repeat(c.r.tier - 2)}`, rarityColor(c.r.tier, this.t), 14 + c.r.tier * 2);
         // EPIC has an in-scene rarity callout only. Higher tiers use the
         // page banner. Never serve twice for a teaser and its reveal.
-        if (c.r.tier === 3 && !this.covered) this.tavernServe?.({ rarity: 3, id: c.id });
+        if (c.r.tier === 3 && !this.covered) this.tavernServe?.({ rarity: 3, id: c.id, title: c.r.label + '!', sub: c.name });
         if (c.r.tier >= 4) this.celebrate(c.r.tier - 1, `${c.r.label}${'!'.repeat(c.r.tier - 2)}`, { sub: c.name, color: c.r.color, rainbow: c.r.tier >= 5, x: c.px, y: c.py, kind: 'card', drink: { rarity: c.r.tier, id: c.id } });
         if (c.skill && !c.skill.again) this.pop(c.px, c.py - ch * 0.72 - 16, 'SKILL!', C.lemon, 16);
         if (c.isNew) {

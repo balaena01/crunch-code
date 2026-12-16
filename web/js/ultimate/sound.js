@@ -8,7 +8,32 @@ export function tavernSound(sfx,signal,buttons=document,position=()=>null) {
   // Use the same C major pentatonic pitch ladder as the counter and raid.
   const pitch=i=>261.63 * 2**(Math.floor(i/5)+[0,2,4,7,9][i%5]/12);
   let step=0;
+  let pickupNote=0, lastPickup=-Infinity, cancelPickup;
   const cue=(name,detail)=>{
+    if (name==='glassPickup') {
+      cancelPickup?.();
+      if (signal.aborted || sfx.muted) return;
+      // The gesture handler may still be unlocking audio on the first touch.
+      // Keep only this gesture and never queue a sound on a blocked clock.
+      if (!sfx.ctx && !sfx.live) sfx.init?.();
+      const ctx=sfx.ctx;
+      if (!sfx.live && ctx && ctx.state!=='closed') {
+        const expires=performance.now()+80;
+        const cancel=()=>{
+          clearTimeout(timer);
+          ctx.removeEventListener('statechange',ready);
+          cancelPickup=null;
+        };
+        const ready=()=>{
+          cancel();
+          if (sfx.ctx===ctx && sfx.live && performance.now()<=expires) cue(name,detail);
+        };
+        const timer=setTimeout(cancel,80);
+        cancelPickup=cancel;
+        ctx.addEventListener('statechange',ready,{once:true,signal});
+        return;
+      }
+    }
     if (!sfx.live) return;
     const quiet=sfx.recordPlayer?.playing && !['blocked','error','approval','done'].includes(name);
     const gain=quiet ? .57 : 1;
@@ -132,6 +157,20 @@ export function tavernSound(sfx,signal,buttons=document,position=()=>null) {
         }
         break;
       }
+      case 'glassPickup': {
+        // Let every successful lift speak. Thin only the overlapping rim tones.
+        const now=sfx.ctx?.currentTime??performance.now()/1000;
+        const quick=now-lastPickup<.115;
+        lastPickup=now;
+        const pan=position(detail)??0;
+        const rim=pitch([11,10,11,12][pickupNote++%4])*(.99+.02*Math.random());
+        grain(0,1670,610,.026,.074,pan,.95);
+        tone(0,326,174,.078,.062,pan,.06,'triangle');
+        tone(.004,rim,0,quick?.15:.26,quick?.026:.038,pan,.22);
+        if (!quick) tone(.004,rim*1.017,0,.147,.013,pan,.16);
+        tone(.005,rim*2.63,0,.083,.012,pan,.14);
+        break;
+      }
       case 'glass': {
         if (!gate(name,70)) return;
         const pan=position(detail)??-.3;
@@ -250,7 +289,10 @@ export function tavernSound(sfx,signal,buttons=document,position=()=>null) {
     }
   };
   sfx.tavern=cue;
-  signal.addEventListener('abort',()=>{ if (sfx.tavern===cue) sfx.tavern=null; },{once:true});
+  signal.addEventListener('abort',()=>{
+    cancelPickup?.();
+    if (sfx.tavern===cue) sfx.tavern=null;
+  },{once:true});
   // Run in capture so keys that move into a different panel still sound once.
   buttons.addEventListener('click',e=>{
     const b=e.target.closest?.('button');
