@@ -36,7 +36,8 @@ const g = new Proxy({
 }, { get: (obj, key) => obj[key] ?? (() => {}) });
 
 globalThis.window = { devicePixelRatio: 1 };
-globalThis.ResizeObserver = class { observe() {} };
+let resized = () => {};
+globalThis.ResizeObserver = class { constructor(cb) { resized = cb; } observe() {} };
 const canvas = { getContext: () => g, getBoundingClientRect: () => ({ width: 610, height: 320 }), addEventListener() {} };
 const fail = () => assert.fail('Playback must not trigger game events');
 const a = new Arena(canvas, { sfx: { musicStop() {}, castDrone() {} }, onReward: fail, onCelebrate: fail, onLoot: fail, onPartyPayout: fail });
@@ -165,6 +166,45 @@ for (const key of ['covered', 'paused', 'hidden', 'seen']) {
   a[key] = old;
 }
 live.paint = paintLive;
+
+// Back from the 3D room: the IntersectionObserver turned drawing off while the 2D page was hidden and may not report
+// the way back. The canvas shown again (its resize) or the room's exit (checkSeen) turns drawing and reading on.
+{
+  const rect = canvas.getBoundingClientRect;
+  let reads = 0;
+  live.paint = () => { reads++; };
+  window.innerWidth = 1280;
+  window.innerHeight = 800;
+  const pen = a.g;
+  a.g = new Proxy({}, { get: () => () => ({ addColorStop() {}, width: 0 }) }); // the whole scene: any drawing call
+  try {
+    canvas.getBoundingClientRect = () => ({ width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 }); // hidden
+    a.setSeen(false);
+    resized();
+    assert.ok(!a.isDrawing(), 'a hidden canvas stays off');
+    canvas.getBoundingClientRect = () => ({ width: 610, height: 320, left: 20, top: 60, right: 630, bottom: 380 });
+    resized();
+    assert.ok(a.isDrawing(), 'shown again: drawing without the observer');
+    a.drawNow = true;
+    a.frame(0.05);
+    assert.ok(reads > 0, 'the arena paints (and reads the music) again');
+    a.setSeen(false);
+    a.checkSeen();
+    assert.ok(a.isDrawing(), 'the room exit path (checkSeen) does the same');
+    canvas.getBoundingClientRect = () => ({ width: 610, height: 320, left: -900, top: 60, right: -290, bottom: 380 });
+    a.setSeen(false);
+    a.checkSeen();
+    assert.ok(!a.isDrawing(), 'a canvas off screen (a phone page away) stays off');
+    a.setSeen(true);
+    assert.equal(canvas.arenaState().drawing, true);
+  } finally {
+    canvas.getBoundingClientRect = rect;
+    a.g = pen;
+    delete window.innerWidth;
+    delete window.innerHeight;
+    live.paint = paintLive;
+  }
+}
 
 // Advance wall time independently of the simulation. Test an actual pause, a
 // track change before the next playing event, and a gap during a pending decode.

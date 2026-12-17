@@ -1954,6 +1954,7 @@ async function check(page, base) {
             return {phase:${q('#phase')}?.textContent,hidden:document.hidden,visibility:document.visibilityState,
               activated:navigator.userActivation?.hasBeenActive,analysis:m.musicSignalState?.(),
               readsPerSecond:m.musicSignalState?.().calls-before-1,
+              arena:document.getElementById('arena')?.arenaState?.(),
               signal:{playing:f.playing,active:f.active,level:+f.level.toFixed(3)},
               media:{paused:a.paused,muted:a.muted,volume:+a.volume.toFixed(3),ready:a.readyState,capture:typeof a.captureStream}};
           })`).catch(e=>({diagnostic:String(e.message||e).slice(0,120)}));

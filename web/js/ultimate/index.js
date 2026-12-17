@@ -651,7 +651,11 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
       ui.remove();
       for (const attr of ['data-tavern','data-tavern-status','data-tavern-game','data-tavern-phone']) html.removeAttribute(attr);
       if (!xboss.card.hidden || !xboss.tab.hidden) xboss.place();
-      requestAnimationFrame(() => arena.resize());
+      // the 2D arena is on screen again: draw (and read the music) without waiting for the IntersectionObserver
+      requestAnimationFrame(() => {
+        arena.resize();
+        arena.checkSeen();
+      });
     },
   };
 }
