@@ -297,6 +297,20 @@ try {
       await wait('document.querySelector("[data-gauge=cpu] b").textContent === "36.8%"');
     }
     const state = (name) => wait(`document.querySelector('.mon-output').dataset.state === '${name}'`);
+    // idle and its 0 read in the same evaluation, then again after the next sample (1 s): the reading stays 0 after a
+    // turn ends (no "waiting" while the shown LOG is refreshed)
+    const idleZero = async () => {
+      const zero = `document.querySelector('.mon-output').dataset.state === 'idle' && document.querySelector('.mon-reading strong').textContent === '0'`;
+      await wait(zero);
+      assert(await run(`(async () => {
+        const seen = [];
+        for (let i = 0; i < 12; i++) {
+          seen.push(${zero});
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return seen.every(Boolean);
+      })()`), 'the idle reading stays 0');
+    };
     const showTodos = async () => {
       if (await run('document.querySelector("#todo").hidden')) await tap(todo);
       await wait('document.querySelector("#todo:not([hidden]) .todo-memo")');
@@ -479,16 +493,15 @@ try {
       }
       if (detailed) {
         await switchTo(other.id);
-        await state('idle');
-        assert.equal(await run('document.querySelector(".mon-reading strong").textContent'), '0');
+        await idleZero();
         await switchTo(current.id);
         await state('live');
         assert(await run('Number(document.querySelector(".mon-reading strong").textContent) < 300'), 'no backlog spike');
       }
       await done(current.id);
-      await state('idle');
-      assert.equal(await run('document.querySelector(".mon-reading strong").textContent'), '0');
-      assert(await run('document.querySelector("#transcript .msg").nextElementSibling != null'));
+      // the end of the turn reaches the page after the server's: wait for the LOG, then the idle reading
+      await wait('document.querySelector("#transcript .msg")?.nextElementSibling != null');
+      await idleZero();
     }
     if (!ultimate && !layoutOnly) {
       const notices = () => run('Number(document.querySelector("#monitor-tab").dataset.warning || 0)');
