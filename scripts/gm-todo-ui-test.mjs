@@ -60,8 +60,13 @@ try {
     const wait = (code) => until(() => run(code).catch(() => false), code);
     const click = (selector) => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const type = (s) => run(`input.value = ${JSON.stringify(s)}; input.dispatchEvent(new Event('input', { bubbles: true }))`);
+    // On a phone, a session picked in the menu turns the pager to the LOG 60 ms later (web/js/mobile.js). Wait in the
+    // page past that timer, registered first, so a following goPage(2) is not undone on a slow renderer (Windows CI).
+    const pickTab = (selector) => mobile
+      ? run(`(async () => { document.querySelector(${JSON.stringify(selector)}).click(); await new Promise((r) => setTimeout(r, 100)); })()`)
+      : click(selector);
     const switchTo = async (id) => {
-      await click(id === gm.id ? '.gmaster-tab' : `.stab[data-id="${id}"]`);
+      await pickTab(id === gm.id ? '.gmaster-tab' : `.stab[data-id="${id}"]`);
       await wait(`location.hash === '#${id}' && document.querySelector('#transcript .msg')`);
     };
     const showTodo = async () => {
@@ -69,22 +74,39 @@ try {
       if (await run('document.querySelector("#todo").hidden')) await click('.qtab[data-tab=todo]');
       await wait('document.querySelector("#todo:not([hidden]) .todo-memo")');
     };
-    // A programmatic click can hit an offscreen button.
+    // A programmatic click can hit an offscreen button. Touch only where the target is on top and has stopped moving
+    // (a page turn or a list update can still be in progress).
     const tap = async (selector, whileHeld) => {
-      const point = await run(`(() => {
+      const point = await until(() => run(`(async () => {
         const b = document.querySelector('${selector}');
+        if (!b) return false;
         b.scrollIntoView({ block: 'nearest' });
-        const r = b.getBoundingClientRect();
-        const x = r.left + r.width / 2, y = r.top + r.height / 2;
-        return b.contains(document.elementFromPoint(x, y)) && { x, y };
+        const at = () => { const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+        const p = at();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const q = at();
+        return p.x === q.x && p.y === q.y && b.contains(document.elementFromPoint(q.x, q.y)) && q;
+      })()`).catch(() => false), selector + ' is reachable');
+      if (mobile) await run(`(() => {
+        window.tapClicked = false;
+        if (window.tapWatch) removeEventListener('click', window.tapWatch, true);
+        window.tapWatch = (e) => { if (e.target.closest && e.target.closest('${selector}')) window.tapClicked = true; };
+        addEventListener('click', window.tapWatch, true);
       })()`);
-      assert(point, selector + ' is reachable');
       const press = (down) => mobile
         ? page.send('Input.dispatchTouchEvent', { type: down ? 'touchStart' : 'touchEnd', touchPoints: down ? [point] : [] })
         : page.send('Input.dispatchMouseEvent', { type: down ? 'mousePressed' : 'mouseReleased', ...point, button: 'left', clickCount: 1 });
       await press(true);
       if (whileHeld) await whileHeld();
       await press(false);
+      // Chrome can take the first touch after a page turn as the end of a scroll and send no click. Touch again only then.
+      for (let attempt = 0; mobile && attempt < 2; attempt++) {
+        for (let i = 0; i < 8 && !await run('window.tapClicked'); i++) await sleep(50);
+        if (await run('window.tapClicked')) break;
+        await press(true);
+        await sleep(65);
+        await press(false);
+      }
     };
     const pick = async (selector, id, updateWhileHeld = false) => {
       await showTodo();
@@ -194,7 +216,7 @@ try {
     await switchTo(linked.id);
     assert(await run('input.value === "Separate draft" && !!document.querySelector("#chips .ask")'));
     assert.equal((await detail(linked.id)).turns.length, 0);
-    await click(`.stab[data-id="${review}"]`);
+    await pickTab(`.stab[data-id="${review}"]`);
     await wait(`location.hash === '#${review}' && input.readOnly`);
     await showTodo();
     await wait('document.querySelector(".todo-memo .todo-text:disabled")');
