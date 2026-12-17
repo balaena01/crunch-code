@@ -11,8 +11,11 @@ let previous = 0, armedAt = Infinity;
 // A capture can stay silent although the element plays: taken while it seeks (a resumed bookmark), seen on a
 // Windows machine with no audio output device. Capture again after this long with only zeros.
 const SILENT_MS = 1500;
+// A quiet passage or the silent end of a song is silent too: capture again at most this often, until a sound is
+// read, the song changes, the player seeks or the element is attached again.
+const SILENT_TRIES = 3;
 const WAKE_MS = 3000; // a resume() that never settles must not stop the next try
-let silentAt = 0, recaptures = 0;
+let silentAt = 0, recaptures = 0, silentTries = 0, silentSrc = '';
 
 function clear() {
   if (sampled === -Infinity) return frame;
@@ -37,18 +40,21 @@ function disconnect() {
 
 // For checks and diagnostics only: the analysis's state, without touching it.
 export function musicSignalState() {
-  return { context: effects?.ctx?.state || 'none', connected: !!analyser, recaptures };
+  return { context: effects?.ctx?.state || 'none', connected: !!analyser, recaptures, silentTries };
 }
 
-// Called by the single player on media events, never by a view.
-export function setMusicSignal(audio, sfx, playing, changed = false) {
+// Called by the single player on media events, never by a view. seeked: the element moved to another position
+// (silence there starts a new count of captures).
+export function setMusicSignal(audio, sfx, playing, changed = false, seeked = false) {
   if (changed) frame.track++;
   media = audio;
   effects = sfx;
   frame.playing = playing;
+  if (changed || seeked) silentTries = silentAt = 0;
   if (changed || !audible()) {
     disconnect();
     retry = 0;
+    silentTries = 0;
   }
 }
 
@@ -95,6 +101,11 @@ export function musicFrame() {
       return clear();
     }
     if (now < retry && !analyser) return clear();
+    const src = media.currentSrc || media.src || '';
+    if (src !== silentSrc) {
+      silentSrc = src;
+      silentTries = 0;
+    }
     if (analyser?.context !== ctx) connect(ctx);
     if (now - sampled < 33) return frame;
     analyser.getByteFrequencyData(bins);
@@ -112,11 +123,12 @@ export function musicFrame() {
       frame.bands[i] = value / 255;
       peak = Math.max(peak, value);
     }
-    if (peak) silentAt = 0;
+    if (peak) silentAt = silentTries = 0;
     else if (!silentAt) silentAt = now;
-    else if (now - silentAt >= SILENT_MS && !media.seeking) {
+    else if (now - silentAt >= SILENT_MS && !media.seeking && silentTries < SILENT_TRIES) {
       // the next read captures the element again (a new stream and source)
       recaptures++;
+      silentTries++;
       disconnect();
       return frame;
     }

@@ -296,8 +296,10 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
     if (!viewport || viewport.scale > 1.01) return;
     // iOS can close the keyboard while the page is in the background and
     // never send the matching viewport resize, so a keyboard counts only
-    // while a text field has focus.
-    const typing = !!document.activeElement?.matches?.('textarea,input,[contenteditable]:not([contenteditable="false"])');
+    // while a text field has focus (the same kinds as mobile.js isEditing: no checkbox, button, range …).
+    const a = document.activeElement;
+    const typing = !!(a && (a.isContentEditable || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' ||
+      (a.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(a.type))));
     const open = typing && innerHeight-viewport.height > 100;
     app.toggleAttribute('data-keyboard',open);
     app.style.setProperty('--u-viewport-top',viewport.offsetTop+6+'px');
@@ -320,6 +322,8 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   // During a move between two fields the focus is briefly on the body.
   let keyboardBlur = 0;
   document.addEventListener('focusout',() => { clearTimeout(keyboardBlur); keyboardBlur = setTimeout(keyboard,0); },{signal:signal.signal});
+  // A focus can come without a viewport resize (the keyboard was already up, or iOS sends the resize late).
+  document.addEventListener('focusin',() => { clearTimeout(keyboardBlur); keyboardSoon(); },{signal:signal.signal});
   signal.signal.addEventListener('abort',() => clearTimeout(keyboardBlur));
   keyboard();
   const celebrate=(...args)=>room?.celebrate(...args);
