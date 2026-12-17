@@ -3980,7 +3980,13 @@ function applyArenaOff() {
   const off = !tavern && !!settings.arenaOff;
   root.classList.toggle('arena-off', off);
   arena.setEnabled(!off);
-  if (!off) requestAnimationFrame(() => arena.resize());
+  // (checkSeen: back from the 3D room or ARENA OFF, drawing does not wait for the IntersectionObserver)
+  if (!off) {
+    requestAnimationFrame(() => {
+      arena.resize();
+      arena.checkSeen();
+    });
+  }
   if (casino) casino.sync();
 }
 function applyPref(key) {

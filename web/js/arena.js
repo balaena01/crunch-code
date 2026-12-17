@@ -114,6 +114,9 @@ export class Arena {
     // headless tab may not get an animation frame for a while)
     new ResizeObserver(() => {
       this.resize();
+      // Shown again (the 3D room closed, the panel came back): the IntersectionObserver turned drawing off while it
+      // was hidden and may not report the way back (a Windows CI runner: no reads for 16 s). Look now.
+      this.checkSeen();
       if (this.t > 0) this.frame(0);
     }).observe(canvas);
     // on screen or not: while no part of the arena is inside the window (a phone's LOG or MENU page, scrolled
@@ -141,6 +144,12 @@ export class Arena {
     if (typeof IntersectionObserver === 'function') {
       new IntersectionObserver((entries) => this.setSeen(entries[entries.length - 1].isIntersecting)).observe(canvas);
     }
+    // for checks and diagnostics only (scripts/ultimate-test.mjs): why the arena draws or not, read without changing it
+    canvas.arenaState = () => ({
+      seen: this.seen, covered: this.covered, hidden: this.hidden, paused: this.paused, drawing: this.isDrawing(),
+      density: this.density, reduceMotion: !!this.reduceMotion, tavernFx: !!this.tavernFx, casino: !!this.cz,
+      scene: this.scene, t: Math.round(this.t * 10) / 10,
+    });
     canvas.addEventListener('pointerdown', (e) => this.click(e));
     // a long press on a phone is a hold (below), not a text selection or a context menu (style.css also turns
     // selection off on the arena panel)
