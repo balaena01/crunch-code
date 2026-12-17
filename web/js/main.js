@@ -235,7 +235,9 @@ econ.on('levelup', (lv) => {
 });
 
 // The progress panel shares its tabs with GmTodo.
-const progress = initProgress({ openGrimoire, isLoading: () => focusLoading === focusId });
+// (a background refresh of the LOG already on screen, for a session that does not run, is not a load: the MONITOR
+// keeps its idle 0 instead of showing "waiting" for that moment after every turn)
+const progress = initProgress({ openGrimoire, isLoading: () => focusLoading === focusId && !focusRefresh });
 function clearProgress() {
   // A removal event can leave no open session. Do not keep its TODO tab on screen.
   gmTodo.sync();
@@ -1299,6 +1301,7 @@ async function runTurn(text, info) {
 // its own prompt (sendingTo) or opens the session (focusLoading: focusSession attaches a running turn itself).
 let sendingTo = null;
 let focusLoading = null;
+let focusRefresh = false; // focusLoading is a silent refresh of the shown LOG of a session that does not run
 let joiningId = null;
 async function joinElsewhere(id) {
   if (joiningId === id) return;
@@ -2613,6 +2616,7 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   let pending;
   let drawing = false;
   focusLoading = id;
+  focusRefresh = keepView && !isRunning(meta);
   progress.session(meta?.seq);
   try {
     if (!keepView) {
