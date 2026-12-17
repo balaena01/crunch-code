@@ -15,7 +15,13 @@ const SILENT_MS = 1500;
 // read, the song changes, the player seeks or the element is attached again.
 const SILENT_TRIES = 3;
 const WAKE_MS = 3000; // a resume() that never settles must not stop the next try
+// A context that stays suspended while it is read for this long, through two resume() tries, is not woken by a third
+// (seen in headless Chrome on a Windows runner after a reload: every resume(), in taps too, stayed pending). The sound
+// engine builds a new one, at most REBUILDS times per page, so a machine where no context can run is not churned.
+const STUCK_MS = 6500;
+const REBUILDS = 2;
 let silentAt = 0, recaptures = 0, silentTries = 0, silentSrc = '';
+let stuck = null, stuckSince = 0, rebuilds = 0, calls = 0, resumes = 0, resumeErrors = 0;
 
 function clear() {
   if (sampled === -Infinity) return frame;
@@ -40,7 +46,10 @@ function disconnect() {
 
 // For checks and diagnostics only: the analysis's state, without touching it.
 export function musicSignalState() {
-  return { context: effects?.ctx?.state || 'none', connected: !!analyser, recaptures, silentTries };
+  return {
+    context: effects?.ctx?.state || 'none', nap: effects?.nap || 'none', connected: !!analyser, recaptures, silentTries,
+    calls, resumes, resumeErrors, rebuilds,
+  };
 }
 
 // Called by the single player on media events, never by a view. seeked: the element moved to another position
@@ -87,19 +96,37 @@ export function musicFrame() {
   // The prefixed Firefox API can redirect sound away from the element.
   if (!audible() || typeof media.captureStream !== 'function') return clear();
   const now = performance.now();
+  // a gap in the reads: a context suspended now (a nap) starts a new count, not one left from earlier reads
+  if (now - requested > 1500) stuck = null;
   requested = now;
+  calls++;
   const ctx = effects?.ctx;
   if (!ctx?.createMediaStreamSource) return clear();
   try {
     if (ctx.state !== 'running') {
-      if (ctx.state !== 'closed' && now >= retry && (waking !== ctx || now - wakingAt > WAKE_MS)) {
+      if (ctx.state === 'closed') return clear();
+      if (stuck !== ctx) {
+        stuck = ctx;
+        stuckSince = now;
+      } else if (now - stuckSince > STUCK_MS && rebuilds < REBUILDS && typeof effects.rebuild === 'function' &&
+          globalThis.navigator?.userActivation?.hasBeenActive !== false) {
+        // (without a tap on the page, no new context may start either: the next tap resumes this one)
+        rebuilds++;
+        stuck = waking = null;
+        retry = now + 1000;
+        effects.rebuild();
+        return clear();
+      }
+      if (now >= retry && (waking !== ctx || now - wakingAt > WAKE_MS)) {
         retry = now + 1000;
         waking = ctx;
         wakingAt = now;
-        ctx.resume().catch(() => {}).finally(() => { if (waking === ctx) waking = null; });
+        resumes++;
+        ctx.resume().catch(() => { resumeErrors++; }).finally(() => { if (waking === ctx) waking = null; });
       }
       return clear();
     }
+    stuck = null;
     if (now < retry && !analyser) return clear();
     const src = media.currentSrc || media.src || '';
     if (src !== silentSrc) {

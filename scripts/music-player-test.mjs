@@ -486,6 +486,47 @@ test('a long silence stops new captures after a few tries; a sound, a seek or an
   }
 });
 
+test('a context that stays suspended through two resume tries is built again, at most twice per page', async () => {
+  const { musicSignalState } = await import('../web/js/music-signal.js');
+  const p = create();
+  p.audio.captureStream = () => ({getTracks:()=>[]});
+  const context = (state) => ({
+    sampleRate:48000, state, resume:()=>new Promise(()=>{}),
+    createMediaStreamSource:()=>({ connect(){}, disconnect(){} }),
+    createAnalyser() { return { context:this, frequencyBinCount:1024, disconnect(){},
+      getByteFrequencyData(bins) { bins.fill(0); bins[3]=200; } }; },
+  });
+  const next = ['suspended', 'running'];
+  let built = 0;
+  p.sfx.ctx = context('suspended');
+  p.sfx.rebuild = () => { built++; p.sfx.ctx = context(next.shift() || 'suspended'); };
+  const own = Object.getOwnPropertyDescriptor(performance, 'now');
+  let now = performance.now();
+  Object.defineProperty(performance, 'now', { configurable:true, writable:true, value:() => now });
+  const readFor = (ms) => { for (let t = 0; t < ms; t += 100) { now += 100; musicFrame(); } };
+  try {
+    p.toggle();
+    readFor(6000);
+    assert.equal(built, 0, 'two resume tries first');
+    readFor(1000);
+    assert.equal(built, 1, 'then a new context');
+    readFor(7500);
+    assert.equal(built, 2, 'the new one stayed suspended too');
+    now += 100;
+    assert(musicFrame().active, 'the second new context runs and is read');
+    // a gap in the reads (a nap) starts a new count, and the page's two new contexts are used up
+    p.sfx.ctx = context('suspended');
+    now += 5000;
+    readFor(20000);
+    assert.equal(built, 2, 'no third new context');
+    assert.equal(musicSignalState().rebuilds, 2);
+  } finally {
+    if (own) Object.defineProperty(performance, 'now', own);
+    else delete performance.now;
+    p.toggle();
+  }
+});
+
 test('conditional GET preserves playback, position and an unfinished tag batch; POST waits', async () => {
   storage.clear();
   const revision='a'.repeat(32);
