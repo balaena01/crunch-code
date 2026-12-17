@@ -62,6 +62,7 @@ export class Sfx {
     this.lastSoundAt = 0;
     this.napOk = () => true;
     this.napTimer = 0;
+    this.resumeAskedAt = 0; // when a tap first asked a suspended context to resume (init); 0 once it runs
   }
 
   // every 2 s: suspend the context when nothing has sounded for NAP_AFTER seconds (see NAP_AFTER)
@@ -72,6 +73,7 @@ export class Sfx {
     if (readingMusic() || this.hum || this.drone || this.music) return;
     if (performance.now() - this.lastSoundAt < NAP_AFTER * 1000 || !this.napOk()) return;
     this.nap = 'asleep';
+    this.resumeAskedAt = 0;
     this.clockMark = null; // the clock stops on purpose: not a stuck clock (clockStuck)
     ctx.suspend().catch(() => (this.nap = 'awake'));
   }
@@ -105,6 +107,15 @@ export class Sfx {
         return;
       }
       if (st !== 'running') {
+        // still "suspended" more than 2 s after an earlier tap asked for resume(): that context does not resume (seen in
+        // headless Chrome on a Windows runner after a reload). A new one, inside this tap. ("interrupted" waits: iOS
+        // gives it back after a call.)
+        const asked = this.resumeAskedAt;
+        if (st === 'suspended' && asked && performance.now() - asked > 2000) {
+          this.rebuild();
+          return;
+        }
+        if (!asked) this.resumeAskedAt = performance.now();
         if (this.nap === 'asleep') this.wake();
         else this.ctx.resume().catch(() => {});
         this.unlockTick();
@@ -116,6 +127,11 @@ export class Sfx {
     if (!AC) return;
     const ctx = (this.ctx = new AC());
     this.nap = 'awake';
+    this.resumeAskedAt = 0;
+    // running again: the next suspended state (a nap, the background) starts a new count for init()
+    ctx.addEventListener?.('statechange', () => {
+      if (ctx.state === 'running' && this.ctx === ctx) this.resumeAskedAt = 0;
+    });
     if (!this.napTimer && typeof document !== 'undefined') this.napTimer = setInterval(() => this.napCheck(), 2000);
     // Signal chain built for weight:
     //   bus ─┬─ dry ────────────────────────────────┐

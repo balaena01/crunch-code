@@ -1946,10 +1946,14 @@ async function check(page, base) {
         } catch (error) {
           // LIVE needs the shared analyser to hear the music (music-signal.js). Report only flags and levels, so a CI
           // runner (no audio device on Windows) shows which part is missing: the page, the context, or the signal.
-          const why=await E(`import('/js/music-signal.js').then(m=>{
+          // (reads per second: the 2D arena's calls, so a view that never reads shows as 0)
+          const why=await E(`import('/js/music-signal.js').then(async m=>{
+            const before=m.musicSignalState?.().calls;
+            await new Promise(r=>setTimeout(r,1000));
             const f=m.musicFrame(), a=${audio};
             return {phase:${q('#phase')}?.textContent,hidden:document.hidden,visibility:document.visibilityState,
               activated:navigator.userActivation?.hasBeenActive,analysis:m.musicSignalState?.(),
+              readsPerSecond:m.musicSignalState?.().calls-before-1,
               signal:{playing:f.playing,active:f.active,level:+f.level.toFixed(3)},
               media:{paused:a.paused,muted:a.muted,volume:+a.volume.toFixed(3),ready:a.readyState,capture:typeof a.captureStream}};
           })`).catch(e=>({diagnostic:String(e.message||e).slice(0,120)}));
