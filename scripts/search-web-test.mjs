@@ -1584,8 +1584,11 @@ async function startBrowser(profile, home) {
   const stop = () => { if (alive()) killTree(child.pid, group); };
   process.once('exit', stop);
   const [, , , input, output] = child.stdio;
-  // Bound the whole session, not just an individual request. Leave time for a clean browser exit.
-  const deadline = Date.now() + 25000;
+  // Bound the whole session, not just an individual request. Leave time for a clean browser exit. The first answer
+  // (the start) has its own limit: a first start with a new profile took more than 10 s on a busy Windows runner.
+  // The session's limit counts from that answer.
+  const START_MS = 45000, SESSION_MS = 45000;
+  let deadline = Infinity, started = false;
   let buffer = '', serial = 0, pending, broken = false, exceptions = 0;
   const disconnect = () => {
     broken = true;
@@ -1611,7 +1614,7 @@ async function startBrowser(profile, home) {
   });
   async function command(method, params = {}, sessionId) {
     if (pending || broken) throw new Error('Search UI browser unavailable');
-    const timeout = method === 'Browser.close' ? 4000 : Math.min(10000, deadline - Date.now());
+    const timeout = method === 'Browser.close' ? 4000 : !started ? START_MS : Math.min(10000, deadline - Date.now());
     if (timeout <= 0) throw new Error('Search UI exceeded the browser session deadline');
     let timer;
     try {
@@ -1628,6 +1631,8 @@ async function startBrowser(profile, home) {
   return {
     async ready() {
       const info = await command('Browser.getBrowserCommandLine');
+      started = true;
+      deadline = Date.now() + SESSION_MS;
       if (!info.arguments.includes('--user-data-dir=' + profile) ||
           info.arguments.some(s => /^--(?:no-sandbox|disable-(?:setuid|gpu|seccomp-filter)-sandbox)(?:=|$)/.test(s))) {
         throw new Error('Search UI requires an isolated, sandboxed browser');
@@ -1659,8 +1664,11 @@ async function startBrowser(profile, home) {
       };
     },
     async close() {
-      const healthy = alive() && !broken;
-      if (healthy) void command('Browser.close').catch(() => {});
+      // A browser that never answered (or lost its pipe) cannot take Browser.close: stop it by its own process id.
+      // Its failure is already the error; here only a browser that does not go away is one more.
+      const healthy = started && alive() && !broken;
+      if (healthy && !pending) void command('Browser.close').catch(() => {});
+      else stop();
       const stopped = () => Promise.race([exited, delay(4000, false, { ref: false })]);
       const graceful = await stopped();
       if (!graceful && alive()) {
@@ -1668,7 +1676,7 @@ async function startBrowser(profile, home) {
         if (!await stopped()) throw new Error('Search UI browser did not exit');
       }
       process.off('exit', stop);
-      if (!healthy || !graceful || child.exitCode !== 0) throw new Error('Search UI browser did not close cleanly');
+      if (healthy && (!graceful || child.exitCode !== 0)) throw new Error('Search UI browser did not close cleanly');
     },
   };
 }
