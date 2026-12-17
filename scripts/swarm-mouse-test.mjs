@@ -98,8 +98,28 @@ try {
     check(normalizeSwarmMouseIdentity({ runId: 's111111', agentId: 'F' }) === null, 'normalizeSwarmMouseIdentity rejects invalid worker id');
 
     const soloRules = computerUseMcpRules();
+    const soloText = soloRules.join('\n');
     const swarmRules = computerUseMcpRules({ swarm: { agentId: 'B', runId: 's111111' } });
     check(!soloRules.some((l) => l.includes('swarm_wait_window')), 'normal session prompt rules do not mention swarm_wait_window');
+    check(
+      !soloText.includes('observe_only') &&
+      !soloText.includes('verify_then_finish_or_take_new_step') &&
+      !soloText.includes('after two observations'),
+      'prompt rules omit deprecated observe_only / verify_then_finish_or_take_new_step / two-observation wording',
+    );
+    check(
+      soloText.includes('never force focus') &&
+      soloText.includes('changed_foreground_window: true') &&
+      soloText.includes('batch_actions') &&
+      soloText.includes('crop_rect') &&
+      soloText.includes('inherit the same `grid` and `crop_rect`') &&
+      soloText.includes('changed_regions') &&
+      soloText.includes('DeliveryUncertain') &&
+      soloText.includes('duplicate suppression') &&
+      soloText.includes('get_state') &&
+      soloText.includes('explicit user instruction'),
+      'prompt rules keep focus side-effect continuation, batch_actions, grid/crop_rect inheritance, changed_regions, and core safety guards',
+    );
     check(swarmRules.some((l) => l.includes('Swarm worker B') && l.includes('stale')), 'Swarm prompt rules explain worker B isolation');
     check(swarmRules.some((l) => l.includes('swarm_wait_window') && l.includes('never resumes')), 'Swarm prompt rules distinguish turn wait from human pause');
 

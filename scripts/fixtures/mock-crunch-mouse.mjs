@@ -24,12 +24,87 @@ function deliveryFailure(delivery) {
   result.content.push({ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo' });
   return { ...result, isError: true };
 }
-function syntheticFrame(args) {
-  const scale = Math.min(1, (args.max_width || 1920) / 1920, (args.max_height || 1080) / 1080);
-  const width = Math.max(1, Math.round(1920 * scale));
-  const height = Math.max(1, Math.round(1080 * scale));
+// Minimal standard baseline 4:4:4 DC-only JPEG encoder for deterministic synthetic frames.
+const DC_COUNTS = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+const DC_CODES = [
+  [0, 2], [2, 3], [3, 3], [4, 3], [5, 3], [6, 3],
+  [14, 4], [30, 5], [62, 6], [126, 7], [254, 8], [510, 9],
+];
+function encodeSyntheticJPEG({ width, height, data }) {
+  const out = [];
+  const u16 = (v) => { out.push((v >> 8) & 0xff, v & 0xff); };
+  out.push(0xff, 0xd8); // SOI
+  // DQT (table 0, all 1s)
+  out.push(0xff, 0xdb); u16(67); out.push(0);
+  for (let i = 0; i < 64; i++) out.push(1);
+  // SOF0 (baseline DCT, 8-bit, 3 components 1x1)
+  out.push(0xff, 0xc0); u16(17); out.push(8); u16(height); u16(width); out.push(3);
+  out.push(1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0);
+  // DHT DC table 0
+  out.push(0xff, 0xc4); u16(19 + 12); out.push(0x00);
+  for (const c of DC_COUNTS) out.push(c);
+  for (let s = 0; s < 12; s++) out.push(s);
+  // DHT AC table 0 (EOB only)
+  out.push(0xff, 0xc4); u16(19 + 1); out.push(0x10);
+  out.push(1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00);
+  // SOS
+  out.push(0xff, 0xda); u16(12); out.push(3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 63, 0);
+  let bitBuf = 0;
+  let bitCount = 0;
+  const putBits = (val, n) => {
+    for (let i = n - 1; i >= 0; i--) {
+      bitBuf = (bitBuf << 1) | ((val >> i) & 1);
+      if (++bitCount === 8) {
+        out.push(bitBuf);
+        if (bitBuf === 0xff) out.push(0x00);
+        bitBuf = 0;
+        bitCount = 0;
+      }
+    }
+  };
+  const pred = [0, 0, 0];
+  const writeDC = (comp, dc) => {
+    const diff = dc - pred[comp];
+    pred[comp] = dc;
+    const abs = diff < 0 ? -diff : diff;
+    const cat = abs === 0 ? 0 : (32 - Math.clz32(abs));
+    const [code, len] = DC_CODES[cat];
+    putBits(code, len);
+    if (cat > 0) putBits(diff < 0 ? diff + ((1 << cat) - 1) : diff, cat);
+    putBits(0, 1); // AC EOB
+  };
+  for (let by = 0; by < height; by += 8) {
+    for (let bx = 0; bx < width; bx += 8) {
+      let sy = 0, scb = 0, scr = 0, cnt = 0;
+      const yEnd = Math.min(by + 8, height);
+      const xEnd = Math.min(bx + 8, width);
+      for (let y = by; y < yEnd; y++) {
+        for (let x = bx; x < xEnd; x++) {
+          const o = (y * width + x) * 4;
+          const r = data[o], g = data[o + 1], b = data[o + 2];
+          sy += 0.299 * r + 0.587 * g + 0.114 * b;
+          scb += -0.168736 * r - 0.331264 * g + 0.5 * b + 128;
+          scr += 0.5 * r - 0.418688 * g - 0.081312 * b + 128;
+          cnt++;
+        }
+      }
+      writeDC(0, Math.max(-1024, Math.min(1016, Math.round((sy / cnt - 128) * 8))));
+      writeDC(1, Math.max(-1024, Math.min(1016, Math.round((scb / cnt - 128) * 8))));
+      writeDC(2, Math.max(-1024, Math.min(1016, Math.round((scr / cnt - 128) * 8))));
+    }
+  }
+  if (bitCount > 0) putBits((1 << (8 - bitCount)) - 1, 8 - bitCount);
+  out.push(0xff, 0xd9); // EOI
+  return Buffer.from(out);
+}
+
+function syntheticFrame(args, srcW = 1920, srcH = 1080) {
+  const fmt = args.format === 'jpeg' ? 'jpeg' : 'png';
+  const scale = Math.min(1, (args.max_width || srcW) / srcW, (args.max_height || srcH) / srcH);
+  const width = Math.max(1, Math.round(srcW * scale));
+  const height = Math.max(1, Math.round(srcH * scale));
   const painted = performance.now() >= paintedAt;
-  const key = width + 'x' + height + ':' + painted;
+  const key = fmt + ':' + width + 'x' + height + ':' + painted;
   if (!frames.has(key)) {
     const frame = blank(width, height);
     const pixels = new Uint32Array(frame.data.buffer);
@@ -38,8 +113,11 @@ function syntheticFrame(args) {
       if (y % 32 === 0) pixels.fill(0xffaaaaaa, y * width, (y + 1) * width);
       if (painted && Math.abs(y - height / 2) < 15) pixels.fill(0xffff0000, y * width + width / 2 - 32, y * width + width / 2 + 32);
     }
-    const png = encodePNG(frame);
-    frames.set(key, { width, height, data: png.toString('base64'), bytes: png.length });
+    const buf = fmt === 'jpeg' ? encodeSyntheticJPEG(frame) : encodePNG(frame);
+    frames.set(key, {
+      width, height, data: buf.toString('base64'), bytes: buf.length,
+      mimeType: fmt === 'jpeg' ? 'image/jpeg' : 'image/png',
+    });
   }
   return frames.get(key);
 }
@@ -278,27 +356,57 @@ function handleToolCall(name, args = {}) {
     case 'screenshot': {
       const agentId = String(args.agent_id || '');
       if (!agentId) return errResult('missing agent_id');
-      const { width, height, data: pngBase64, bytes } = syntheticFrame(args);
-      const rect = { left: 120, top: 80, right: 2040, bottom: 1160 };
+      const winRect = { left: 120, top: 80, right: 2040, bottom: 1160 };
+      let capRect = winRect;
+      if (args.crop_rect && typeof args.crop_rect === 'object') {
+        const left = Math.max(winRect.left, Math.min(winRect.right - 1, Math.round(Number(args.crop_rect.left))));
+        const top = Math.max(winRect.top, Math.min(winRect.bottom - 1, Math.round(Number(args.crop_rect.top))));
+        const right = Math.max(left + 1, Math.min(winRect.right, Math.round(Number(args.crop_rect.right))));
+        const bottom = Math.max(top + 1, Math.min(winRect.bottom, Math.round(Number(args.crop_rect.bottom))));
+        if ([left, top, right, bottom].every(Number.isFinite)) capRect = { left, top, right, bottom };
+      }
+      const { width, height, data: imgBase64, bytes, mimeType } = syntheticFrame(
+        args, capRect.right - capRect.left, capRect.bottom - capRect.top,
+      );
       const metaJson = {
         untrusted_external_data: true,
         status: { status: 'captured', method: 'wgc_hw_pooled' },
         transfer: { kind: 'full' },
-        base64_bytes_len: pngBase64.length,
+        base64_bytes_len: imgBase64.length,
         image_bytes_len: bytes,
         meta: {
           snapshot_id: 'snap-' + (++snapshotSeq),
           generation: snapshotSeq, dpi: 96, captured_at_ms: Date.now(),
           window_id: parseCanonicalWinId(args.window_id),
-          window_rect: rect, capture_rect: rect, image_size: { width, height },
+          window_rect: winRect, capture_rect: capRect, image_size: { width, height },
           client_rect: { left: 128, top: 112, right: 2032, bottom: 1152 },
         },
         agent_id: agentId,
         cursor_id: args.cursor_id || null,
         grid: args.grid === true,
         grid_step: args.grid_step !== undefined ? Number(args.grid_step) : 100,
-        mime_type: 'image/png',
+        mime_type: mimeType,
         png_bytes_len: bytes,
+        ...(args.include_diff === true ? {
+          diff: {
+            changed_ratio: 0.125,
+            raw_note: diagnostic,
+            changed_regions: [
+              {
+                left: 0,
+                top: 0,
+                right: Math.min(80, width),
+                bottom: Math.min(40, height),
+                width: Math.min(80, width),
+                height: Math.min(40, height),
+                cx: Math.floor(Math.min(80, width) / 2),
+                cy: Math.floor(Math.min(40, height) / 2),
+                changed_pixels: Math.min(80, width) * Math.min(40, height),
+                extra_secret: diagnostic,
+              },
+            ],
+          },
+        } : {}),
       };
       const step = recovery.get(args.window_id);
       if (step) {
@@ -307,7 +415,7 @@ function handleToolCall(name, args = {}) {
       }
       const { content } = textResult(metaJson);
       if (args.include_image !== false) {
-        content.push({ type: 'image', mimeType: 'image/png', data: pngBase64 });
+        content.push({ type: 'image', mimeType, data: imgBase64 });
       }
       return { content };
     }
@@ -337,7 +445,8 @@ function handleToolCall(name, args = {}) {
     case 'scroll':
     case 'type_text':
     case 'press_key':
-    case 'invoke_element': {
+    case 'invoke_element':
+    case 'batch_actions': {
       checksTotal++;
       if (emergencyStopped) return errResult('operation rejected: global emergency stop is active');
       const agentId = String(args.agent_id || '');
@@ -349,6 +458,40 @@ function handleToolCall(name, args = {}) {
       if (!cur || cur.cursor_id !== cursorId) return errResult(`invalid cursor_id ${cursorId} for ${agentId}`);
       if (pausedAgents.has(agentId)) return errResult(`agent ${agentId} is paused`);
       if ('after_image' in args) return errResult('unexpected host option');
+      if (name === 'batch_actions') {
+        if ('sensitive' in args) return errResult('unexpected host option');
+        const list = Array.isArray(args.actions) ? args.actions : [];
+        if (list.length < 1 || list.length > 20) return errResult('invalid actions length');
+        const results = list.map((step, index) => ({
+          index,
+          op: step.op,
+          dispatched: true,
+          backend: step.op === 'sleep' ? 'sleep' : 'PostMessage',
+          latency_ms: 2,
+          extra_raw: diagnostic,
+        }));
+        return textResult({
+          ok: true,
+          dispatched: true,
+          stopped_early: false,
+          total: list.length,
+          completed: list.length,
+          succeeded: list.length,
+          latency_ms: list.length * 2,
+          verification: { status: 'unverified', reason: 'synthetic batch' },
+          side_effects: {
+            moved_physical_cursor: false, changed_foreground_window: false, modified_clipboard: false,
+            dispatched_to_target: true, may_have_executed: true,
+          },
+          action: 'batch_actions',
+          agent_id: agentId,
+          cursor_id: cursorId,
+          window_id: windowId,
+          kernel_mode: kernelMode,
+          results,
+          extra_raw: diagnostic,
+        });
+      }
       if (args.mock_delivery) return deliveryFailure(args.mock_delivery);
       if (cur.task_id === 'focus-replay') {
         const step = recovery.get(windowId);

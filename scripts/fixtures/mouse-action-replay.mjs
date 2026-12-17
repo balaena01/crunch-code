@@ -56,7 +56,7 @@ export async function replayMouse({ url, token }, start, finish) {
         parsed.next_step !== 'verify_then_finish_or_take_new_step') return 'mouse-background';
     if (id === 'manual') snapshot = parsed.meta.snapshot_id;
     if (expected && id !== 'manual') {
-      if (!parsed.dispatched || !parsed.after_image?.snapshot_id || result.images[0].mimeType !== 'image/png') return 'mouse-frame-' + id;
+      if (!parsed.dispatched || !parsed.after_image?.snapshot_id || result.images[0].mimeType !== 'image/jpeg') return 'mouse-frame-' + id;
       image = result.images[0];
     }
     if (id === 'assign') {
