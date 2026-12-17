@@ -441,6 +441,51 @@ test('a capture that stays silent is taken again; a resume that never settles is
   p.toggle();
 });
 
+test('a long silence stops new captures after a few tries; a sound, a seek or another song starts the count again', async () => {
+  const { musicSignalState } = await import('../web/js/music-signal.js');
+  const p = create();
+  let captures = 0, loud = false;
+  p.audio.captureStream = () => { captures++; return {getTracks:()=>[{stop(){}}]}; };
+  p.sfx.ctx = {
+    sampleRate:48000, state:'running',
+    createMediaStreamSource:()=>({ connect(){}, disconnect(){} }),
+    createAnalyser() { return { context:this, frequencyBinCount:1024, disconnect(){},
+      getByteFrequencyData(bins) { bins.fill(0); if (loud) bins[3]=200; } }; },
+  };
+  // a clock the test moves: 20 s of silence without waiting 20 s
+  const own = Object.getOwnPropertyDescriptor(performance, 'now');
+  let now = performance.now();
+  Object.defineProperty(performance, 'now', { configurable:true, writable:true, value:() => now });
+  const silentFor = (ms) => { for (let t = 0; t < ms; t += 100) { now += 100; musicFrame(); } };
+  try {
+    p.toggle();
+    musicFrame();
+    assert.equal(captures, 1);
+    silentFor(20000);
+    assert.equal(captures, 4, 'three captures again, then none');
+    assert.equal(musicSignalState().silentTries, 3);
+    loud = true;
+    now += 100;
+    assert(musicFrame().active, 'the kept capture still reads a sound');
+    assert.equal(musicSignalState().silentTries, 0, 'a sound starts the count again');
+    loud = false;
+    silentFor(20000);
+    assert.equal(captures, 7, 'after a sound');
+    p.audio.emit('seeked');
+    assert.equal(musicSignalState().silentTries, 0);
+    silentFor(20000);
+    assert.equal(captures, 10, 'after a seek');
+    p.audio.src = p.audio.src + '#other';
+    silentFor(20000);
+    assert.equal(captures, 13, 'after another song');
+    assert(musicFrame().playing && !musicFrame().active);
+  } finally {
+    if (own) Object.defineProperty(performance, 'now', own);
+    else delete performance.now;
+    p.toggle();
+  }
+});
+
 test('conditional GET preserves playback, position and an unfinished tag batch; POST waits', async () => {
   storage.clear();
   const revision='a'.repeat(32);

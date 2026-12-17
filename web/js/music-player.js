@@ -74,6 +74,7 @@ export class MusicPlayer {
       notify('time');
     });
     audio.addEventListener('volumechange', () => this.signal());
+    audio.addEventListener('seeked', () => this.signal(false, true));
   }
 
   get song() { return this.library.songs.get(this.order.id); }
@@ -87,8 +88,8 @@ export class MusicPlayer {
   get hasResume() { return !!read(lastKey, ''); }
   get unsaved() { return !!(this.writeFailures.size || this.shelf.failed.size); }
 
-  signal(changed = false) {
-    setMusicSignal(this.audio, this.sfx, !!this.started && this.playing, changed);
+  signal(changed = false, seeked = false) {
+    setMusicSignal(this.audio, this.sfx, !!this.started && this.playing, changed, seeked);
   }
   paint() {
     this.signal();

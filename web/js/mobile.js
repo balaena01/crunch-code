@@ -149,7 +149,13 @@ export class Mobile {
     // opens its start screen and stays, as "+" does; a long press opens its menu: sessions.js stops that click)
     $('m-menu').addEventListener('click', (e) => {
       if (e.target.closest('.stab:not(.stab-new), .gmaster-tab:not(.none)')) {
-        setTimeout(() => (this.duo ? this.closeDuoMenu() : this.go(1)), 60);
+        // a page turn asked for in these 60 ms (go, openDuoMenu, closeDuoMenu) cancels this one
+        this.clearMenuReturn();
+        this.menuReturn = setTimeout(() => {
+          this.menuReturn = 0;
+          if (this.duo) this.closeDuoMenu();
+          else this.go(1);
+        }, 60);
       } else if (this.duo && e.target.closest('#m-menu-btns button:not(#btn-sound)')) {
         this.closeDuoMenu(false);
       }
@@ -170,6 +176,11 @@ export class Mobile {
 
   get touch() {
     return this.on || this.duo;
+  }
+
+  clearMenuReturn() {
+    clearTimeout(this.menuReturn);
+    this.menuReturn = 0;
   }
 
   isEditing() {
@@ -438,6 +449,7 @@ export class Mobile {
   // swipes stay the browser's (the LOG's scroll); a sideways swipe on something that scrolls sideways (a code block)
   // scrolls it while it can. Every move tells main.js (a 'scroll' event on the pager: arena.checkSeen)
   go(i, smooth = true) {
+    this.clearMenuReturn();
     if (!this.on) return;
     if (this.cur < 0) {
       this.measure();
@@ -708,6 +720,7 @@ export class Mobile {
   }
 
   openDuoMenu(side = 'left', smooth = true) {
+    this.clearMenuReturn();
     if (!this.duo) return;
     const next = side === 'right' ? 'right' : 'left';
     if (this.duoSide !== next && this.duoX < 0.01) this.duoSide = next;
@@ -723,6 +736,7 @@ export class Mobile {
   }
 
   closeDuoMenu(smooth = true) {
+    this.clearMenuReturn();
     if (!this.duo) return;
     this.duoMenu = null;
     this.animateDuo(0, smooth);
