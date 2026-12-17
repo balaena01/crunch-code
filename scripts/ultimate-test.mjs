@@ -3375,8 +3375,8 @@ if (flag('browser')) {
   let browser;
   try {
     // The 2D round trip resumes the last track at 5.1 s and waits up to 16 s for ARENA LIVE. A 12 s track ended
-    // during that wait, and a stopped track can never turn LIVE: give it room past the wait.
-    if (flag('music')) (await import('./lib/music-fixture.mjs')).musicFixture(world,{firstHz:96,sideSeconds:30});
+    // during that wait, and a stopped track can never turn LIVE: give it room past the wait (and a slow runner).
+    if (flag('music')) (await import('./lib/music-fixture.mjs')).musicFixture(world,{firstHz:96,sideSeconds:60});
     await startServer({root,world,port,keep});
     fs.copyFileSync(path.join(root,'web/icons/icon-192.png'),path.join(world,'project/icon.png'));
     await request(port,'POST','/api/progress/import',{device:'testultimate01',save:{dopa:100000,lifetime:100000,paid:['test-ultimate']}});
