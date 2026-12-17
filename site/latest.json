@@ -31,5 +31,12 @@
       "ARENA LIVE & stability: added bass-synced 2D idle live stage for music playback and fixed audio, Monitor, 2D return, and mobile display issues"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.6.0"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.6.0",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.6.0/CrunchCode_0.6.0_x64-setup.exe",
+      "sha256": "c869034c278af5d37b073799e137e3b12ce8b63bc77c7b4b5518709ac29910e8",
+      "size": 40054230
+    }
+  }
 }
