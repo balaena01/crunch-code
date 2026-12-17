@@ -1128,6 +1128,9 @@ async function check(page, base) {
   if (flag('calm')) {
     await E("localStorage.setItem('adhd-herness:settings:v1',JSON.stringify({fx:2,lowFlash:true,arenaOff:true,cutin:false}))");
     await page.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  } else {
+    // Windows Server CI disables OS animations by default (prefers-reduced-motion: reduce), which suppresses ARENA LIVE.
+    await page.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
   }
   await page.go(base+'/?options=visual');
   await wait(q('#opt-ultimate'),'options');
