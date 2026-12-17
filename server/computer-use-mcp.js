@@ -53,8 +53,22 @@ const RECT_SCHEMA = {
     bottom: { type: 'integer' },
   },
 };
+const CROP_RECT_SCHEMA = {
+  type: 'object',
+  description: 'Crop region as { left, top, right, bottom } or { left, top, width, height } (x/y aliases for left/top are also accepted).',
+  properties: {
+    left: { type: 'integer' },
+    top: { type: 'integer' },
+    right: { type: 'integer' },
+    bottom: { type: 'integer' },
+    x: { type: 'integer' },
+    y: { type: 'integer' },
+    width: { type: 'integer' },
+    height: { type: 'integer' },
+  },
+};
 
-// Strictly 17 tools with flat JSON schemas (0 anyOf / 0 oneOf).
+// Strictly 18 tools with flat JSON schemas (0 anyOf / 0 oneOf).
 export const CU_MCP_TOOLS = [
   // ── Read tools (5) ──
   {
@@ -99,8 +113,9 @@ export const CU_MCP_TOOLS = [
         max_width: { type: 'integer' },
         max_height: { type: 'integer' },
         format: { type: 'string', enum: ['png', 'jpeg'], description: 'Image format (default png).' },
-        quality: { type: 'integer', minimum: 10, maximum: 100, description: 'JPEG quality (10..100, default 80).' },
-        crop_rect: RECT_SCHEMA,
+        quality: { type: 'integer', minimum: 10, maximum: 100, description: 'JPEG quality (10..100, default 75).' },
+        crop_rect: CROP_RECT_SCHEMA,
+        include_diff: { type: 'boolean', description: 'Return changed_ratio and changed_regions against the previous capture (default false).' },
         include_diff_overlay: { type: 'boolean' },
         include_image: { type: 'boolean', description: 'Include inline base64 image content (default true).' },
         grid: { type: 'boolean', description: 'Overlay a coordinate grid on the captured image (default false).' },
@@ -294,6 +309,61 @@ export const CU_MCP_TOOLS = [
       required: ['window_id', 'element_id'],
     },
   },
+  {
+    name: 'batch_actions',
+    description: 'Run 1..20 sequential GUI actions (move, click, drag, scroll, type_text, press_key, invoke_element, sleep) on one assigned window in a single call. Pointer/sleep-only batches attach one post-batch image when safe.' + IMAGE_HINT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        window_id: { type: 'string' },
+        cursor_id: { type: 'string', description: 'Optional cursor_id (auto-filled from assign_window).' },
+        coord_space: { type: 'string', enum: COORD_SPACES },
+        snapshot_id: { type: 'string' },
+        stop_on_error: { type: 'boolean', description: 'Stop executing remaining steps on the first error (default true).' },
+        actions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: {
+            type: 'object',
+            properties: {
+              op: { type: 'string', enum: ['move', 'click', 'drag', 'scroll', 'type_text', 'press_key', 'invoke_element', 'sleep'] },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              from_x: { type: 'number' },
+              from_y: { type: 'number' },
+              to_x: { type: 'number' },
+              to_y: { type: 'number' },
+              button: { type: 'string', enum: MOUSE_BUTTONS },
+              double: { type: 'boolean' },
+              steps: { type: 'integer' },
+              delta_x: { type: 'integer' },
+              delta_y: { type: 'integer' },
+              text: { type: 'string' },
+              key: { type: 'string' },
+              modifiers: { type: 'array', items: { type: 'string' } },
+              element_id: { type: 'string' },
+              tree_id: { type: 'string' },
+              action: { type: 'string', enum: ['invoke', 'set_value', 'toggle', 'expand', 'collapse', 'scroll', 'select'] },
+              value: { type: 'string' },
+              vertical: { type: 'integer' },
+              horizontal: { type: 'integer' },
+              coord_space: { type: 'string', enum: COORD_SPACES },
+              snapshot_id: { type: 'string' },
+              verify: { type: 'boolean' },
+              duration_ms: { type: 'integer', minimum: 0, maximum: 3000 },
+              wait_after_ms: { type: 'integer', minimum: 0, maximum: 5000 },
+              ms: { type: 'integer', minimum: 0, maximum: 5000 },
+              sensitive: { type: 'boolean' },
+            },
+            required: ['op'],
+          },
+        },
+        ...AFTER_ACTION,
+      },
+      required: ['window_id', 'actions'],
+    },
+  },
   // ── Safety & resume tools (2) ──
   {
     name: 'resume',
@@ -320,7 +390,11 @@ export const CU_MCP_TOOL_NAMES = new Set(CU_MCP_TOOLS.map((t) => t.name));
 const READ_TOOLS = new Set(['list_windows', 'get_state', 'get_kernel_status', 'screenshot', 'get_ui_tree']);
 const ASK_FREE_TOOLS = new Set([...READ_TOOLS, 'update_task_progress', 'unassign_window']);
 const POINTER_ACTIONS = new Set(['click', 'drag', 'scroll']);
-const INPUT_ACTIONS = new Set([...POINTER_ACTIONS, 'move', 'type_text', 'press_key', 'invoke_element']);
+const BATCH_POINTER_OPS = new Set(['move', 'click', 'drag', 'scroll', 'sleep']);
+const BATCH_PRIVATE_OPS = new Set(['type_text', 'press_key', 'invoke_element']);
+const BATCH_ALL_OPS = new Set([...BATCH_POINTER_OPS, ...BATCH_PRIVATE_OPS]);
+const MAX_BATCH_ACTIONS = 20;
+const INPUT_ACTIONS = new Set([...POINTER_ACTIONS, 'move', 'type_text', 'press_key', 'invoke_element', 'batch_actions']);
 const FRAME_LIMITS = { max_width: 1280, max_height: 900 };
 const FRAME_BUDGET_MS = 1500;
 const CURSOR_AUTO_TOOLS = new Set([
@@ -358,6 +432,20 @@ function sanitizePreviewArgs(name, args) {
   const clean = { ...(args || {}) };
   if (name === 'type_text' && clean.sensitive === true) {
     clean.text = '[REDACTED]';
+  }
+  if (name === 'batch_actions' && Array.isArray(clean.actions)) {
+    const redactAll = clean.sensitive === true;
+    clean.actions = clean.actions.map((step) => {
+      if (!step || typeof step !== 'object') return step;
+      if ((redactAll || step.sensitive === true) && (step.text !== undefined || step.value !== undefined)) {
+        return {
+          ...step,
+          ...(step.text !== undefined ? { text: '[REDACTED]' } : {}),
+          ...(step.value !== undefined ? { value: '[REDACTED]' } : {}),
+        };
+      }
+      return step;
+    });
   }
   return clean;
 }
@@ -427,29 +515,71 @@ function frameGrant(state, { agent_id, cursor_id, window_id }) {
   return lock.acquired_at_ms;
 }
 
+const GENERIC_INPUT_ERROR = 'Mouse input failed. Check get_state and the target before continuing. Never resend.';
+
+const INPUT_ERROR_CODES = Object.freeze({
+  stale_snapshot: 'Snapshot is stale. Take a fresh screenshot before retrying.',
+  out_of_bounds: 'Target coordinates are outside the window bounds.',
+  window_not_owned: 'Window is not assigned to this agent. Call assign_window first.',
+  window_not_found: 'Target window was not found or has closed.',
+  window_minimized: 'Target window is minimized.',
+  protected_content: 'Target window contains protected content.',
+  elevated_window: 'Target window is elevated and cannot be controlled.',
+  denied_app: 'Target application is blocked by the security deny list.',
+  paused: 'Agent is paused. Check get_state and wait for explicit resume.',
+  emergency_stopped: 'Emergency stop is active. Do not continue until resumed.',
+  backend_unavailable: 'No compatible input backend is available for this action.',
+  invalid_argument: 'Invalid action arguments. Check coordinates and options.',
+  kernel_rejected: 'Action was rejected by the safety kernel. Check get_state.',
+  delivery_uncertain: 'Delivery uncertain. Check the target before continuing.',
+  duplicate_suppressed: 'Duplicate suppressed. Check the original result.',
+  input_failed: GENERIC_INPUT_ERROR,
+});
+
 // Mouse diagnostics can contain app text. Only relay complete, known delivery
-// receipts for the failed input. Never infer delivery from an error message.
+// receipts or whitelisted error_code enums. Never forward raw error text.
 function mouseFailure(name, err) {
+  const data = err?.tool === name && err.data && typeof err.data === 'object' ? err.data : null;
   if (!INPUT_ACTIONS.has(name)) {
-    return { error: hasRecovery(err?.data) || name === 'get_ui_tree' || name === 'screenshot'
+    if (name === 'get_ui_tree' || name === 'screenshot') {
+      const obsCode = !hasRecovery(data) && typeof data?.error_code === 'string' &&
+        Object.hasOwn(INPUT_ERROR_CODES, data.error_code) &&
+        !['input_failed', 'delivery_uncertain', 'duplicate_suppressed'].includes(data.error_code)
+        ? data.error_code : null;
+      if (obsCode) return { error: INPUT_ERROR_CODES[obsCode], error_code: obsCode };
+      return { error: 'Mouse observation failed. Check get_state before continuing.' };
+    }
+    return { error: hasRecovery(err?.data)
       ? 'Mouse observation failed. Check get_state before continuing.' : String(err?.message || err) };
   }
-  const data = err?.tool === name && err.data;
   if (data?.retry_automatically === false && typeof data.error === 'string') {
     const { delivery, next_step, may_have_executed } = data;
     if (delivery === 'uncertain' && may_have_executed === true && next_step === 'observe_before_new_action') {
-      return { error: 'Delivery uncertain. Check the target before continuing.', delivery,
-        may_have_executed, next_step, retry_automatically: false };
+      return {
+        error: INPUT_ERROR_CODES.delivery_uncertain,
+        ...(data.error_code === 'delivery_uncertain' ? { error_code: 'delivery_uncertain' } : {}),
+        delivery, may_have_executed, next_step, retry_automatically: false,
+      };
     }
     if (delivery === 'not_sent' && may_have_executed === undefined && next_step === 'observe_only_until_background') {
       return { error: 'Input withheld. Observe until the target is in the background.', delivery,
         next_step, retry_automatically: false };
     }
     if (delivery === 'duplicate_suppressed' && may_have_executed === undefined && next_step === undefined) {
-      return { error: 'Duplicate suppressed. Check the original result.', delivery, retry_automatically: false };
+      return {
+        error: INPUT_ERROR_CODES.duplicate_suppressed,
+        ...(data.error_code === 'duplicate_suppressed' ? { error_code: 'duplicate_suppressed' } : {}),
+        delivery, retry_automatically: false,
+      };
     }
   }
-  return { error: 'Mouse input failed. Check get_state and the target before continuing. Never resend.', retry_automatically: false };
+  const code = typeof data?.error_code === 'string' && Object.hasOwn(INPUT_ERROR_CODES, data.error_code)
+    ? data.error_code : null;
+  if (code && data.delivery === undefined && data.next_step === undefined &&
+      (data.retry_automatically === undefined || data.retry_automatically === false)) {
+    return { error: INPUT_ERROR_CODES[code], error_code: code, retry_automatically: false };
+  }
+  return { error: GENERIC_INPUT_ERROR, retry_automatically: false };
 }
 
 function hasRecovery(result) {
@@ -485,28 +615,241 @@ function pickFields(source, fields) {
   return Object.fromEntries(fields.map((k) => [k, source[k]]));
 }
 
-function observableDispatch(result, input) {
+const SIDE_EFFECT_FOCUS_WARNING = 'Target window moved to foreground as an app side effect.';
+
+function benignForegroundDispatch(result, input) {
   const effects = result?.side_effects;
-  return result?.dispatched === true && !result.error && !result.wait_interrupted && !result.focus_warning &&
-    !result.interrupted && !result.sensitive && !result.is_password &&
+  const status = result?.verification?.status;
+  return result?.dispatched === true && !result.error && !result.stopped_early && !result.wait_interrupted &&
+    !result.interrupted && !hasRecovery(result) && !result.sensitive && !result.is_password &&
     (result.agent_id === undefined || result.agent_id === input.agent_id) &&
     (result.cursor_id === undefined || result.cursor_id === input.cursor_id) &&
     (result.window_id === undefined || windowKey(result.window_id) === windowKey(input.window_id)) &&
-    effects?.dispatched_to_target === true && effects.changed_foreground_window === false &&
-    effects.moved_physical_cursor === false && effects.modified_clipboard === false && !effects.focus_warning &&
-    ['verified', 'unverified'].includes(result.verification?.status) &&
-    !/interrupt|pause|cancel|password|sensitive/i.test(result.verification.reason || '');
+    effects?.dispatched_to_target === true && effects.changed_foreground_window === true &&
+    effects.moved_physical_cursor === false && effects.modified_clipboard === false &&
+    (status === undefined || ['verified', 'unverified'].includes(status)) &&
+    !/interrupt|pause|cancel|password|sensitive/i.test(result.verification?.reason || '');
+}
+
+function sanitizeBenignForegroundResult(r) {
+  if (!r || typeof r !== 'object') return r;
+  const hasTopWarn = r.focus_warning !== undefined;
+  const hasSideWarn = r.side_effects && typeof r.side_effects === 'object' && r.side_effects.focus_warning !== undefined;
+  if (!hasTopWarn && !hasSideWarn) return r;
+  const out = { ...r };
+  const warned = !!(r.focus_warning || r.side_effects?.focus_warning);
+  if (hasTopWarn) delete out.focus_warning;
+  if (r.side_effects && typeof r.side_effects === 'object') {
+    out.side_effects = { ...r.side_effects };
+    if (warned) out.side_effects.focus_warning = SIDE_EFFECT_FOCUS_WARNING;
+    else if (hasSideWarn) delete out.side_effects.focus_warning;
+  }
+  return out;
+}
+
+function normalizeBatchActions(list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_BATCH_ACTIONS) return null;
+  const out = [];
+  for (const s of list) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+    const hasOp = s.op !== undefined;
+    const hasType = s.type !== undefined;
+    if ((hasOp && typeof s.op !== 'string') || (hasType && typeof s.type !== 'string')) return null;
+    if (hasOp && hasType && s.op !== s.type) return null;
+    const op = hasOp ? s.op : (hasType ? s.type : null);
+    if (!op || !BATCH_ALL_OPS.has(op)) return null;
+    const step = { ...s, op };
+    delete step.type;
+    out.push(step);
+  }
+  return out;
+}
+
+function sanitizeBatchResult(r, input) {
+  const out = {};
+  if (typeof r?.ok === 'boolean') out.ok = r.ok;
+  if (typeof r?.dispatched === 'boolean') out.dispatched = r.dispatched;
+  if (typeof r?.stopped_early === 'boolean') out.stopped_early = r.stopped_early;
+  for (const k of ['total', 'completed', 'succeeded']) {
+    if (Number.isSafeInteger(r?.[k]) && r[k] >= 0) out[k] = r[k];
+  }
+  if (Number.isFinite(r?.latency_ms) && r.latency_ms >= 0) out.latency_ms = r.latency_ms;
+  out.action = 'batch_actions';
+  if (input?.agent_id) out.agent_id = input.agent_id;
+  if (typeof r?.cursor_id === 'string') out.cursor_id = r.cursor_id;
+  if (typeof input?.window_id === 'string') out.window_id = input.window_id;
+  const status = r?.verification?.status;
+  if (['verified', 'unverified', 'denied', 'failed'].includes(status)) {
+    out.verification = { status };
+  }
+  if (r?.side_effects && typeof r.side_effects === 'object') {
+    const se = {};
+    for (const key of ['changed_foreground_window', 'dispatched_to_target', 'may_have_executed', 'moved_physical_cursor', 'modified_clipboard']) {
+      if (typeof r.side_effects[key] === 'boolean') se[key] = r.side_effects[key];
+    }
+    if (r.side_effects.focus_warning || r.focus_warning) {
+      se.focus_warning = r.stopped_early ? 'Check target focus before continuing.' : SIDE_EFFECT_FOCUS_WARNING;
+    }
+    out.side_effects = se;
+  }
+  if (Array.isArray(r?.results)) {
+    out.results = r.results.map((s) => {
+      if (!s || typeof s !== 'object') return {};
+      const item = {};
+      if (Number.isSafeInteger(s.index) && s.index >= 0) item.index = s.index;
+      if (typeof s.op === 'string' && BATCH_ALL_OPS.has(s.op)) item.op = s.op;
+      if (typeof s.dispatched === 'boolean') item.dispatched = s.dispatched;
+      if (typeof s.backend === 'string' && /^[a-zA-Z0-9_.-]{1,40}$/.test(s.backend)) item.backend = s.backend;
+      if (Number.isFinite(s.latency_ms) && s.latency_ms >= 0) item.latency_ms = s.latency_ms;
+      if (typeof s.error_code === 'string' && Object.hasOwn(INPUT_ERROR_CODES, s.error_code)) {
+        item.error_code = s.error_code;
+      }
+      return item;
+    });
+  }
+  if (r?.stopped_early === true) {
+    out.retry_automatically = false;
+    const code = typeof r.error_code === 'string' && Object.hasOwn(INPUT_ERROR_CODES, r.error_code)
+      ? r.error_code : null;
+    if (code) {
+      out.error_code = code;
+      out.error = INPUT_ERROR_CODES[code];
+    } else {
+      out.error = GENERIC_INPUT_ERROR;
+    }
+  }
+  return out;
+}
+
+const CROP_RECT_ERROR = 'Invalid crop_rect. Use { left, top, right, bottom }, { left, top, width, height }, { x, y, width, height }, or { x, y, right, bottom } with positive finite dimensions and no conflicting fields.';
+
+function normalizeCropRect(rect) {
+  if (!rect || typeof rect !== 'object' || Array.isArray(rect)) return null;
+  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const checkNum = (k) => (rect[k] === undefined ? undefined : num(rect[k]));
+  const rawLeft = checkNum('left');
+  const rawTop = checkNum('top');
+  const rawX = checkNum('x');
+  const rawY = checkNum('y');
+  const rawRight = checkNum('right');
+  const rawBottom = checkNum('bottom');
+  const rawWidth = checkNum('width');
+  const rawHeight = checkNum('height');
+  if ([rawLeft, rawTop, rawX, rawY, rawRight, rawBottom, rawWidth, rawHeight].includes(null)) return null;
+  if (rawLeft !== undefined && rawX !== undefined && rawLeft !== rawX) return null;
+  if (rawTop !== undefined && rawY !== undefined && rawTop !== rawY) return null;
+  const l = rawLeft ?? rawX;
+  const t = rawTop ?? rawY;
+  if (l === undefined || t === undefined) return null;
+  if (rawWidth !== undefined && rawWidth <= 0) return null;
+  if (rawHeight !== undefined && rawHeight <= 0) return null;
+  if (rawRight !== undefined && rawWidth !== undefined && rawRight !== l + rawWidth) return null;
+  if (rawBottom !== undefined && rawHeight !== undefined && rawBottom !== t + rawHeight) return null;
+  const r = rawRight ?? (rawWidth !== undefined ? l + rawWidth : undefined);
+  const b = rawBottom ?? (rawHeight !== undefined ? t + rawHeight : undefined);
+  if (r === undefined || b === undefined) return null;
+  const left = Math.round(l);
+  const top = Math.round(t);
+  const right = Math.round(r);
+  const bottom = Math.round(b);
+  if (![left, top, right, bottom].every((v) => Number.isSafeInteger(v) && Math.abs(v) <= 2147483647)) return null;
+  if (left >= right || top >= bottom) return null;
+  return { left, top, right, bottom };
+}
+
+function validCapturePrefs(args) {
+  if (!args || typeof args !== 'object') return null;
+  const out = {};
+  if (Number.isInteger(args.max_width) && args.max_width >= 64) {
+    out.max_width = Math.min(FRAME_LIMITS.max_width, args.max_width);
+  }
+  if (Number.isInteger(args.max_height) && args.max_height >= 64) {
+    out.max_height = Math.min(FRAME_LIMITS.max_height, args.max_height);
+  }
+  if (Number.isInteger(args.quality) && args.quality >= 10 && args.quality <= 100) {
+    out.quality = args.quality;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+const MAX_CHANGED_REGIONS = 12;
+
+function sanitizeFrameDiff(diff, width, height) {
+  if (!diff || typeof diff !== 'object' || Array.isArray(diff)) return null;
+  const out = {};
+  if (typeof diff.changed_ratio === 'number' && Number.isFinite(diff.changed_ratio) &&
+      diff.changed_ratio >= 0 && diff.changed_ratio <= 1) {
+    out.changed_ratio = diff.changed_ratio;
+  }
+  if (Array.isArray(diff.changed_regions)) {
+    const maxPixels = width * height;
+    const regions = [];
+    for (const r of diff.changed_regions) {
+      if (regions.length >= MAX_CHANGED_REGIONS) break;
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      const { left, top, right, bottom, width: rw, height: rh, cx, cy, changed_pixels } = r;
+      if (![left, top, right, bottom, rw, rh, cx, cy, changed_pixels].every(Number.isSafeInteger)) continue;
+      if (left < 0 || top < 0 || right > width || bottom > height || left >= right || top >= bottom) continue;
+      if (rw <= 0 || rh <= 0 || rw !== right - left || rh !== bottom - top) continue;
+      if (cx < 0 || cx > width || cy < 0 || cy > height) continue;
+      if (changed_pixels < 0 || changed_pixels > maxPixels) continue;
+      regions.push({ left, top, right, bottom, width: rw, height: rh, cx, cy, changed_pixels });
+    }
+    out.changed_regions = regions;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function observableDispatch(result, input, { allowNoVerification = false } = {}) {
+  const effects = result?.side_effects;
+  const status = result?.verification?.status;
+  const okVerification = (allowNoVerification && result?.verification === undefined) ||
+    (['verified', 'unverified'].includes(status) &&
+      !/interrupt|pause|cancel|password|sensitive/i.test(result.verification?.reason || ''));
+  return result?.dispatched === true && !result.error && !result.stopped_early && !result.wait_interrupted &&
+    !result.interrupted && !hasRecovery(result) && !result.sensitive && !result.is_password &&
+    (result.agent_id === undefined || result.agent_id === input.agent_id) &&
+    (result.cursor_id === undefined || result.cursor_id === input.cursor_id) &&
+    (result.window_id === undefined || windowKey(result.window_id) === windowKey(input.window_id)) &&
+    effects?.dispatched_to_target === true && typeof effects.changed_foreground_window === 'boolean' &&
+    (effects.changed_foreground_window === true || (!effects.focus_warning && !result.focus_warning)) &&
+    effects.moved_physical_cursor === false && effects.modified_clipboard === false &&
+    okVerification;
+}
+
+function jpegDimensions(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 ||
+      bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) return null;
+  let i = 2;
+  while (i + 3 < bytes.length) {
+    if (bytes[i] !== 0xff) return null;
+    while (i < bytes.length && bytes[i] === 0xff) i++;
+    if (i >= bytes.length) return null;
+    const marker = bytes[i++];
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (i + 1 >= bytes.length) return null;
+    const len = bytes.readUInt16BE(i);
+    if (len < 2 || i + len > bytes.length) return null;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (len < 7) return null;
+      return { height: bytes.readUInt16BE(i + 3), width: bytes.readUInt16BE(i + 5) };
+    }
+    i += len;
+  }
+  return null;
 }
 
 // Return only frame geometry. Never forward arbitrary capture diagnostics, titles, or raw JSON.
 function frameContent({ parsed, images }, input) {
   const meta = parsed?.meta;
   const method = parsed?.status?.method;
+  const mime = images.length === 1 ? images[0]?.mimeType : null;
   if (hasRecovery(parsed) || parsed?.status?.status !== 'captured' || parsed.transfer?.kind !== 'full' ||
       (parsed.agent_id !== undefined && parsed.agent_id !== input.agent_id) ||
       (parsed.cursor_id !== undefined && parsed.cursor_id !== input.cursor_id) ||
       !/^(?:wgc_(?:hw|warp)(?:_pooled|_cold)?|print_window(?:_fallback \(wgc(?:_pool)?: .+\))?|macos_sck|macos_screencapture|x11_composite_get_image|cdp_page_capture)$/.test(method) ||
-      images.length !== 1 || images[0].mimeType !== 'image/png' || parsed.mime_type !== 'image/png' ||
+      (mime !== 'image/png' && mime !== 'image/jpeg') || parsed.mime_type !== mime ||
       !meta || windowKey(meta.window_id) !== windowKey(input.window_id) ||
       !Number.isSafeInteger(meta.captured_at_ms) || meta.captured_at_ms <= 0 ||
       !Number.isSafeInteger(meta.generation) || meta.generation <= 0 ||
@@ -520,17 +863,25 @@ function frameContent({ parsed, images }, input) {
   const { data } = images[0];
   if (data.length > 2 * 1024 * 1024 || data.length !== parsed.base64_bytes_len) return null;
   const bytes = Buffer.from(data, 'base64');
-  if (bytes.length !== parsed.image_bytes_len || bytes.length < 45 ||
-      bytes.toString('hex', 0, 8) !== '89504e470d0a1a0a' || bytes.toString('ascii', 12, 16) !== 'IHDR' ||
-      bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height ||
-      bytes.toString('hex', bytes.length - 8) !== '49454e44ae426082') return null;
+  if (bytes.length !== parsed.image_bytes_len) return null;
+  if (mime === 'image/png') {
+    if (bytes.length < 45 ||
+        bytes.toString('hex', 0, 8) !== '89504e470d0a1a0a' || bytes.toString('ascii', 12, 16) !== 'IHDR' ||
+        bytes.readUInt32BE(16) !== width || bytes.readUInt32BE(20) !== height ||
+        bytes.toString('hex', bytes.length - 8) !== '49454e44ae426082') return null;
+  } else {
+    const dim = jpegDimensions(bytes);
+    if (!dim || dim.width !== width || dim.height !== height) return null;
+  }
+  const diff = sanitizeFrameDiff(parsed.diff, width, height);
   return {
     info: {
       status: 'captured', untrusted_external_data: true, window_id: input.window_id,
       coord_space: 'capture_image', snapshot_id: meta.snapshot_id,
       image_size: { width, height }, capture_rect: { left, top, right, bottom },
+      ...(diff ? diff : {}),
     },
-    image: { type: 'image', mimeType: 'image/png', data },
+    image: { type: 'image', mimeType: mime, data },
   };
 }
 
@@ -541,7 +892,7 @@ const recordedTurns = new WeakMap();
 function mouseHistory(emit, resolveCallFirst = false) {
   const turn = recordedTurns.get(emit);
   const pending = new Map();
-  const imageDiagnostic = (value) => turn?.sentImage && /data:image|iVBORw0KGgo|[A-Za-z0-9+/]{128}/.test(value);
+  const imageDiagnostic = (value) => turn?.sentImage && /data:image|iVBORw0KGgo|\/9j\/|[A-Za-z0-9+/]{128}/.test(value);
   if (turn) turn.canAttach = (name, key) => !resolveCallFirst ||
     [...pending.values()].some((call) => call.name === name && call.key === key);
   return {
@@ -549,7 +900,7 @@ function mouseHistory(emit, resolveCallFirst = false) {
     // from result text, a file extension, or a bare tool name.
     note(id, eq, windowId) {
       if (id && eq?.selfGuarded && eq.id === CU_MCP_SERVER && eq.full === CU_MCP_SERVER + '/' + eq.tool &&
-          POINTER_ACTIONS.has(eq.tool)) {
+          (POINTER_ACTIONS.has(eq.tool) || eq.tool === 'batch_actions')) {
         pending.set(id, { name: eq.tool, key: typeof windowId === 'string' ? windowKey(windowId) : null });
       }
     },
@@ -738,7 +1089,7 @@ export class ComputerUseHost {
     } else {
       agentId = String(ctx.agentId || ctx.sessionId || turnId);
     }
-    const observation = { revision: 0, privateWindows: new Set() };
+    const observation = { revision: 0, privateWindows: new Set(), gridPrefs: new Map(), cropPrefs: new Map(), capturePrefs: new Map() };
     if (typeof ctx.emit === 'function') recordedTurns.set(ctx.emit, observation);
     const data = { ...ctx, turnId, agentId, ...(swarm ? { swarm } : { swarm: null }), observation };
     this.turnAssignments.set(turnId, { agentId, windows: new Set(), observation });
@@ -752,6 +1103,9 @@ export class ComputerUseHost {
       revoke: () => {
         this.tokens.revokeToken(token);
         if (recordedTurns.get(ctx.emit) === observation) recordedTurns.delete(ctx.emit);
+        observation.gridPrefs.clear();
+        observation.cropPrefs.clear();
+        observation.capturePrefs.clear();
         this.turnAssignments.delete(turnId);
       },
     };
@@ -768,8 +1122,18 @@ export class ComputerUseHost {
 
   _forgetWindow(agentId, windowId) {
     const st = this.sessionState.get(agentId);
-    if (!st) return;
     const key = windowKey(windowId) || windowId;
+    for (const rec of this.turnAssignments.values()) {
+      if (rec.agentId === agentId && rec.observation) {
+        rec.observation.gridPrefs?.delete(key);
+        rec.observation.gridPrefs?.delete(windowId);
+        rec.observation.cropPrefs?.delete(key);
+        rec.observation.cropPrefs?.delete(windowId);
+        rec.observation.capturePrefs?.delete(key);
+        rec.observation.capturePrefs?.delete(windowId);
+      }
+    }
+    if (!st) return;
     st.windows.delete(key);
     st.windows.delete(windowId);
     for (const [obsId, meta] of st.observations) {
@@ -896,7 +1260,12 @@ export class ComputerUseHost {
     if (!agentId) return [];
     this.tokens.list = this.tokens.list.filter((e) => e.data?.agentId !== agentId);
     for (const [tid, rec] of this.turnAssignments) {
-      if (rec.agentId === agentId) this.turnAssignments.delete(tid);
+      if (rec.agentId === agentId) {
+        rec.observation?.gridPrefs?.clear();
+        rec.observation?.cropPrefs?.clear();
+        rec.observation?.capturePrefs?.clear();
+        this.turnAssignments.delete(tid);
+      }
     }
     const targets = new Map();
     const st = this.sessionState.get(agentId);
@@ -1083,6 +1452,9 @@ export class ComputerUseHost {
   async cancelTurn(turnId) {
     const rec = this.turnAssignments.get(turnId);
     if (!rec) return [];
+    rec.observation?.gridPrefs?.clear();
+    rec.observation?.cropPrefs?.clear();
+    rec.observation?.capturePrefs?.clear();
     this.turnAssignments.delete(turnId);
     const released = [];
     for (const windowId of rec.windows) {
@@ -1167,12 +1539,30 @@ export class ComputerUseHost {
     const skipped = { info: { status: 'skipped' } };
     try {
       const { agent_id, window_id, cursor_id } = input;
-      if (!current() || !cursor_id || typeof window_id !== 'string' || !windowKey(window_id)) return skipped;
-      const shot = { agent_id, cursor_id, window_id, target: 'window', ...FRAME_LIMITS,
-        format: 'png', include_image: true, include_diff: false };
+      const key = typeof window_id === 'string' && windowKey(window_id);
+      if (!current() || !cursor_id || !key) return skipped;
+      const gridPref = ctx.observation?.gridPrefs?.get(key);
+      const cropRect = ctx.observation?.cropPrefs?.get(key);
+      const capPref = ctx.observation?.capturePrefs?.get(key);
+      const shot = {
+        agent_id, cursor_id, window_id, target: 'window',
+        max_width: capPref?.max_width ?? FRAME_LIMITS.max_width,
+        max_height: capPref?.max_height ?? FRAME_LIMITS.max_height,
+        format: 'jpeg',
+        quality: capPref?.quality ?? 75,
+        include_image: true,
+        include_diff: true,
+        ...(gridPref?.grid === true
+          ? { grid: true, ...(gridPref.grid_step !== undefined ? { grid_step: gridPref.grid_step } : {}) }
+          : {}),
+        ...(cropRect ? { crop_rect: { ...cropRect } } : {}),
+      };
       if (!(await this._gateTool(ctx, 'screenshot', shot)).allowed) return skipped;
       // Count Mouse's click wait toward one redraw allowance. This is not proof of a repaint.
-      const remaining = 90 - (input.wait_after_ms || 0);
+      const lastActionWait = Array.isArray(input.actions) && input.actions.length
+        ? (Number(input.actions[input.actions.length - 1]?.wait_after_ms) || 0)
+        : (input.wait_after_ms || 0);
+      const remaining = 90 - lastActionWait;
       if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
       const before = await grant();
       if (before === null) return skipped;
@@ -1220,7 +1610,10 @@ export class ComputerUseHost {
           };
         }
         if ((args.snapshot_id && !this._validateObservationRef(agentId, args.window_id, args.snapshot_id)) ||
-            (args.tree_id && !this._validateObservationRef(agentId, args.window_id, args.tree_id))) {
+            (args.tree_id && !this._validateObservationRef(agentId, args.window_id, args.tree_id)) ||
+            (name === 'batch_actions' && Array.isArray(args.actions) && args.actions.some((s) =>
+              (s?.snapshot_id && !this._validateObservationRef(agentId, args.window_id, s.snapshot_id)) ||
+              (s?.tree_id && !this._validateObservationRef(agentId, args.window_id, s.tree_id))))) {
           return {
             isError: true,
             content: [{ type: 'text', text: JSON.stringify({ error: 'Stale or mismatched observation ID for this Swarm worker or window.', retry_automatically: false }) }],
@@ -1366,6 +1759,17 @@ export class ComputerUseHost {
         }
         const payload = { ...args, agent_id: agentId };
         const tree = name === 'get_ui_tree';
+        let normalizedCrop = null;
+        if (!tree && args.crop_rect !== undefined) {
+          normalizedCrop = normalizeCropRect(args.crop_rect);
+          if (!normalizedCrop) {
+            return {
+              isError: true,
+              content: [{ type: 'text', text: JSON.stringify({ error: CROP_RECT_ERROR, error_code: 'invalid_argument', retry_automatically: false }) }],
+            };
+          }
+          payload.crop_rect = normalizedCrop;
+        }
         const epoch = this.client.observationEpoch;
         const revision = ctx.observation.revision;
         const raw = tree ? null : await this.client.callToolRaw(name, payload);
@@ -1403,9 +1807,38 @@ export class ComputerUseHost {
           return { content: [{ type: 'text', text: prefix + wrapUntrusted(JSON.stringify(data)) }] };
         }
         if (typeof r?.meta?.snapshot_id === 'string') this._recordObservation(agentId, args.window_id, r.meta.snapshot_id, 'snapshot');
+        const shotKey = windowKey(args.window_id) || windowKey(r?.meta?.window_id);
+        if (shotKey && ctx.observation && (args.target === undefined || args.target === 'window' || args.target === 'client')) {
+          if (ctx.observation.gridPrefs) {
+            if (args.grid === true) {
+              const step = Number.isInteger(args.grid_step) && args.grid_step >= 25 && args.grid_step <= 500
+                ? args.grid_step : undefined;
+              ctx.observation.gridPrefs.set(shotKey, { grid: true, ...(step !== undefined ? { grid_step: step } : {}) });
+            } else {
+              ctx.observation.gridPrefs.delete(shotKey);
+            }
+          }
+          if (ctx.observation.cropPrefs) {
+            if (normalizedCrop) ctx.observation.cropPrefs.set(shotKey, normalizedCrop);
+            else ctx.observation.cropPrefs.delete(shotKey);
+          }
+          if (ctx.observation.capturePrefs) {
+            const cap = validCapturePrefs(args);
+            if (cap) ctx.observation.capturePrefs.set(shotKey, cap);
+            else ctx.observation.capturePrefs.delete(shotKey);
+          }
+        }
         const meta = hint ? { ...hint, ...pickFields(r, ['untrusted_external_data', 'status', 'transfer', 'base64_bytes_len',
           'meta', 'mime_type', 'pixel_digest', 'diff', 'png_bytes_len', 'image_bytes_len']) }
           : r && typeof r === 'object' ? { ...r } : { text: raw.text };
+        if (meta && typeof meta === 'object' && 'diff' in meta) {
+          const mw = r?.meta?.image_size?.width;
+          const mh = r?.meta?.image_size?.height;
+          const cleanDiff = Number.isSafeInteger(mw) && Number.isSafeInteger(mh)
+            ? sanitizeFrameDiff(meta.diff, mw, mh) : null;
+          if (cleanDiff) meta.diff = cleanDiff;
+          else delete meta.diff;
+        }
         const firstImg = raw.images[0] || null;
         if (firstImg && ctx.scratch) {
           try {
@@ -1426,21 +1859,39 @@ export class ComputerUseHost {
         return { content };
       }
 
-      // update_task_progress + STRICT_ISOLATED input actions (move, click, drag, scroll, type_text, press_key, invoke_element)
+      // update_task_progress + STRICT_ISOLATED input actions (move, click, drag, scroll, type_text, press_key, invoke_element, batch_actions)
+      const isBatch = name === 'batch_actions';
+      const batchActions = isBatch ? normalizeBatchActions(args.actions) : null;
+      if (isBatch && !batchActions) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ error: INPUT_ERROR_CODES.invalid_argument, error_code: 'invalid_argument', retry_automatically: false }) }],
+        };
+      }
       const payload = { ...args, agent_id: agentId };
       const pointer = POINTER_ACTIONS.has(name);
-      if (pointer) delete payload.sensitive;
+      if (pointer || isBatch) delete payload.sensitive;
+      const batchHasPrivate = !!(batchActions && batchActions.some((s) => BATCH_PRIVATE_OPS.has(s.op) || s.sensitive === true));
+      const batchPointerOnly = !!(batchActions && !batchHasPrivate && batchActions.every((s) => BATCH_POINTER_OPS.has(s.op)));
+      if (isBatch) {
+        payload.actions = batchActions.map((s) => {
+          const step = { ...s };
+          delete step.sensitive;
+          return step;
+        });
+      }
       const turn = ctx.observation;
       if (name !== 'update_task_progress') turn.revision++;
       const revision = turn.revision;
       const epoch = this.client.observationEpoch;
       const key = typeof args.window_id === 'string' && windowKey(args.window_id);
-      if (key && (args.sensitive || ['type_text', 'press_key', 'invoke_element'].includes(name))) {
+      if (key && (args.sensitive || batchHasPrivate || ['type_text', 'press_key', 'invoke_element'].includes(name))) {
         turn.privateWindows.add(key);
       }
-      const schema = pointer && CU_MCP_TOOLS.find((t) => t.name === name).inputSchema.properties;
+      const imageEligible = pointer || batchPointerOnly;
+      const schema = imageEligible && CU_MCP_TOOLS.find((t) => t.name === name).inputSchema.properties;
       const canAttach = () => !ctx.emit || turn.canAttach?.(name, key);
-      const capture = pointer && key && canAttach() && !turn.privateWindows.has(key) &&
+      const capture = imageEligible && key && canAttach() && !turn.privateWindows.has(key) &&
         (afterImage === undefined || afterImage === true) &&
         (args.sensitive === undefined || args.sensitive === false) &&
         Object.keys(args).every((k) => Object.hasOwn(schema, k));
@@ -1448,22 +1899,32 @@ export class ComputerUseHost {
       if (INPUT_ACTIONS.has(name) && res?.dispatched === true) {
         this._notifyAction({ agentId, swarm: ctx.swarm || null, windowId: args.window_id, name });
       }
-      if (INPUT_ACTIONS.has(name) && (hasRecovery(res) || res?.side_effects?.changed_foreground_window ||
-          res?.side_effects?.focus_warning || res?.focus_warning)) {
+      const hasFocusSignal = !!(res?.side_effects?.changed_foreground_window ||
+        res?.side_effects?.focus_warning || res?.focus_warning);
+      const benignForeground = INPUT_ACTIONS.has(name) && benignForegroundDispatch(res, payload);
+      if (INPUT_ACTIONS.has(name) && (hasRecovery(res) || res?.interrupted === true ||
+          (!res?.stopped_early && hasFocusSignal && !benignForeground))) {
         return { content: [{ type: 'text', text: JSON.stringify(focusResult(res)) }] };
       }
-      if (capture && observableDispatch(res, payload)) {
+      if (isBatch && res?.stopped_early === true) {
+        return { content: [{ type: 'text', text: JSON.stringify(sanitizeBatchResult(res, payload)) }] };
+      }
+      const canObserve = capture && observableDispatch(res, payload, { allowNoVerification: isBatch });
+      const safeRes = isBatch
+        ? sanitizeBatchResult(res, payload)
+        : (benignForeground ? sanitizeBenignForegroundResult(res) : res);
+      if (canObserve) {
         const { info, image } = await this._afterAction(ctx, payload, revision, epoch);
         if (info?.snapshot_id) this._recordObservation(agentId, args.window_id, info.snapshot_id, 'snapshot');
         const attach = image && canAttach();
-        const content = [{ type: 'text', text: JSON.stringify({ ...res, after_image: image && !attach ? { status: 'skipped' } : info }) }];
+        const content = [{ type: 'text', text: JSON.stringify({ ...safeRes, after_image: image && !attach ? { status: 'skipped' } : info }) }];
         if (attach) {
           turn.sentImage = true;
           content.push(image);
         }
         return { content };
       }
-      return { content: [{ type: 'text', text: JSON.stringify(res) }] };
+      return { content: [{ type: 'text', text: JSON.stringify(safeRes) }] };
     } catch (err) {
       return {
         isError: true,

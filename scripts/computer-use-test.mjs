@@ -31,6 +31,7 @@ import {
 import { COMPUTER_USE_DEFS, computerUseHandlers } from '../server/gm/computer-use.js';
 import { NAMES as GM_TOOL_NAMES, MCP_TOOLS as GM_MCP_TOOLS } from '../server/gm/tools.js';
 import { decodePNG } from '../server/characters/png.js';
+import { decodeJPEG } from '../server/characters/jpeg.js';
 import { keeper, startServer } from './lib/testserver.mjs';
 import { fetchPass, passHeaders } from './lib/page-pass.mjs';
 
@@ -710,7 +711,7 @@ try {
       if ('anyOf' in obj || 'oneOf' in obj) return true;
       return Object.values(obj).some((v) => hasCombinators(v));
     };
-    check(CU_MCP_TOOLS.length === 17, 'CU_MCP_TOOLS exposes strictly 17 tools');
+    check(CU_MCP_TOOLS.length === 18, 'CU_MCP_TOOLS exposes strictly 18 tools');
     check(!hasCombinators(CU_MCP_TOOLS), 'CU_MCP_TOOLS uses flat JSON schemas (0 anyOf / 0 oneOf)');
 
     const mcpClient = new ComputerUseClient({
@@ -788,7 +789,7 @@ try {
       const initRes = await callMcp(fullLease.token, 'initialize', { protocolVersion: '2025-03-26' });
       check(initRes.status === 200 && initRes.json.result.serverInfo.name === 'crunch-mouse', 'MCP initialize returns crunch-mouse serverInfo');
       const listRes = await callMcp(fullLease.token, 'tools/list');
-      check(listRes.status === 200 && listRes.json.result.tools.length === 17, 'MCP tools/list returns all 17 tools');
+      check(listRes.status === 200 && listRes.json.result.tools.length === 18, 'MCP tools/list returns all 18 tools');
       const schema = (name) => listRes.json.result.tools.find((t) => t.name === name).inputSchema.properties;
       check(['click', 'move', 'drag', 'scroll', 'press_key', 'type_text', 'invoke_element'].every((name) =>
         schema(name).snapshot_id?.type === 'string') && schema('invoke_element').tree_id?.type === 'string',
@@ -851,10 +852,11 @@ try {
         clkData.verification.status === 'unverified' && !blocks[0].text.includes('base64') &&
         !fs.existsSync(scratchDir) && mv.json.result.content.length === 1,
         'click returns a separate untrusted frame without changing verification, saving a file or imaging move');
-      const decoded = decodePNG(Buffer.from(blocks[1].data, 'base64'));
+      check(blocks[1].mimeType === 'image/jpeg', 'click after_image uses fast JPEG format');
+      const decoded = decodeJPEG(Buffer.from(blocks[1].data, 'base64'));
       const center = (360 * decoded.width + 640) * 4;
-      check(decoded.width === 1280 && decoded.height === 720 && decoded.data[center + 2] === 255 &&
-        decoded.data[center] === 0 && frame.capture_rect.left + 640 * 1920 / frame.image_size.width === 1080 &&
+      check(decoded.width === 1280 && decoded.height === 720 && decoded.data[center + 2] >= 240 &&
+        decoded.data[center] <= 15 && frame.capture_rect.left + 640 * 1920 / frame.image_size.width === 1080 &&
         frame.capture_rect.top + 360 * 1080 / frame.image_size.height === 620,
         'scaled target center maps back to desktop (1080,620)');
       let nextArgs;
@@ -998,6 +1000,95 @@ try {
           data.retry_automatically === false && !data.delivery && !data.next_step &&
           !/mock-private|iVBOR/.test(data.error), 'recovery rejects conflicting or absent receipt on ' + fault);
       }
+      // Whitelisted structured error_code passthrough (never leaks raw error text)
+      for (const [code, expectedMsg] of [
+        ['stale_snapshot', 'Snapshot is stale. Take a fresh screenshot before retrying.'],
+        ['out_of_bounds', 'Target coordinates are outside the window bounds.'],
+        ['window_not_owned', 'Window is not assigned to this agent. Call assign_window first.'],
+        ['window_not_found', 'Target window was not found or has closed.'],
+        ['window_minimized', 'Target window is minimized.'],
+        ['protected_content', 'Target window contains protected content.'],
+        ['elevated_window', 'Target window is elevated and cannot be controlled.'],
+        ['denied_app', 'Target application is blocked by the security deny list.'],
+        ['paused', 'Agent is paused. Check get_state and wait for explicit resume.'],
+        ['emergency_stopped', 'Emergency stop is active. Do not continue until resumed.'],
+        ['backend_unavailable', 'No compatible input backend is available for this action.'],
+        ['invalid_argument', 'Invalid action arguments. Check coordinates and options.'],
+        ['kernel_rejected', 'Action was rejected by the safety kernel. Check get_state.'],
+        ['input_failed', 'Mouse input failed. Check get_state and the target before continuing. Never resend.'],
+      ]) {
+        intercept = async (name) => {
+          const err = new Error(`Raw private app title: SecretBank - ${code}`);
+          err.tool = name;
+          err.data = { error: `Raw private app title: SecretBank - ${code}`, error_code: code };
+          throw err;
+        };
+        calls.length = 0;
+        const result = await click();
+        const data = JSON.parse(result.content[0].text);
+        check(
+          result.isError &&
+          result.content.length === 1 &&
+          calls.join() === 'click' &&
+          data.error_code === code &&
+          data.error === expectedMsg &&
+          data.retry_automatically === false &&
+          !/SecretBank|Raw private/.test(result.content[0].text),
+          'MCP passes whitelisted error_code safely without leaking raw error on ' + code,
+        );
+      }
+      // delivery_uncertain and duplicate_suppressed keep delivery receipts + error_code when supplied
+      for (const [delivery, code, extra] of [
+        ['uncertain', 'delivery_uncertain', { may_have_executed: true, next_step: 'observe_before_new_action' }],
+        ['duplicate_suppressed', 'duplicate_suppressed', {}],
+      ]) {
+        intercept = async (name) => {
+          const err = new Error('Raw private app title: SecretBank');
+          err.tool = name;
+          err.data = { error: 'Raw private app title: SecretBank', delivery, error_code: code, retry_automatically: false, ...extra };
+          throw err;
+        };
+        calls.length = 0;
+        const result = await click();
+        const data = JSON.parse(result.content[0].text);
+        check(
+          result.isError &&
+          data.delivery === delivery &&
+          data.error_code === code &&
+          data.retry_automatically === false &&
+          !/SecretBank/.test(result.content[0].text),
+          'MCP preserves delivery receipt and error_code on ' + code,
+        );
+      }
+      // Unknown, inherited, non-string, or wrong-tool error_code falls back to generic message with zero leakage
+      for (const [label, badCode, wrongTool] of [
+        ['unknown-string', 'SecretTitleLeak', false],
+        ['proto-key', 'toString', false],
+        ['number', 42, false],
+        ['array', ['paused'], false],
+        ['wrong-tool', 'stale_snapshot', true],
+      ]) {
+        intercept = async (name) => {
+          const err = new Error('Raw private app title: SecretBank');
+          err.tool = wrongTool ? 'screenshot' : name;
+          err.data = { error: 'Raw private app title: SecretBank', error_code: badCode };
+          throw err;
+        };
+        calls.length = 0;
+        const result = await click();
+        const data = JSON.parse(result.content[0].text);
+        check(
+          result.isError &&
+          result.content.length === 1 &&
+          data.error === 'Mouse input failed. Check get_state and the target before continuing. Never resend.' &&
+          data.error_code === undefined &&
+          data.retry_automatically === false &&
+          !/SecretBank|SecretTitleLeak/.test(result.content[0].text),
+          'MCP rejects untrusted error_code and falls back cleanly on ' + label,
+        );
+      }
+      intercept = null;
+
       for (const fault of ['foreground', 'unknown', 'wrong-window', 'changed-epoch']) {
         intercept = async (name, args, opts) => {
           const raw = await rawCall(name, args, opts);
@@ -1022,7 +1113,7 @@ try {
       intercept = null;
 
       // Warm cache, identical click wait, same dimensions, loopback HTTP and stdio only.
-      const limits = { max_width: 1280, max_height: 900, format: 'png', target: 'window', include_diff: false };
+      const limits = { max_width: 1280, max_height: 900, format: 'jpeg', quality: 75, target: 'window', include_diff: false };
       const measure = async (combined) => {
         const times = [];
         let bytes, internal;
@@ -1042,6 +1133,509 @@ try {
         return bytes;
       };
       check(await measure(false) === await measure(true), 'double click returns the same image bytes in one MCP response');
+
+      // Benign side-effect foreground change (no next_step, no interrupted):
+      // returns normal response (not focusResult), sanitizes focus_warning, attaches after_image, and proceeds to next step.
+      {
+        const rawExternalWarning = 'App "Private Title - mock-private-data:image/png;base64,iVBORw0KGgo" activated itself';
+        intercept = async (name, args, opts) => {
+          const raw = await rawCall(name, args, opts);
+          if (name === 'click') {
+            raw.parsed.side_effects.changed_foreground_window = true;
+            raw.parsed.side_effects.focus_warning = rawExternalWarning;
+          }
+          return raw;
+        };
+        calls.length = 0;
+        const fgClick = await click({ wait_after_ms: 90 });
+        const fgData = JSON.parse(fgClick.content[0].text);
+        check(
+          !fgClick.isError &&
+          fgClick.content.length === 2 &&
+          fgClick.content[1]?.type === 'image' &&
+          calls.join() === 'click,get_state,screenshot,get_state' &&
+          fgData.ok === true &&
+          fgData.dispatched === true &&
+          fgData.action === 'click' &&
+          fgData.retry_automatically === undefined &&
+          fgData.next_step === undefined &&
+          fgData.side_effects?.changed_foreground_window === true &&
+          fgData.side_effects?.focus_warning === 'Target window moved to foreground as an app side effect.' &&
+          !/Private Title|mock-private|iVBOR/.test(fgClick.content[0].text) &&
+          fgData.after_image?.status === 'captured' &&
+          /^snap-\d+$/.test(fgData.after_image?.snapshot_id || ''),
+          'benign side-effect foreground change keeps normal response, sanitizes focus_warning, and attaches after_image',
+        );
+        // Follow-up action using the attached after_image snapshot_id succeeds normally
+        intercept = null;
+        calls.length = 0;
+        const fgNext = await tool('scroll', {
+          x: 20, y: 30, delta_y: -120,
+          coord_space: fgData.after_image.coord_space,
+          snapshot_id: fgData.after_image.snapshot_id,
+        });
+        const fgNextData = JSON.parse(fgNext.content[0].text);
+        check(
+          !fgNext.isError &&
+          fgNext.content.length === 2 &&
+          fgNextData.dispatched === true &&
+          fgNextData.after_image?.status === 'captured' &&
+          fgNextData.after_image?.snapshot_id !== fgData.after_image.snapshot_id,
+          'follow-up scroll proceeds cleanly using snapshot_id from benign foreground click',
+        );
+
+        // Non-pointer move and top-level focus_warning also normalize focus_warning without focusResult hijacking
+        intercept = async (name, args, opts) => {
+          const raw = await rawCall(name, args, opts);
+          if (name === 'move') {
+            raw.parsed.side_effects.changed_foreground_window = true;
+            raw.parsed.focus_warning = rawExternalWarning;
+          }
+          return raw;
+        };
+        calls.length = 0;
+        const fgMove = await tool('move', { x: 25, y: 35 });
+        const fgMoveData = JSON.parse(fgMove.content[0].text);
+        check(
+          !fgMove.isError &&
+          fgMove.content.length === 1 &&
+          calls.join() === 'move' &&
+          fgMoveData.ok === true &&
+          fgMoveData.retry_automatically === undefined &&
+          fgMoveData.focus_warning === undefined &&
+          fgMoveData.side_effects?.changed_foreground_window === true &&
+          fgMoveData.side_effects?.focus_warning === 'Target window moved to foreground as an app side effect.' &&
+          !/Private Title|mock-private|iVBOR/.test(fgMove.content[0].text),
+          'benign side-effect foreground change on non-pointer move normalizes top-level focus_warning cleanly',
+        );
+
+        // Safety guards stay enforced when combined with changed_foreground_window: true (or alone)
+        for (const guard of ['interrupted', 'interrupted-fg', 'next-step-fg', 'moved-cursor-fg', 'clipboard-fg', 'sensitive-fg', 'password-fg']) {
+          intercept = async (name, args, opts) => {
+            const raw = await rawCall(name, args, opts);
+            if (name === 'click') {
+              if (guard !== 'interrupted') {
+                raw.parsed.side_effects.changed_foreground_window = true;
+                raw.parsed.side_effects.focus_warning = rawExternalWarning;
+              }
+              if (guard === 'interrupted' || guard === 'interrupted-fg') raw.parsed.interrupted = true;
+              if (guard === 'next-step-fg') {
+                raw.parsed.next_step = 'observe_only_until_background';
+                raw.parsed.retry_automatically = false;
+              }
+              if (guard === 'moved-cursor-fg') raw.parsed.side_effects.moved_physical_cursor = true;
+              if (guard === 'clipboard-fg') raw.parsed.side_effects.modified_clipboard = true;
+              if (guard === 'sensitive-fg') raw.parsed.sensitive = true;
+              if (guard === 'password-fg') raw.parsed.is_password = true;
+            }
+            return raw;
+          };
+          calls.length = 0;
+          const res = await click({ wait_after_ms: 1 });
+          const data = JSON.parse(res.content[0].text);
+          check(
+            !res.isError &&
+            res.content.length === 1 &&
+            calls.join() === 'click' &&
+            data.retry_automatically === false &&
+            data.ok === undefined &&
+            !/Private Title|mock-private|iVBOR/.test(res.content[0].text) &&
+            ((guard === 'interrupted' || guard === 'interrupted-fg') ? data.interrupted === true : true) &&
+            (guard === 'next-step-fg' ? data.next_step === 'observe_only_until_background' : true),
+            `safety guard routes to focusResult without after_image on ${guard}`,
+          );
+        }
+
+        // Human pause and emergency stop still block after_image even on benign foreground change
+        for (const stopKind of ['human-pause-fg', 'emergency-stop-fg']) {
+          intercept = async (name, args, opts) => {
+            const raw = await rawCall(name, args, opts);
+            if (name === 'click') {
+              raw.parsed.side_effects.changed_foreground_window = true;
+              raw.parsed.side_effects.focus_warning = rawExternalWarning;
+            }
+            if (name === 'get_state') {
+              if (stopKind === 'human-pause-fg') raw.parsed.state.human_paused_agents = [{ agent_id: 'frames' }];
+              if (stopKind === 'emergency-stop-fg') raw.parsed.state.emergency_stopped = true;
+            }
+            return raw;
+          };
+          calls.length = 0;
+          const res = await click({ wait_after_ms: 90 });
+          const data = JSON.parse(res.content[0].text);
+          check(
+            !res.isError &&
+            res.content.length === 1 &&
+            !calls.includes('screenshot') &&
+            data.after_image?.status === 'skipped' &&
+            !/Private Title|mock-private|iVBOR/.test(res.content[0].text),
+            `benign foreground click still skips after_image on ${stopKind}`,
+          );
+        }
+        intercept = null;
+      }
+
+      // Automatic grid carryover from recent screenshot({ window_id, grid, grid_step }) to after_image
+      {
+        const seenShotArgs = [];
+        intercept = async (name, args, opts) => {
+          if (name === 'screenshot') seenShotArgs.push({ ...args });
+          return rawCall(name, args, opts);
+        };
+        // 1. screenshot({ grid: true, grid_step: 50 }) -> click / drag / scroll inherit grid: true, grid_step: 50
+        await tool('screenshot', { grid: true, grid_step: 50 });
+        seenShotArgs.length = 0;
+        const gClick = await click({ wait_after_ms: 90 });
+        const gDrag = await tool('drag', { from_x: 10, from_y: 20, to_x: 40, to_y: 50 });
+        const gScroll = await tool('scroll', { x: 20, y: 30, delta_y: -120 });
+        check(
+          !gClick.isError && gClick.content.length === 2 &&
+          !gDrag.isError && gDrag.content.length === 2 &&
+          !gScroll.isError && gScroll.content.length === 2 &&
+          seenShotArgs.length === 3 &&
+          seenShotArgs.every((a) => a.grid === true && a.grid_step === 50),
+          'click, drag, and scroll after_image inherit grid: true and grid_step: 50 from recent screenshot',
+        );
+
+        // 2. screenshot({ grid: true }) without grid_step clears previous grid_step while keeping grid: true
+        await tool('screenshot', { grid: true });
+        seenShotArgs.length = 0;
+        const gClickNoStep = await click({ wait_after_ms: 90 });
+        check(
+          !gClickNoStep.isError && gClickNoStep.content.length === 2 &&
+          seenShotArgs.length === 1 && seenShotArgs[0].grid === true && seenShotArgs[0].grid_step === undefined,
+          'screenshot({ grid: true }) without grid_step carries grid: true without stale grid_step',
+        );
+
+        // 3. screenshot({ grid: false }) disables grid carryover
+        await tool('screenshot', { grid: false });
+        seenShotArgs.length = 0;
+        const gClickOff = await click({ wait_after_ms: 90 });
+        check(
+          !gClickOff.isError && gClickOff.content.length === 2 &&
+          seenShotArgs.length === 1 && seenShotArgs[0].grid === undefined && seenShotArgs[0].grid_step === undefined,
+          'screenshot({ grid: false }) disables grid carryover on subsequent click after_image',
+        );
+
+        // 4. screenshot() with omitted grid also disables grid carryover
+        await tool('screenshot', { grid: true, grid_step: 75 });
+        await tool('screenshot', {});
+        seenShotArgs.length = 0;
+        const gClickOmit = await click({ wait_after_ms: 90 });
+        check(
+          !gClickOmit.isError && gClickOmit.content.length === 2 &&
+          seenShotArgs.length === 1 && seenShotArgs[0].grid === undefined && seenShotArgs[0].grid_step === undefined,
+          'screenshot() with omitted grid disables grid carryover',
+        );
+
+        // 5. unassign_window clears stored grid preference for that window
+        await tool('screenshot', { grid: true, grid_step: 75 });
+        await tool('unassign_window');
+        await tool('assign_window');
+        seenShotArgs.length = 0;
+        const gClickAfterUnassign = await click({ wait_after_ms: 90 });
+        check(
+          !gClickAfterUnassign.isError && gClickAfterUnassign.content.length === 2 &&
+          seenShotArgs.length === 1 && seenShotArgs[0].grid === undefined && seenShotArgs[0].grid_step === undefined,
+          'unassign_window clears stored grid preference cleanly',
+        );
+
+        // 6. _afterAction uses JPEG (format: 'jpeg', quality: 75, include_diff: true), extracts sanitized changed_regions, and carries crop_rect independently of grid
+        const crop = { left: 220, top: 180, right: 860, bottom: 540 };
+        await tool('screenshot', { grid: true, grid_step: 50, crop_rect: crop });
+        seenShotArgs.length = 0;
+        const cClick = await click({ wait_after_ms: 90 });
+        const cClickData = JSON.parse(cClick.content[0].text);
+        const reg0 = cClickData.after_image?.changed_regions?.[0];
+        check(
+          !cClick.isError && cClick.content.length === 2 && cClick.content[1]?.mimeType === 'image/jpeg' &&
+          seenShotArgs.length === 1 &&
+          seenShotArgs[0].format === 'jpeg' && seenShotArgs[0].quality === 75 && seenShotArgs[0].include_diff === true &&
+          seenShotArgs[0].grid === true && seenShotArgs[0].grid_step === 50 &&
+          JSON.stringify(seenShotArgs[0].crop_rect) === JSON.stringify(crop) &&
+          JSON.stringify(cClickData.after_image?.capture_rect) === JSON.stringify(crop) &&
+          cClickData.after_image?.coord_space === 'capture_image' &&
+          cClickData.after_image?.image_size?.width === 640 && cClickData.after_image?.image_size?.height === 360 &&
+          cClickData.after_image?.changed_ratio === 0.125 &&
+          cClickData.after_image?.changed_regions?.length === 1 &&
+          reg0?.left === 0 && reg0?.top === 0 && reg0?.right === 80 && reg0?.bottom === 40 &&
+          reg0?.width === 80 && reg0?.height === 40 && reg0?.cx === 40 && reg0?.cy === 20 && reg0?.changed_pixels === 3200 &&
+          Object.keys(reg0).length === 9 &&
+          !/mock-private|iVBOR|extra_secret|raw_note/.test(cClick.content[0].text),
+          'click after_image uses JPEG quality 75 + include_diff, sanitizes changed_regions, and carries grid + crop_rect',
+        );
+
+        // 6b. Explicit screenshot({ include_diff: true }) returns sanitized diff without raw string leakage
+        const explicitDiff = await tool('screenshot', { include_diff: true });
+        const explicitDiffData = JSON.parse(explicitDiff.content[0].text);
+        check(
+          !explicitDiff.isError &&
+          explicitDiffData.diff?.changed_ratio === 0.125 &&
+          explicitDiffData.diff?.changed_regions?.length === 1 &&
+          Object.keys(explicitDiffData.diff.changed_regions[0]).length === 9 &&
+          !/mock-private|extra_secret|raw_note/.test(explicitDiff.content[0].text),
+          'explicit screenshot({ include_diff: true }) sanitizes diff.changed_regions and strips extra strings',
+        );
+
+        // 6c. changed_regions filters invalid/out-of-bounds items and caps at 12 entries
+        intercept = async (name, args, opts) => {
+          const raw = await rawCall(name, args, opts);
+          if (name === 'screenshot' && args.include_diff) {
+            const valid15 = Array.from({ length: 15 }, (_, i) => ({
+              left: i * 10, top: 0, right: i * 10 + 8, bottom: 8, width: 8, height: 8,
+              cx: i * 10 + 4, cy: 4, changed_pixels: 64, sneaky: 'SecretTitle',
+            }));
+            raw.parsed.diff = {
+              changed_ratio: 0.25,
+              raw_text: 'SecretTitle',
+              changed_regions: [
+                { left: -5, top: 0, right: 10, bottom: 10, width: 15, height: 10, cx: 2, cy: 5, changed_pixels: 10 },
+                { left: 0, top: 0, right: 99999, bottom: 10, width: 99999, height: 10, cx: 5, cy: 5, changed_pixels: 10 },
+                { left: 0, top: 0, right: 10, bottom: 10, width: 99, height: 10, cx: 5, cy: 5, changed_pixels: 10 },
+                'bad-item',
+                ...valid15,
+              ],
+            };
+          }
+          return raw;
+        };
+        const cappedClick = await click({ wait_after_ms: 90 });
+        const cappedData = JSON.parse(cappedClick.content[0].text);
+        check(
+          !cappedClick.isError &&
+          cappedData.after_image?.changed_ratio === 0.25 &&
+          cappedData.after_image?.changed_regions?.length === 12 &&
+          cappedData.after_image.changed_regions.every((r) => Object.keys(r).length === 9 && r.width === 8) &&
+          !/SecretTitle|sneaky|raw_text/.test(cappedClick.content[0].text),
+          'changed_regions drops out-of-bounds/malformed entries, strips extra fields, and caps at 12',
+        );
+
+        // 6d. capturePrefs (max_width, max_height, quality) carries over and clamps to FRAME_LIMITS
+        intercept = async (name, args, opts) => {
+          if (name === 'screenshot') seenShotArgs.push({ ...args });
+          return rawCall(name, args, opts);
+        };
+        await tool('screenshot', { max_width: 800, max_height: 500, quality: 65 });
+        seenShotArgs.length = 0;
+        const capCarry = await click({ wait_after_ms: 90 });
+        check(
+          !capCarry.isError && capCarry.content.length === 2 &&
+          seenShotArgs.length === 1 &&
+          seenShotArgs[0].max_width === 800 && seenShotArgs[0].max_height === 500 && seenShotArgs[0].quality === 65,
+          'click after_image inherits max_width, max_height, and quality from recent screenshot',
+        );
+        await tool('screenshot', { max_width: 4000, max_height: 3000, quality: 85 });
+        seenShotArgs.length = 0;
+        const capClamped = await click({ wait_after_ms: 90 });
+        check(
+          !capClamped.isError && capClamped.content.length === 2 &&
+          seenShotArgs.length === 1 &&
+          seenShotArgs[0].max_width === 1280 && seenShotArgs[0].max_height === 900 && seenShotArgs[0].quality === 85,
+          'capturePrefs clamps oversized max_width/max_height to FRAME_LIMITS (1280x900)',
+        );
+        await tool('screenshot', {});
+        seenShotArgs.length = 0;
+        const capReset = await click({ wait_after_ms: 90 });
+        check(
+          !capReset.isError && capReset.content.length === 2 &&
+          seenShotArgs.length === 1 &&
+          seenShotArgs[0].max_width === 1280 && seenShotArgs[0].max_height === 900 && seenShotArgs[0].quality === 75,
+          'screenshot without capturePrefs resets after_image defaults (1280x900, quality 75)',
+        );
+
+        // 6e. Read-only screenshot and get_ui_tree remain allowed while agent is paused (only inputs/auto-frames blocked)
+        await mcpClient.callTool('pause', { agent_id: 'frames' });
+        const pausedShot = await tool('screenshot', {});
+        const pausedTree = await tool('get_ui_tree', {});
+        await mcpClient.callTool('resume', { agent_id: 'frames' });
+        check(
+          !pausedShot.isError && pausedShot.content.length === 2 && !pausedTree.isError,
+          'read-only screenshot and get_ui_tree remain unblocked while agent is paused',
+        );
+
+        // 7. screenshot({ grid: true }) without crop_rect clears crop_rect while keeping grid: true
+        await tool('screenshot', { grid: true, grid_step: 50 });
+        seenShotArgs.length = 0;
+        const cCleared = await click({ wait_after_ms: 90 });
+        check(
+          !cCleared.isError && cCleared.content.length === 2 &&
+          seenShotArgs.length === 1 &&
+          seenShotArgs[0].grid === true && seenShotArgs[0].grid_step === 50 &&
+          seenShotArgs[0].crop_rect === undefined,
+          'screenshot without crop_rect clears crop_rect while preserving grid preference',
+        );
+
+        // 8. unassign_window clears crop_rect as well
+        await tool('screenshot', { crop_rect: crop });
+        await tool('unassign_window');
+        await tool('assign_window');
+        seenShotArgs.length = 0;
+        const cAfterUnassign = await click({ wait_after_ms: 90 });
+        check(
+          !cAfterUnassign.isError && cAfterUnassign.content.length === 2 &&
+          seenShotArgs.length === 1 && seenShotArgs[0].crop_rect === undefined,
+          'unassign_window clears stored crop_rect cleanly',
+        );
+
+        // 8b. crop_rect accepts { left, top, width, height }, { x, y, width, height }, { x, y, right, bottom }
+        //     and normalizes to { left, top, right, bottom } for both screenshot and after_image carryover
+        for (const [label, rectInput] of [
+          ['left-top-width-height', { left: 220, top: 180, width: 640, height: 360 }],
+          ['x-y-width-height', { x: 220, y: 180, width: 640, height: 360 }],
+          ['x-y-right-bottom', { x: 220, y: 180, right: 860, bottom: 540 }],
+        ]) {
+          seenShotArgs.length = 0;
+          const sNorm = await tool('screenshot', { crop_rect: rectInput });
+          const cNorm = await click({ wait_after_ms: 90 });
+          const cNormData = JSON.parse(cNorm.content[0].text);
+          check(
+            !sNorm.isError &&
+            !cNorm.isError &&
+            seenShotArgs.length === 2 &&
+            JSON.stringify(seenShotArgs[0].crop_rect) === JSON.stringify(crop) &&
+            JSON.stringify(seenShotArgs[1].crop_rect) === JSON.stringify(crop) &&
+            JSON.stringify(cNormData.after_image?.capture_rect) === JSON.stringify(crop),
+            `crop_rect normalizes ${label} to { left, top, right, bottom } for screenshot and after_image`,
+          );
+        }
+        // 8c. crop_rect rejects conflicting fields, non-positive dimensions, or non-finite values with invalid_argument
+        for (const [label, badRect] of [
+          ['conflicting-left-x', { left: 220, x: 200, top: 180, width: 640, height: 360 }],
+          ['conflicting-right-width', { left: 220, top: 180, right: 800, width: 640, height: 360 }],
+          ['zero-width', { left: 220, top: 180, width: 0, height: 360 }],
+          ['negative-height', { x: 220, y: 180, width: 640, height: -10 }],
+          ['inverted-bounds', { left: 860, top: 180, right: 220, bottom: 540 }],
+          ['non-finite', { x: Number.NaN, y: 180, width: 640, height: 360 }],
+          ['string-value', { left: '220', top: 180, width: 640, height: 360 }],
+        ]) {
+          calls.length = 0;
+          const badShot = await tool('screenshot', { crop_rect: badRect });
+          const badData = JSON.parse(badShot.content[0].text);
+          check(
+            badShot.isError &&
+            calls.length === 0 &&
+            badData.error_code === 'invalid_argument' &&
+            badData.retry_automatically === false &&
+            /\{ left, top, right, bottom \}/.test(badData.error) &&
+            /\{ left, top, width, height \}/.test(badData.error),
+            `crop_rect rejects ${label} with invalid_argument and format hint`,
+          );
+        }
+        await tool('screenshot', {});
+
+        // 9. batch_actions: pointer 3-shot -> 1 JPEG after_image + sanitized results + crop_rect carryover
+        await tool('screenshot', { grid: true, grid_step: 50, crop_rect: crop });
+        seenShotArgs.length = 0;
+        calls.length = 0;
+        const bPtr = await tool('batch_actions', {
+          actions: [
+            { op: 'move', x: 100, y: 100 },
+            { op: 'click', x: 100, y: 100 },
+            { op: 'click', x: 150, y: 120, wait_after_ms: 90 },
+          ],
+        });
+        const bPtrData = JSON.parse(bPtr.content[0].text);
+        check(
+          !bPtr.isError &&
+          bPtr.content.length === 2 &&
+          bPtr.content[1]?.type === 'image' &&
+          bPtr.content[1]?.mimeType === 'image/jpeg' &&
+          calls.join() === 'batch_actions,get_state,screenshot,get_state' &&
+          seenShotArgs.length === 1 &&
+          seenShotArgs[0].format === 'jpeg' &&
+          seenShotArgs[0].grid === true && seenShotArgs[0].grid_step === 50 &&
+          JSON.stringify(seenShotArgs[0].crop_rect) === JSON.stringify(crop) &&
+          bPtrData.dispatched === true &&
+          bPtrData.results?.length === 3 &&
+          bPtrData.results.every((r, i) => r.index === i && r.dispatched === true && r.backend === 'PostMessage' && r.extra_raw === undefined) &&
+          !/mock-private|iVBOR|extra_raw/.test(bPtr.content[0].text) &&
+          JSON.stringify(bPtrData.after_image?.capture_rect) === JSON.stringify(crop),
+          'batch_actions pointer 3-shot sanitizes results and attaches one JPEG after_image with grid and crop_rect',
+        );
+        // Reset grid/crop prefs before remaining tests
+        await tool('screenshot', {});
+
+        // 10. batch_actions stopped_early sanitizes error_code (whitelisted vs unknown) and skips after_image
+        for (const [label, rawCode, expectCode] of [
+          ['whitelisted', 'out_of_bounds', 'out_of_bounds'],
+          ['unknown', 'SecretTitleCode', undefined],
+        ]) {
+          intercept = async (name, args, opts) => {
+            const raw = await rawCall(name, args, opts);
+            if (name === 'batch_actions') {
+              raw.parsed.stopped_early = true;
+              raw.parsed.error_code = rawCode;
+              raw.parsed.error = 'Raw Secret Window Title error';
+              raw.parsed.results[1] = {
+                index: 1, op: 'click', dispatched: false, backend: 'PostMessage',
+                error_code: rawCode, error: 'Raw Step Secret Title',
+              };
+            }
+            return raw;
+          };
+          calls.length = 0;
+          const bStop = await tool('batch_actions', {
+            actions: [{ op: 'click', x: 10, y: 10 }, { op: 'click', x: 9999, y: 9999 }],
+          });
+          const bStopData = JSON.parse(bStop.content[0].text);
+          check(
+            !bStop.isError &&
+            bStop.content.length === 1 &&
+            calls.join() === 'batch_actions' &&
+            bStopData.stopped_early === true &&
+            bStopData.retry_automatically === false &&
+            bStopData.error_code === expectCode &&
+            bStopData.results?.[1]?.error_code === expectCode &&
+            !/Secret Window Title|Secret Step|SecretTitleCode/.test(bStop.content[0].text),
+            `batch_actions stopped_early sanitizes ${label} error_code and skips after_image`,
+          );
+        }
+
+        // 11. batch_actions accepts `type` as alias for `op`, rejects mismatched op/type and invalid actions
+        let forwardedBatchActions = null;
+        intercept = async (name, args, opts) => {
+          if (name === 'batch_actions') forwardedBatchActions = args.actions;
+          return rawCall(name, args, opts);
+        };
+        calls.length = 0;
+        const bAlias = await tool('batch_actions', {
+          actions: [
+            { type: 'move', x: 50, y: 60 },
+            { type: 'click', x: 50, y: 60, wait_after_ms: 90 },
+          ],
+        });
+        const bAliasData = JSON.parse(bAlias.content[0].text);
+        check(
+          !bAlias.isError &&
+          bAlias.content.length === 2 &&
+          bAlias.content[1]?.mimeType === 'image/jpeg' &&
+          forwardedBatchActions?.length === 2 &&
+          forwardedBatchActions.every((s, i) => s.op === (i === 0 ? 'move' : 'click') && s.type === undefined) &&
+          bAliasData.results?.length === 2 &&
+          bAliasData.results[1].op === 'click',
+          'batch_actions normalizes step.type alias to step.op and attaches JPEG after_image',
+        );
+        intercept = null;
+        for (const [label, badActions] of [
+          ['empty', []],
+          ['too-many', Array.from({ length: 21 }, () => ({ op: 'sleep', ms: 1 }))],
+          ['unknown-op', [{ op: 'shell', cmd: 'calc' }]],
+          ['unknown-type', [{ type: 'shell', cmd: 'calc' }]],
+          ['conflicting-op-type', [{ op: 'click', type: 'move', x: 10, y: 10 }]],
+        ]) {
+          calls.length = 0;
+          const bBad = await tool('batch_actions', { actions: badActions });
+          const bBadData = JSON.parse(bBad.content[0].text);
+          check(
+            bBad.isError &&
+            calls.length === 0 &&
+            bBadData.error_code === 'invalid_argument' &&
+            bBadData.retry_automatically === false,
+            `batch_actions rejects invalid actions (${label}) without calling crunch-mouse`,
+          );
+        }
+        intercept = null;
+      }
 
       const during = ['denied', 'timeout', 'wrong-window', 'bad-size', 'lock-change', 'owner-change', 'stale', 'invalid-status', 'partial', 'desktop', 'cursor-change', 'focus-during'];
       for (const fault of [...during, 'no-permission', 'paused', 'not-sent', 'interrupted', 'stopped', 'human', 'focus', 'unknown', 'wrong-target', 'input-interrupted']) {
@@ -1081,6 +1675,30 @@ try {
       check(await once({ sensitive: true }) && calls.length === 1 && await once({ after_image: true }) && calls.length === 1,
         'private input suppresses images on the same window for the rest of the turn');
       await host.cancelTurn('frames');
+      lease.revoke();
+
+      // batch_actions containing type_text suppresses after_image and marks the window private for the rest of the turn
+      lease = host.issue('frames-batch-priv', { sessionId: 'frames-batch-priv', signal: controller.signal, permission: 'ask', approve: async () => 'allow' });
+      await tool('assign_window');
+      calls.length = 0;
+      const bMixed = await tool('batch_actions', {
+        actions: [
+          { op: 'click', x: 20, y: 30 },
+          { op: 'type_text', text: 'hello' },
+          { op: 'press_key', key: 'Enter' },
+        ],
+      });
+      check(
+        !bMixed.isError && bMixed.content.length === 1 && calls.join() === 'batch_actions',
+        'batch_actions with type_text/press_key suppresses after_image',
+      );
+      calls.length = 0;
+      const afterMixedClick = await click({ after_image: true });
+      check(
+        !afterMixedClick.isError && afterMixedClick.content.length === 1 && calls.join() === 'click',
+        'batch_actions with text/key marks window private for subsequent clicks in the same turn',
+      );
+      await host.cancelTurn('frames-batch-priv');
       lease.revoke();
       lease = host.issue('frames', { sessionId: 'frames', signal: controller.signal, permission: 'ask', approve: async () => 'allow' });
       await tool('assign_window');
