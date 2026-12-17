@@ -78,6 +78,20 @@ Codex、Claude Code、ACP では、通常セッションと GameMaster のどち
 | `ask` / `edit` | 読み取り 5 ツール・`update_task_progress`・`unassign_window`・`emergency_stop`（`reset: false`）はそのまま実行。GUI 操作・`resume`・`emergency_stop`（`reset: true`）は BOSS カードで確認 |
 | `full` | そのまま実行（Lean 4 カーネル・`STRICT_ISOLATED`・昇格ウィンドウ拒否・緊急停止ホットキーは常に有効） |
 
+## Chrome などの Chromium 系ブラウザを操作するとき
+
+普段使いの Chrome は、初期設定のまま（通常の Win32 経路）でもそのまま操作できます。専用の起動オプションやブラウザ拡張機能は必要ありません。
+
+ただし、Chrome 本体の仕様により、Win32 経路のクリックでは対象ウィンドウが前面に出る場合があります。フォーカスを奪わずに操作したい場合は、普段のログイン済み Chrome で次の設定を ON にしてください。
+
+1. Chrome のアドレスバーに `chrome://inspect/#remote-debugging` を入力して開く
+2. リモートデバッグを有効にする
+3. 初回接続時にブラウザへ許可ダイアログが出たら許可を押す
+
+この設定を ON にしておくと、Crunch Mouse が自動で CDP（Chrome DevTools Protocol）経路へ切り替わり、アクティブ（フォーカス）を奪わずに操作できます。複数の Chrome ウィンドウを同時に操作する場合も安定します。
+
+リモートデバッグを OFF のままにしている場合や未許可の場合は、自動で通常の Win32 経路へフォールバックして操作を続けます。
+
 ## GameMaster の管理ツール（`mouse_*`）
 
 | ツール名 | 権限レベル | 役割 |
