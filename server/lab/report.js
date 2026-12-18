@@ -35,7 +35,10 @@ function findingJson(f, evidence) {
     checks: {
       ...f.checks,
       refutation: f.checks && f.checks.refutation ? { ...f.checks.refutation, reason: maskText(f.checks.refutation.reason) } : null,
+      ...(f.checks && f.checks.confirmation ? { confirmation: { ...f.checks.confirmation, reason: maskText(f.checks.confirmation.reason || '') } } : {}),
     },
+    ...(f.novelty ? { novelty: { ...f.novelty, reason: maskText(f.novelty.reason || '') } } : {}),
+    ...(Array.isArray(f.chainedFrom) && f.chainedFrom.length ? { chainedFrom: f.chainedFrom } : {}),
     reproPath: f.reproPath ? maskText(f.reproPath) : '',
     expect: f.expect ? maskText(f.expect) : '',
     evidence: { id: e.id || f.evidenceId, commands: e.commands || [], exitCode: e.exitCode, metrics: e.metrics || {}, harnessExecuted: e.harnessExecuted === true, outputTail: maskText(e.outputTail || '') },
@@ -111,20 +114,45 @@ const hashOf = (abs) => {
 };
 
 // all files checked first; nothing is written when one of them conflicts → { status: 'applied' | 'conflict' |
-// 'empty', files, conflicts }
-export function applyPatch({ patch, workspace }) {
+// 'empty', files, conflicts }. immutablePaths (optional): defense-in-depth refusal if a patch touches a protected path
+const WIN = process.platform === 'win32';
+const normRel = (r) => (WIN ? String(r).toLowerCase() : String(r));
+const isSymlink = (abs) => {
+  try {
+    return fs.lstatSync(abs).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+const touchesImmutable = (rel, immutables) => {
+  if (!immutables || !immutables.length) return false;
+  const nr = normRel(rel);
+  return immutables.some((im) => {
+    const ni = normRel(im);
+    return nr === ni || nr.startsWith(`${ni}/`);
+  });
+};
+
+export function applyPatch({ patch, workspace, immutablePaths = [] }) {
   if (!patch || !Array.isArray(patch.files) || !patch.files.length) return { status: 'empty', files: [], conflicts: [] };
   if (patch.cut) return { status: 'conflict', files: [], conflicts: ['(the change was too large to keep whole)'] };
   const conflicts = [];
   const plan = [];
+  const seen = new Set();
   for (const f of patch.files) {
     const rel = relInside(workspace, f.rel);
-    if (!rel) {
+    if (!rel || touchesImmutable(rel, immutablePaths)) {
       conflicts.push(String(f.rel));
       continue;
     }
+    const rk = normRel(rel);
+    if (seen.has(rk)) {
+      conflicts.push(rel);
+      continue;
+    }
+    seen.add(rk);
     const abs = path.join(workspace, rel);
-    if (f.baseHash === 'dirty' || hashOf(abs) !== f.baseHash) conflicts.push(rel);
+    if (isSymlink(abs) || f.baseHash === 'dirty' || hashOf(abs) !== f.baseHash) conflicts.push(rel);
     else plan.push({ abs, rel, f });
   }
   if (conflicts.length) return { status: 'conflict', files: [], conflicts };

@@ -398,19 +398,40 @@ function anySignal(signals) {
   return ac.signal;
 }
 
-// kind: 'raid' (PARTY Ⅰ–Ⅲ) or 'swarm' (🐝: no planner, the agents organise themselves, server/swarm/);
+// kind: 'raid' (PARTY Ⅰ–Ⅲ), 'swarm' (🐝: no planner, the agents organise themselves, server/swarm/), or 'lab' (server/lab/);
 // swarm: { agents: 2–5, models: [modelRef | null per agent] } (null: the session's model)
-const ORCH_OFF = { enabled: false, authority: null, workflowId: null, kind: 'raid', swarm: null };
+const ORCH_OFF = { enabled: false, authority: null, workflowId: null, kind: 'raid', swarm: null, lab: null };
 const orchOf = (s) => ({ ...ORCH_OFF, ...(s.orch && typeof s.orch === 'object' ? s.orch : {}) });
 
-// {enabled?, authority?, workflowId?, kind?, swarm?} → a clean orch setting, or a 400
+// {enabled?, authority?, workflowId?, kind?, swarm?, lab?} → a clean orch setting, or a 400
 function cleanOrch(cur, body) {
   if (!body || typeof body !== 'object') throw httpError(400, 'err.orch.field', { field: 'orch' });
   const out = { ...cur };
   if (body.enabled !== undefined) out.enabled = !!body.enabled;
   if (body.kind !== undefined) {
-    if (!['raid', 'swarm'].includes(body.kind)) throw httpError(400, 'err.orch.field', { field: 'kind' });
+    if (!['raid', 'swarm', 'lab'].includes(body.kind)) throw httpError(400, 'err.orch.field', { field: 'kind' });
     out.kind = body.kind;
+  }
+  if (body.lab !== undefined) {
+    const lb = body.lab;
+    if (lb !== null && (typeof lb !== 'object' || Array.isArray(lb))) throw httpError(400, 'err.orch.field', { field: 'lab' });
+    if (lb === null) out.lab = null;
+    else {
+      const models = Array.isArray(lb.models) ? lb.models.filter((m) => typeof m === 'string' && m && m.length <= 200).slice(0, 6) : [];
+      const localModels = Array.isArray(lb.localModels) ? lb.localModels.filter((m) => typeof m === 'string' && m && m.length <= 200).slice(0, 6) : [];
+      models.forEach(requireCurrent);
+      localModels.forEach(requireCurrent);
+      out.lab = {
+        track: lb.track === 'optimize' ? 'optimize' : 'audit',
+        ...(models.length ? { models } : {}),
+        ...(localModels.length ? { localModels } : {}),
+        ...(lb.evaluator && typeof lb.evaluator === 'object' && !Array.isArray(lb.evaluator) ? { evaluator: lb.evaluator } : {}),
+        ...(lb.scope && typeof lb.scope === 'object' && !Array.isArray(lb.scope) ? { scope: lb.scope } : {}),
+        ...(Number.isInteger(Number(lb.maxGenerations)) ? { maxGenerations: Number(lb.maxGenerations) } : {}),
+        ...(Number.isInteger(Number(lb.branchWidth)) ? { branchWidth: Number(lb.branchWidth) } : {}),
+        ...(Number.isFinite(Number(lb.timeLimitMin)) ? { timeLimitMin: Number(lb.timeLimitMin) } : {}),
+      };
+    }
   }
   if (body.swarm !== undefined) {
     const sw = body.swarm;
@@ -703,9 +724,9 @@ export class SessionStore {
       runKind: run ? run.kind || 'turn' : null,
       running: run ? { turnId: run.turnId, startedAt: run.startedAt, origin: run.origin || null } : null,
       heroWork: heroWork(s, run, state, this.swarm),
-      // a running RAID or Swarm in numbers (server/gm/party.js: the same counts as GameMaster's party_read; its TODO's
+      // a running RAID, Swarm or LAB in numbers (server/gm/party.js: the same counts as GameMaster's party_read; its TODO's
       // "running" line, web/js/gm-todo.js)
-      ...((p) => (p ? { party: p } : {}))(run && (run.kind === 'orch' || run.kind === 'swarm') ? partyProgress(this, s, run) : null),
+      ...((p) => (p ? { party: p } : {}))(run && (run.kind === 'orch' || run.kind === 'swarm' || run.kind === 'lab') ? partyProgress(this, s, run) : null),
       kind: s.kind || 'chat',
       ...(s.kind === 'review' ? { review: reviewView(s) } : {}),
       // GameMaster (server/gm/host.js): on its own session, its state (shown, wake, held notices); on the others,
@@ -723,10 +744,11 @@ export class SessionStore {
       // the queue stopped sending by itself: a turn from it failed without a word (finish). Cleared by the next
       // turn sent another way
       queueHold: s.queueHold ? { at: s.queueHold.at, error: s.queueHold.error || '' } : null,
-      canSteer: s.kind !== 'character' && s.kind !== 'review' && (run ? !!run.inbox || this.deskOpen(s, run) || this.boardOpen(s, run) : this.steerable(model)),
+      canSteer: s.kind !== 'character' && s.kind !== 'review' && (run ? !!run.inbox || this.deskOpen(s, run) || this.boardOpen(s, run) || this.labOpen(s, run) : this.steerable(model)),
       // what TELL NOW does: steer (words for the running turn), desk (a question to the session's agent while a
-      // RAID works: askDesk) or board (a message on a Swarm's board: "@B …" for B, server/swarm/host.js post)
-      steerKind: run && run.kind === 'orch' ? 'desk' : run && run.kind === 'swarm' ? 'board' : 'steer',
+      // RAID works: askDesk), board (a message on a Swarm's board: "@B …" for B, server/swarm/host.js post), or
+      // lab (a steering note injected into the next generation's Problem Swarm / Diverge prompt, server/lab/host.js note)
+      steerKind: run && run.kind === 'orch' ? 'desk' : run && run.kind === 'swarm' ? 'board' : run && run.kind === 'lab' ? 'lab' : 'steer',
       rewinds: Array.isArray(s.rewinds) ? s.rewinds.slice(-15) : [],
       rewindSeq: s.rewindSeq || 0,
     };
@@ -1639,7 +1661,7 @@ export class SessionStore {
         return raid ? (raid.tasks || []).find((t) => t.id === id) || null : null;
       };
       for (const n of trackParty(run, ev, { raidTask })) this.childNote(s, 'party', n);
-      if (ev.type === 'swarm.start') {
+      if (ev.type === 'swarm.start' || ev.type === 'lab.start') {
         clearTimeout(run.partyTimer);
         run.partyTimer = limitTimer(run, (n) => this.runs.get(s.id) === run && this.childNote(s, 'party', n));
       }
@@ -1828,6 +1850,7 @@ export class SessionStore {
     if (!run) return null;
     if (text && pendingQuestions(s.id).length) return 'question';
     if (this.boardOpen(s, run)) return 'board';
+    if (this.labOpen(s, run)) return 'lab';
     if (this.deskOpen(s, run)) return 'desk';
     return run.inbox ? 'steer' : null;
   }
@@ -1843,6 +1866,13 @@ export class SessionStore {
     const route = this.steerRoute(s, run, item.text.trim());
     if (route === 'question') return { mode: 'question', ...this.answerQuestion(id, { id: pendingQuestions(s.id)[0].id, chat: item.text.trim() }) };
     if (route === 'board') return this.swarm.post(s, body);
+    if (route === 'lab') {
+      if (attachCount(item)) throw httpError(409, 'err.lab.textOnly');
+      const noteText = item.text.trim();
+      if (!noteText) throw httpError(400, 'err.lab.emptyNote');
+      const r = this.lab.note(s.id, noteText);
+      return { mode: 'lab', id: item.id, n: r.n };
+    }
     if (route === 'desk') return this.askDesk(s, run, body, uiLang);
     if (route !== 'steer') return this.enqueue(id, body, { uiLang, receipt });
     // GameMaster's TODO items on the words: in front of them, from its TODO (server/gm/host.js steerPicks)
@@ -1879,6 +1909,11 @@ export class SessionStore {
   boardOpen(s, run) {
     const sw = run && run.kind === 'swarm' && this.swarm ? this.swarm.swarmOf(s.id) : null;
     return !!(sw && !sw.ending);
+  }
+
+  labOpen(s, run) {
+    const lb = run && run.kind === 'lab' && this.lab ? this.lab.labOf(s.id) : null;
+    return !!(lb && !lb.over);
   }
 
   deskOpen(s, run) {
@@ -2079,7 +2114,7 @@ export class SessionStore {
     }
     // a PARTY turn (a RAID, a Swarm): its progress for GameMaster (meta.party, party_read) and the problems that wake it
     // (a failed task or merge, a stalled AI, every AI resting, 80 % of a Swarm's time limit: server/gm/party.js)
-    if (run.kind === 'orch' || run.kind === 'swarm') this.partyEvent(s, run, ev);
+    if (run.kind === 'orch' || run.kind === 'swarm' || run.kind === 'lab') this.partyEvent(s, run, ev);
     // a command that pushes with git: its CI is watched when GameMaster's CI watching is on (server/gm/ci.js)
     if (this.gm && (ev.type === 'tool.call' || ev.type === 'tool.result')) {
       try {

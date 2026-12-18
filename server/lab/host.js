@@ -40,12 +40,13 @@ const readJson = (file) => {
 export class LabHost {
   // settings: the model registry; runner: index.js runTurn; harnesses: for the refuter's JSON (structured.js);
   // runsDir: where runs are kept (tests: a temp folder); driverFor(spec, ctx): a driver for a run (tests: the mock)
-  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null } = {}) {
+  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null } = {}) {
     this.settings = settings;
     this.runner = runner;
     this.harnesses = harnesses;
     this.runsDir = runsDir;
     this.driverFor = driverFor;
+    this.searchProvider = typeof searchProvider === 'function' ? searchProvider : null;
     this.bySession = new Map();
     this.recent = new Map(); // run id → LabRun (the last few: adoption and reports read them from memory)
   }
@@ -75,19 +76,46 @@ export class LabHost {
     };
     const slots = refs(body.models).map((r) => this.slotOf(r));
     if (!slots.length) slots.push(this.slotOf(s.modelRef));
-    // D6 (a): local models (Ollama …) join the diverge slots when they are ready; one that is not is left out
-    for (const r of refs(body.localModels)) {
-      try {
-        const slot = this.slotOf(r);
-        slots.push({ ...slot, tier: 'local' });
-      } catch {
-        /* not ready: the run goes on with the others */
+    // D6 (a): local models (Ollama …) join the diverge slots when they are ready; one that is not is left out.
+    // When localModels is omitted and autoLocal !== false, ready local models registered in settings join automatically.
+    const explicitLocal = body.localModels !== undefined ? refs(body.localModels) : null;
+    const localSlots = [];
+    if (explicitLocal !== null) {
+      for (const r of explicitLocal) {
+        try {
+          const slot = this.slotOf(r);
+          localSlots.push({ ...slot, tier: 'local' });
+        } catch {
+          /* not ready: the run goes on with the others */
+        }
+      }
+    } else if (body.autoLocal !== false && this.settings && typeof this.settings.models === 'function') {
+      for (const m of this.settings.models()) {
+        if (!m || !m.ready || tierOf(m) !== 'local') continue;
+        if (slots.some((x) => x.modelRef === m.ref) || localSlots.some((x) => x.modelRef === m.ref)) continue;
+        localSlots.push({ modelRef: m.ref, provider: familyOf(m), tier: 'local', mock: m.provider === 'mock' });
+        if (localSlots.length >= 2) break;
       }
     }
-    const pool = [...refs(body.refuters).map((r) => this.slotOf(r)), ...slots].map((x) => ({ ref: x.modelRef, provider: x.provider, mock: x.mock }));
+    const mergedSlots = [];
+    for (const x of [...slots, ...localSlots]) {
+      if (!mergedSlots.some((y) => y.modelRef === x.modelRef)) mergedSlots.push(x);
+    }
+    // Keep at least one local slot if present even when frontier slots fill MODELS_MAX
+    let cappedSlots = mergedSlots.slice(0, MODELS_MAX);
+    const firstLocal = mergedSlots.find((x) => x.tier === 'local');
+    if (firstLocal && !cappedSlots.some((x) => x.tier === 'local')) cappedSlots = [...cappedSlots.slice(0, MODELS_MAX - 1), firstLocal];
+    const pool = [...refs(body.refuters).map((r) => this.slotOf(r)), ...cappedSlots].map((x) => ({ ref: x.modelRef, provider: x.provider, mock: x.mock }));
     const refuters = [];
     for (const p of pool) if (!refuters.some((q) => q.ref === p.ref)) refuters.push(p);
-    return { goal, contract, slots: slots.slice(0, MODELS_MAX), refuters, mock: slots.every((x) => x.mock) && refuters.every((x) => x.mock) };
+    return {
+      goal,
+      contract,
+      slots: cappedSlots,
+      refuters,
+      ...(typeof body.searchProvider === 'function' ? { searchProvider: body.searchProvider } : {}),
+      mock: cappedSlots.every((x) => x.mock) && refuters.every((x) => x.mock),
+    };
   }
 
   // one LAB as one turn. opts: { s, run, spec, emit, uiLang, approve, mode }
@@ -147,6 +175,20 @@ export class LabHost {
     return { stopped: true, run: lab.id };
   }
 
+  // stop a single running branch (accepts either a runId or a sessionId; sessionId opt enforces ownership)
+  stopBranch(runOrSessionId, branchId, { sessionId = null } = {}) {
+    const key = String(runOrSessionId || '').trim();
+    const lab = this.bySession.get(key) || this.recent.get(key) || null;
+    if (!lab || lab.over) throw new LabError('notRunning', {}, 409);
+    if (sessionId && lab.sessionId !== sessionId) throw new LabError('notRunning', {}, 409);
+    const res = lab.stopBranch(branchId);
+    if (!res.ok) {
+      if (res.code === 'branchNotFound') throw new LabError('branchNotFound', { branch: String(branchId || '').slice(0, 60) }, 404);
+      throw new LabError('branchNotRunning', { branch: String(branchId || '').slice(0, 60) }, 409);
+    }
+    return { stopped: true, run: lab.id, branch: res.branch };
+  }
+
   note(sessionId, text) {
     const lab = this.labOf(sessionId);
     if (!lab || lab.over) throw new LabError('notRunning', {}, 409);
@@ -171,7 +213,7 @@ export class LabHost {
       throw err;
     }
     const patch = readPatch(lab.dir, id);
-    const res = applyPatch({ patch, workspace: lab.raw.workspace });
+    const res = applyPatch({ patch, workspace: lab.raw.workspace, immutablePaths: lab.contract ? lab.contract.immutablePaths : [] });
     if (res.status === 'conflict') throw new LabError('adoptConflict', { files: res.conflicts.slice(0, 8).join(', ') }, 409);
     lab.adopted = { branch: id, files: res.files, at: Date.now() };
     lab.saveRun();

@@ -19,10 +19,14 @@ export const TRACKS = ['audit', 'optimize'];
 // hard caps of a contract's budgets (a request over them is refused, never cut down silently)
 export const BUDGET_CAPS = { maxGenerations: 10, branchWidth: 5, maxTotalBranches: 60, timeLimitMin: 240, stagnationLimit: 5 };
 export const BUDGET_DEFAULTS = { maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 30, stagnationLimit: 2 };
+const WIN = process.platform === 'win32';
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const PORT_WORD = new RegExp(`(^|[^\\d])${PROD_PORT}(?!\\d)`);
+const EXTRA_KEY_NAMES = /(?:^|[^\w.-])crunch-server\.json(?![\w-])/i;
 const MAX_PATHS = 50;
 const MAX_CMD = 2000;
+const HASH_SKIP = new Set(['.git', 'node_modules']);
+const HASH_MAX_FILES = 5000;
 
 export class LabError extends Error {
   // status: the HTTP status the routes answer with; key: err.lab.<code> (server/i18n.js)
@@ -44,7 +48,7 @@ export function relInside(root, p) {
   if (!s || s.length > 500 || s.includes('\0')) return null;
   const abs = path.resolve(root, s);
   const rel = path.relative(root, abs);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) return null;
   return slash(rel);
 }
 
@@ -54,11 +58,11 @@ export function checkCommand(cmd) {
   if (!s.trim()) return null;
   if (s.length > MAX_CMD) return { code: 'commandTooLong', why: 'the command is too long' };
   if (PORT_WORD.test(s)) return { code: 'prodPort', why: `port ${PROD_PORT} is the production server` };
-  if (KEY_NAMES.test(s)) return { code: 'keyFile', why: "it names one of Crunch Code's key files" };
+  if (KEY_NAMES.test(s) || EXTRA_KEY_NAMES.test(s)) return { code: 'keyFile', why: "it names one of Crunch Code's key files" };
   return null;
 }
 
-// an origin a run may reach (Phase 1: loopback only, any port but 3939)
+// an origin a run may reach (Phase 1–2: loopback only, any port but 3939, no embedded credentials)
 export function checkOrigin(origin) {
   let u;
   try {
@@ -67,6 +71,7 @@ export function checkOrigin(origin) {
     return { code: 'badOrigin' };
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return { code: 'badOrigin' };
+  if (u.username || u.password) return { code: 'badOrigin' };
   const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
   if (port === PROD_PORT) return { code: 'prodPort' };
   if (!LOOPBACK.has(u.hostname)) return { code: 'externalNotYet' };
@@ -97,18 +102,29 @@ export function normalizeScope(raw, { workspace, track }) {
     if (!Array.isArray(v) || v.length > MAX_PATHS) throw new LabError('badScope', { field });
     return v;
   };
+  const pathKey = (rel) => (WIN ? rel.toLowerCase() : rel);
   const allowedPaths = [];
+  const allowedSeen = new Set();
   for (const p of list(r.allowedPaths, 'allowedPaths')) {
     const rel = relInside(ws, p);
     if (!rel) throw new LabError('outsideRoots', { path: String(p).slice(0, 200) });
-    allowedPaths.push(rel);
+    const k = pathKey(rel);
+    if (!allowedSeen.has(k)) {
+      allowedSeen.add(k);
+      allowedPaths.push(rel);
+    }
   }
   const immutablePaths = [];
+  const immSeen = new Set();
   for (const p of list(r.immutablePaths, 'immutablePaths')) {
     const rel = relInside(ws, p);
     if (!rel) throw new LabError('outsideRoots', { path: String(p).slice(0, 200) });
     // (only read and hashed; the work folder itself is never the data folder, checked above)
-    if (!immutablePaths.includes(rel)) immutablePaths.push(rel);
+    const k = pathKey(rel);
+    if (!immSeen.has(k)) {
+      immSeen.add(k);
+      immutablePaths.push(rel);
+    }
   }
   const allowedOrigins = [];
   for (const o of list(r.allowedOrigins, 'allowedOrigins')) {
@@ -132,6 +148,16 @@ export function normalizeScope(raw, { workspace, track }) {
   if (track === 'optimize' && !evaluator.bench) throw new LabError('needBench');
   const budgets = {};
   for (const k of Object.keys(BUDGET_DEFAULTS)) budgets[k] = budgetOf(r.budgets, k);
+  // D7 (a): Reference Vault external search (crunch-search) is OFF by default; only runs with explicit searchAllowed: true
+  const searchAllowed = r.searchAllowed === true;
+  const openProblems = list(r.openProblems, 'openProblems')
+    .map((x) => (typeof x === 'string' ? x.trim().slice(0, 240) : ''))
+    .filter(Boolean)
+    .slice(0, 20);
+  const searchQueries = list(r.searchQueries, 'searchQueries')
+    .map((x) => (typeof x === 'string' ? x.trim().slice(0, 200) : ''))
+    .filter(Boolean)
+    .slice(0, 10);
   return {
     version: 1,
     approved: true,
@@ -146,17 +172,49 @@ export function normalizeScope(raw, { workspace, track }) {
     deniedOrigins: [`http://127.0.0.1:${PROD_PORT}`, `http://localhost:${PROD_PORT}`],
     evaluator,
     budgets,
+    searchAllowed,
+    ...(openProblems.length ? { openProblems } : {}),
+    ...(searchQueries.length ? { searchQueries } : {}),
     // D2 (a): one provider only is allowed; the refuter then has the same provider and the ledger says so
     allowSameProvider: r.allowSameProvider !== false,
     approvedAt: Number.isFinite(r.approvedAt) ? r.approvedAt : Date.now(),
   };
 }
 
+// hash one file or a whole directory (sorted relative entries) so protecting a directory in immutablePaths catches edits inside it
+function hashTarget(abs) {
+  const st = fs.lstatSync(abs);
+  if (st.isSymbolicLink()) return `symlink:${sha(fs.readlinkSync(abs))}`;
+  if (st.isFile()) return sha(fs.readFileSync(abs));
+  if (!st.isDirectory()) return null;
+  const h = crypto.createHash('sha256');
+  const stats = { files: 0 };
+  const walkHash = (dir, prefix = '') => {
+    const ents = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of ents) {
+      if (HASH_SKIP.has(e.name)) continue;
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      const full = path.join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        h.update(`L\t${rel}\t${fs.readlinkSync(full)}\n`);
+      } else if (e.isDirectory()) {
+        h.update(`D\t${rel}\n`);
+        walkHash(full, rel);
+      } else if (e.isFile()) {
+        if (++stats.files > HASH_MAX_FILES) throw new Error('immutable directory too large');
+        h.update(`F\t${rel}\t${sha(fs.readFileSync(full))}\n`);
+      }
+    }
+  };
+  walkHash(abs);
+  return `dir:${h.digest('hex')}`;
+}
+
 export function hashFiles(root, rels) {
   const out = {};
   for (const rel of rels) {
     try {
-      out[rel] = sha(fs.readFileSync(path.join(root, rel)));
+      out[rel] = hashTarget(path.join(root, rel));
     } catch {
       out[rel] = null;
     }

@@ -12,23 +12,41 @@ import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { detect, Worktrees, cleanupRecorded, removeWorktree } from '../orchestrator/worktree.js';
 import { extractJson, askJson } from '../orchestrator/structured.js';
-import { LabError } from './scope.js';
+import { LabError, relInside } from './scope.js';
+import { commandRefusal } from './evaluator.js';
 import { REFUTE_SCHEMA } from './refuter.js';
 
 export const LAB_WORKTREES = path.join(DATA_DIR, 'worktrees');
 export const DIVERGE_LENSES = ['leap', 'deep', 'test'];
+export const ALL_LENSES = ['leap', 'attack', 'deep', 'invent', 'test', 'check', 'lit'];
+export const LOCAL_LENSES = new Set(['leap', 'lit']);
+const WIN = process.platform === 'win32';
 const SKIP = new Set(['.git', 'node_modules']);
 const COPY_MAX_FILES = 20000;
 const COPY_MAX_BYTES = 300 * 1024 * 1024;
 const PATCH_MAX_BYTES = 4 * 1024 * 1024;
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const slash = (p) => String(p).replace(/\\/g, '/');
+const normRel = (r) => (WIN ? String(r).toLowerCase() : String(r));
+const CONFIRM_SCHEMA = {
+  type: 'object',
+  required: ['confirmed', 'reason'],
+  properties: {
+    confirmed: { type: 'boolean' },
+    reason: { type: 'string' },
+    narrowedRepro: { type: 'string' },
+    narrowedExpect: { type: 'string' },
+  },
+};
 
 export const LENSES = {
   leap: 'LEAP lens: leave the obvious path. Propose a different architecture, algorithm or attack class than the usual one, then try it.',
   deep: 'DEEP lens: pick the single most promising place and go deep: trace the code, boundary conditions, concurrency and edge cases precisely.',
   test: 'TEST lens: work from measurement. Write the smallest reproduction, test or micro benchmark first, then change what the numbers point at.',
   attack: 'ATTACK lens: look for counterexamples and ways the claim breaks.',
+  invent: 'INVENT/DESIGN lens: synthesize a compound chain from verified findings (audit) or cross over the strongest ideas from prior branches into a better design (optimize).',
+  check: 'CHECK lens: audit for specification violations, edge-case regressions, hidden side effects, or shortcuts that game tests or benchmarks.',
+  lit: 'LIT lens: cross-check hypotheses against the Reference Vault and repository docs to filter out documented intended behaviour and duplicates, and target unexplored surfaces.',
 };
 
 // the folder walk of a copy: relative paths of regular files (no .git, no node_modules, no links)
@@ -142,8 +160,11 @@ export class BranchPlace {
           const [st, ...rest] = line.split('\t');
           const file = rest[rest.length - 1];
           const rel = this.sub ? path.relative(this.sub, file) : file;
-          if (!rel || rel.startsWith('..')) continue;
-          if (st.startsWith('R')) changes.push({ rel: slash(this.sub ? path.relative(this.sub, rest[0]) : rest[0]), status: 'D' });
+          if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../')) continue;
+          if (st.startsWith('R')) {
+            const oldRel = this.sub ? path.relative(this.sub, rest[0]) : rest[0];
+            if (oldRel && oldRel !== '..' && !oldRel.startsWith(`..${path.sep}`) && !oldRel.startsWith('../')) changes.push({ rel: slash(oldRel), status: 'D' });
+          }
           changes.push({ rel: slash(rel), status: st[0] === 'D' ? 'D' : st[0] === 'A' || st[0] === 'R' || st[0] === 'C' ? 'A' : 'M' });
         }
       }
@@ -167,6 +188,12 @@ export class BranchPlace {
       if (ch.status !== 'D') {
         let buf;
         try {
+          // refuse symlinks and paths resolving outside the branch root (no symlink exfiltration into patches)
+          const lst = fs.lstatSync(abs);
+          if (lst.isSymbolicLink() || !lst.isFile()) continue;
+          const realRoot = fs.realpathSync(o.root);
+          const realAbs = fs.realpathSync(abs);
+          if (!relInside(realRoot, realAbs)) continue;
           buf = fs.readFileSync(abs);
         } catch {
           continue;
@@ -223,6 +250,12 @@ export class BranchPlace {
     } catch {
       /* gone */
     }
+    // re-check tracked places under this.root in case wt.removeAll / rmSync cleaned one that close() could not
+    const rootPrefix = normRel(path.resolve(this.root));
+    for (const p of [...this.gate.places]) {
+      const np = normRel(path.resolve(p));
+      if ((np === rootPrefix || np.startsWith(`${rootPrefix}${path.sep}`)) && !fs.existsSync(p)) this.gate.releasePlace(p);
+    }
   }
 
   // places still on disk (the test's "no worktree left")
@@ -250,7 +283,7 @@ export async function cleanupLabPlaces(record) {
 }
 
 // the prompt of one diverge branch
-export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null }) {
+export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [] }) {
   const L = [
     `You are one branch of a LAB run (generation ${gen}, ${kind}). Several branches with different lenses work on the same goal in separate copies of the project; each result is checked by the harness itself.`,
     LENSES[lens] || LENSES.leap,
@@ -263,6 +296,21 @@ export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', f
   } else {
     L.push('Track AUDIT: find a real defect. Write a reproduction command the harness can run from this folder: it must exit with code 0 only when the defect is shown. A claim without such a command is never accepted.');
   }
+  if (question) {
+    const qLines = [
+      `## Assigned Problem Swarm question (${question.id}, operator: ${question.operator || 'seed'})`,
+      `Title: ${question.title}`,
+      ...(question.targetSurface ? [`Target surface: ${question.targetSurface}`] : []),
+      ...(question.hypothesisClass ? [`Hypothesis class: ${question.hypothesisClass}`] : []),
+      ...(question.prompt ? [question.prompt] : []),
+      ...(Array.isArray(question.constraints) && question.constraints.length ? ['Constraints from prior generations:', ...question.constraints.map((c) => `- ${c}`)] : []),
+    ];
+    L.push(qLines.join('\n'));
+  }
+  if (findings.length && (lens === 'invent' || kind === 'chain' || kind === 'crossover')) {
+    L.push('## Verified findings so far (use as building blocks for chaining or crossover)', ...findings.slice(-6).map((f) => `- ${f.id}: ${f.title}${f.targetSurface ? ` (${f.targetSurface})` : ''}`));
+  }
+  if (vaultBlock) L.push(vaultBlock);
   if (kind === 'escape' && forbidden.length) L.push('## Forbidden (ESCAPE branch: these approaches and surfaces were tried and failed — choose something else)', ...forbidden.map((f) => `- ${f}`));
   if (closedDoors) L.push(closedDoors);
   if (notes.length) L.push('## Notes from the user for this generation', ...notes.map((n) => `- ${n}`));
@@ -271,7 +319,7 @@ export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', f
     'End your answer with one JSON object (a ```json block):',
     track === 'optimize'
       ? '{"title": "...", "summary": "what you changed and why", "approachTag": "short-kebab-tag", "targetSurface": "file or function"}'
-      : '{"title": "...", "summary": "...", "severity": "low|medium|high|critical", "approachTag": "short-kebab-tag", "targetSurface": "file, endpoint or function", "repro": "the command", "expect": "text its output shows when the defect is there (optional)"}',
+      : '{"title": "...", "summary": "...", "severity": "low|medium|high|critical", "approachTag": "short-kebab-tag", "targetSurface": "file, endpoint or function", "repro": "the command", "expect": "text its output shows when the defect is there (optional)", "chainedFrom": ["F-001"]}',
   );
   return L.join('\n\n');
 }
@@ -281,28 +329,95 @@ export function claimOf(text) {
   const v = extractJson(text);
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
   const s = (x, n) => (typeof x === 'string' ? x.slice(0, n) : '');
-  return { title: s(v.title, 200), summary: s(v.summary, 2000), severity: s(v.severity, 20), approachTag: s(v.approachTag, 80), targetSurface: s(v.targetSurface, 200), repro: s(v.repro, 2000), expect: s(v.expect, 500) };
+  const chainedFrom = Array.isArray(v.chainedFrom) ? v.chainedFrom.filter((x) => typeof x === 'string' && /^F-\d+$/.test(x)).slice(0, 6) : [];
+  return { title: s(v.title, 200), summary: s(v.summary, 2000), severity: s(v.severity, 20), approachTag: s(v.approachTag, 80), targetSurface: s(v.targetSurface, 200), repro: s(v.repro, 2000), expect: s(v.expect, 500), ...(chainedFrom.length ? { chainedFrom } : {}) };
 }
 
 const LAB_RULES = 'You are a branch of a Crunch Code LAB run. Work only in the current folder. The harness verifies everything you claim by running commands itself.';
+const CMD_TOOLS = new Set(['run_command', 'Bash', 'PowerShell', 'shell']);
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'write_file', 'edit_file', 'apply_patch', 'delete_file', 'move_file']);
+
+function extractAssistantText(messages) {
+  return (messages || [])
+    .filter((m) => m && m.role === 'assistant')
+    .map((m) => {
+      if (typeof m.content === 'string') return m.content;
+      if (Array.isArray(m.content)) return m.content.filter((p) => p && p.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+// wrap parent session's approve with a LAB branch fence: never allow data-folder full access, block commands violating
+// scope/fence, and block writes to protected immutablePaths or outside the branch folder
+export function branchApprove(baseApprove, { root, contract, repo = null } = {}) {
+  const imm = (contract && contract.immutablePaths) || [];
+  const hitsImmutable = (p) => {
+    const rel = relInside(root, p);
+    if (!rel) return true; // outside branch folder
+    const nr = normRel(rel);
+    return imm.some((im) => {
+      const ni = normRel(im);
+      return nr === ni || nr.startsWith(`${ni}/`);
+    });
+  };
+  const refuse = (opts) => {
+    if (!opts || !contract) return null;
+    const d = opts.details || {};
+    if (CMD_TOOLS.has(opts.tool)) {
+      const cmd = d.command || d.target || '';
+      const bad = commandRefusal(cmd, { root, contract, repo });
+      if (bad) return `LAB refused command: ${bad.why || bad.code}`;
+    } else if (WRITE_TOOLS.has(opts.tool)) {
+      const paths = Array.isArray(d.paths) && d.paths.length ? d.paths : d.path ? [d.path] : d.target ? [d.target] : [];
+      for (const p of paths) {
+        if (typeof p === 'string' && p.trim() && hitsImmutable(p)) return `LAB refused write to protected or out-of-branch path: ${p}`;
+      }
+    }
+    return null;
+  };
+  const fn = async (opts) => {
+    const why = refuse(opts);
+    if (why) {
+      if (opts && typeof opts.onBlocked === 'function') opts.onBlocked(why, opts.details || null);
+      return 'deny';
+    }
+    return typeof baseApprove === 'function' ? baseApprove(opts) : 'deny';
+  };
+  fn.check = async (opts) => {
+    const why = refuse(opts);
+    if (why) {
+      if (opts && typeof opts.onBlocked === 'function') opts.onBlocked(why, opts.details || null);
+      return 'deny';
+    }
+    return baseApprove && typeof baseApprove.check === 'function' ? baseApprove.check(opts) : 'allow';
+  };
+  fn.full = () => false; // never let a LAB branch reach Crunch Code's data folder
+  fn.mode = () => (baseApprove && typeof baseApprove.mode === 'function' ? baseApprove.mode() : 'ask');
+  return fn;
+}
 
 // the real driver. runner: index.js runTurn; settings: the model registry; harnesses: for askJson; approve: the
 // turn's approvals; mode(): the session's permission; sessionId; onEvent(branchId, ev): a branch's events (kept short)
 export function modelDriver({ runner, settings, harnesses, approve, mode, sessionId = null, onEvent = () => {} }) {
   return {
-    async diverge({ branch, prompt, root, signal }) {
+    async diverge({ branch, prompt, root, signal, contract, repo }) {
       const model = settings.resolve(branch.modelRef);
       if (!model) throw new Error(`unknown model ${branch.modelRef}`);
       let text = '';
+      const fenced = branchApprove(approve, { root, contract, repo });
       await runner({
         messages: [{ role: 'user', content: prompt }],
         emit: (ev) => {
-          if (ev.type === 'turn.end') text = String((ev.messages || []).filter((m) => m.role === 'assistant').map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n'));
-          else if (ev.type === 'text.delta') text += ev.text || '';
+          if (ev.type === 'turn.end') {
+            const final = extractAssistantText(ev.messages);
+            if (final) text = final;
+          } else if (ev.type === 'text.delta') text += ev.text || '';
           onEvent(branch.id, ev);
         },
         signal,
-        approve,
+        approve: fenced,
         workspace: root,
         model,
         effort: null,
@@ -320,6 +435,12 @@ export function modelDriver({ runner, settings, harnesses, approve, mode, sessio
       if (!model) throw new Error(`unknown model ${refuter.ref}`);
       const r = await askJson({ deps: { harnesses }, model, purpose: 'lab-refute', system: 'You refute candidates of a LAB run. You only read.', prompt, schema: REFUTE_SCHEMA, signal, workspace, emit: () => {}, approve: async () => 'deny', mockInput: null, noTools: true, singleAttempt: true });
       return r.value || { verdict: 'false_positive', reason: 'the refuter gave no usable answer' };
+    },
+    async confirm({ branch, prompt, signal, workspace }) {
+      const model = settings.resolve(branch.modelRef);
+      if (!model) return { confirmed: true, reason: 'model unavailable; harness re-check only' };
+      const r = await askJson({ deps: { harnesses }, model, purpose: 'lab-confirm', system: 'You confirm a LAB candidate by checking its minimal reproduction and constraints. Read only.', prompt, schema: CONFIRM_SCHEMA, signal, workspace, emit: () => {}, approve: async () => 'deny', mockInput: null, noTools: true, singleAttempt: true });
+      return r.value || { confirmed: false, reason: 'confirmation gave no usable answer' };
     },
   };
 }

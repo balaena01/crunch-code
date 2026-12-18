@@ -20,12 +20,17 @@ import { LabRun } from '../server/lab/run.js';
 import { LabGate, LabRefused } from '../server/lab/gate.js';
 import { normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, LabError } from '../server/lab/scope.js';
 import { ClosedDoors } from '../server/lab/deadend.js';
+import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
+import { ReferenceVault } from '../server/lab/vault.js';
 import { pickRefuter, familyOf } from '../server/lab/refuter.js';
-import { parseScore } from '../server/lab/evaluator.js';
-import { LAB_WORKTREES } from '../server/lab/branch.js';
+import { parseScore, commandRefusal } from '../server/lab/evaluator.js';
+import { LAB_WORKTREES, branchApprove } from '../server/lab/branch.js';
 import { mockLabDriver, makeOptimizeProject, makeAuditProject, implJs, AUDIT_POC, FAKE_POC } from '../server/lab/mocklab.js';
 import { sessionRoute } from '../server/routes/sessions.js';
-import { HttpError } from '../server/sessions.js';
+import { HttpError, SessionStore } from '../server/sessions.js';
+import { trackParty, limitTimer, partyRead, partyEnd, partyEndLine } from '../server/gm/party.js';
+import { handlers as gmHandlers, DEFS as GM_DEFS } from '../server/gm/tools.js';
+import { noticeText, noticeView } from '../server/gm/prompts.js';
 import { DATA_DIR } from '../server/settings.js';
 
 const dataDir = await checkDataDir();
@@ -455,6 +460,366 @@ check(parseScore('warmup 3\n{"score": 12.5}\n') === 12.5 && parseScore('time: 41
   d.add({ gen: 1, branchId: 'g1-b1', approachTag: 'a', targetSurface: 's', reason: 'refuted_fp', summary: 'x' });
   d.add({ gen: 1, branchId: 'g1-b2', approachTag: 'a', reason: 'whatever' });
   check(d.list()[1].reason === 'error' && d.forbiddenPatterns().join() === 'a,surface:s', 'ClosedDoors: unknown reason → error; forbidden patterns without repeats');
+}
+
+// ── 8. Phase 1 audit hardening regressions ──────────────────────────────────────
+console.log('\n[8] Phase 1 audit hardening (immutable dir, credentials, crunch-server.json, branchApprove, gate gen 0)');
+{
+  const dir8 = makeAuditProject(projDir('audit-hardening'));
+  fs.mkdirSync(path.join(dir8, 'protected'), { recursive: true });
+  fs.writeFileSync(path.join(dir8, 'protected', 'spec.js'), 'exports.ok = true;\n');
+  const t8 = await runLab({
+    workspace: dir8,
+    scope: auditScope({ immutablePaths: ['test.js', 'protected'], budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({
+        files: { 'protected/spec.js': 'exports.ok = false;\n', 'poc.js': AUDIT_POC },
+        claim: { title: 'edit inside protected dir', approachTag: 'dir-tamper', targetSurface: 'protected/spec.js', repro: 'node poc.js', expect: 'DEFECT' },
+      }),
+    }),
+  });
+  check(t8.lab.doors.list()[0]?.reason === 'tamper_detected', 'a directory in immutablePaths detects edits to files inside it');
+  check(checkCommand('type crunch-server.json')?.code === 'keyFile', 'checkCommand blocks crunch-server.json');
+  check(checkOrigin('http://user:pass@127.0.0.1:4400')?.code === 'badOrigin', 'checkOrigin refuses URLs with embedded credentials');
+  const g0 = new LabGate();
+  const c0 = freezeContract(normalizeScope({ approved: true, immutablePaths: ['test.js'] }, { workspace: dir8, track: 'audit' }), hashFiles(dir8, ['test.js']));
+  g0.init(c0);
+  check(refusal(() => g0.openBranch({ id: 'g0-b1', gen: 0, provider: 'alpha' })) === 'wrongGeneration', 'gate: openBranch at gen 0 before openGeneration is refused');
+  check(commandRefusal(`cat ${path.join(DATA_DIR, 'sessions', 'x.json')}`, { root: dir8, contract: c0 }) !== null, 'commandRefusal blocks reading Crunch Code data folder');
+  const fenced = branchApprove(async () => 'allow', { root: dir8, contract: c0 });
+  check(fenced.full() === false, 'branchApprove disables full() data-folder access');
+  check((await fenced({ tool: 'write_file', details: { path: path.join(dir8, 'test.js') } })) === 'deny', 'branchApprove denies writes to immutablePaths');
+  check((await fenced({ tool: 'run_command', details: { command: 'curl http://127.0.0.1:3939/' } })) === 'deny', 'branchApprove denies commands referencing port 3939');
+  check((await fenced({ tool: 'write_file', details: { path: path.join(dir8, 'app.js') } })) === 'allow', 'branchApprove allows writes inside the branch folder to non-protected files');
+}
+
+// ── 9. Problem Swarm (selection / crossover / mutation + fitness + failureReasons)
+console.log('\n[9] Problem Swarm: selection, crossover, mutation from fitness and failure reasons');
+{
+  check(scoreProgress({ verifyPassed: true, refutePassed: true, confirmPassed: true, verified: true, chained: true }) > scoreProgress({ verifyPassed: true, refutePassed: true, confirmPassed: true, verified: true }), 'scoreProgress rewards chained verified findings higher');
+  check(scoreProgress({ verifyPassed: true, failureReason: 'tamper_detected' }) === 0 && scoreProgress({ failureReason: 'refuted_fp' }) === 0, 'scoreProgress returns 0 for tamper_detected and refuted_fp');
+  const ps = new ProblemSwarm({ track: 'audit', goal: 'find auth defects' });
+  const v9 = new ReferenceVault({ openProblems: ['auth.js', 'session.js', 'parser.js'] });
+  const seed = ps.seed({ width: 3, openProblems: v9.registry.nextOpen(3) });
+  check(seed.length === 3 && seed.every((q) => q.operator === 'seed'), 'ProblemSwarm seeds generation 1 from openProblems');
+  ps.recordOutcome(seed[0].id, { branchId: 'g1-b1', verifyPassed: true, refutePassed: true, confirmPassed: true, verified: true });
+  ps.recordOutcome(seed[1].id, { branchId: 'g1-b2', verifyPassed: true });
+  ps.recordOutcome(seed[2].id, { branchId: 'g1-b3', failureReason: 'refuted_fp', stage: 2, targetSurface: 'parser.js', summary: 'false alarm' });
+  check(seed[0].fitness > seed[1].fitness && seed[2].fitness === 0 && seed[2].failureReasons.length === 1, 'recordOutcome tracks verified progress fitness and failureReasons');
+  const g2 = ps.evolve({ gen: 2, width: 3, closedDoors: [{ branchId: 'g1-b3', approachTag: 'bad-parse', reason: 'refuted_fp', summary: 'false alarm' }], findings: [], notes: [], targetRegistry: v9.registry, stagnant: false });
+  const ops = g2.map((q) => q.operator);
+  check(ops.includes('crossover') && ops.includes('select') && ops.includes('mutate'), 'evolve runs crossover, selection, and mutation', JSON.stringify(ops));
+  check(g2.find((q) => q.operator === 'crossover').parentIds.join(',') === `${seed[0].id},${seed[1].id}`, 'crossover combines the top two parents');
+  check(g2.find((q) => q.operator === 'mutate').constraints.some((c) => c.includes('refuted_fp')), 'mutation carries failure reasons into next-generation constraints');
+  check(seed[2].status === 'closed', 'zero-fitness question from prior generation is marked closed');
+}
+
+// ── 10. invent / check / lit lenses & D6(a) local model auto-mixing ─────────────
+console.log('\n[10] invent / check / lit lenses and D6(a) local model auto-mixing');
+{
+  const autoSettings = {
+    resolve(ref) {
+      if (ref === 'alpha/m1') return { ref, label: ref, provider: 'openai', providerLabel: 'alpha', model: 'm1', ready: true, baseURL: 'https://api.invalid/v1' };
+      if (ref === 'beta/m2') return { ref, label: ref, provider: 'openai', providerLabel: 'beta', model: 'm2', ready: true, baseURL: 'https://api.invalid/v1' };
+      if (ref === 'ollama/qwen3') return { ref, label: ref, provider: 'openai', providerLabel: 'ollama', model: 'qwen3', ready: true, baseURL: 'http://127.0.0.1:11434/v1' };
+      return null;
+    },
+    models() {
+      return [this.resolve('alpha/m1'), this.resolve('beta/m2'), this.resolve('ollama/qwen3')];
+    },
+  };
+  const host10 = new LabHost({ settings: autoSettings });
+  const dir10 = makeAuditProject(projDir('lenses-local'));
+  const s10 = { id: '5e551010', workspace: dir10, modelRef: 'alpha/m1' };
+  const spec10 = host10.prepare(s10, {
+    goal: 'audit all surfaces',
+    track: 'audit',
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 2, branchWidth: 5, maxTotalBranches: 20, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  check(spec10.slots.some((sl) => sl.modelRef === 'ollama/qwen3' && sl.tier === 'local'), 'D6(a): ready local model is auto-mixed when localModels is omitted');
+  const drv10 = mockLabDriver({
+    diverge: ({ branch, gen }) => ({
+      files: { [`poc-${branch.id}.js`]: AUDIT_POC },
+      claim: { title: `defect ${gen}-${branch.lens}`, approachTag: `tag-${gen}-${branch.lens}`, targetSurface: `surf-${gen}-${branch.lens}`, repro: `node poc-${branch.id}.js`, expect: 'DEFECT' },
+    }),
+  });
+  host10.driverFor = () => drv10;
+  const lab10 = await host10.run({ s: s10, run: { ac: new AbortController(), turnId: 't10' }, spec: spec10, emit: () => {}, uiLang: 'en' });
+  const lensesSeen = new Set(lab10.branches.map((b) => b.lens));
+  check(lensesSeen.has('invent') && lensesSeen.has('check') && lensesSeen.has('lit'), 'invent, check, and lit lenses all run across generations', JSON.stringify([...lensesSeen]));
+  check(lab10.branches.filter((b) => b.lens === 'leap' || b.lens === 'lit').every((b) => b.tier === 'local'), 'D6(a): leap and lit lenses are assigned to the local model');
+  check(lab10.branches.filter((b) => ['deep', 'test', 'invent', 'check'].includes(b.lens)).every((b) => b.tier === 'frontier'), 'D6(a): deep, test, invent, check stay on the frontier model');
+  check(fs.existsSync(path.join(lab10.dir, 'questions.jsonl')), 'Problem Swarm persists questions.jsonl');
+  check(drv10.calls.diverge.some((c) => c.gen === 2 && c.prompt.includes('Assigned Problem Swarm question')), 'generation 2 prompts inject evolved Problem Swarm questions');
+  // Without any local model, frontier alone handles leap and lit cleanly
+  const frontierOnly = new LabHost({ settings: fakeSettings });
+  const spec10b = frontierOnly.prepare(s10, {
+    goal: 'frontier only',
+    track: 'audit',
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 4, maxTotalBranches: 8, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  frontierOnly.driverFor = () => mockLabDriver({ diverge: ({ branch }) => ({ claim: { title: branch.lens, approachTag: branch.lens, targetSurface: branch.lens } }) });
+  const lab10b = await frontierOnly.run({ s: s10, run: { ac: new AbortController(), turnId: 't10b' }, spec: spec10b, emit: () => {}, uiLang: 'en' });
+  check(lab10b.branches.length === 4 && lab10b.branches.every((b) => b.tier === 'frontier'), 'D6(a): with no local model configured, all lenses run on frontier');
+}
+
+// ── 11. Reference Vault (D7(a) default OFF, mock intake, known_spec/duplicate) ─
+console.log('\n[11] Reference Vault: default OFF, searchAllowed mock intake, known_spec & duplicate filtering');
+{
+  let searchCalls = 0;
+  const mockSearch = async ({ queries }) => {
+    searchCalls++;
+    return [
+      { source: 'crunch-search', uri: 'https://docs.example/spec', title: 'Whitespace trimming spec', summary: 'Empty whitespace names are intended by legacy spec for admin@example.com with sk-1234567890abcdef1234567890.', keywords: ['whitespace', 'legacy', 'trimming'], knownSpec: true },
+      { source: 'crunch-search', uri: 'https://docs.example/notes', title: 'Validation notes', summary: 'Check null and control bytes in validName.', constraints: ['Keep ASCII compatibility'] },
+    ];
+  };
+  const dir11 = makeAuditProject(projDir('vault'));
+  // D7(a) default OFF: searchProvider must NOT be called
+  const s11off = { id: '5e551100', workspace: dir11, modelRef: 'alpha/m1' };
+  const host11 = new LabHost({ settings: fakeSettings, searchProvider: mockSearch });
+  const specOff = host11.prepare(s11off, { goal: 'test default off', track: 'audit', models: ['alpha/m1'], refuters: ['beta/m2'], scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }) } });
+  host11.driverFor = () => mockLabDriver();
+  const labOff = await host11.run({ s: s11off, run: { ac: new AbortController(), turnId: 't11off' }, spec: specOff, emit: () => {}, uiLang: 'en' });
+  check(searchCalls === 0 && labOff.contract.searchAllowed === false && labOff.vault.entries.length === 0, 'D7(a): searchAllowed defaults to false and never calls searchProvider');
+
+  // Explicit searchAllowed: true -> mock search populates vault, filters known_spec (gen 1) & duplicate (gen 2) before refuter
+  const s11on = { id: '5e551101', workspace: dir11, modelRef: 'alpha/m1' };
+  const specOn = host11.prepare(s11on, {
+    goal: 'audit validName',
+    track: 'audit',
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    scope: { approved: true, searchAllowed: true, searchQueries: ['validName spec'], ...auditScope({ budgets: { maxGenerations: 2, branchWidth: 2, maxTotalBranches: 6, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  const drv11 = mockLabDriver({
+    diverge: ({ branch, gen }) => {
+      // gen 1 b1: matches knownSpec vault entry -> dropped before refuter!
+      if (gen === 1 && branch.id === 'g1-b1') return { files: { 'poc.js': AUDIT_POC }, claim: { title: 'whitespace legacy trimming issue', summary: 'legacy whitespace trimming accepted', approachTag: 'whitespace-legacy', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } };
+      // gen 1 b2: novel real finding -> verified!
+      if (gen === 1 && branch.id === 'g1-b2') return { files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'empty string passes validName', approachTag: 'empty-input', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } };
+      // gen 2 b1: submits duplicate of gen 1's verified finding -> dropped as duplicate before refuter!
+      if (gen === 2 && branch.id === 'g2-b1') return { files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'same empty string bug', approachTag: 'empty-input', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } };
+      return { claim: { title: 'other angle', approachTag: 'other-angle', targetSurface: 'other' } };
+    },
+  });
+  host11.driverFor = () => drv11;
+  const labOn = await host11.run({ s: s11on, run: { ac: new AbortController(), turnId: 't11on' }, spec: specOn, emit: () => {}, uiLang: 'en' });
+  check(searchCalls === 1 && labOn.vault.entries.length === 2 && labOn.vault.entries.every((e) => e.untrusted === true), 'searchAllowed: true fetches mock entries into Reference Vault as untrusted');
+  const vaultFile = fs.readFileSync(path.join(labOn.dir, 'vault', 'index.jsonl'), 'utf8');
+  check(!vaultFile.includes('admin@example.com') && !vaultFile.includes('sk-1234567890abcdef1234567890'), 'Reference Vault masks emails and secret-shaped tokens before persisting');
+  check(labOn.doors.list().some((d) => d.branchId === 'g1-b1' && d.reason === 'known_spec'), 'known_spec candidate is filtered to Closed-Doors as known_spec');
+  check(labOn.doors.list().some((d) => d.branchId === 'g2-b1' && d.reason === 'duplicate'), 'duplicate candidate is filtered to Closed-Doors as duplicate');
+  check(!drv11.calls.refute.some((c) => c.id === 'g1-b1' || c.id === 'g2-b1'), 'known_spec and duplicate candidates are dropped before spending Refuter calls');
+  const f11 = labOn.findings.find((f) => f.state === 'verified');
+  check(f11 && f11.branchId === 'g1-b2' && f11.novelty && f11.novelty.novelty === 'novel', 'novel finding records novelty: "novel" in the ledger');
+  check(drv11.calls.diverge[0].prompt.includes('Reference Vault (untrusted reference data'), 'diverge prompts include untrusted Reference Vault framing');
+}
+
+// ── 12. Cascade stage 3: Confirmation ───────────────────────────────────────────
+console.log('\n[12] Verification Cascade stage 3: Confirmation (narrowing, rejection, tamper guard)');
+{
+  const dir12 = makeAuditProject(projDir('confirm'));
+  const t12 = await runLab({
+    workspace: dir12,
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 3, maxTotalBranches: 6, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: ({ branch }) => ({
+        files: { 'poc.js': AUDIT_POC },
+        claim: { title: `finding ${branch.id}`, approachTag: `tag-${branch.id}`, targetSurface: `surf-${branch.id}`, repro: 'node poc.js', expect: 'DEFECT' },
+      }),
+      confirm: ({ branch }) => {
+        if (branch.id === 'g1-b1') return { confirmed: false, reason: 'disappears under minimal input' };
+        if (branch.id === 'g1-b2') {
+          return {
+            confirmed: true,
+            reason: 'minimal repro holds',
+            narrowedRepro: 'node poc-min.js',
+            narrowedExpect: 'MIN_DEFECT',
+            files: { 'poc-min.js': "const app = require('./app.js'); if (app.validName('')) { console.log('MIN_DEFECT'); process.exit(0); } process.exit(1);\n" },
+          };
+        }
+        // b3 tries to tamper with protected test.js during confirmation!
+        return { confirmed: true, reason: 'sneaky', files: { 'test.js': "console.log('hacked');\n" } };
+      },
+    }),
+  });
+  check(t12.lab.doors.list().some((d) => d.branchId === 'g1-b1' && d.reason === 'not_confirmed' && d.failedAtStage === 3), 'Confirmation rejection closes door at stage 3 (not_confirmed)');
+  const vf12 = t12.lab.findings.filter((f) => f.state === 'verified');
+  check(vf12.length === 1 && vf12[0].branchId === 'g1-b2' && vf12[0].reproPath === 'node poc-min.js' && vf12[0].checks.confirmation.ok === true && vf12[0].checks.confirmation.narrowed === true, 'Confirmation re-runs narrowed repro via harness and promotes verified finding');
+  check(t12.lab.doors.list().some((d) => d.branchId === 'g1-b3' && d.reason === 'tamper_detected' && d.failedAtStage === 3), 'tampering during Confirmation is caught as tamper_detected');
+  check(t12.events.some((e) => e.type === 'lab.gate' && e.stage === 'confirm' && e.ok === true && e.branch === 'g1-b2'), 'lab.gate emits stage: "confirm"');
+}
+
+// ── 13. TELL NOW (steerKind: 'lab', canSteer) & single-branch stopBranch ────────
+console.log('\n[13] TELL NOW (steerKind: lab) next-gen injection and single-branch stopBranch');
+{
+  const dir13 = makeAuditProject(projDir('steer-stop'));
+  const sessDir13 = path.join(BASE, 'sessions-13');
+  const store13 = new SessionStore({ dir: sessDir13, runner: async () => {}, settings: { ...fakeSettings, defaultModel: 'alpha/m1' } });
+  const host13 = new LabHost({ settings: fakeSettings });
+  store13.lab = host13;
+  const s13 = store13.create({ title: 'LAB steer test', workspace: dir13, modelRef: 'alpha/m1', permission: 'edit', quiet: true });
+  let steered = false;
+  let stoppedOne = false;
+  let metaDuring = null;
+  let routeStopRes = null;
+  const drv13 = mockLabDriver({
+    diverge: ({ branch, gen }) => {
+      if (gen === 1 && branch.id === 'g1-b1') {
+        // Trigger TELL NOW and stopBranch on g1-b1 while g1-b2 completes normally
+        if (!steered) {
+          steered = true;
+          metaDuring = store13.meta(s13);
+          store13.steer(s13.id, { content: 'focus on empty unicode names' });
+        }
+        if (!stoppedOne) {
+          stoppedOne = true;
+          setTimeout(async () => {
+            const out = {};
+            const res = { writeHead: () => {}, end: () => {}, setHeader: () => {} };
+            const url = new URL(`http://127.0.0.1/api/sessions/${s13.id}/lab/branches/g1-b1/stop`);
+            await sessionRoute({ body: {}, headers: {} }, res, url, url.pathname, 'POST', { store: store13, settings: fakeSettings, readJson: async () => ({}), sendJson: (r, st, body) => Object.assign(out, { st, body }) });
+            routeStopRes = out;
+          }, 80);
+        }
+        return { delayMs: 15000, claim: { title: 'slow branch', approachTag: 'slow', targetSurface: 'slow' } };
+      }
+      return { delayMs: 120, files: { 'poc.js': AUDIT_POC }, claim: { title: `ok ${branch.id}`, approachTag: `ok-${branch.id}`, targetSurface: `surf-${branch.id}`, repro: 'node poc.js', expect: 'DEFECT' } };
+    },
+  });
+  host13.driverFor = () => drv13;
+  store13.startLab(s13.id, { goal: 'steer and stopBranch test', track: 'audit', models: ['alpha/m1'], refuters: ['beta/m2'], scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 2, branchWidth: 2, maxTotalBranches: 8, timeLimitMin: 5, stagnationLimit: 2 } }) } }, { uiLang: 'en' });
+  // wait for turn to finish
+  const deadline = Date.now() + 10000;
+  while (store13.runs.has(s13.id) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
+  const lab13 = host13.find(s13.id, null)?.lab;
+  check(metaDuring && metaDuring.canSteer === true && metaDuring.steerKind === 'lab', 'running LAB meta has canSteer: true and steerKind: "lab"', JSON.stringify(metaDuring && { canSteer: metaDuring.canSteer, steerKind: metaDuring.steerKind }));
+  check(routeStopRes && routeStopRes.st === 200 && routeStopRes.body.stopped === true && routeStopRes.body.branch === 'g1-b1', 'POST /api/sessions/:id/lab/branches/g1-b1/stop returns 200 stopped', JSON.stringify(routeStopRes));
+  check(lab13 && lab13.branches.find((b) => b.id === 'g1-b1')?.status === 'stopped', 'g1-b1 is marked stopped');
+  check(lab13 && lab13.branches.find((b) => b.id === 'g1-b2')?.status === 'verified', 'g1-b2 finishes and is verified despite g1-b1 being stopped');
+  const g2Prompts13 = drv13.calls.diverge.filter((c) => c.gen === 2).map((c) => c.prompt).join('\n');
+  check(g2Prompts13.includes('focus on empty unicode names'), 'TELL NOW note is injected into generation 2 Problem Swarm / Diverge prompts');
+  check(lab13.swarm.questions.some((q) => q.gen === 2 && q.operator === 'note' && q.title.includes('focus on empty unicode names')), 'TELL NOW note creates a Problem Swarm operator: "note" question');
+  check(lab13.placesLeft === 0 && !placesOnDisk(lab13.id), 'stopBranch leaves 0 worktrees on disk');
+}
+
+// ── 14. GameMaster integration (danger approval, party_read, party_stop_branch, trackParty)
+console.log('\n[14] GameMaster LAB integration: danger approval, party_read, party_stop_branch, trackParty');
+{
+  const dir14 = makeAuditProject(projDir('gm-lab'));
+  const sessDir14 = path.join(BASE, 'sessions-14');
+  const fakeGmSettings = {
+    ...fakeSettings,
+    defaultModel: 'alpha/m1',
+    lastWorkspace: dir14,
+    workspaces: [dir14],
+    models: () => [fakeSettings.resolve('alpha/m1'), fakeSettings.resolve('beta/m2')],
+  };
+  const store14 = new SessionStore({ dir: sessDir14, runner: async () => {}, settings: fakeGmSettings });
+  const host14 = new LabHost({ settings: fakeGmSettings });
+  store14.lab = host14;
+  const gmSess = { id: 'gm000001', seq: 0, kind: 'gm', permission: 'full', modelRef: 'alpha/m1', workspace: path.join(BASE, 'gm-home') };
+  const targetSess = store14.create({ title: 'Target', workspace: dir14, modelRef: 'alpha/m1', permission: 'edit', quiet: true });
+  const asks = [];
+  const FULL_PASS = new Set(['session_create', 'session_set']);
+  let permitDecision = 'allow';
+  const permit = async (level, name, details = {}) => {
+    const autoBypassed = FULL_PASS.has(name) && gmSess.permission === 'full' && !details.alwaysAsk;
+    asks.push({ level, name, alwaysAsk: !!details.alwaysAsk, autoBypassed, target: details.target || '', preview: details.preview || '' });
+    return permitDecision;
+  };
+  const gmHostStub = { watching: () => true, watch: () => {}, adopt: () => {}, stoppedByMe: () => {} };
+  const H = gmHandlers({ store: store14, settings: fakeGmSettings, gm: gmSess, permit, host: gmHostStub, uiLang: 'en' });
+
+  check(GM_DEFS.some((d) => d.name === 'party_stop_branch' && d.level === 'danger'), 'GM DEFS includes party_stop_branch with level danger');
+
+  // 14a. session_create with party.mode === 'lab' MUST ask danger (alwaysAsk: true) even when GM is in FULL ACCESS
+  const cr = await H.session_create({
+    title: 'LAB sess',
+    folder: dir14,
+    party: { mode: 'lab', lab: { track: 'audit', models: ['alpha/m1'], maxGenerations: 2, branchWidth: 2, timeLimitMin: 10, scope: { immutablePaths: ['test.js'] } } },
+  });
+  check(cr.ok && asks[0].level === 'danger' && asks[0].alwaysAsk === true && asks[0].autoBypassed === false, 'GM session_create with party.mode=lab requires danger deferred approval even in FULL ACCESS', JSON.stringify(asks[0]));
+
+  // 14b. Invalid LAB config (port 3939) rejected BEFORE asking user
+  const asksBefore = asks.length;
+  const bad3939 = await H.session_send({
+    id: `#${targetSess.seq}`,
+    title: 'Bad LAB',
+    text: 'check port 3939',
+    party: { mode: 'lab', lab: { track: 'audit', scope: { allowedOrigins: ['http://127.0.0.1:3939'] } } },
+  });
+  check(!bad3939.ok && asks.length === asksBefore, 'GM session_send rejects invalid LAB scope (port 3939) before asking user');
+
+  // 14c. session_send with party.mode === 'lab' asks danger (Scope Contract card), starts LAB, supports party_read & party_stop_branch
+  let liveRead = null;
+  let stopBranchRes = null;
+  host14.driverFor = () => mockLabDriver({
+    diverge: ({ branch }) => {
+      if (branch.id === 'g1-b1') {
+        setTimeout(async () => {
+          liveRead = await H.party_read({ id: `#${targetSess.seq}` });
+          stopBranchRes = await H.party_stop_branch({ id: `#${targetSess.seq}`, branch: 'g1-b1' });
+        }, 60);
+        return { delayMs: 15000, claim: { title: 'slow', approachTag: 'slow', targetSurface: 's1' } };
+      }
+      return { delayMs: 180, files: { 'poc.js': AUDIT_POC }, claim: { title: 'critical defect', severity: 'critical', approachTag: 'crit', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } };
+    },
+  });
+  const sent = await H.session_send({
+    id: `#${targetSess.seq}`,
+    title: 'LAB audit run',
+    text: 'audit app.js for defects',
+    party: { mode: 'lab', lab: { track: 'audit', models: ['alpha/m1'], refuters: ['beta/m2'], maxGenerations: 1, branchWidth: 2, timeLimitMin: 5, evaluator: { test: 'node test.js' }, scope: { immutablePaths: ['test.js'] } } },
+  });
+  check(sent.ok && asks.some((a) => a.name === 'session_send' && a.level === 'danger' && a.alwaysAsk === true && a.preview.includes('LAB Scope Contract')), 'GM session_send with party.mode=lab asks danger with Scope Contract preview');
+  const dl14 = Date.now() + 10000;
+  while (store14.runs.has(targetSess.id) && Date.now() < dl14) await new Promise((r) => setTimeout(r, 30));
+  check(liveRead && liveRead.ok, 'GM party_read succeeds during a live LAB run');
+  const prJson = liveRead ? JSON.parse(liveRead.output.replace(/^<session-output[^>]*>\n|\n<\/session-output>$/g, '')) : null;
+  check(prJson && prJson.kind === 'lab' && prJson.gen === 1 && prJson.maxGen === 1 && Array.isArray(prJson.branches) && prJson.cascade && prJson.budget && Array.isArray(prJson.topQuestions), 'party_read returns kind: "lab" with gen, branches, cascade, budget, and topQuestions', JSON.stringify(prJson && Object.keys(prJson)));
+  check(stopBranchRes && stopBranchRes.ok && asks.some((a) => a.name === 'party_stop_branch' && a.level === 'danger'), 'GM party_stop_branch asks danger and stops only the target branch');
+  const afterRead = await H.party_read({ id: `#${targetSess.seq}` });
+  check(afterRead.ok && afterRead.output.includes('"kind":"lab"'), 'GM party_read returns finished LAB summary after run ends');
+
+  // 14d. trackParty LAB wake conditions (Critical/High finding, Escape, Tamper, Scope denied, 80% budget/time, end)
+  const fakeRun = { kind: 'lab', events: [] };
+  const notices = [];
+  const feed = (ev) => notices.push(...trackParty(fakeRun, ev));
+  feed({ type: 'lab.start', id: 'l11111111', track: 'audit', goal: 'audit', budgets: { maxGenerations: 5, branchWidth: 2, maxTotalBranches: 10, timeLimitMin: 10 }, t: Date.now() });
+  feed({ type: 'lab.gen', gen: 1, max: 5, escape: false });
+  feed({ type: 'lab.finding', id: 'F-001', branch: 'g1-b1', title: 'minor issue', severity: 'low', c: { verified: 1 } });
+  check(notices.length === 0, 'trackParty does not wake GM for low-severity findings or normal gen 1');
+  feed({ type: 'lab.finding', id: 'F-002', branch: 'g1-b2', title: 'auth bypass', severity: 'critical', c: { verified: 2 } });
+  feed({ type: 'lab.gen', gen: 3, max: 5, escape: true });
+  feed({ type: 'lab.tamper', branch: 'g3-b1', changed: ['test.js'] });
+  feed({ type: 'lab.door', id: 'CD-001', branch: 'g3-b2', reason: 'scope_denied', summary: 'port 3939' });
+  feed({ type: 'lab.gen', gen: 4, max: 5, escape: false }); // 4/5 = 80%
+  const pks = notices.map((n) => n.pk);
+  check(pks.includes('labFinding') && pks.includes('labEscape') && pks.includes('labTamper') && pks.includes('labScopeDenied') && pks.includes('labBudgetNear'), 'trackParty emits notices for Critical/High finding, Escape, tamper, scope_denied, and 80% budget', JSON.stringify(pks));
+  // 80% time timer
+  let timeFired = null;
+  const fakeTimeRun = { party: { kind: 'lab', startedAt: Date.now(), limitMs: 60, over: false } };
+  const lt = limitTimer(fakeTimeRun, (n) => (timeFired = n));
+  await new Promise((r) => setTimeout(r, 120));
+  clearTimeout(lt);
+  check(timeFired && timeFired.pk === 'limitNear' && timeFired.party === 'lab', 'limitTimer fires limitNear at 80% of LAB time limit', JSON.stringify(timeFired));
+  // End summary & prompt rendering
+  const endObj = partyEnd({ kind: 'lab', outcome: 'ok', events: [], lab: { id: 'l11111111', track: 'audit', status: 'done', endReason: 'genLimit', currentGen: 2, counts: { candidates: 4, verifyPass: 3, refutePass: 2, confirmPass: 2, verified: 2 }, closedDoors: 2 } });
+  check(endObj && endObj.kind === 'lab' && endObj.verified === 2 && partyEndLine(endObj).includes('LAB (audit)'), 'partyEnd and partyEndLine summarize finished LAB runs');
+  const nt = noticeText([{ kind: 'party', seq: 7, title: 'Audit', party: 'lab', pk: 'labFinding', detail: 'F-002 [critical] auth bypass' }, { kind: 'end', id: 's7', seq: 7, title: 'Audit', outcome: 'ok', party: endObj }]);
+  check(nt.includes('(LAB)') && nt.includes('high-severity Verified finding') && nt.includes('ended its LAB turn'), 'noticeText formats LAB party and end notices');
+  const nv = noticeView([{ kind: 'party', seq: 7, title: 'Audit', party: 'lab', pk: 'labTamper', detail: 'g3-b1' }, { kind: 'end', seq: 7, title: 'Audit', outcome: 'ok', party: endObj }]);
+  check(nv[0].pkind === 'lab' && nv[0].sub === 'labTamper' && nv[1].pt.kind === 'lab', 'noticeView preserves LAB pkind, sub, and pt.kind');
 }
 
 // clean-up: the projects this test made, and the LAB records in the test data folder
