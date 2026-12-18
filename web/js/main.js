@@ -4460,7 +4460,8 @@ async function boot() {
   }
   const open = hub.open();
   const fromHash = hub.get(location.hash.slice(1));
-  const pick = fromHash || (last && open.find((s) => s.id === last)) || [...open].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const gm = hub.gm();
+  const pick = fromHash || (gm && !gm.archived ? gm : null) || (last && open.find((s) => s.id === last)) || [...open].sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (pick) await focusSession(pick.id);
   else await ensureSession();
   if (settings.ultimate) applyUltimate(!!fromHash || pick?.state === 'blocked');
