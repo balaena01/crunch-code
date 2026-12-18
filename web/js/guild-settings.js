@@ -29,6 +29,9 @@ export class GuildSettings {
     const bad = bench.find((x) => typeof x !== 'string' || !BENCH_REF.test(x));
     if (bad !== undefined) errs.push(t('guild.bench.err.bad', { ref: String(bad) }));
     if (bench.length > BENCH_MAX) errs.push(t('guild.bench.err.many', { max: BENCH_MAX }));
+    if (d.tasterDraftText && new TextEncoder().encode(d.tasterDraftText).length > 32768) {
+      errs.push(t('guild.set.err.tasterTooLarge', { kb: 32 }));
+    }
     return errs;
   }
 
@@ -259,6 +262,8 @@ export class GuildSettings {
     swNum(t('guild.set.spMB'), t('guild.set.spMBHelp'), 'savepointMB', { min: 10, max: 1000000, suffix: 'MB' });
     swNum(t('guild.set.spBigMB'), t('guild.set.spBigMBHelp'), 'savepointBigMB', { min: 1, max: 4096, suffix: 'MB' });
 
+    this.renderLabTaster(d, c, touch);
+
     B.append(sec(t('guild.set.show'), null));
     B.append(
       row(
@@ -360,6 +365,18 @@ export class GuildSettings {
   async saveSettings() {
     const d = this.drafts.settings;
     const v = clone(d.value);
+    const lt = (v.lab && v.lab.taster) || {};
+    const tasterOut = {
+      enabled: !!lt.enabled,
+      chefModelRef: lt.chefModelRef || null,
+      tasterModelRef: lt.tasterModelRef || null,
+      personaMode: lt.personaMode || 'default',
+    };
+    if (typeof d.tasterDraftText === 'string' && d.tasterDraftText.trim()) tasterOut.personaText = d.tasterDraftText;
+    else if (d.tasterClearText) tasterOut.clearPersonaText = true;
+    if (typeof d.tasterDraftFile === 'string' && d.tasterDraftFile.trim()) tasterOut.personaFile = d.tasterDraftFile.trim();
+    else if (d.tasterClearFile) tasterOut.clearPersonaFile = true;
+    v.lab = { taster: tasterOut };
     const r = await this.put(`${API}/config`, v);
     this.cache.config = r && typeof r === 'object' && 'maxParallel' in r ? r : v;
     if (d.benchDirty) {
@@ -371,6 +388,182 @@ export class GuildSettings {
     delete this.drafts.settings;
     delete this.cache.backstage; // what each job uses now is read again next time
     this.onChanged('config', this.cache.config);
+  }
+
+  // LAB Meta Layer: Chef → Taster settings (write-only custom persona protection)
+  renderLabTaster(d, c, touch) {
+    const B = this.body;
+    if (!c.lab || typeof c.lab !== 'object') c.lab = clone(CONFIG_DEFAULTS.lab);
+    if (!c.lab.taster || typeof c.lab.taster !== 'object') c.lab.taster = clone(CONFIG_DEFAULTS.lab.taster);
+    const lt = c.lab.taster;
+    B.append(sec(t('guild.set.lab'), t('guild.set.labHelp')));
+
+    B.append(
+      row(
+        t('guild.set.tasterEnabled'),
+        t('guild.set.tasterEnabledHelp'),
+        this.toggle(!!lt.enabled, (on) => {
+          lt.enabled = on;
+          touch();
+        }),
+      ),
+    );
+
+    const mode = ['default', 'text', 'file'].includes(lt.personaMode) ? lt.personaMode : 'default';
+    lt.personaMode = mode;
+    B.append(
+      row(
+        t('guild.set.tasterMode'),
+        t('guild.set.tasterModeHelp'),
+        this.seg(
+          ['default', 'text', 'file'].map((k) => ({ value: k, label: t(`guild.set.tasterMode.${k}`), title: t(`guild.set.tasterMode.${k}.help`) })),
+          mode,
+          (val) => {
+            lt.personaMode = val;
+            touch();
+            this.rerender();
+          },
+        ),
+      ),
+    );
+
+    if (mode === 'text') {
+      const badgeText = d.tasterClearText
+        ? t('guild.set.tasterClearPending')
+        : d.tasterDraftText && d.tasterDraftText.trim()
+          ? t('guild.set.tasterDraftReady', { n: Array.from(d.tasterDraftText).length })
+          : lt.hasPersonaText
+            ? t('guild.set.tasterSaved', { n: lt.personaTextLength || 0 })
+            : t('guild.set.tasterNotSet');
+      const badgeCls = d.tasterClearText ? 'gd-tag ro' : d.tasterDraftText || lt.hasPersonaText ? 'gd-tag writes' : 'gd-tag';
+      const ta = h('textarea.gd-textarea', {
+        rows: 4,
+        value: d.tasterDraftText || '',
+        placeholder: t(lt.hasPersonaText ? 'guild.set.tasterTextOverwritePh' : 'guild.set.tasterTextPh'),
+        on: {
+          input: (ev) => {
+            d.tasterDraftText = ev.target.value;
+            if (d.tasterDraftText.trim()) d.tasterClearText = false;
+            touch();
+          },
+        },
+      });
+      const fileIn = h('input', {
+        type: 'file',
+        accept: '.md,.txt,.text,text/plain,text/markdown',
+        hidden: true,
+        on: {
+          change: async (ev) => {
+            const f = ev.target.files && ev.target.files[0];
+            if (!f) return;
+            try {
+              const txt = await f.text();
+              d.tasterDraftText = txt;
+              d.tasterClearText = false;
+              touch();
+              this.rerender();
+            } catch {
+              /* ignore unreadable file */
+            }
+          },
+        },
+      });
+      const loadBtn = h('button.chip.mini', { type: 'button', on: { click: () => fileIn.click() } }, t('guild.set.tasterLoadFile'));
+      const canClear = !!(lt.hasPersonaText || (d.tasterDraftText && d.tasterDraftText.trim()));
+      const clearBtn = h(
+        'button.chip.mini.danger',
+        {
+          type: 'button',
+          disabled: !canClear,
+          on: {
+            click: () => {
+              d.tasterDraftText = '';
+              d.tasterClearText = !!lt.hasPersonaText;
+              touch();
+              this.rerender();
+            },
+          },
+        },
+        t('guild.set.tasterClear'),
+      );
+      const box = h('div.gd-taster-box', h('div.gd-taster-bar', h(`span.${badgeCls}`, badgeText), loadBtn, clearBtn, fileIn), ta);
+      B.append(row(t('guild.set.tasterText'), t('guild.set.tasterTextHelp'), box, 'stack'));
+    }
+
+    if (mode === 'file') {
+      const badgeText = d.tasterClearFile
+        ? t('guild.set.tasterClearPending')
+        : d.tasterDraftFile && d.tasterDraftFile.trim()
+          ? t('guild.set.tasterFilePending')
+          : lt.hasPersonaFile
+            ? t(lt.personaFileOk ? 'guild.set.tasterFileSavedOk' : 'guild.set.tasterFileSavedMissing', { name: lt.personaFileName || '-' })
+            : t('guild.set.tasterNotSet');
+      const badgeCls = d.tasterClearFile || (lt.hasPersonaFile && !lt.personaFileOk && !d.tasterDraftFile) ? 'gd-tag ro' : d.tasterDraftFile || lt.hasPersonaFile ? 'gd-tag writes' : 'gd-tag';
+      const pathIn = this.input(
+        d.tasterDraftFile || '',
+        (val) => {
+          d.tasterDraftFile = val;
+          if (val.trim()) d.tasterClearFile = false;
+          touch();
+        },
+        { fid: 'set.lab.tasterFile', mono: true, placeholder: t('guild.set.tasterFilePh'), cls: 'gd-input.wide', maxLength: 500 },
+      );
+      const canClear = !!(lt.hasPersonaFile || (d.tasterDraftFile && d.tasterDraftFile.trim()));
+      const clearBtn = h(
+        'button.chip.mini.danger',
+        {
+          type: 'button',
+          disabled: !canClear,
+          on: {
+            click: () => {
+              d.tasterDraftFile = '';
+              d.tasterClearFile = !!lt.hasPersonaFile;
+              touch();
+              this.rerender();
+            },
+          },
+        },
+        t('guild.set.tasterClear'),
+      );
+      const box = h('div.gd-taster-box', h('div.gd-taster-bar', h(`span.${badgeCls}`, badgeText), clearBtn), pathIn);
+      B.append(row(t('guild.set.tasterFile'), t('guild.set.tasterFileHelp'), box, 'stack'));
+    }
+
+    const models = this.models();
+    const modelOpts = (cur) => {
+      const opts = [{ value: '', label: `✦ ${t('guild.set.tasterModelAuto')}` }];
+      if (models.length) {
+        opts.push({
+          group: t('guild.bs.models'),
+          items: models.map((m) => ({
+            value: m.modelRef,
+            label: `${m.providerLabel || provOf(m.modelRef)} · ${m.label || m.modelRef}${m.ready === false ? ` (${m.reason || t('guild.bs.notReady')})` : ''}`,
+          })),
+        });
+      }
+      if (cur && !models.some((m) => m.modelRef === cur)) opts.push({ value: cur, label: `⚠ ${cur}` });
+      return opts;
+    };
+    B.append(
+      row(
+        t('guild.set.chefModel'),
+        t('guild.set.chefModelHelp'),
+        select(modelOpts(lt.chefModelRef), lt.chefModelRef || '', (val) => {
+          lt.chefModelRef = val || null;
+          touch();
+        }),
+      ),
+    );
+    B.append(
+      row(
+        t('guild.set.tasterModel'),
+        t('guild.set.tasterModelHelp'),
+        select(modelOpts(lt.tasterModelRef), lt.tasterModelRef || '', (val) => {
+          lt.tasterModelRef = val || null;
+          touch();
+        }),
+      ),
+    );
   }
 
   // the backstage model (server/backstage.js): a model for small jobs, 'auto' by default. "Now" says which model

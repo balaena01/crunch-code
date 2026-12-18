@@ -40,15 +40,21 @@ const readJson = (file) => {
 export class LabHost {
   // settings: the model registry; runner: index.js runTurn; harnesses: for the refuter's JSON (structured.js);
   // runsDir: where runs are kept (tests: a temp folder); driverFor(spec, ctx): a driver for a run (tests: the mock)
-  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null } = {}) {
+  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null, tasterConfig = null } = {}) {
     this.settings = settings;
     this.runner = runner;
     this.harnesses = harnesses;
     this.runsDir = runsDir;
     this.driverFor = driverFor;
     this.searchProvider = typeof searchProvider === 'function' ? searchProvider : null;
+    this.tasterConfig = tasterConfig;
     this.bySession = new Map();
     this.recent = new Map(); // run id → LabRun (the last few: adoption and reports read them from memory)
+  }
+
+  getTasterConfig() {
+    if (typeof this.tasterConfig === 'function') return this.tasterConfig();
+    return this.tasterConfig && typeof this.tasterConfig === 'object' ? this.tasterConfig : null;
   }
 
   // a model ref → a slot { modelRef, provider (family), tier, mock }
@@ -114,6 +120,7 @@ export class LabHost {
       slots: cappedSlots,
       refuters,
       ...(typeof body.searchProvider === 'function' ? { searchProvider: body.searchProvider } : {}),
+      ...(body.taster && typeof body.taster === 'object' ? { taster: body.taster } : {}),
       mock: cappedSlots.every((x) => x.mock) && refuters.every((x) => x.mock),
     };
   }
@@ -239,6 +246,16 @@ export class LabHost {
       closedDoors: (st.closedDoors || []).map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
       questions: [],
       vault: { searchAllowed: false, count: 0, entries: [] },
+      tasting: (st.tasting || []).slice(-10).map((t) => ({
+        gen: t.gen,
+        chefModel: t.chefModel || null,
+        tasterModel: t.tasterModel || null,
+        personaMode: t.personaMode || 'default',
+        usedCustomPersona: !!t.usedCustomPersona,
+        dish: maskText(t.dish || ''),
+        feedback: maskText(t.feedback || ''),
+        createdAt: t.createdAt || null,
+      })),
       placesLeft: r.placesLeft,
       pendingApprovals: 0,
       over: r.status !== 'running',
@@ -333,7 +350,7 @@ export class LabHost {
     } catch {
       /* none */
     }
-    return { id: rec.id, goal: rec.goal, track: rec.track, findings: readJsonl(path.join(dir, 'findings.jsonl')), evidence, closedDoors: readJsonl(path.join(dir, 'closed-doors.jsonl')), generations: readJsonl(path.join(dir, 'generations.jsonl')), branches, baselineScore: rec.baselineScore, bestScore: rec.bestScore, bestBranchId: rec.bestBranchId };
+    return { id: rec.id, goal: rec.goal, track: rec.track, findings: readJsonl(path.join(dir, 'findings.jsonl')), evidence, closedDoors: readJsonl(path.join(dir, 'closed-doors.jsonl')), generations: readJsonl(path.join(dir, 'generations.jsonl')), tasting: readJsonl(path.join(dir, 'tasting.jsonl')), branches, baselineScore: rec.baselineScore, bestScore: rec.bestScore, bestBranchId: rec.bestBranchId };
   }
 
   // after a restart: every run still marked running was cut off; its places go, and it is marked so
