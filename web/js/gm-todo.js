@@ -596,15 +596,62 @@ export class GmTodo {
     del.type = 'button';
     del.title = t(morning ? 'gmaster.todo.timer.removeMorning' : dream ? 'gmaster.todo.timer.removeDream' : 'gmaster.todo.timer.remove');
     del.setAttribute('aria-label', del.title);
-    del.addEventListener('click', async () => {
-      try {
-        await api('DELETE', `/api/gm/timers/${tm.id}`);
-      } catch (err) {
-        if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
-      }
-    });
+    del.addEventListener('click', () => this.confirmTimerRemove(tm));
     row.append(i, body, time, del);
     return row;
+  }
+
+  // one confirmation before a timer is taken off (the same dialog as confirmRemove; shared this.removeDialog)
+  confirmTimerRemove(tm) {
+    if (this.removeDialog) return;
+    const kind = tm.builtin === 'morning' ? 'Morning' : tm.builtin === 'dream' ? 'Dream' : '';
+    const dialog = el('dialog', 'modal-card todo-remove-dialog');
+    dialog.setAttribute('aria-labelledby', 'todo-remove-title');
+    dialog.setAttribute('aria-describedby', 'todo-remove-preview');
+    const form = el('form');
+    form.method = 'dialog';
+    const head = el('div', 'modal-head');
+    const title = el('b', '', t(`gmaster.todo.timer.removeTitle${kind}`));
+    title.id = 'todo-remove-title';
+    head.appendChild(title);
+    const chars = Array.from(tm.text || '');
+    const what = kind ? t(kind === 'Morning' ? 'gmaster.todo.timer.morning' : 'gmaster.todo.timer.dream') : chars.length > 120 ? chars.slice(0, 119).join('') + '…' : tm.text || '';
+    const when = [clockOf(tm.at), tm.every ? t('gmaster.todo.timer.every', { every: everyText(tm.every) }) : ''].filter(Boolean).join(' · ');
+    const preview = el('p', 'todo-remove-preview', [what, when].filter(Boolean).join(' · '));
+    preview.id = 'todo-remove-preview';
+    const actions = el('div', 'todo-remove-actions');
+    const cancel = el('button', 'chip', t('gmaster.todo.removeCancel'));
+    cancel.value = 'cancel';
+    cancel.autofocus = true;
+    const remove = el('button', 'chip danger', t(`gmaster.todo.timer.removeConfirm${kind}`));
+    remove.value = 'remove';
+    actions.append(cancel, remove);
+    form.append(head, preview, actions);
+    dialog.appendChild(form);
+    dialog.addEventListener('close', async () => {
+      try {
+        if (dialog.returnValue === 'remove') await this.removeTimer(tm);
+      } finally {
+        dialog.remove();
+        this.removeDialog = null;
+      }
+    }, { once: true });
+    this.removeDialog = dialog;
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
+
+  // DELETE /api/gm/timers/:id; 404 = it already fired or was removed while the dialog was open: nothing to do
+  async removeTimer(tm) {
+    try {
+      await api('DELETE', `/api/gm/timers/${tm.id}`);
+    } catch (err) {
+      if (err.status === 404) {
+        this.sync();
+        return;
+      }
+      if (this.toast) this.toast(t('gmaster.todo.failed', { error: err.message }));
+    }
   }
 
   async tick(x, done) {
