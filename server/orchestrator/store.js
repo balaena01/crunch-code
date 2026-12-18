@@ -19,6 +19,7 @@ import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js'
 import { expandWorkflow, normalizePlan } from './planner.js';
 import { SWARM_LIMIT_DEFAULTS } from '../swarm/limits.js';
 import { isPipelineWorkflow, cleanPipelineWorkflow } from '../workflow/schema.js';
+import { DEFAULT_TASTER_CONFIG, PERSONA_MODES, checkPersonaFilePath, writePersonaText, clearPersonaText, publicTasterConfig } from '../lab/taster.js';
 
 export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
 const WF_DIR = path.join(ORCH_DIR, 'workflows');
@@ -80,6 +81,7 @@ export const DEFAULT_CONFIG = {
   // POINT of a folder that is not a git repository: days kept after its last action, the SAVE POINT check's limits
   // (files, MB), the size in MB over which a file is not recorded
   swarm: { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 80, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
+  lab: { taster: { ...DEFAULT_TASTER_CONFIG } },
 };
 
 export const DEFAULT_PROFILE = { id: 'default', name: 'Default worker', icon: '🗡', modelRef: null, effort: null, permission: 'inherit', rolePrompt: '', goodAt: [], maxSteps: null, timeoutMs: null, tools: true, equipments: [] };
@@ -132,6 +134,20 @@ export class OrchStore {
   }
 
   // ── config ──────────────────────────────────────────────────────────
+  // Raw saved lab.taster (internal only — contains local personaFile path; never contains personaText).
+  labTasterRuntime() {
+    const saved = readJson(file('config.json'), {});
+    const raw = saved && typeof saved === 'object' && saved.lab && typeof saved.lab === 'object' && saved.lab.taster && typeof saved.lab.taster === 'object' ? saved.lab.taster : {};
+    const personaMode = PERSONA_MODES.includes(raw.personaMode) ? raw.personaMode : 'default';
+    return {
+      enabled: raw.enabled === true,
+      chefModelRef: typeof raw.chefModelRef === 'string' && raw.chefModelRef.trim() ? raw.chefModelRef.trim() : null,
+      tasterModelRef: typeof raw.tasterModelRef === 'string' && raw.tasterModelRef.trim() ? raw.tasterModelRef.trim() : null,
+      personaMode,
+      personaFile: typeof raw.personaFile === 'string' && raw.personaFile.trim() ? raw.personaFile.trim() : null,
+    };
+  }
+
   get config() {
     const saved = readJson(file('config.json'), {});
     const s = saved && typeof saved === 'object' ? saved : {};
@@ -142,15 +158,26 @@ export class OrchStore {
     const swarm = saved0.taskLimit == null && saved0.timeLimitMin === 0 ? { ...saved0, timeLimitMin: SWARM_LIMIT_DEFAULTS.timeLimitMin } : saved0;
     // shared folders: an empty list saved before version 2 was the old default, not the user's choice
     const oldEmpty = !(Number(s.v) >= CONFIG_V) && Array.isArray(s.linkIgnoredDirs) && !s.linkIgnoredDirs.length;
-    return { ...DEFAULT_CONFIG, ...s, ...(oldEmpty ? { linkIgnoredDirs: [...SHARED_DIRS_DEFAULT] } : {}), providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...(s.providerLimits || {}) }, backstage: backstageOf(s), swarm: { ...DEFAULT_CONFIG.swarm, ...swarm } };
+    const savedTaster = s.lab && typeof s.lab === 'object' && s.lab.taster && typeof s.lab.taster === 'object' ? s.lab.taster : {};
+    return {
+      ...DEFAULT_CONFIG,
+      ...s,
+      ...(oldEmpty ? { linkIgnoredDirs: [...SHARED_DIRS_DEFAULT] } : {}),
+      providerLimits: { ...DEFAULT_CONFIG.providerLimits, ...(s.providerLimits || {}) },
+      backstage: backstageOf(s),
+      swarm: { ...DEFAULT_CONFIG.swarm, ...swarm },
+      lab: { taster: publicTasterConfig(savedTaster) },
+    };
   }
 
   // a partial update is merged into the current config, then the whole thing is checked
   setConfig(body = {}) {
     if (!body || typeof body !== 'object') throw keyed('err.orch.field', { field: 'config' });
     const cur = this.config;
+    const prevTaster = this.labTasterRuntime();
     const next = { ...cur, ...body, v: CONFIG_V };
     const profiles = this.profiles.profiles.map((p) => p.id);
+    const lab = body.lab !== undefined ? this.cleanLab(body.lab, prevTaster) : { taster: prevTaster };
     const out = {
       v: CONFIG_V,
       authority: int(next.authority, 1, 3, 'authority'),
@@ -170,9 +197,68 @@ export class OrchStore {
       kernelLeaseMs: int(next.kernelLeaseMs == null ? 600000 : next.kernelLeaseMs, 1000, 24 * 3600 * 1000, 'kernelLeaseMs'),
       backstage: body.backstage !== undefined ? cleanBackstage(body.backstage, (ref) => this.backstageOk(ref)) : cur.backstage,
       swarm: this.cleanSwarm(body.swarm !== undefined ? { ...cur.swarm, ...(body.swarm || {}) } : cur.swarm),
+      lab,
     };
     writeJson(file('config.json'), out);
-    return out;
+    return this.config;
+  }
+
+  cleanLab(v, prevTaster = DEFAULT_TASTER_CONFIG) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw keyed('err.orch.field', { field: 'lab' });
+    const raw = v.taster === undefined ? {} : v.taster;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw keyed('err.orch.field', { field: 'lab.taster' });
+    const enabled = raw.enabled === undefined ? !!prevTaster.enabled : bool(raw.enabled, 'lab.taster.enabled');
+    const personaMode = raw.personaMode === undefined ? prevTaster.personaMode || 'default' : oneOf(raw.personaMode, PERSONA_MODES, 'lab.taster.personaMode');
+    const cleanModelRef = (val, prev) => {
+      if (val === undefined) return prev || null;
+      if (val == null || val === '' || val === 'auto') return null;
+      const ref = String(val).trim();
+      if (!ref || ref.length > 200) throw keyed('err.orch.field', { field: 'lab.taster.modelRef' });
+      if (!this.resolveModel(ref)) throw keyed('err.modelUnknown', { ref });
+      return ref;
+    };
+    const chefModelRef = cleanModelRef(raw.chefModelRef, prevTaster.chefModelRef);
+    const tasterModelRef = cleanModelRef(raw.tasterModelRef, prevTaster.tasterModelRef);
+
+    // personaFile: validate before saving; never expose raw path in GET
+    let personaFile = prevTaster.personaFile || null;
+    if (raw.clearPersonaFile === true || raw.personaFile === '' || raw.personaFile === null) {
+      personaFile = null;
+    } else if (raw.personaFile !== undefined) {
+      if (typeof raw.personaFile !== 'string') throw keyed('err.orch.field', { field: 'lab.taster.personaFile' });
+      const chk = checkPersonaFilePath(raw.personaFile);
+      if (!chk.ok) {
+        if (chk.code === 'key_file') throw keyed('err.lab.tasterKeyFile');
+        if (chk.code === 'directory') throw keyed('err.lab.tasterNotFile');
+        if (chk.code === 'too_large') throw keyed('err.lab.tasterTooLarge', { kb: 32 });
+        if (chk.code === 'missing') throw keyed('err.lab.tasterFileMissing');
+        throw keyed('err.lab.tasterFileBad');
+      }
+      personaFile = chk.abs;
+    }
+
+    // personaText: write-only into DATA_DIR/lab/taster-persona.txt (never written into config.json)
+    if (raw.clearPersonaText === true || raw.personaText === '' || raw.personaText === null) {
+      clearPersonaText();
+    } else if (raw.personaText !== undefined) {
+      if (typeof raw.personaText !== 'string') throw keyed('err.orch.field', { field: 'lab.taster.personaText' });
+      try {
+        writePersonaText(raw.personaText);
+      } catch (err) {
+        if (err && err.code === 'too_large') throw keyed('err.lab.tasterTooLarge', { kb: 32 });
+        throw err;
+      }
+    }
+
+    return {
+      taster: {
+        enabled,
+        chefModelRef,
+        tasterModelRef,
+        personaMode,
+        personaFile,
+      },
+    };
   }
 
   cleanSwarm(v) {

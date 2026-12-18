@@ -3085,6 +3085,9 @@ class AssistantView {
       case 'lab.tamper':
         this.swLine(t('orch.lab.tamper', { branch: ev.branch || '', files: (ev.changed || []).join(', ') || '-' }), 'k-check s-failed', ev);
         return;
+      case 'lab.tasting':
+        this.swLine(t('orch.lab.tasting', { gen: ev.gen || 0, summary: String(ev.feedback || '').replace(/\s+/g, ' ').slice(0, 120) }), 'k-criteria-item', ev);
+        return;
       case 'lab.end': {
         const known = ['done', 'genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped', 'error', 'baselineFailed', 'scopeNotApproved', 'cut'];
         const why = known.includes(ev.reason) ? t(`orch.lab.reason.${ev.reason}`) : String(ev.reason || '');

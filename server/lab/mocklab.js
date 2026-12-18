@@ -18,9 +18,11 @@ const wait = (ms, signal) =>
 
 const DEFAULT_DIVERGE = ({ branch }) => ({ claim: { title: `mock ${branch.lens} idea`, summary: 'The mock branch changed nothing.', approachTag: `mock-${branch.lens}`, targetSurface: 'mock' } });
 const DEFAULT_REFUTE = () => ({ verdict: 'holds', reason: 'the mock refuter found nothing against it' });
+const DEFAULT_CHEF = ({ gen }) => `⟪G${gen}::∇salt/iron⊗{${gen * 7}}⟫`;
+const DEFAULT_TASTER = ({ gen }) => `Gen ${gen} tastes overly linear; invert one assumption and probe an orthogonal boundary.`;
 
-export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFUTE, confirm = null, lit = null, delayMs = 0 } = {}) {
-  const calls = { diverge: [], refute: [], confirm: [], lit: [] };
+export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFUTE, confirm = null, lit = null, chef = DEFAULT_CHEF, taster = DEFAULT_TASTER, delayMs = 0 } = {}) {
+  const calls = { diverge: [], refute: [], confirm: [], lit: [], chef: [], taster: [] };
   const drv = {
     calls,
     async diverge({ gen, branch, prompt, root, signal, question }) {
@@ -40,6 +42,26 @@ export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFU
       calls.refute.push({ id: branch.id, refuterRef: refuter.ref, refuterProvider: refuter.provider, sameProvider: !!refuter.sameProvider, prompt });
       return (await refute({ branch, claim, evidence, refuter })) || DEFAULT_REFUTE();
     },
+    ...(chef
+      ? {
+          async chef({ gen, prompt, system, modelRef, signal, workspace }) {
+            calls.chef.push({ gen, modelRef, prompt, system });
+            const r = await chef({ gen, prompt, system, modelRef, signal, workspace });
+            if (typeof r === 'string') return { text: r, dish: r };
+            return r || { text: '', dish: '' };
+          },
+        }
+      : {}),
+    ...(taster
+      ? {
+          async taster({ gen, dish, prompt, system, modelRef, signal, workspace }) {
+            calls.taster.push({ gen, modelRef, dish, prompt, system });
+            const r = await taster({ gen, dish, prompt, system, modelRef, signal, workspace });
+            if (typeof r === 'string') return { text: r, feedback: r };
+            return r || { text: '', feedback: '' };
+          },
+        }
+      : {}),
   };
   if (typeof confirm === 'function') {
     drv.confirm = async ({ branch, claim, evidence, refutation, root, prompt, signal }) => {

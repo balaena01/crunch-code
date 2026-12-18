@@ -19,6 +19,101 @@ const clip = (s, n) => {
 const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9_./-]+/g, ' ').trim();
 const tokensOf = (s) => [...new Set(norm(s).split(/\s+/).filter((w) => w.length >= 3))];
 
+const FILE_EXTS = '(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|rb|java|php|c|cc|cpp|h|hpp|cs|sql|sh|bash|ps1|json|yaml|yml|toml|xml|html|css|md|lean)';
+const FILE_PATH_RE = new RegExp(`(?:^|[\\s(\\[{\`'"=:,])(\\.?\\/?(?:[a-zA-Z0-9_.-]+[\\\\/])*[a-zA-Z0-9_.-]+\\.${FILE_EXTS})(?=$|[\\s)\\]}\`'"=:;#?,])`, 'g');
+const ENDPOINT_RE = /(?:^|[\s(`'"])(\/(?:api|v[0-9]|auth|admin|oauth|graphql|rpc|ws)[a-zA-Z0-9_./:-]*)/g;
+const EXPLICIT_SYM_RE = /(?:[:#]|\b(?:function|fn|method|handler|endpoint)\s+)([a-zA-Z_$][a-zA-Z0-9_$]{3,60})\b|\b([a-zA-Z_$][a-zA-Z0-9_$]{3,60})\s*\(\)/g;
+const IDENT_RE = /\b([a-z][a-z0-9]*[A-Z][a-zA-Z0-9]{1,50}|[a-z][a-z0-9]*_[a-z0-9_]{2,50})\b/g;
+const SURFACE_STOP = new Set([
+  'file', 'files', 'line', 'lines', 'code', 'error', 'errors', 'test', 'tests', 'spec', 'true', 'false', 'null',
+  'function', 'method', 'handler', 'endpoint', 'route', 'routes', 'server', 'client', 'request', 'response',
+  'default', 'value', 'values', 'input', 'output', 'param', 'params', 'query', 'body', 'header', 'headers',
+  'check', 'parse', 'read', 'write', 'data', 'json', 'http', 'https', 'node', 'index', 'main', 'mock', 'audit',
+]);
+
+// Cross-language (English + Japanese) canonical defect families for Lit novelty duplicate matching.
+const DEFECT_FAMILIES = [
+  ['path-traversal', /path[\s_-]*travers|dir(?:ectory)?[\s_-]*travers|\.\.[/\\]|dot-?dot|arbitrary[\s_-]+file|outside[\s_-]+(?:root|workspace|dir)|パス[\s・]?トラバーサル|ディレクトリ[\s・]?トラバーサル|任意(?:の)?ファイル|上位ディレクトリ|親ディレクトリ|範囲外(?:の)?ファイル/i],
+  ['symlink', /\bsymlink\b|symbolic[\s_-]+link|シンボリックリンク|シンリンク/i],
+  ['command-injection', /(?:cmd|command|shell|os)[\s_-]*inject|\brce\b|arbitrary[\s_-]+(?:cmd|command|exec)|コマンド[\s・]?インジェクション|シェル[\s・]?インジェクション|任意(?:の)?コマンド/i],
+  ['sql-injection', /\bsql[\s_-]*inject|\bsqli\b|sql[\s・]?インジェクション/i],
+  ['xss', /\bxss\b|cross[\s_-]*site[\s_-]*script|html[\s_-]*inject|スクリプト[\s・]?インジェクション|クロスサイトスクリプティング/i],
+  ['ssrf', /\bssrf\b|server[\s_-]*side[\s_-]*request|サーバーサイドリクエスト/i],
+  ['authz-bypass', /\bauthz\b|auth(?:entication|orization)?[\s_-]*bypass|\bidor\b|privilege[\s_-]*escal|broken[\s_-]*access|access[\s_-]*control|missing[\s_-]*auth|unauthori[sz]ed|認可(?:バイパス|回避|不備|漏れ)|認証(?:バイパス|回避|不備|漏れ)|権限昇格|アクセス制御|権限チェック/i],
+  ['csrf', /\bcsrf\b|cross[\s_-]*site[\s_-]*request|クロスサイトリクエスト/i],
+  ['race-condition', /race[\s_-]*cond|\btoctou\b|concurren(?:t|cy)[\s_-]*(?:bug|race|issue)|double[\s_-]*spend|競合状態|レースコンディション|同時実行/i],
+  ['input-validation', /empty[\s_-]*(?:name|string|input|value|field)|blank[\s_-]*(?:name|string|input)|whitespace[\s_-]*only|(?:missing|lack|improper|broken)[\s_-]*validat|unvalidated|boundary[\s_-]*input|空文字|空の(?:名前|入力|文字列|値)|空白のみ|バリデーション|入力検証|検証漏れ|未検証/i],
+  ['dos-resource', /\bdos\b|\bredos\b|denial[\s_-]*of[\s_-]*service|infinite[\s_-]*loop|memory[\s_-]*leak|unbounded|resource[\s_-]*exhaust|サービス拒否|無限ループ|メモリリーク|リソース枯渇/i],
+  ['info-leak', /info(?:rmation)?[\s_-]*(?:leak|disclos|expos)|secret[\s_-]*leak|token[\s_-]*leak|credential[\s_-]*(?:leak|expos)|機密(?:情報)?(?:漏[え洩]|露出)|情報(?:漏[え洩]|露出)|トークン(?:漏[え洩]|露出)/i],
+  ['prototype-pollution', /prototype[\s_-]*pollut|__proto__|プロトタイプ汚染/i],
+  ['open-redirect', /open[\s_-]*redirect|オープンリダイレクト/i],
+  ['deserialization', /deseriali[sz]|デシリアライズ/i],
+  ['null-crash', /null[\s_-]*(?:deref|pointer|ref)|typeerror|unhandled[\s_-]*reject|uncaught[\s_-]*exception|ヌル参照|未処理例外|クラッシュ/i],
+];
+
+export function extractSurfaceSignature(item = {}) {
+  const surface = String(item.targetSurface || item.provenance?.targetSurface || '');
+  const context = `${surface} ${item.title || ''} ${item.summary || ''}`;
+  const files = new Set();
+  const endpoints = new Set();
+  const symbols = new Set();
+
+  const addFile = (raw) => {
+    const clean = String(raw || '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+    if (clean) files.add(clean);
+  };
+  const addSym = (raw) => {
+    const clean = String(raw || '').trim().toLowerCase();
+    if (clean.length >= 4 && !SURFACE_STOP.has(clean) && !files.has(clean)) symbols.add(clean);
+  };
+
+  for (const m of context.matchAll(FILE_PATH_RE)) addFile(m[1]);
+  for (const m of context.matchAll(ENDPOINT_RE)) endpoints.add(m[1].toLowerCase().replace(/\/+$/, ''));
+  for (const m of context.matchAll(EXPLICIT_SYM_RE)) addSym(m[1] || m[2]);
+  for (const m of surface.matchAll(IDENT_RE)) addSym(m[1]);
+  // Plain ASCII words directly inside targetSurface (e.g. "app.js validName" or "serveFile")
+  const surfWithoutFiles = surface.replace(FILE_PATH_RE, ' ').replace(ENDPOINT_RE, ' ');
+  for (const w of surfWithoutFiles.split(/[^a-zA-Z0-9_$]+/)) {
+    if (w.length >= 4 && /[a-zA-Z]/.test(w)) addSym(w);
+  }
+  // Also collect camelCase / snake_case identifiers from title so cross-language titles mentioning a function match
+  for (const m of String(item.title || '').matchAll(IDENT_RE)) addSym(m[1]);
+
+  return { files, symbols, endpoints, raw: norm(surface) };
+}
+
+export function defectFamiliesOf(item = {}) {
+  const hay = [
+    item.title || '',
+    item.summary || '',
+    item.approachTag || item.provenance?.approachTag || '',
+    item.targetSurface || item.provenance?.targetSurface || '',
+  ].join(' ');
+  const out = new Set();
+  for (const [name, re] of DEFECT_FAMILIES) {
+    if (re.test(hay)) out.add(name);
+  }
+  return out;
+}
+
+const overlap = (a, b) => {
+  const out = [];
+  for (const x of a) if (b.has(x)) out.push(x);
+  return out;
+};
+
+const fileOverlap = (a, b) => {
+  const out = [];
+  for (const x of a) {
+    for (const y of b) {
+      if (x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`)) {
+        out.push(x.length >= y.length ? x : y);
+      }
+    }
+  }
+  return [...new Set(out)];
+};
+
 // Default offline-safe search adapter over an existing crunch-search Library (server/search/library.js): reads only
 // already-retained local library entries unless a caller explicitly injects a search function.
 export function librarySearchProvider(library) {
@@ -181,6 +276,10 @@ export class ReferenceVault {
     const claimTitle = norm(claim.title);
 
     // 1. Duplicate check against already-recorded verified findings
+    const claimSig = track === 'optimize' ? null : extractSurfaceSignature(claim);
+    const claimFams = track === 'optimize' ? null : defectFamiliesOf(claim);
+    const claimRepro = norm(claim.repro || claim.reproPath || '');
+    const isMultiChain = Array.isArray(claim.chainedFrom) && claim.chainedFrom.length >= 2;
     for (const f of findings) {
       if (f.state !== 'verified') continue;
       const fSurf = norm(f.targetSurface || f.provenance?.targetSurface || '');
@@ -198,14 +297,44 @@ export class ReferenceVault {
             checkedBy: 'vault',
           };
         }
-      } else if (sameSurfaceAndTag || sameTitle) {
-        return {
-          novelty: 'duplicate',
-          reason: `duplicates verified finding ${f.id} (${clip(f.title, 80)})`,
-          duplicateOf: f.id,
-          vaultIds: [],
-          checkedBy: 'vault',
-        };
+      } else {
+        if (sameSurfaceAndTag || sameTitle) {
+          return {
+            novelty: 'duplicate',
+            reason: `duplicates verified finding ${f.id} (${clip(f.title, 80)})`,
+            duplicateOf: f.id,
+            vaultIds: [],
+            checkedBy: 'vault',
+          };
+        }
+        // Cross-language & paraphrased same-root-cause duplicate filter (e.g. EN vs JA on same file/function + defect family)
+        if (!isMultiChain) {
+          const fSig = extractSurfaceSignature(f);
+          const fFams = defectFamiliesOf(f);
+          const sharedFiles = fileOverlap(claimSig.files, fSig.files);
+          const sharedSymbols = overlap(claimSig.symbols, fSig.symbols);
+          const sharedEndpoints = overlap(claimSig.endpoints, fSig.endpoints);
+          const sharedFams = overlap(claimFams, fFams);
+          const sameExactSurf = !!(claimSurf && fSurf && claimSurf === fSurf);
+          const sameLocation =
+            sameExactSurf ||
+            (sharedFiles.length > 0 && sharedSymbols.length > 0) ||
+            sharedEndpoints.length > 0 ||
+            (sharedFiles.length > 0 && (claimSig.symbols.size === 0 || fSig.symbols.size === 0)) ||
+            (sharedSymbols.length > 0 && (claimSig.files.size === 0 || fSig.files.size === 0));
+          const fRepro = norm(f.reproPath || f.repro || '');
+          const sameRepro = !!(claimRepro && fRepro && claimRepro === fRepro);
+          if (sameLocation && (sharedFams.length > 0 || sameRepro)) {
+            const detail = sharedFams.length ? `same surface & defect class (${sharedFams[0]})` : 'same surface & reproduction';
+            return {
+              novelty: 'duplicate',
+              reason: `duplicates verified finding ${f.id} (${detail}: ${clip(f.title, 80)})`,
+              duplicateOf: f.id,
+              vaultIds: [],
+              checkedBy: 'vault',
+            };
+          }
+        }
       }
     }
 

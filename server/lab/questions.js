@@ -139,8 +139,8 @@ export class ProblemSwarm {
     return q;
   }
 
-  // evolve the next generation's questions (gen >= 2) using selection, crossover, mutation and user/GM notes
-  evolve({ gen, width = 3, closedDoors = [], findings = [], notes = [], targetRegistry = null, stagnant = false } = {}) {
+  // evolve the next generation's questions (gen >= 2) using selection, crossover, mutation, user/GM notes, and Taster feedback
+  evolve({ gen, width = 3, closedDoors = [], findings = [], notes = [], targetRegistry = null, stagnant = false, tasterFeedback = '' } = {}) {
     const n = Math.max(1, Number(width) || 3);
     const prev = this.questions.filter((q) => q.gen === gen - 1);
     const allSorted = this.questions.slice().sort((a, b) => b.fitness - a.fitness || b.gen - a.gen);
@@ -163,7 +163,9 @@ export class ProblemSwarm {
         failConstraints.push(`Prior failure on ${fr.targetSurface || fq.hypothesisClass}: ${fr.reason}`);
       }
     }
-    const baseConstraints = [...new Set(failConstraints)].slice(0, 6);
+    const tasterNote = clip(maskText(tasterFeedback || ''), 240);
+    if (tasterNote) failConstraints.push(`Taster direction: ${clip(tasterNote, 140)}`);
+    const baseConstraints = [...new Set(failConstraints)].slice(0, 7);
     const next = [];
 
     // 1. User / GM TELL NOW notes become directed questions for this generation
@@ -181,6 +183,23 @@ export class ProblemSwarm {
           hypothesisClass: this.nextClass(),
           constraints: baseConstraints,
           prompt: `Follow this user/GM guidance for generation ${gen}: ${text}`,
+        }),
+      );
+    }
+
+    // 1b. Chef → Taster orthogonal push from the previous generation
+    if (tasterNote && next.length < n) {
+      const tasterOpen = targetRegistry && typeof targetRegistry.nextOpen === 'function' ? targetRegistry.nextOpen(1)[0] || null : null;
+      next.push(
+        this.add({
+          gen,
+          parentIds: parents[0] ? [parents[0].id] : [],
+          operator: 'taster',
+          title: `Taster shift: ${clip(tasterNote, 130)}`,
+          targetSurface: tasterOpen ? tasterOpen.surface : '',
+          hypothesisClass: this.nextClass(new Set(next.map((q) => q.hypothesisClass))),
+          constraints: baseConstraints,
+          prompt: `Orthogonal push from previous generation's Taster feedback: ${tasterNote}`,
         }),
       );
     }

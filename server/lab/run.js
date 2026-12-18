@@ -21,6 +21,7 @@ import { pickRefuter, refute } from './refuter.js';
 import { BranchPlace, DIVERGE_LENSES, LOCAL_LENSES, branchPrompt } from './branch.js';
 import { ProblemSwarm } from './questions.js';
 import { ReferenceVault } from './vault.js';
+import { runChefTaster } from './taster.js';
 import { maskText } from './report.js';
 import { msg } from '../i18n.js';
 
@@ -97,6 +98,9 @@ export class LabRun {
     this.generations = [];
     this.notes = []; // all TELL NOW notes received
     this.pendingNotes = []; // unread notes injected into the next generation's Problem Swarm + prompts
+    this.tasterConfig = spec.taster || (host && typeof host.getTasterConfig === 'function' ? host.getTasterConfig() : null);
+    this.tastings = [];
+    this.latestTasterFeedback = '';
     this.prompts = new Map(); // branch id → the prompt it got (kept for the record and the tests)
     this.counts = { candidates: 0, verifyPass: 0, refutePass: 0, confirmPass: 0, verified: 0 };
     this.status = 'starting';
@@ -252,7 +256,7 @@ export class LabRun {
         const stagnant = this.stagnation >= this.contract.budgets.stagnationLimit;
         const genQuestions = gen === 1
           ? this.swarm.seed({ width: this.contract.budgets.branchWidth, openProblems: this.vault.registry.nextOpen(this.contract.budgets.branchWidth) })
-          : this.swarm.evolve({ gen, width: this.contract.budgets.branchWidth, closedDoors: this.doors.list(), findings: this.findings, notes: genNotes, targetRegistry: this.vault.registry, stagnant });
+          : this.swarm.evolve({ gen, width: this.contract.budgets.branchWidth, closedDoors: this.doors.list(), findings: this.findings, notes: genNotes, targetRegistry: this.vault.registry, stagnant, tasterFeedback: this.latestTasterFeedback });
         const plan = this.allocate(gen, genQuestions, genNotes);
         const before = this.bestScore;
         const verifiedBefore = this.counts.verified;
@@ -265,6 +269,36 @@ export class LabRun {
         this.generations.push(g);
         appendJsonl(path.join(this.dir, 'generations.jsonl'), g);
         this.emit({ type: 'lab.gen.end', gen, verified: newVerified, best: this.bestScore, stagnation: this.stagnation, topQuestions: this.swarm.top(3), c: this.cascade() });
+        if (!this.ac.signal.aborted && this.tasterConfig && this.tasterConfig.enabled === true) {
+          const tasting = await runChefTaster({
+            gen,
+            maxGen: this.contract.budgets.maxGenerations,
+            goal: this.goal,
+            track: this.track,
+            branches: this.branches,
+            findings: this.findings,
+            closedDoors: this.doors.list(),
+            evidence: this.evidence,
+            baselineScore: this.baselineScore,
+            bestScore: this.bestScore,
+            stagnation: this.stagnation,
+            tasterConfig: this.tasterConfig,
+            slots: this.slots,
+            refuters: this.refuters,
+            settings: this.host ? this.host.settings : null,
+            driver: this.driver,
+            signal: this.ac.signal,
+            workspace: this.contract.workspace,
+          });
+          if (tasting && tasting.ok && tasting.record) {
+            this.tastings.push(tasting.record);
+            this.latestTasterFeedback = tasting.record.feedback;
+            appendJsonl(path.join(this.dir, 'tasting.jsonl'), tasting.record);
+            this.emit({ type: 'lab.tasting', ...tasting.record, c: this.cascade() });
+          } else if (tasting && !tasting.skipped) {
+            this.emit({ type: 'lab.tasting.warn', gen, stage: tasting.stage || 'taster', reason: tasting.reason || 'failed', c: this.cascade() });
+          }
+        }
         this.saveRun();
         if (this.ac.signal.aborted) {
           this.endReason = this.gate.stopped || 'stopped';
@@ -415,6 +449,7 @@ export class LabRun {
         question: slot.question || null,
         vaultBlock: this.vault.promptBlock(),
         findings: verifiedList,
+        tasterFeedback: this.latestTasterFeedback,
       });
       this.prompts.set(id, prompt);
       const out = await this.driver.diverge({ runId: this.id, gen, branch, prompt, root: p.root, signal: bac.signal, track: this.track, goal: this.goal, contract: this.contract, repo: this.place.repo || null, question: slot.question || null });
@@ -737,6 +772,7 @@ export class LabRun {
       closedDoors: this.doors.size,
       questions: this.swarm.questions.length,
       vaultEntries: this.vault.entries.length,
+      tastings: this.tastings.length,
       placesLeft: this.over ? this.placesLeft : null,
       repo: this.place && this.place.mode === 'git' ? this.place.repo : null,
       places: this.place ? this.place.record : null,
@@ -827,6 +863,7 @@ export class LabRun {
       closedDoors: this.doors.list().map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
       questions: this.swarm.top(8),
       vault: this.vault.view(),
+      tasting: this.tastings.slice(-10),
       placesLeft: this.over ? this.placesLeft : null,
       pendingApprovals: this.branches.reduce((n, b) => n + (b.pendingApprovals || 0), 0),
       over: this.over,

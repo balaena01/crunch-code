@@ -594,6 +594,9 @@ button.gd-work-row:hover, button.gd-work-row:focus-visible { background: color-m
 .gd-wfprev-err { font-size: 12px; color: var(--red); }
 
 /* ── SETTINGS ── */
+.gd-taster-box { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.gd-taster-box .gd-textarea { width: 100%; min-height: 86px; resize: vertical; }
+.gd-taster-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .gd-auth { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; }
 .gd-auth-opt { --ac: var(--mint); display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; align-items: center; gap: 2px 12px; padding: 12px 14px; border-radius: 13px; border: 2px solid var(--line); background: var(--bg2); color: var(--dim); text-align: left; transition: border-color 0.12s, transform 0.12s, background 0.12s; }
 .gd-auth-opt:hover { border-color: color-mix(in srgb, var(--ac) 55%, var(--line)); transform: translateY(-2px); }

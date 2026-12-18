@@ -624,7 +624,7 @@ swarms.turnOf = (s, row) => store.turnOf(s, row); // (a stored turn whole: its e
 // a LAB run (server/lab/host.js): one session turn of diverging branches, the harness's own verification and a refuter
 // from another provider; started by POST /api/sessions/:id/lab (server/routes/sessions.js). A run cut off by a stop
 // of this server leaves no worktree: recover() removes them at the start
-const labs = new LabHost({ settings, harnesses, runner: runTurn });
+const labs = new LabHost({ settings, harnesses, runner: runTurn, tasterConfig: () => orchestrator.store.labTasterRuntime() });
 store.lab = labs;
 labs
   .recover()

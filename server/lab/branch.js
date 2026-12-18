@@ -11,7 +11,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { detect, Worktrees, cleanupRecorded, removeWorktree } from '../orchestrator/worktree.js';
-import { extractJson, askJson } from '../orchestrator/structured.js';
+import { extractJson, askJson, WRITE_TOOLS as STRUCTURED_WRITE_TOOLS } from '../orchestrator/structured.js';
+import { runCompletion } from '../agent.js';
+import { maskText } from './report.js';
 import { LabError, relInside } from './scope.js';
 import { commandRefusal } from './evaluator.js';
 import { REFUTE_SCHEMA } from './refuter.js';
@@ -285,7 +287,7 @@ export async function cleanupLabPlaces(record) {
 }
 
 // the prompt of one diverge branch
-export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [] }) {
+export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [], tasterFeedback = '' }) {
   const L = [
     `You are one branch of a LAB run (generation ${gen}, ${kind}). Several branches with different lenses work on the same goal in separate copies of the project; each result is checked by the harness itself.`,
     LENSES[lens] || LENSES.leap,
@@ -309,8 +311,24 @@ export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', f
     ];
     L.push(qLines.join('\n'));
   }
-  if (findings.length && (lens === 'invent' || kind === 'chain' || kind === 'crossover')) {
-    L.push('## Verified findings so far (use as building blocks for chaining or crossover)', ...findings.slice(-6).map((f) => `- ${f.id}: ${f.title}${f.targetSurface ? ` (${f.targetSurface})` : ''}`));
+  if (findings.length) {
+    const isChainRole = lens === 'invent' || kind === 'chain' || kind === 'crossover';
+    const head = track === 'optimize'
+      ? (isChainRole ? '## Verified findings so far (use as building blocks for crossover — do not repeat the same change)' : '## Already Verified changes so far (do not repeat the same change)')
+      : isChainRole
+        ? '## Already Verified findings (do NOT re-report the same root cause; use only as building blocks for a compound chain or target a different defect)'
+        : '## Already Verified findings (do NOT re-report the same root cause)';
+    const rule = track === 'optimize'
+      ? 'Do not submit the exact same change as any verified item below; build a distinct improvement or combine mechanisms.'
+      : 'Do not re-report a defect with the same root cause as any verified finding below, even with different wording or in another language. Target a different file, function, or defect class, or chain multiple verified findings into a higher-impact compound defect (with chainedFrom).';
+    L.push([
+      head,
+      rule,
+      ...findings.slice(-8).map((f) => `- ${f.id}: ${f.title}${f.targetSurface ? ` (${f.targetSurface})` : ''}${f.approachTag ? ` [${f.approachTag}]` : ''}`),
+    ].join('\n'));
+  }
+  if (tasterFeedback && String(tasterFeedback).trim()) {
+    L.push(`## Taster Feedback (abstract direction from previous generation)\n${maskText(String(tasterFeedback).trim())}`);
   }
   if (vaultBlock) L.push(vaultBlock);
   if (kind === 'escape' && forbidden.length) L.push('## Forbidden (ESCAPE branch: these approaches and surfaces were tried and failed — choose something else)', ...forbidden.map((f) => `- ${f}`));
@@ -625,7 +643,93 @@ export function modelDriver({ runner, settings, harnesses, approve, mode, emit =
       if (r.value) return r.value;
       return { confirmed: false, infraError: true, reason: r.error ? `confirmation failed: ${r.error}` : 'confirmation gave no usable answer' };
     },
+    async chef({ prompt, system, modelRef, signal, workspace }) {
+      const model = settings.resolve(modelRef);
+      if (!model) throw new Error(`unknown model ${modelRef}`);
+      const r = await askTextNoTools({ harnesses, model, system, prompt, signal, workspace, purpose: 'lab-chef' });
+      if (r.text) return { text: r.text, dish: r.text };
+      throw new Error(r.error || 'chef gave no answer');
+    },
+    async taster({ prompt, system, modelRef, signal, workspace }) {
+      const model = settings.resolve(modelRef);
+      if (!model) throw new Error(`unknown model ${modelRef}`);
+      const r = await askTextNoTools({ harnesses, model, system, prompt, signal, workspace, purpose: 'lab-taster' });
+      if (r.text) return { text: r.text, feedback: r.text };
+      throw new Error(r.error || 'taster gave no answer');
+    },
   };
+}
+
+// Free-form text call with tools disabled + at most one retry if a harness (e.g. ACP) attempts a tool call and fails.
+// Does NOT force JSON schema so Chef can output arbitrary non-natural-language flavor representations.
+async function askTextNoTools({ harnesses, model, purpose, system, prompt, signal, workspace }) {
+  const caps = model.provider === 'harness' && harnesses && typeof harnesses.caps === 'function' ? harnesses.caps(model.harness) : null;
+  if (caps && caps.helper === false) return { text: '', error: `${model.providerLabel || model.harness} is not used for helper calls` };
+  let lastError = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal && signal.aborted) return { text: '', error: 'aborted' };
+    const p = attempt === 0
+      ? prompt
+      : `${prompt}\n\n## Retry notice\nYour previous attempt failed because tool calls are disabled here (${lastError || 'tool call refused'}). Do NOT call any tools, shell commands, or file readers. Reply directly with text only.`;
+    try {
+      if (model.provider === 'mock') {
+        return {
+          text: purpose === 'lab-chef'
+            ? '⟪Δ:0.37 // salt⊗oxide :: [loop→edge→drift]⟫'
+            : 'The verification tastes narrow; invert one core assumption and probe a different boundary.',
+          error: '',
+        };
+      }
+      if (model.provider === 'harness') {
+        let finalText = '';
+        let deltaText = '';
+        let failed = '';
+        await harnesses.runTurn(model.harness, {
+          messages: [{ role: 'user', content: p }],
+          emit: (ev) => {
+            if (ev.type === 'turn.end') {
+              const t = extractAssistantText(ev.messages);
+              if (t) finalText = t;
+            } else if (ev.type === 'text.delta') {
+              deltaText += ev.text || '';
+            } else if (ev.type === 'error') {
+              failed = ev.message || 'harness error';
+            }
+          },
+          signal,
+          approve: async () => 'deny',
+          workspace,
+          model: model.model,
+          effort: null,
+          appendSystemPrompt: system,
+          resume: null,
+          onSession: () => {},
+          permission: 'ask',
+          jsonSchema: null,
+          disallowedTools: STRUCTURED_WRITE_TOOLS,
+          noTools: true,
+        });
+        const out = (finalText || deltaText).trim();
+        if (out) return { text: out, error: '' };
+        lastError = failed || 'empty reply';
+      } else {
+        const r = await runCompletion({
+          config: { apiKey: model.apiKey, baseURL: model.baseURL, model: model.model, vision: false, effort: null },
+          messages: [{ role: 'system', content: system }, { role: 'user', content: p }],
+          signal,
+          json: false,
+          onDelta: () => {},
+        });
+        const out = String((r && r.content) || '').trim();
+        if (out) return { text: out, error: '' };
+        lastError = 'empty reply';
+      }
+    } catch (err) {
+      lastError = String((err && err.message) || err).slice(0, 200);
+      if (signal && signal.aborted) return { text: '', error: 'aborted' };
+    }
+  }
+  return { text: '', error: lastError || 'no usable answer' };
 }
 
 const REFUTE_SYSTEM = 'You refute candidates of a LAB run using only the Claim and Evidence provided in the prompt. Do NOT call any tools, shell commands, or file readers. Reply directly with one JSON object only.';

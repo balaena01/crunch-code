@@ -24,7 +24,17 @@ import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
 import { ReferenceVault } from '../server/lab/vault.js';
 import { pickRefuter, familyOf, refutePrompt } from '../server/lab/refuter.js';
 import { parseScore, commandRefusal } from '../server/lab/evaluator.js';
-import { LAB_WORKTREES, branchApprove, modelDriver } from '../server/lab/branch.js';
+import { LAB_WORKTREES, branchApprove, branchPrompt, modelDriver } from '../server/lab/branch.js';
+import {
+  BASE_TASTER_PROMPT,
+  checkPersonaFilePath,
+  loadTasterPersona,
+  writePersonaText,
+  clearPersonaText,
+  publicTasterConfig,
+} from '../server/lab/taster.js';
+import { OrchStore } from '../server/orchestrator/store.js';
+import { orchRoute } from '../server/routes/orch.js';
 import { requestApproval, answerApproval, checkProhibited } from '../server/approvals.js';
 import { mockLabDriver, makeOptimizeProject, makeAuditProject, implJs, AUDIT_POC, FAKE_POC } from '../server/lab/mocklab.js';
 import { sessionRoute } from '../server/routes/sessions.js';
@@ -96,10 +106,10 @@ const fakeSettings = {
 
 let sessionN = 0;
 // one LAB run through the host (prepare → run), the way sessions.js starts it; → { lab, events, spec, s, driver }
-async function runLab({ workspace, track = 'audit', scope = {}, driver, models, refuters, localModels, goal = 'find what is wrong', abortAfterMs = 0, stopAfterMs = 0 }) {
+async function runLab({ workspace, track = 'audit', scope = {}, driver, models, refuters, localModels, taster, goal = 'find what is wrong', abortAfterMs = 0, stopAfterMs = 0 }) {
   const host = runLab.host;
   const s = { id: `5e55${String(++sessionN).padStart(4, '0')}`, workspace, modelRef: 'alpha/m1' };
-  const spec = host.prepare(s, { goal, track, scope: { approved: true, ...scope }, ...(models ? { models } : {}), ...(refuters ? { refuters } : {}), ...(localModels ? { localModels } : {}) });
+  const spec = host.prepare(s, { goal, track, scope: { approved: true, ...scope }, ...(models ? { models } : {}), ...(refuters ? { refuters } : {}), ...(localModels ? { localModels } : {}), ...(taster ? { taster } : {}) });
   host.driverFor = () => driver;
   const events = [];
   const run = { ac: new AbortController(), turnId: `${s.id}-1` };
@@ -1149,6 +1159,398 @@ console.log('\n[16] refuter / confirm no-tool prompts, tool-denial retry, and re
   check(t16fb.lab.counts.verified === 1 && t16fb.lab.findings[0]?.checks?.refutation?.refuterRef === 'gamma/m3', '16d: fallback refuter holding promotes candidate to verified');
 }
 
+// ── 17. Phase 3A: Chef → Taster pipeline integration & fail-open ────────────────
+console.log('\n[17] Chef → Taster pipeline (non-natural language dish → feedback → next-gen injection + fail-open)');
+{
+  const dir17 = makeAuditProject(projDir('chef-taster'));
+  const dishes = ['⟪G1::∇0xCAFE⊗/salt//drift≈∞⟫', '⟪G2::∑ash→iron[Δ=0.91]⟫'];
+  const feedbacks = [
+    'Invert the input assumptions and probe whitespace/encoding boundaries orthogonally.',
+    'Surface feels saturated; pivot toward cross-module state transitions.',
+  ];
+  const drv17 = mockLabDriver({
+    diverge: ({ gen, branch }) => {
+      if (gen === 1 && branch.lens === 'leap') {
+        return { files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'validName allows empty string', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } };
+      }
+      return { claim: { title: `probe ${gen}-${branch.lens}`, summary: 'no repro yet', approachTag: `tag-${gen}-${branch.lens}`, targetSurface: `surface-${gen}-${branch.lens}` } };
+    },
+    chef: ({ gen }) => dishes[gen - 1] || `⟪G${gen}⟫`,
+    taster: ({ gen }) => feedbacks[gen - 1] || `feedback ${gen}`,
+  });
+  const t17 = await runLab({
+    workspace: dir17,
+    scope: auditScope({ budgets: { maxGenerations: 2, branchWidth: 2, maxTotalBranches: 6, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1', 'beta/m2'],
+    taster: { enabled: true, personaMode: 'default' },
+    driver: drv17,
+  });
+  check(drv17.calls.chef.length === 2 && drv17.calls.taster.length === 2, '17: Chef and Taster fire at the end of every generation', JSON.stringify({ chef: drv17.calls.chef.length, taster: drv17.calls.taster.length }));
+  check(drv17.calls.taster[0].dish === dishes[0], '17: Chef non-natural-language dish is preserved verbatim into Taster', drv17.calls.taster[0].dish);
+  check(drv17.calls.chef[0].modelRef === 'alpha/m1' && drv17.calls.taster[0].modelRef === 'beta/m2', '17: Auto model pick chooses a distinct provider for Taster when available', JSON.stringify({ chef: drv17.calls.chef[0].modelRef, taster: drv17.calls.taster[0].modelRef }));
+  const tastingFile = path.join(t17.lab.dir, 'tasting.jsonl');
+  const tastingRows = fs.existsSync(tastingFile) ? fs.readFileSync(tastingFile, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l)) : [];
+  check(tastingRows.length === 2 && tastingRows[0].dish === dishes[0] && tastingRows[0].feedback === feedbacks[0], '17: tasting.jsonl persists gen, dish, feedback and metadata', JSON.stringify(tastingRows));
+  const tastingEvents = t17.events.filter((e) => e.type === 'lab.tasting');
+  check(tastingEvents.length === 2 && tastingEvents[0].gen === 1 && tastingEvents[0].feedback === feedbacks[0], '17: lab.tasting SSE event emitted each generation', JSON.stringify(tastingEvents.length));
+  const snap17 = t17.lab.snapshot();
+  check(Array.isArray(snap17.tasting) && snap17.tasting.length === 2 && snap17.tasting[1].dish === dishes[1], '17: snapshot() includes recent tasting records');
+  const g2Prompts = [...t17.lab.prompts.entries()].filter(([id]) => id.startsWith('g2-')).map(([, p]) => p);
+  check(g2Prompts.length > 0 && g2Prompts.every((p) => p.includes('## Taster Feedback (abstract direction from previous generation)') && p.includes(feedbacks[0])), '17: gen 2 branch prompts inject gen 1 Taster feedback');
+  const g2Questions = t17.lab.swarm.forGeneration(2);
+  check(g2Questions.some((q) => q.operator === 'taster' && q.prompt.includes(feedbacks[0].slice(0, 40))), '17: gen 2 Problem Swarm injects Taster feedback into evolved questions', JSON.stringify(g2Questions.map((q) => ({ op: q.operator, title: q.title }))));
+
+  // 17b: Fail-open when Chef or Taster throws or returns empty
+  const drv17fail = mockLabDriver({
+    diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'repro', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } }),
+    chef: () => {
+      throw new Error('chef exploded');
+    },
+    taster: () => '',
+  });
+  const t17fail = await runLab({
+    workspace: makeAuditProject(projDir('chef-taster-failopen')),
+    scope: auditScope({ budgets: { maxGenerations: 2, branchWidth: 1, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    taster: { enabled: true, personaMode: 'default' },
+    driver: drv17fail,
+  });
+  check(t17fail.lab.status === 'done' && t17fail.lab.generations.length === 2 && t17fail.lab.counts.verified >= 1, '17b: Chef/Taster failure is fail-open and LAB run still finishes', JSON.stringify({ status: t17fail.lab.status, gens: t17fail.lab.generations.length }));
+  check(t17fail.events.some((e) => e.type === 'lab.tasting.warn' && e.stage === 'chef'), '17b: Chef/Taster failure emits lab.tasting.warn');
+
+  // 17c: modelDriver.chef & modelDriver.taster disable tools and retry once after tool-refusal error
+  let chefTurns = 0;
+  let tasterTurns = 0;
+  const drv17real = modelDriver({
+    runner: async () => {},
+    settings: {
+      resolve(ref) {
+        return { ref, label: ref, provider: 'harness', harness: 'antigravity', providerLabel: 'Antigravity', model: ref.split('/')[1], ready: true };
+      },
+    },
+    harnesses: {
+      caps: () => ({ acp: true, helper: true }),
+      async runTurn(_h, opts) {
+        check(opts.noTools === true && opts.jsonSchema === null, '17c: modelDriver chef/taster runs with noTools: true and jsonSchema: null');
+        const msgText = String(opts.messages?.[0]?.content || '');
+        if (/Serve generation/.test(msgText)) {
+          chefTurns++;
+          if (chefTurns === 1) throw new Error('tool call refused');
+          opts.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: '⟪retry-dish:Δ42⟫' }] });
+        } else {
+          tasterTurns++;
+          if (tasterTurns === 1) throw new Error('tool call refused');
+          opts.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: 'Try testing state inversion next.' }] });
+        }
+      },
+    },
+    approve: async () => 'deny',
+    mode: () => 'ask',
+  });
+  const chefRes = await drv17real.chef({ prompt: 'Serve generation 1/2', system: 'chef sys', modelRef: 'antigravity/m1', signal: new AbortController().signal, workspace: BASE });
+  const tasterRes = await drv17real.taster({ prompt: 'Taste dish', system: 'taster sys', modelRef: 'antigravity/m1', signal: new AbortController().signal, workspace: BASE });
+  check(chefTurns === 2 && chefRes.dish === '⟪retry-dish:Δ42⟫', '17c: modelDriver.chef recovers on no-tool retry', JSON.stringify({ chefTurns, chefRes }));
+  check(tasterTurns === 2 && /state inversion/.test(tasterRes.feedback), '17c: modelDriver.taster recovers on no-tool retry', JSON.stringify({ tasterTurns, tasterRes }));
+}
+
+// ── 18. Phase 3A: Taster persona modes (text/file), key-file refusal & fallback ─
+console.log('\n[18] Taster persona modes (text/file), key-file & symlink refusal, missing-file fallback');
+{
+  const personaFile = path.join(BASE, 'custom-taster.md');
+  fs.writeFileSync(personaFile, 'You are an eccentric tea-ceremony critic who detects hidden bitterness.');
+  const loadedFile = loadTasterPersona({ personaMode: 'file', personaFile });
+  check(loadedFile.usedCustomPersona === true && loadedFile.system.includes(BASE_TASTER_PROMPT) && loadedFile.system.includes('tea-ceremony critic'), '18: personaMode file reads valid local .md and composes with BASE_TASTER_PROMPT');
+
+  const loadedInline = loadTasterPersona({ personaMode: 'text', personaText: 'Focus on silence between state transitions.' });
+  check(loadedInline.usedCustomPersona === true && loadedInline.system.includes('silence between state transitions'), '18: personaMode text composes inline personaText with BASE_TASTER_PROMPT');
+
+  // Missing file falls back safely without throwing
+  const missingPath = path.join(BASE, 'does-not-exist-taster.md');
+  const loadedMissing = loadTasterPersona({ personaMode: 'file', personaFile: missingPath });
+  check(loadedMissing.usedCustomPersona === false && loadedMissing.system === BASE_TASTER_PROMPT && loadedMissing.fallbackReason === 'missing', '18: missing personaFile falls back safely to BASE_TASTER_PROMPT', JSON.stringify(loadedMissing));
+
+  // Directory rejected and falls back safely
+  const dirCheck = checkPersonaFilePath(BASE);
+  const loadedDir = loadTasterPersona({ personaMode: 'file', personaFile: BASE });
+  check(!dirCheck.ok && dirCheck.code === 'directory' && loadedDir.usedCustomPersona === false && loadedDir.system === BASE_TASTER_PROMPT, '18: directory path is refused and falls back safely', JSON.stringify(dirCheck));
+
+  // Key files under DATA_DIR and ~/.crunch-code are ALWAYS refused
+  const keyPaths = [
+    path.join(dataDir, 'config.json'),
+    path.join(dataDir, 'push.json'),
+    path.join(dataDir, 'crunch-server.json'),
+    path.join(dataDir, 'signin.json'),
+    path.join(dataDir, 'page-pass.json'),
+    path.join(dataDir, 'equipments', 'demo', 'env.json'),
+    path.join(dataDir, 'run', 'mcp.json'),
+    path.join(dataDir, 'browser-profiles', 'p1', 'Cookies'),
+    path.join(os.homedir(), '.crunch-code', 'config.json'),
+  ];
+  // Create harmless dummy files inside the TEST dataDir (never touching ~/.crunch-code!) so realpath/stat exist too
+  fs.mkdirSync(path.join(dataDir, 'equipments', 'demo'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'run'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'browser-profiles', 'p1'), { recursive: true });
+  for (const kp of keyPaths.slice(0, 8)) fs.writeFileSync(kp, '{"dummy":"test-only"}');
+  for (const kp of keyPaths) {
+    const chk = checkPersonaFilePath(kp);
+    const ld = loadTasterPersona({ personaMode: 'file', personaFile: kp });
+    check(!chk.ok && chk.code === 'key_file' && ld.usedCustomPersona === false && ld.system === BASE_TASTER_PROMPT, `18: key file refused (${path.relative(dataDir, kp).replace(/\\/g, '/') || path.basename(kp)})`, JSON.stringify(chk));
+  }
+
+  // Symlink to key file must also be refused (skip only if OS denies symlink creation without admin)
+  const symPath = path.join(BASE, 'sneaky-taster.md');
+  let symMade = false;
+  try {
+    fs.symlinkSync(path.join(dataDir, 'config.json'), symPath);
+    symMade = true;
+  } catch {
+    /* Windows without Developer Mode may refuse symlinkSync */
+  }
+  if (symMade) {
+    const symChk = checkPersonaFilePath(symPath);
+    const symLd = loadTasterPersona({ personaMode: 'file', personaFile: symPath });
+    check(!symChk.ok && symChk.code === 'key_file' && symLd.usedCustomPersona === false && symLd.system === BASE_TASTER_PROMPT, '18: symlink to key file is refused and falls back safely', JSON.stringify(symChk));
+  }
+
+  // OrchStore rejects key files, directories, and missing files on setConfig
+  const os18 = new OrchStore({ resolveModel: (r) => fakeSettings.resolve(r) });
+  check(refusal(() => os18.setConfig({ lab: { taster: { enabled: true, personaMode: 'file', personaFile: path.join(dataDir, 'config.json') } } })) === 'err.lab.tasterKeyFile', '18: OrchStore.setConfig refuses key file path');
+  check(refusal(() => os18.setConfig({ lab: { taster: { enabled: true, personaMode: 'file', personaFile: BASE } } })) === 'err.lab.tasterNotFile', '18: OrchStore.setConfig refuses directory path');
+  check(refusal(() => os18.setConfig({ lab: { taster: { enabled: true, personaMode: 'file', personaFile: missingPath } } })) === 'err.lab.tasterFileMissing', '18: OrchStore.setConfig refuses missing personaFile');
+}
+
+// ── 19. Phase 3A: Secret protection (zero-byte leak guarantee) ──────────────────
+console.log('\n[19] Secret protection: custom Taster System Prompt leaks 0 bytes across config API, run files, snapshot, reports & SSE');
+{
+  const SECRET_TOKEN = 'SECRET_TASTER_PERSONA_XYZ_998877_DO_NOT_LEAK';
+  const SECRET_FILE_TOKEN = 'SECRET_FILE_TASTER_ABC_445566_DO_NOT_LEAK';
+  const os19 = new OrchStore({ resolveModel: (r) => fakeSettings.resolve(r) });
+
+  // Fake HTTP response capture for orchRoute GET/PUT /api/orchestrator/config
+  const callOrch = async (method, reqBody = null) => {
+    let status = 0;
+    let payload = null;
+    const req = { headers: { 'accept-language': 'en' } };
+    const res = {};
+    const url = new URL('http://127.0.0.1/api/orchestrator/config');
+    await orchRoute(req, res, url, '/api/orchestrator/config', method, {
+      store: { sessions: new Map() },
+      settings: fakeSettings,
+      orchestrator: { store: os19 },
+      shHost: null,
+      readJson: async () => reqBody,
+      sendJson: (_r, code, obj) => {
+        status = code;
+        payload = obj;
+      },
+      wrap: (fn) => fn(),
+      backstageView: () => ({}),
+    });
+    return { status, payload };
+  };
+
+  // Save write-only personaText via PUT /api/orchestrator/config
+  const putRes = await callOrch('PUT', {
+    lab: {
+      taster: {
+        enabled: true,
+        personaMode: 'text',
+        personaText: `Private gourmet persona: ${SECRET_TOKEN}`,
+        chefModelRef: 'alpha/m1',
+        tasterModelRef: 'beta/m2',
+      },
+    },
+  });
+  const getRes = await callOrch('GET');
+  check(putRes.status === 200 && getRes.status === 200, '19: PUT and GET /api/orchestrator/config succeed');
+  check(getRes.payload.lab.taster.hasPersonaText === true && getRes.payload.lab.taster.personaTextLength > 0, '19: GET /api/orchestrator/config returns hasPersonaText + length metadata');
+  check(!JSON.stringify(putRes.payload).includes(SECRET_TOKEN), '19: PUT /api/orchestrator/config response leaks 0 bytes of personaText');
+  check(!JSON.stringify(getRes.payload).includes(SECRET_TOKEN), '19: GET /api/orchestrator/config response leaks 0 bytes of personaText');
+  const orchCfgDisk = fs.readFileSync(path.join(dataDir, 'orchestrator', 'config.json'), 'utf8');
+  check(!orchCfgDisk.includes(SECRET_TOKEN), '19: orchestrator/config.json does NOT store raw personaText');
+
+  // Updating another setting preserves saved personaText without overwriting it
+  await callOrch('PUT', { maxParallel: 4 });
+  const getAfterOther = await callOrch('GET');
+  check(getAfterOther.payload.maxParallel === 4 && getAfterOther.payload.lab.taster.hasPersonaText === true, '19: saving unrelated settings preserves write-only personaText');
+
+  // Run full 2-generation LAB using runtime config from OrchStore (text mode)
+  const drv19 = mockLabDriver({
+    diverge: ({ gen }) => (gen === 1 ? { files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'repro', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } } : {}),
+    chef: ({ gen }) => `⟪G${gen}::acid+smoke⟫`,
+    taster: ({ gen }) => `Abstract push ${gen}: inspect alternate boundaries.`,
+  });
+  const t19 = await runLab({
+    workspace: makeAuditProject(projDir('taster-secret-text')),
+    scope: auditScope({ budgets: { maxGenerations: 2, branchWidth: 1, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1', 'beta/m2'],
+    taster: os19.labTasterRuntime(),
+    driver: drv19,
+  });
+  check(drv19.calls.taster.length === 2 && drv19.calls.taster[0].system.includes(SECRET_TOKEN), '19: Taster actually received the private personaText in its runtime system prompt');
+  check(t19.lab.tastings.length === 2 && t19.lab.tastings[0].usedCustomPersona === true, '19: tasting record marks usedCustomPersona: true');
+
+  // Recursively read EVERY file in DATA_DIR/lab/runs/<runId>/
+  const readAllFiles = (dir) => {
+    const chunks = [];
+    const walkAll = (d) => {
+      for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, ent.name);
+        if (ent.isDirectory()) walkAll(full);
+        else if (ent.isFile()) chunks.push(`${full}\n${fs.readFileSync(full, 'utf8')}`);
+      }
+    };
+    walkAll(dir);
+    return chunks.join('\n');
+  };
+  const runDiskDump = readAllFiles(t19.lab.dir);
+  const snapDump = JSON.stringify(t19.lab.snapshot());
+  const diskViewDump = JSON.stringify(runLab.host.view(t19.s.id, t19.lab.id));
+  const mdReport = runLab.host.report(t19.s.id, t19.lab.id, 'md').body;
+  const jsonReport = JSON.stringify(runLab.host.report(t19.s.id, t19.lab.id, 'json').body);
+  const sseDump = JSON.stringify(t19.events);
+
+  check(!runDiskDump.includes(SECRET_TOKEN), '19: 0 bytes of secret persona in any DATA_DIR/lab/runs/<id>/* file');
+  check(!snapDump.includes(SECRET_TOKEN), '19: 0 bytes of secret persona in lab.snapshot()');
+  check(!diskViewDump.includes(SECRET_TOKEN), '19: 0 bytes of secret persona in host.view()');
+  check(!mdReport.includes(SECRET_TOKEN), '19: 0 bytes of secret persona in Markdown report');
+  check(!jsonReport.includes(SECRET_TOKEN), '19: 0 bytes of secret persona in JSON report');
+  check(!sseDump.includes(SECRET_TOKEN), '19: 0 bytes of secret persona in SSE events');
+
+  // Now test file mode secret protection too (and verify raw full path is NOT exposed in GET config)
+  const secretFile = path.join(BASE, 'secret-persona-file.md');
+  fs.writeFileSync(secretFile, `Secret file persona: ${SECRET_FILE_TOKEN}`);
+  const putFileRes = await callOrch('PUT', { lab: { taster: { enabled: true, personaMode: 'file', personaFile: secretFile } } });
+  const getFileRes = await callOrch('GET');
+  check(putFileRes.status === 200 && getFileRes.payload.lab.taster.hasPersonaFile === true && getFileRes.payload.lab.taster.personaFileName === 'secret-persona-file.md' && getFileRes.payload.lab.taster.personaFileOk === true, '19: GET config shows only personaFileName and status, not full path');
+  check(!JSON.stringify(getFileRes.payload).includes(secretFile) && !JSON.stringify(getFileRes.payload).includes(SECRET_FILE_TOKEN), '19: GET config does not expose full local path or file contents');
+
+  const drv19f = mockLabDriver({
+    diverge: () => ({}),
+    chef: () => '⟪G1::file-mode⟫',
+    taster: () => 'Check unexpected error paths.',
+  });
+  const t19f = await runLab({
+    workspace: makeAuditProject(projDir('taster-secret-file')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    taster: os19.labTasterRuntime(),
+    driver: drv19f,
+  });
+  check(drv19f.calls.taster[0].system.includes(SECRET_FILE_TOKEN), '19: file mode Taster received the private file persona');
+  const allFileOutputs = [
+    readAllFiles(t19f.lab.dir),
+    JSON.stringify(t19f.lab.snapshot()),
+    runLab.host.report(t19f.s.id, t19f.lab.id, 'md').body,
+    JSON.stringify(runLab.host.report(t19f.s.id, t19f.lab.id, 'json').body),
+    JSON.stringify(t19f.events),
+  ].join('\n');
+  check(!allFileOutputs.includes(SECRET_FILE_TOKEN) && !allFileOutputs.includes(secretFile), '19: 0 bytes of file-mode secret persona or path in run files/snapshot/reports/SSE');
+
+  // Clear personaText & personaFile via API
+  await callOrch('PUT', { lab: { taster: { clearPersonaText: true, clearPersonaFile: true, personaMode: 'default', enabled: false } } });
+  const cleared = await callOrch('GET');
+  check(cleared.payload.lab.taster.hasPersonaText === false && cleared.payload.lab.taster.hasPersonaFile === false, '19: clearPersonaText and clearPersonaFile clear stored persona');
+  clearPersonaText();
+}
+
+// ── 20. #251 improvements: cross-language duplicate filter & branchPrompt ───────
+console.log('\n[20] #251 improvements: EN/JA duplicate detection & verified re-report suppression in all branch prompts');
+{
+  const vault20 = new ReferenceVault({ searchAllowed: false });
+  const verifiedFindings = [
+    {
+      id: 'F-001',
+      state: 'verified',
+      title: 'Path traversal in serveFile allows reading arbitrary files',
+      summary: 'serveFile in server/routes/files.js does not reject .. segments',
+      targetSurface: 'server/routes/files.js:serveFile',
+      approachTag: 'path-traversal',
+      reproPath: 'node poc-traversal.js',
+    },
+    {
+      id: 'F-002',
+      state: 'verified',
+      title: 'Empty name accepted in validName',
+      summary: 'app.js validName allows empty string input',
+      targetSurface: 'app.js:validName',
+      approachTag: 'empty-input',
+      reproPath: 'node poc-empty.js',
+    },
+  ];
+
+  // Cross-language EN -> JA duplicate on same file/function & defect family
+  const dupJa1 = await vault20.checkNovelty({
+    claim: {
+      title: 'serveFile のパストラバーサル脆弱性による任意ファイル読込',
+      summary: 'server/routes/files.js の serveFile で上位ディレクトリ参照が防げていない',
+      targetSurface: 'server/routes/files.js の serveFile()',
+      approachTag: 'directory-traversal',
+    },
+    findings: verifiedFindings,
+    track: 'audit',
+  });
+  check(dupJa1.novelty === 'duplicate' && dupJa1.duplicateOf === 'F-001', '20: EN verified finding blocks JA re-report on same file+function and defect family', JSON.stringify(dupJa1));
+
+  const dupJa2 = await vault20.checkNovelty({
+    claim: {
+      title: 'validName で空文字の入力検証漏れ',
+      summary: 'app.js の validName が空の文字列を許可してしまう',
+      targetSurface: 'app.js#validName',
+      approachTag: 'validation-missing',
+    },
+    findings: verifiedFindings,
+    track: 'audit',
+  });
+  check(dupJa2.novelty === 'duplicate' && dupJa2.duplicateOf === 'F-002', '20: EN verified input-validation finding blocks JA re-report on same function', JSON.stringify(dupJa2));
+
+  // Distinct function in the SAME file should NOT be marked duplicate
+  const diffFn = await vault20.checkNovelty({
+    claim: {
+      title: 'deleteFile のパストラバーサル脆弱性',
+      summary: 'server/routes/files.js の deleteFile で任意ファイル削除が可能',
+      targetSurface: 'server/routes/files.js:deleteFile',
+      approachTag: 'path-traversal',
+    },
+    findings: verifiedFindings,
+    track: 'audit',
+  });
+  check(diffFn.novelty === 'novel', '20: different function in same file is NOT falsely marked duplicate', JSON.stringify(diffFn));
+
+  // Same file+function with DIFFERENT defect family should NOT be marked duplicate
+  const diffClass = await vault20.checkNovelty({
+    claim: {
+      title: 'ReDoS infinite loop in validName',
+      summary: 'app.js validName causes catastrophic backtracking and DoS',
+      targetSurface: 'app.js:validName',
+      approachTag: 'redos',
+    },
+    findings: verifiedFindings,
+    track: 'audit',
+  });
+  check(diffClass.novelty === 'novel', '20: different defect class on same function is NOT falsely marked duplicate', JSON.stringify(diffClass));
+
+  // Multi-finding compound chain should NOT be blocked by single-finding cross-language filter
+  const chainClaim = await vault20.checkNovelty({
+    claim: {
+      title: 'serveFile のパストラバーサルと validName を組み合わせた権限昇格チェーン',
+      summary: 'F-001 と F-002 を連鎖して管理者ファイルを読み取る',
+      targetSurface: 'server/routes/files.js:serveFile + app.js:validName',
+      approachTag: 'compound-chain',
+      chainedFrom: ['F-001', 'F-002'],
+    },
+    findings: verifiedFindings,
+    track: 'audit',
+  });
+  check(chainClaim.novelty === 'novel', '20: multi-finding chain (chainedFrom >= 2) passes novelty filter', JSON.stringify(chainClaim));
+
+  // branchPrompt injects verified re-report suppression into ALL lenses/kinds (not just chain/invent)
+  for (const [lens, kind] of [['leap', 'explore'], ['deep', 'exploit'], ['test', 'exploit'], ['lit', 'exploit'], ['check', 'exploit'], ['invent', 'chain']]) {
+    const bp = branchPrompt({ goal: 'audit app', track: 'audit', lens, kind, gen: 2, findings: verifiedFindings });
+    check(bp.includes('F-001') && bp.includes('F-002') && /do NOT re-report the same root cause/i.test(bp), `20: branchPrompt(${lens}/${kind}) lists verified findings and suppresses re-reporting`);
+  }
+}
+
 // clean-up: the projects this test made, and the LAB records in the test data folder
 try {
   fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
@@ -1158,6 +1560,13 @@ try {
 try {
   fs.rmSync(testPath(path.join(dataDir, 'lab')), { recursive: true, force: true });
   fs.rmSync(testPath(path.join(dataDir, 'worktrees')), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(dataDir, 'orchestrator')), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(dataDir, 'equipments')), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(dataDir, 'run')), { recursive: true, force: true });
+  fs.rmSync(testPath(path.join(dataDir, 'browser-profiles')), { recursive: true, force: true });
+  for (const kf of ['config.json', 'push.json', 'crunch-server.json', 'signin.json', 'page-pass.json']) {
+    fs.rmSync(testPath(path.join(dataDir, kf)), { force: true });
+  }
   fs.rmdirSync(testPath(path.join(dataDir, 'scratch')));
 } catch {
   /* the data folder's own clean-up */
