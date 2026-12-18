@@ -1394,8 +1394,8 @@ export class SessionStore {
     // watched: the outcome guard looks at this turn's commands (approve.outcome, set below for our own loop, Claude
     // Code, Codex and the ACP CLIs): EDIT lets their commands through, and a write the text cannot place is left to the
     // guard (approvals.js O6)
-    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: turnPerm(), onBlocked: blocked(opts), watched: !!approve.outcome });
-    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: turnPerm(), onBlocked: blocked(opts), watched: !!approve.outcome });
+    const approve = (opts) => requestApproval({ ...opts, scope: s.id, mode: turnPerm(), onBlocked: blocked(opts), watched: opts && opts.watched !== undefined ? !!opts.watched : !!approve.outcome });
+    approve.check = (opts) => checkProhibited({ ...opts, scope: s.id, mode: turnPerm(), onBlocked: blocked(opts), watched: opts && opts.watched !== undefined ? !!opts.watched : !!approve.outcome });
     // our loop's file tools reach the app's data folder (except its key files) while the session is in FULL
     // (server/tools.js resolveInside); a RAID worker's or a Swarm agent's stay in their own folders
     approve.full = () => turnPerm() === 'full';
@@ -2232,6 +2232,7 @@ export class SessionStore {
           target: short(ev.target, 60),
           risk: ev.risk || 'medium',
           ...(ev.worker ? { worker: ev.worker } : {}),
+          ...(ev.branch ? { branch: short(ev.branch, 40) } : {}),
           ...(warn ? { prohibited: true } : {}),
           at: before && before.at ? before.at : ev.t || Date.now(),
           call: short(ev.tool, 120),
@@ -2379,9 +2380,19 @@ export class SessionStore {
       case 'lab.start':
       case 'lab.gen':
       case 'lab.finding':
+      case 'lab.progress':
       case 'lab.end':
-        if (run.kind === 'lab') run.activity = ev.type === 'lab.end' ? 'LAB END' : `LAB G${(ev.c && ev.c.gen) || 0}/${(ev.c && ev.c.maxGen) || 0}`;
-        urgent = true;
+        if (run.kind === 'lab') {
+          if (ev.type === 'lab.end') run.activity = 'LAB END';
+          else if (ev.type === 'lab.progress') {
+            if (!run.pending.size) {
+              const g = `LAB G${(ev.c && ev.c.gen) || 0}/${(ev.c && ev.c.maxGen) || 0}`;
+              const detail = [ev.branch, ev.tool ? `✦ ${ev.tool}` : ev.step ? `step ${ev.step}` : ''].filter(Boolean).join(' ');
+              run.activity = detail ? `${g} · ${detail}` : g;
+            }
+          } else run.activity = `LAB G${(ev.c && ev.c.gen) || 0}/${(ev.c && ev.c.maxGen) || 0}`;
+        }
+        urgent = ev.type !== 'lab.progress';
         break;
       default:
         break;

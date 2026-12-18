@@ -15,6 +15,8 @@ import { extractJson, askJson } from '../orchestrator/structured.js';
 import { LabError, relInside } from './scope.js';
 import { commandRefusal } from './evaluator.js';
 import { REFUTE_SCHEMA } from './refuter.js';
+import { askChanged, writesNothingCommand } from '../approvals.js';
+import { outcomeGuard } from '../outcome.js';
 
 export const LAB_WORKTREES = path.join(DATA_DIR, 'worktrees');
 export const DIVERGE_LENSES = ['leap', 'deep', 'test'];
@@ -350,97 +352,316 @@ function extractAssistantText(messages) {
 }
 
 // wrap parent session's approve with a LAB branch fence: never allow data-folder full access, block commands violating
-// scope/fence, and block writes to protected immutablePaths or outside the branch folder
-export function branchApprove(baseApprove, { root, contract, repo = null } = {}) {
+// scope/fence, and block writes to protected immutablePaths or outside the branch folder. Scopes approval IDs per
+// run+branch, attaches a LAB branch note, forwards approval.* events to the parent session emit, and links abort signal.
+export function branchApprove(
+  baseApprove,
+  {
+    root,
+    contract,
+    repo = null,
+    runId = '',
+    branchId = '',
+    sessionId = '',
+    emit = null,
+    signal = null,
+    mode = null,
+    watched = false,
+    outcome = null,
+    onApproval = null,
+  } = {},
+) {
   const imm = (contract && contract.immutablePaths) || [];
-  const hitsImmutable = (p) => {
-    const rel = relInside(root, p);
-    if (!rel) return true; // outside branch folder
-    const nr = normRel(rel);
-    return imm.some((im) => {
-      const ni = normRel(im);
-      return nr === ni || nr.startsWith(`${ni}/`);
-    });
+  const liveMode = () => {
+    if (typeof mode === 'function') return mode();
+    if (baseApprove && typeof baseApprove.mode === 'function') return baseApprove.mode();
+    return 'ask';
+  };
+  const label = branchId ? `LAB ${branchId}` : runId ? `LAB ${runId}` : '';
+  const prefix = [runId, branchId].filter(Boolean).join('.');
+  const scopeId = (rawId) => {
+    if (!prefix) return rawId;
+    const base = rawId != null && String(rawId) !== '' ? String(rawId) : 'req';
+    return `${prefix}.${base}`;
+  };
+  const forwardEmit = (oEmit) => (ev) => {
+    if (!ev) return;
+    const e = {
+      ...ev,
+      ...(branchId ? { branch: branchId } : {}),
+      ...(runId ? { run: runId } : {}),
+      ...(ev.type === 'approval.request' && label && !ev.note ? { note: label } : {}),
+    };
+    if (typeof onApproval === 'function') onApproval(e);
+    if (typeof emit === 'function') emit(e);
+    else if (typeof oEmit === 'function') oEmit(e);
   };
   const refuse = (opts) => {
     if (!opts || !contract) return null;
     const d = opts.details || {};
+    const op = d.op && typeof d.op === 'object' ? d.op : null;
     if (CMD_TOOLS.has(opts.tool)) {
-      const cmd = d.command || d.target || '';
+      const cmd = (op && op.command) || d.command || d.target || '';
       const bad = commandRefusal(cmd, { root, contract, repo });
-      if (bad) return `LAB refused command: ${bad.why || bad.code}`;
+      if (bad) return { code: bad.code || 'command', text: `LAB refused command: ${bad.why || bad.code}` };
     } else if (WRITE_TOOLS.has(opts.tool)) {
-      const paths = Array.isArray(d.paths) && d.paths.length ? d.paths : d.path ? [d.path] : d.target ? [d.target] : [];
-      for (const p of paths) {
-        if (typeof p === 'string' && p.trim() && hitsImmutable(p)) return `LAB refused write to protected or out-of-branch path: ${p}`;
+      const rawPaths =
+        (op && Array.isArray(op.paths) && op.paths.length && op.paths) ||
+        (Array.isArray(d.paths) && d.paths.length && d.paths) ||
+        (d.path ? [d.path] : d.target ? [d.target] : []);
+      const baseCwd = (op && op.cwd) || root;
+      for (const p of rawPaths) {
+        if (typeof p !== 'string' || !p.trim()) continue;
+        const abs = path.resolve(baseCwd, p);
+        const rel = relInside(root, abs);
+        if (!rel) return { code: 'outside', text: `LAB refused write to protected or out-of-branch path: ${p}` };
+        const nr = normRel(rel);
+        const hitImm = imm.some((im) => {
+          const ni = normRel(im);
+          return nr === ni || nr.startsWith(`${ni}/`);
+        });
+        if (hitImm) return { code: 'immutable', text: `LAB refused write to protected or out-of-branch path: ${p}` };
       }
     }
     return null;
   };
+  const emitRefusal = (o, ref) => {
+    const raw = o || {};
+    const d = raw.details || {};
+    if (typeof raw.onBlocked === 'function') raw.onBlocked(ref.text, d);
+    const sid = scopeId(raw.id);
+    const eventId = sessionId ? `${sessionId}:${sid || 'refused'}` : String(sid || 'refused');
+    const note = [label, d.note].filter(Boolean).join(' · ');
+    forwardEmit(raw.emit)({
+      type: 'approval.auto',
+      id: eventId,
+      tool: raw.tool || '',
+      reason: `lab:${ref.code}`,
+      mode: liveMode(),
+      decision: 'deny',
+      target: d.target || '',
+      ...(note ? { note } : {}),
+    });
+  };
+  const isWatched = !!(watched || outcome);
+  const withArgs = (o, call) => {
+    const raw = o || {};
+    const id = scopeId(raw.id);
+    const note = [label, raw.details && raw.details.note].filter(Boolean).join(' · ');
+    const details = note ? { ...(raw.details || {}), note } : raw.details || {};
+    const fe = forwardEmit(raw.emit);
+    const sigA = raw.signal || null;
+    const sigB = signal || null;
+    let combined = sigA || sigB;
+    let cleanup = null;
+    if (sigA && sigB && sigA !== sigB) {
+      if (sigA.aborted) combined = sigA;
+      else if (sigB.aborted) combined = sigB;
+      else {
+        const ac = new AbortController();
+        const onAbort = () => ac.abort();
+        sigA.addEventListener('abort', onAbort, { once: true });
+        sigB.addEventListener('abort', onAbort, { once: true });
+        combined = ac.signal;
+        cleanup = () => {
+          sigA.removeEventListener('abort', onAbort);
+          sigB.removeEventListener('abort', onAbort);
+        };
+      }
+    }
+    const next = {
+      ...raw,
+      ...(id !== undefined ? { id } : {}),
+      ...(sessionId ? { scope: sessionId } : {}),
+      ...(typeof mode === 'function' ? { mode: mode() } : {}),
+      ...(combined ? { signal: combined } : {}),
+      details,
+      emit: fe,
+      ...(isWatched ? { watched: true } : {}),
+    };
+    const p = Promise.resolve(call(next));
+    return cleanup ? p.finally(cleanup) : p;
+  };
   const fn = async (opts) => {
-    const why = refuse(opts);
-    if (why) {
-      if (opts && typeof opts.onBlocked === 'function') opts.onBlocked(why, opts.details || null);
+    const ref = refuse(opts);
+    if (ref) {
+      emitRefusal(opts, ref);
       return 'deny';
     }
-    return typeof baseApprove === 'function' ? baseApprove(opts) : 'deny';
+    return typeof baseApprove === 'function' ? withArgs(opts, (next) => baseApprove(next)) : 'deny';
   };
   fn.check = async (opts) => {
-    const why = refuse(opts);
-    if (why) {
-      if (opts && typeof opts.onBlocked === 'function') opts.onBlocked(why, opts.details || null);
+    const ref = refuse(opts);
+    if (ref) {
+      emitRefusal(opts, ref);
       return 'deny';
     }
-    return baseApprove && typeof baseApprove.check === 'function' ? baseApprove.check(opts) : 'allow';
+    return baseApprove && typeof baseApprove.check === 'function'
+      ? withArgs(opts, (next) => baseApprove.check(next))
+      : 'allow';
   };
+  if (outcome) fn.outcome = outcome;
   fn.full = () => false; // never let a LAB branch reach Crunch Code's data folder
-  fn.mode = () => (baseApprove && typeof baseApprove.mode === 'function' ? baseApprove.mode() : 'ask');
+  fn.mode = liveMode;
   return fn;
 }
 
 // the real driver. runner: index.js runTurn; settings: the model registry; harnesses: for askJson; approve: the
-// turn's approvals; mode(): the session's permission; sessionId; onEvent(branchId, ev): a branch's events (kept short)
-export function modelDriver({ runner, settings, harnesses, approve, mode, sessionId = null, onEvent = () => {} }) {
+// turn's approvals; mode(): the session's permission; emit: the parent session's emit (receives approval.* events);
+// sessionId; onEvent(branchId, ev): a branch's events (kept short, updates LabRun progress)
+export function modelDriver({ runner, settings, harnesses, approve, mode, emit = null, sessionId = null, onEvent = () => {} }) {
   return {
-    async diverge({ branch, prompt, root, signal, contract, repo }) {
+    async diverge({ runId = '', branch, prompt, root, signal, contract, repo }) {
       const model = settings.resolve(branch.modelRef);
       if (!model) throw new Error(`unknown model ${branch.modelRef}`);
       let text = '';
-      const fenced = branchApprove(approve, { root, contract, repo });
-      await runner({
-        messages: [{ role: 'user', content: prompt }],
-        emit: (ev) => {
-          if (ev.type === 'turn.end') {
-            const final = extractAssistantText(ev.messages);
-            if (final) text = final;
-          } else if (ev.type === 'text.delta') text += ev.text || '';
-          onEvent(branch.id, ev);
-        },
+      const label = branch && branch.id ? `LAB ${branch.id}` : runId ? `LAB ${runId}` : '';
+      const approvalEmit = (ev) => {
+        if (!ev) return;
+        const e = {
+          ...ev,
+          ...(branch && branch.id ? { branch: branch.id } : {}),
+          ...(runId ? { run: runId } : {}),
+          ...(ev.type === 'approval.request' && label && !ev.note ? { note: label } : {}),
+        };
+        onEvent(branch.id, e);
+        if (typeof emit === 'function') emit(e);
+      };
+      const branchOutcome = root
+        ? outcomeGuard({
+            scope: sessionId || '',
+            workspace: root,
+            scratch: null,
+            emit: (ev) => onEvent(branch.id, ev),
+            readsOnly: writesNothingCommand,
+            askChanged: (o) => {
+              const scopedId = [runId, branch.id, o.id].filter(Boolean).join('.');
+              return askChanged({
+                ...o,
+                id: scopedId,
+                emit: approvalEmit,
+                scope: sessionId || '',
+                mode: typeof mode === 'function' ? mode() : 'ask',
+                signal: o.signal || signal,
+              });
+            },
+            patrolMs: 0,
+          })
+        : null;
+      const fenced = branchApprove(approve, {
+        root,
+        contract,
+        repo,
+        runId,
+        branchId: branch.id,
+        sessionId: sessionId || '',
+        emit,
         signal,
-        approve: fenced,
-        workspace: root,
-        model,
-        effort: null,
-        harnessSession: null,
-        onHarnessSession: () => {},
-        permission: mode(),
-        maxSteps: 60,
-        system: LAB_RULES,
-        sessionId,
+        mode,
+        watched: !!branchOutcome,
+        outcome: branchOutcome,
+        onApproval: (ev) => onEvent(branch.id, ev),
       });
+      const mouseAllowed = !!(contract && contract.mouseAllowed === true);
+      try {
+        await runner({
+          messages: [{ role: 'user', content: prompt }],
+          emit: (ev) => {
+            if (ev.type === 'turn.end') {
+              const final = extractAssistantText(ev.messages);
+              if (final) text = final;
+            } else if (ev.type === 'text.delta') text += ev.text || '';
+            onEvent(branch.id, ev);
+          },
+          signal,
+          approve: fenced,
+          workspace: root,
+          model,
+          effort: null,
+          harnessSession: null,
+          onHarnessSession: () => {},
+          permission: typeof mode === 'function' ? mode() : 'ask',
+          maxSteps: 60,
+          system: LAB_RULES,
+          sessionId,
+          watched: !!branchOutcome,
+          labBranch: { runId, branchId: branch.id, mouseAllowed },
+          allowMouse: mouseAllowed,
+        });
+      } finally {
+        if (branchOutcome) await branchOutcome.end({ signal }).catch(() => {});
+      }
       return { text: text.slice(-20000), claim: claimOf(text) };
     },
     async refute({ refuter, prompt, signal, workspace }) {
       const model = settings.resolve(refuter.ref);
       if (!model) throw new Error(`unknown model ${refuter.ref}`);
-      const r = await askJson({ deps: { harnesses }, model, purpose: 'lab-refute', system: 'You refute candidates of a LAB run. You only read.', prompt, schema: REFUTE_SCHEMA, signal, workspace, emit: () => {}, approve: async () => 'deny', mockInput: null, noTools: true, singleAttempt: true });
-      return r.value || { verdict: 'false_positive', reason: 'the refuter gave no usable answer' };
+      const r = await askJsonNoTools({
+        harnesses,
+        model,
+        purpose: 'lab-refute',
+        system: REFUTE_SYSTEM,
+        prompt,
+        schema: REFUTE_SCHEMA,
+        signal,
+        workspace,
+      });
+      if (r.value) return r.value;
+      return { verdict: 'refuter_error', infraError: true, reason: r.error ? `the refuter failed: ${r.error}` : 'the refuter gave no usable answer' };
     },
     async confirm({ branch, prompt, signal, workspace }) {
       const model = settings.resolve(branch.modelRef);
       if (!model) return { confirmed: true, reason: 'model unavailable; harness re-check only' };
-      const r = await askJson({ deps: { harnesses }, model, purpose: 'lab-confirm', system: 'You confirm a LAB candidate by checking its minimal reproduction and constraints. Read only.', prompt, schema: CONFIRM_SCHEMA, signal, workspace, emit: () => {}, approve: async () => 'deny', mockInput: null, noTools: true, singleAttempt: true });
-      return r.value || { confirmed: false, reason: 'confirmation gave no usable answer' };
+      const r = await askJsonNoTools({
+        harnesses,
+        model,
+        purpose: 'lab-confirm',
+        system: CONFIRM_SYSTEM,
+        prompt,
+        schema: CONFIRM_SCHEMA,
+        signal,
+        workspace,
+      });
+      if (r.value) return r.value;
+      return { confirmed: false, infraError: true, reason: r.error ? `confirmation failed: ${r.error}` : 'confirmation gave no usable answer' };
     },
   };
+}
+
+const REFUTE_SYSTEM = 'You refute candidates of a LAB run using only the Claim and Evidence provided in the prompt. Do NOT call any tools, shell commands, or file readers. Reply directly with one JSON object only.';
+const CONFIRM_SYSTEM = 'You confirm a LAB candidate using only the Claim, Harness evidence, and Refuter verdict provided in the prompt. Do NOT call any tools, shell commands, or file readers. Reply directly with one JSON object only.';
+
+// askJson with noTools + singleAttempt: false; if a harness (e.g. ACP) still tries to call a tool and throws after
+// denial, retry at most once with an explicit no-tool reminder (unless aborted).
+async function askJsonNoTools({ harnesses, model, purpose, system, prompt, schema, signal, workspace }) {
+  let lastError = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal && signal.aborted) return { value: null, error: 'aborted' };
+    const p = attempt === 0
+      ? prompt
+      : `${prompt}\n\n## Retry notice\nYour previous attempt failed because tool calls are disabled here (${lastError || 'tool call refused'}). Do NOT call any tools, shell commands, or file readers. Reply directly with ONLY one JSON object matching the required schema.`;
+    try {
+      const r = await askJson({
+        deps: { harnesses },
+        model,
+        purpose,
+        system,
+        prompt: p,
+        schema,
+        signal,
+        workspace,
+        emit: () => {},
+        approve: async () => 'deny',
+        mockInput: null,
+        noTools: true,
+        singleAttempt: attempt > 0,
+      });
+      if (r && r.value) return { value: r.value, error: '' };
+      return { value: null, error: (r && Array.isArray(r.errors) && r.errors.length ? r.errors.join('; ') : 'no usable answer').slice(0, 200) };
+    } catch (err) {
+      lastError = String((err && err.message) || err).slice(0, 200);
+      if (signal && signal.aborted) return { value: null, error: 'aborted' };
+    }
+  }
+  return { value: null, error: lastError || 'no usable answer' };
 }
