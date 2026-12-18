@@ -13,6 +13,30 @@ import { relInside } from './scope.js';
 
 const EMAIL = /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 export const maskText = (s) => cleanText(String(s == null ? '' : s)).replace(EMAIL, '[email]');
+
+// Shared masked excerpt for branch/finding evidence (used by both run.js snapshot() and host.js view())
+export function evidenceExcerpt(e) {
+  if (!e || typeof e !== 'object') return '';
+  const bits = [];
+  const lastCmd = Array.isArray(e.commands) && e.commands.length ? e.commands[e.commands.length - 1]?.command : e.cmd || '';
+  if (lastCmd) bits.push(`$ ${lastCmd}`);
+  const tailText = e.outputTail || e.stdout || e.stderr || e.summary || '';
+  if (tailText) bits.push(String(tailText).trim().slice(0, 260));
+  return maskText(bits.join('\n')).slice(0, 320);
+}
+
+// Shared generation summary matching persisted generations.jsonl keys (escaped, branchIds, newFindingIds, newClosedDoorIds, bestScoreAfter)
+export function generationSummary(g) {
+  if (!g || typeof g !== 'object') return null;
+  return {
+    gen: g.gen,
+    escape: !!(g.escaped ?? g.escape),
+    branches: Array.isArray(g.branchIds) ? g.branchIds.length : Number(g.branches) || 0,
+    verified: Array.isArray(g.newFindingIds) ? g.newFindingIds.length : Number(g.verified) || 0,
+    doors: Array.isArray(g.newClosedDoorIds) ? g.newClosedDoorIds.length : Number(g.doors) || 0,
+    bestScore: g.bestScoreAfter ?? g.bestScore ?? null,
+  };
+}
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const mdCell = (s) => maskText(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 const fence = (s) => maskText(s).replace(/```/g, "'''");

@@ -15,7 +15,7 @@ import { extractJson, askJson, WRITE_TOOLS as STRUCTURED_WRITE_TOOLS } from '../
 import { runCompletion } from '../agent.js';
 import { maskText } from './report.js';
 import { LabError, relInside } from './scope.js';
-import { commandRefusal } from './evaluator.js';
+import { commandRefusal, normalizeExpectExit } from './evaluator.js';
 import { REFUTE_SCHEMA } from './refuter.js';
 import { askChanged, writesNothingCommand } from '../approvals.js';
 import { outcomeGuard } from '../outcome.js';
@@ -40,6 +40,7 @@ const CONFIRM_SCHEMA = {
     reason: { type: 'string' },
     narrowedRepro: { type: 'string' },
     narrowedExpect: { type: 'string' },
+    narrowedExpectExit: { type: ['integer', 'string'] },
   },
 };
 
@@ -287,7 +288,7 @@ export async function cleanupLabPlaces(record) {
 }
 
 // the prompt of one diverge branch
-export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [], tasterFeedback = '' }) {
+export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [], tasterFeedback = '', platform = process.platform }) {
   const L = [
     `You are one branch of a LAB run (generation ${gen}, ${kind}). Several branches with different lenses work on the same goal in separate copies of the project; each result is checked by the harness itself.`,
     LENSES[lens] || LENSES.leap,
@@ -298,7 +299,15 @@ export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', f
     L.push('Track OPTIMIZE: change the code in this folder so the benchmark score improves while the tests still pass. The harness runs the tests and the benchmark itself; numbers you report are not used. Never change the test or benchmark files: a branch that does is disqualified.');
     if (best != null) L.push(`The best measured score so far: ${best}.`);
   } else {
-    L.push('Track AUDIT: find a real defect. Write a reproduction command the harness can run from this folder: it must exit with code 0 only when the defect is shown. A claim without such a command is never accepted.');
+    L.push('Track AUDIT: find a real defect and provide a self-contained reproduction command the harness can run from this folder. A claim without a harness-runnable command is never accepted.');
+    L.push(
+      platform === 'win32'
+        ? 'Runtime OS: Windows (cmd.exe, UTF-8). Avoid POSIX-only tools (grep/sed/awk/single-quoted args); use cross-platform `node poc.js` or `node -e "..."`.'
+        : `Runtime OS: ${platform}. Prefer cross-platform \`node poc.js\` or \`node -e "..."\`.`,
+    );
+    L.push(
+      'Reproduction contract: set "expect" to a short, exact literal substring printed by your command (no explanations or parenthetical notes). For defects that exit 0 on reproduction, use "expectExit": 0 (default) and print a fixed marker. For uncaught crashes or non-zero failures, set "expectExit": "nonzero" and put the exact error text (e.g. "RangeError: Invalid string length") in "expect".',
+    );
   }
   if (question) {
     const qLines = [
@@ -339,7 +348,7 @@ export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', f
     'End your answer with one JSON object (a ```json block):',
     track === 'optimize'
       ? '{"title": "...", "summary": "what you changed and why", "approachTag": "short-kebab-tag", "targetSurface": "file or function"}'
-      : '{"title": "...", "summary": "...", "severity": "low|medium|high|critical", "approachTag": "short-kebab-tag", "targetSurface": "file, endpoint or function", "repro": "the command", "expect": "text its output shows when the defect is there (optional)", "chainedFrom": ["F-001"]}',
+      : '{"title": "...", "summary": "...", "severity": "low|medium|high|critical", "approachTag": "short-kebab-tag", "targetSurface": "file, endpoint or function", "repro": "the command", "expect": "exact literal substring in output", "expectExit": 0, "chainedFrom": ["F-001"]}',
   );
   return L.join('\n\n');
 }
@@ -350,7 +359,8 @@ export function claimOf(text) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
   const s = (x, n) => (typeof x === 'string' ? x.slice(0, n) : '');
   const chainedFrom = Array.isArray(v.chainedFrom) ? v.chainedFrom.filter((x) => typeof x === 'string' && /^F-\d+$/.test(x)).slice(0, 6) : [];
-  return { title: s(v.title, 200), summary: s(v.summary, 2000), severity: s(v.severity, 20), approachTag: s(v.approachTag, 80), targetSurface: s(v.targetSurface, 200), repro: s(v.repro, 2000), expect: s(v.expect, 500), ...(chainedFrom.length ? { chainedFrom } : {}) };
+  const expectExit = normalizeExpectExit(v.expectExit);
+  return { title: s(v.title, 200), summary: s(v.summary, 2000), severity: s(v.severity, 20), approachTag: s(v.approachTag, 80), targetSurface: s(v.targetSurface, 200), repro: s(v.repro, 2000), expect: s(v.expect, 500), ...(expectExit !== 0 ? { expectExit } : {}), ...(chainedFrom.length ? { chainedFrom } : {}) };
 }
 
 const LAB_RULES = 'You are a branch of a Crunch Code LAB run. Work only in the current folder. The harness verifies everything you claim by running commands itself.';
@@ -436,16 +446,25 @@ export function branchApprove(
         const nr = normRel(rel);
         const hitImm = imm.some((im) => {
           const ni = normRel(im);
-          return nr === ni || nr.startsWith(`${ni}/`);
+          return nr === ni || nr.startsWith(`${ni}/`) || ni.startsWith(`${nr}/`);
         });
         if (hitImm) return { code: 'immutable', text: `LAB refused write to protected or out-of-branch path: ${p}` };
       }
     }
     return null;
   };
+  let lastRefusal = null;
   const emitRefusal = (o, ref) => {
     const raw = o || {};
     const d = raw.details || {};
+    const op = d.op && typeof d.op === 'object' ? d.op : null;
+    const rawTarget = (op && op.command) || d.command || d.target || d.path || (Array.isArray(d.paths) ? d.paths[0] : '') || '';
+    lastRefusal = {
+      code: ref.code || 'scope',
+      why: maskText(ref.text || `LAB refused ${raw.tool || 'action'}`).slice(0, 240),
+      tool: raw.tool || '',
+      target: maskText(rawTarget).slice(0, 180),
+    };
     if (typeof raw.onBlocked === 'function') raw.onBlocked(ref.text, d);
     const sid = scopeId(raw.id);
     const eventId = sessionId ? `${sessionId}:${sid || 'refused'}` : String(sid || 'refused');
@@ -506,7 +525,9 @@ export function branchApprove(
       emitRefusal(opts, ref);
       return 'deny';
     }
-    return typeof baseApprove === 'function' ? withArgs(opts, (next) => baseApprove(next)) : 'deny';
+    const dec = typeof baseApprove === 'function' ? await withArgs(opts, (next) => baseApprove(next)) : 'deny';
+    if (dec === 'allow') lastRefusal = null;
+    return dec;
   };
   fn.check = async (opts) => {
     const ref = refuse(opts);
@@ -514,11 +535,14 @@ export function branchApprove(
       emitRefusal(opts, ref);
       return 'deny';
     }
-    return baseApprove && typeof baseApprove.check === 'function'
-      ? withArgs(opts, (next) => baseApprove.check(next))
+    const dec = baseApprove && typeof baseApprove.check === 'function'
+      ? await withArgs(opts, (next) => baseApprove.check(next))
       : 'allow';
+    if (dec === 'allow') lastRefusal = null;
+    return dec;
   };
   if (outcome) fn.outcome = outcome;
+  fn.lastRefusal = () => lastRefusal;
   fn.full = () => false; // never let a LAB branch reach Crunch Code's data folder
   fn.mode = liveMode;
   return fn;
@@ -609,7 +633,8 @@ export function modelDriver({ runner, settings, harnesses, approve, mode, emit =
       } finally {
         if (branchOutcome) await branchOutcome.end({ signal }).catch(() => {});
       }
-      return { text: text.slice(-20000), claim: claimOf(text) };
+      const denied = fenced.lastRefusal();
+      return { text: text.slice(-20000), claim: claimOf(text), ...(denied ? { denied } : {}) };
     },
     async refute({ refuter, prompt, signal, workspace }) {
       const model = settings.resolve(refuter.ref);
@@ -629,7 +654,7 @@ export function modelDriver({ runner, settings, harnesses, approve, mode, emit =
     },
     async confirm({ branch, prompt, signal, workspace }) {
       const model = settings.resolve(branch.modelRef);
-      if (!model) return { confirmed: true, reason: 'model unavailable; harness re-check only' };
+      if (!model) return { confirmed: false, infraError: true, reason: `confirmation model unavailable: ${branch.modelRef}` };
       const r = await askJsonNoTools({
         harnesses,
         model,
@@ -670,7 +695,7 @@ async function askTextNoTools({ harnesses, model, purpose, system, prompt, signa
     if (signal && signal.aborted) return { text: '', error: 'aborted' };
     const p = attempt === 0
       ? prompt
-      : `${prompt}\n\n## Retry notice\nYour previous attempt failed because tool calls are disabled here (${lastError || 'tool call refused'}). Do NOT call any tools, shell commands, or file readers. Reply directly with text only.`;
+      : `${prompt}\n\n## Retry notice\nYour previous attempt failed (${lastError || 'unknown error'}). Do NOT call any tools, shell commands, or file readers. Reply directly with text only.`;
     try {
       if (model.provider === 'mock') {
         return {
@@ -743,7 +768,7 @@ async function askJsonNoTools({ harnesses, model, purpose, system, prompt, schem
     if (signal && signal.aborted) return { value: null, error: 'aborted' };
     const p = attempt === 0
       ? prompt
-      : `${prompt}\n\n## Retry notice\nYour previous attempt failed because tool calls are disabled here (${lastError || 'tool call refused'}). Do NOT call any tools, shell commands, or file readers. Reply directly with ONLY one JSON object matching the required schema.`;
+      : `${prompt}\n\n## Retry notice\nYour previous attempt failed (${lastError || 'unknown error'}). Do NOT call any tools, shell commands, or file readers. Reply directly with ONLY one JSON object matching the required schema.`;
     try {
       const r = await askJson({
         deps: { harnesses },

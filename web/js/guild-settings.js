@@ -372,9 +372,17 @@ export class GuildSettings {
       tasterModelRef: lt.tasterModelRef || null,
       personaMode: lt.personaMode || 'default',
     };
+    const stripQuotes = (s) => {
+      let out = String(s == null ? '' : s).trim();
+      while (out.length >= 2 && ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith("'") && out.endsWith("'")))) {
+        out = out.slice(1, -1).trim();
+      }
+      return out;
+    };
     if (typeof d.tasterDraftText === 'string' && d.tasterDraftText.trim()) tasterOut.personaText = d.tasterDraftText;
     else if (d.tasterClearText) tasterOut.clearPersonaText = true;
-    if (typeof d.tasterDraftFile === 'string' && d.tasterDraftFile.trim()) tasterOut.personaFile = d.tasterDraftFile.trim();
+    const draftFile = stripQuotes(d.tasterDraftFile);
+    if (draftFile) tasterOut.personaFile = draftFile;
     else if (d.tasterClearFile) tasterOut.clearPersonaFile = true;
     v.lab = { taster: tasterOut };
     const r = await this.put(`${API}/config`, v);
@@ -405,12 +413,15 @@ export class GuildSettings {
         this.toggle(!!lt.enabled, (on) => {
           lt.enabled = on;
           touch();
+          this.rerender();
         }),
       ),
     );
-
     const mode = ['default', 'text', 'file'].includes(lt.personaMode) ? lt.personaMode : 'default';
     lt.personaMode = mode;
+    if (!lt.enabled && (mode !== 'default' || lt.hasPersonaText || lt.hasPersonaFile || d.tasterDraftText || d.tasterDraftFile)) {
+      B.append(h('p.gd-bs-warn', t('guild.set.tasterOffWarn')));
+    }
     B.append(
       row(
         t('guild.set.tasterMode'),
@@ -435,7 +446,7 @@ export class GuildSettings {
           : lt.hasPersonaText
             ? t('guild.set.tasterSaved', { n: lt.personaTextLength || 0 })
             : t('guild.set.tasterNotSet');
-      const badgeCls = d.tasterClearText ? 'gd-tag ro' : d.tasterDraftText || lt.hasPersonaText ? 'gd-tag writes' : 'gd-tag';
+      const badgeCls = d.tasterClearText ? 'gd-tag ro' : (d.tasterDraftText && d.tasterDraftText.trim()) || lt.hasPersonaText ? 'gd-tag writes' : 'gd-tag';
       const ta = h('textarea.gd-textarea', {
         rows: 4,
         value: d.tasterDraftText || '',
@@ -498,7 +509,8 @@ export class GuildSettings {
           : lt.hasPersonaFile
             ? t(lt.personaFileOk ? 'guild.set.tasterFileSavedOk' : 'guild.set.tasterFileSavedMissing', { name: lt.personaFileName || '-' })
             : t('guild.set.tasterNotSet');
-      const badgeCls = d.tasterClearFile || (lt.hasPersonaFile && !lt.personaFileOk && !d.tasterDraftFile) ? 'gd-tag ro' : d.tasterDraftFile || lt.hasPersonaFile ? 'gd-tag writes' : 'gd-tag';
+      const hasDraftFile = !!(d.tasterDraftFile && d.tasterDraftFile.trim());
+      const badgeCls = d.tasterClearFile || (lt.hasPersonaFile && !lt.personaFileOk && !hasDraftFile) ? 'gd-tag ro' : hasDraftFile || lt.hasPersonaFile ? 'gd-tag writes' : 'gd-tag';
       const pathIn = this.input(
         d.tasterDraftFile || '',
         (val) => {

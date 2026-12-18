@@ -64,8 +64,16 @@ export function personaTextFilePath(dataDir = DATA_DIR) {
   return path.join(dataDir, 'lab', 'taster-persona.txt');
 }
 
+export function stripWrappingQuotes(p) {
+  let s = String(p == null ? '' : p).trim();
+  while (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 export function expandHomePath(p) {
-  const s = String(p || '').trim();
+  const s = stripWrappingQuotes(p);
   if (s === '~') return os.homedir();
   if (s.startsWith('~/') || s.startsWith('~\\')) return path.join(os.homedir(), s.slice(2));
   return s;
@@ -75,11 +83,20 @@ function isProtectedKeyPath(abs, roots = OFF_LIMITS) {
   return !!keyShapeIn(roots, abs) || holdsKeysIn(roots, abs);
 }
 
+const isAbsoluteOrHomePath = (raw) => {
+  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) return true;
+  if (raw.startsWith('\\\\')) return true; // Windows UNC / WSL path (\\wsl.localhost\...)
+  if (/^[a-zA-Z]:[\\/]/.test(raw)) return true; // Windows drive-letter absolute path
+  return path.isAbsolute(raw);
+};
+
 // Validate a local persona file path without leaking its content.
-// Rejects Crunch Code key files (directly or via symlink, even dangling symlinks), directories, and oversized files.
+// Accepts only absolute paths (including Windows UNC) or ~/... paths; rejects relative paths,
+// Crunch Code key files (directly or via symlink, even dangling symlinks), directories, and oversized files.
 export function checkPersonaFilePath(rawPath, { keyRoots = OFF_LIMITS } = {}) {
-  const raw = typeof rawPath === 'string' ? rawPath.trim() : '';
+  const raw = typeof rawPath === 'string' ? stripWrappingQuotes(rawPath) : '';
   if (!raw || raw.length > 500 || raw.includes('\0')) return { ok: false, code: 'invalid' };
+  if (!isAbsoluteOrHomePath(raw)) return { ok: false, code: 'invalid' };
   const abs = path.resolve(expandHomePath(raw));
   if (isProtectedKeyPath(abs, keyRoots)) return { ok: false, code: 'key_file' };
 
@@ -139,6 +156,11 @@ export function writePersonaText(text, { dataDir = DATA_DIR } = {}) {
     fs.writeFileSync(tmp, s, { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, file);
   } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* ignore */
+    }
     fs.writeFileSync(file, s, { encoding: 'utf8', mode: 0o600 });
   }
   return { saved: true, length: Array.from(s).length };
@@ -173,7 +195,7 @@ export function publicTasterConfig(saved = {}, { dataDir = DATA_DIR, keyRoots = 
   const s = saved && typeof saved === 'object' ? saved : {};
   const personaMode = PERSONA_MODES.includes(s.personaMode) ? s.personaMode : 'default';
   const textInfo = readPersonaTextInfo({ dataDir });
-  const rawFile = typeof s.personaFile === 'string' ? s.personaFile.trim() : '';
+  const rawFile = typeof s.personaFile === 'string' ? stripWrappingQuotes(s.personaFile) : '';
   const fileCheck = rawFile ? checkPersonaFilePath(rawFile, { keyRoots }) : null;
   return {
     enabled: s.enabled === true,
@@ -317,6 +339,26 @@ export function sanitizeFeedback(raw) {
   return clip(maskText(String(raw == null ? '' : raw)), MAX_FEEDBACK_CHARS);
 }
 
+// Single shared formatter for public/safe tasting records (never exposes personaText, personaFile, or system prompt).
+// Used by runChefTaster, run.js snapshot, host.js view/tastingSummary, and GM party_read/partyEnd.
+export function formatTastingRecord(raw = {}, { modelLabel = null, dishMax = MAX_DISH_CHARS, feedbackMax = MAX_FEEDBACK_CHARS, includeCreatedAt = true } = {}) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const fmtModel = (m) => {
+    if (!m) return null;
+    return typeof modelLabel === 'function' ? modelLabel(m) : m;
+  };
+  return {
+    gen: Number(r.gen) || 0,
+    chefModel: fmtModel(r.chefModel || null),
+    tasterModel: fmtModel(r.tasterModel || null),
+    personaMode: PERSONA_MODES.includes(r.personaMode) ? r.personaMode : 'default',
+    usedCustomPersona: !!r.usedCustomPersona,
+    dish: clip(maskText(r.dish || ''), dishMax),
+    feedback: clip(maskText(r.feedback || ''), feedbackMax),
+    ...(includeCreatedAt ? { createdAt: r.createdAt ?? null } : {}),
+  };
+}
+
 // Pick Chef and Taster models: explicit config overrides if ready/resolvable, else pick from LAB slots/refuters
 // (preferring a distinct provider for Taster when available).
 export function pickChefTasterModels({ tasterConfig = {}, slots = [], refuters = [], settings = null } = {}) {
@@ -399,7 +441,7 @@ export async function runChefTaster({
   // Record contains ONLY safe, public/masked fields — NEVER personaText, personaFile, or system prompt.
   return {
     ok: true,
-    record: {
+    record: formatTastingRecord({
       gen,
       chefModel,
       tasterModel,
@@ -408,7 +450,7 @@ export async function runChefTaster({
       dish,
       feedback,
       createdAt: Date.now(),
-    },
+    }),
     ...(persona.fallbackReason ? { fallbackReason: persona.fallbackReason } : {}),
   };
 }

@@ -408,7 +408,25 @@ export class Guild {
   isDirty(key) {
     if (key === 'workflows') return Object.keys(this.drafts).some((k) => k.startsWith('wf:') && this.isDirty(k));
     const d = this.drafts[key];
-    return !!d && (!!d.isNew || JSON.stringify(d.value) !== d.base);
+    if (!d) return false;
+    if (d.isNew || JSON.stringify(d.value) !== d.base) return true;
+    if (key === 'settings') {
+      const cleanPath = (s) => {
+        let out = String(s == null ? '' : s).trim();
+        while (out.length >= 2 && ((out.startsWith('"') && out.endsWith('"')) || (out.startsWith("'") && out.endsWith("'")))) {
+          out = out.slice(1, -1).trim();
+        }
+        return out;
+      };
+      return !!(
+        d.benchDirty ||
+        (typeof d.tasterDraftText === 'string' && d.tasterDraftText.trim()) ||
+        d.tasterClearText ||
+        cleanPath(d.tasterDraftFile) ||
+        d.tasterClearFile
+      );
+    }
+    return false;
   }
 
   touch(key) {

@@ -42,6 +42,106 @@ const inside = (dir, p) => {
   return x === d || x.startsWith(`${d}/`);
 };
 const hasVar = (w) => /\$|%[^%\s]+%|!\w+!/.test(w);
+// Only bare .git / .git/ / .git\ / .git\\ (or regex-escaped \.git...) exclusion patterns in a piped filter.
+// Never matches subpaths like .git/config or .git/HEAD, and never matches parent-folder patterns like ../.git.
+const DOT_GIT_FILTER_PAT = /^\\?\.git[\\/]*$/i;
+const FINDSTR_SAFE_FLAG = /^[/-][ivlrbexnmop]+$/i;
+const FINDSTR_OFFLINE_FLAG = /^[/-](?:off|offline)$/i;
+const FINDSTR_LITERAL_FLAG = /^[/-]c:([\s\S]*)$/i;
+const FINDSTR_FILE_FLAG = /^[/-](?:[a-z]*s[a-z]*|[fgda]:.*)$/i;
+const GREP_OPT_WITH_VAL = new Set(['-A', '-B', '-C', '-m', '--max-count', '--after-context', '--before-context', '--context', '--color', '--colour', '--label', '--binary-files', '--devices', '--exclude', '--exclude-dir', '--include']);
+const GREP_FILE_OR_REC_FLAG = /^(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--(?:recursive|dereference-recursive|file(?:=.*)?|directories(?:=.*)?))$/;
+
+// When a piped filter (stdin only, zero file arguments) uses invert-match (/v in findstr, -v in grep/egrep/fgrep)
+// to exclude ".git" lines from a listing (e.g. `dir /s /b | findstr /v .git\\` or `ls | grep -v .git`), return the
+// argument indices of those bare `.git` pattern arguments so fenceOf does not mistake them for accessing `.git`.
+// Any file argument (e.g. `findstr /v foo .git\\config`, `grep -v foo .git/HEAD`), missing pipe, missing invert flag,
+// or recursive/file-reading flag returns an empty set so fenceOf refuses it as usual.
+function pipedGitFilterArgIndices(u) {
+  const empty = new Set();
+  if (!u || !u.piped || !Array.isArray(u.args) || !u.args.length) return empty;
+  const prog = String(u.prog || '').toLowerCase();
+  if (prog === 'findstr') {
+    let hasV = false;
+    let hasPattern = false;
+    const candidates = [];
+    for (let i = 0; i < u.args.length; i++) {
+      const w = String(u.args[i].text || '');
+      if (!w) continue;
+      if (FINDSTR_FILE_FLAG.test(w)) return empty;
+      const lit = FINDSTR_LITERAL_FLAG.exec(w);
+      if (lit) {
+        hasPattern = true;
+        if (DOT_GIT_FILTER_PAT.test(lit[1])) candidates.push(i);
+        continue;
+      }
+      if (FINDSTR_OFFLINE_FLAG.test(w)) continue;
+      if (FINDSTR_SAFE_FLAG.test(w)) {
+        if (/v/i.test(w.slice(1))) hasV = true;
+        continue;
+      }
+      if (/^[/-]/.test(w)) return empty; // unknown option: do not exempt
+      if (!hasPattern) {
+        hasPattern = true;
+        if (DOT_GIT_FILTER_PAT.test(w)) candidates.push(i);
+      } else {
+        // Positional file argument after the pattern (e.g. `findstr /v foo .git\config`): never exempt
+        return empty;
+      }
+    }
+    return hasV ? new Set(candidates) : empty;
+  }
+  if (prog === 'grep' || prog === 'egrep' || prog === 'fgrep') {
+    let hasV = false;
+    let hasExplicitPattern = false;
+    let hasPositionalPattern = false;
+    let endOfOpts = false;
+    const candidates = [];
+    for (let i = 0; i < u.args.length; i++) {
+      const w = String(u.args[i].text || '');
+      if (!w) continue;
+      if (!endOfOpts && w === '--') {
+        endOfOpts = true;
+        continue;
+      }
+      if (!endOfOpts && w.startsWith('-')) {
+        if (GREP_FILE_OR_REC_FLAG.test(w)) return empty;
+        if (w === '-e' || w === '--regexp') {
+          hasExplicitPattern = true;
+          if (i + 1 < u.args.length) {
+            const pat = String(u.args[i + 1].text || '');
+            if (DOT_GIT_FILTER_PAT.test(pat)) candidates.push(i + 1);
+            i++;
+          }
+          continue;
+        }
+        if (w.startsWith('--regexp=')) {
+          hasExplicitPattern = true;
+          if (DOT_GIT_FILTER_PAT.test(w.slice('--regexp='.length))) candidates.push(i);
+          continue;
+        }
+        if (w === '--invert-match' || /^-[a-zA-Z]*v[a-zA-Z]*$/.test(w)) {
+          hasV = true;
+          continue;
+        }
+        if (GREP_OPT_WITH_VAL.has(w)) {
+          i++;
+          continue;
+        }
+        continue;
+      }
+      if (!hasExplicitPattern && !hasPositionalPattern) {
+        hasPositionalPattern = true;
+        if (DOT_GIT_FILTER_PAT.test(w)) candidates.push(i);
+      } else {
+        // Positional file argument after the pattern (e.g. `grep -v foo .git/HEAD`): never exempt
+        return empty;
+      }
+    }
+    return hasV ? new Set(candidates) : empty;
+  }
+  return empty;
+}
 
 // git's subcommand in one part, after git's own options → { sub, rest } (sub '' for "git --version")
 function gitWords(args) {
@@ -114,8 +214,17 @@ export function fenceOf(command, { cwd, dialect, own, others = [], gitFiles = []
   // places relative to where each part runs (cd ../agent-B, > ../agent-B/x)
   for (const u of parsed.units) {
     if (u.cwd && bad(u.cwd)) return tell(u.cwd);
-    const words = [...u.args.map((a) => a.text), ...(u.redirects || []).map((r) => (r.word && r.word.text) || '')];
-    for (const w of words) {
+    const exemptGitArgs = pipedGitFilterArgIndices(u);
+    for (let i = 0; i < u.args.length; i++) {
+      const w = u.args[i].text;
+      if (!w || hasVar(w) || w.startsWith('-')) continue;
+      if (!/[\\/]|^\.\.?$/.test(w) && !/^\.git$/i.test(w)) continue;
+      if (exemptGitArgs.has(i)) continue;
+      const p = path.isAbsolute(w) || /^[A-Za-z]:[\\/]/.test(w) || /^\/[a-zA-Z](\/|$)/.test(w) ? w : u.cwd ? path.join(u.cwd, w) : null;
+      if (bad(p)) return tell(w);
+    }
+    for (const r of u.redirects || []) {
+      const w = (r.word && r.word.text) || '';
       if (!w || hasVar(w) || w.startsWith('-')) continue;
       if (!/[\\/]|^\.\.?$/.test(w) && !/^\.git$/i.test(w)) continue;
       const p = path.isAbsolute(w) || /^[A-Za-z]:[\\/]/.test(w) || /^\/[a-zA-Z](\/|$)/.test(w) ? w : u.cwd ? path.join(u.cwd, w) : null;
