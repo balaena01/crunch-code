@@ -775,6 +775,8 @@ console.log('\n[14] GameMaster LAB integration: danger approval, party_read, par
       return { delayMs: 180, files: { 'poc.js': AUDIT_POC }, claim: { title: 'critical defect', severity: 'critical', approachTag: 'crit', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } };
     },
   });
+  const badRaid = await H.session_send({ id: `#${targetSess.seq}`, title: 'Legacy RAID', text: 'do raid', party: { mode: 'draft' } });
+  check(!badRaid.ok && /RAID modes \(draft, auto, manual\) are retired/.test(badRaid.output), 'GM session_send refuses retired RAID mode with guidance to swarm/lab/workflow_run', badRaid.output);
   const sent = await H.session_send({
     id: `#${targetSess.seq}`,
     title: 'LAB audit run',

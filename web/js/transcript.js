@@ -171,7 +171,7 @@ const NOT_STEPS = new Set(['text', 'steer', 'ask', 'desk', 'err']);
 const PAST_ANSWER = '.err, .steer-line, .desk';
 const ANSWER_MEDIA = '.log-media, .log-img-ext';
 // blocks that stay visible when the turn's work is folded (matches style.css .msg.ai.work-folded)
-const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card, .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .sw-resume, .sw-line.k-sp, .log-media.named, .wf-run-card';
+const STAY_SHOWN = '.final, .err, .steer-line, .desk, .appr.pending, .ask-card, .party-gate:not(:disabled), .sp-gate:not(.done), .partner-wait:not(.done), .tool.gm-deferred, .raid-report, .lab-card, .sw-resume, .sw-line.k-sp, .log-media.named, .wf-run-card';
 // a mid-turn TELL NOW / notice line that divides the turn into chronological work segments (gm-carry, gm-notice and
 // moved-to-next-turn lines do not expect a mid-turn reply)
 const isSteerEl = (n) => !!n && n.classList.contains('steer-line') && !n.classList.contains('gm-carry') && !n.classList.contains('gm-notice') && !n.classList.contains('moved');
@@ -185,7 +185,7 @@ function needsBottomWork(items, foldRow) {
     if (el === foldRow) return true;
     if (el.tagName === 'DETAILS' && el.open) return true;
     if (el.querySelector && el.querySelector('details[open]')) return true;
-    if (el.classList && (el.classList.contains('md') || el.classList.contains('log-media') || el.classList.contains('wf-run-card'))) return true;
+    if (el.classList && (el.classList.contains('md') || el.classList.contains('log-media') || el.classList.contains('wf-run-card') || el.classList.contains('lab-card'))) return true;
   }
   return false;
 }
@@ -3033,23 +3033,34 @@ class AssistantView {
   // line per event that matters (a generation, Verified, a better score, tampering, the end). Every lab.* event
   // carries the counts (ev.c), so the card's count line follows any of them
   lab(ev) {
-    if (!this.lb || ev.type === 'lab.start') this.lb = { id: ev.run || '', card: null, stat: null };
+    if (!this.lb || ev.type === 'lab.start') this.lb = { id: ev.run || '', track: ev.track || 'audit', card: null, stat: null, bar: null, foot: null };
     const lb = this.lb;
     if (ev.type === 'lab.start') {
       if (this.ghostNow) {
         lb.card = this.ghost('swarm');
         return;
       }
+      lb.track = ev.track === 'optimize' ? 'optimize' : 'audit';
       const card = document.createElement('div');
       card.className = 'swarm-card lab-card';
       card.dataset.lab = lb.id;
-      card.innerHTML = '<div class="sw-head"><b>LAB</b><span class="sw-goal"></span></div><div class="sw-place lab-meta"></div><div class="sw-place lab-cascade"></div>';
+      card.innerHTML =
+        `<div class="sw-head lab-card-head"><span class="lab-card-id">${ic('lab')}<b>LAB</b><em class="lab-badge track-${lb.track}">${lb.track === 'optimize' ? 'OPTIMIZE' : 'AUDIT'}</em></span><span class="sw-goal"></span><button type="button" class="chip mini lab-open-btn" data-lab-act="open"></button></div>` +
+        '<div class="sw-place lab-meta"></div>' +
+        '<div class="lab-card-bar"></div>' +
+        '<div class="sw-place lab-cascade"></div>' +
+        '<div class="lab-card-foot" hidden></div>';
       card.querySelector('.sw-goal').textContent = ev.goal || '';
+      const openBtn = card.querySelector('.lab-open-btn');
+      openBtn.dataset.labRun = lb.id;
+      openBtn.textContent = t('party.lab.card.open');
       const b = ev.budgets || {};
       const models = (ev.models || []).map((m) => `${m.ref || '?'}${m.tier === 'local' ? ' (local)' : ''}`).join(', ');
-      card.querySelector('.lab-meta').textContent = [t(`orch.lab.track.${ev.track === 'optimize' ? 'optimize' : 'audit'}`), t('orch.lab.limits', { gens: b.maxGenerations || 0, width: b.branchWidth || 0, total: b.maxTotalBranches || 0, min: b.timeLimitMin || 0 }), t('orch.lab.protected', { n: ev.immutable || 0 }), models].filter(Boolean).join(' · ');
+      card.querySelector('.lab-meta').textContent = [t(`orch.lab.track.${lb.track}`), t('orch.lab.limits', { gens: b.maxGenerations || 0, width: b.branchWidth || 0, total: b.maxTotalBranches || 0, min: b.timeLimitMin || 0 }), t('orch.lab.protected', { n: ev.immutable || 0 }), models].filter(Boolean).join(' · ');
       lb.card = card;
       lb.stat = card.querySelector('.lab-cascade');
+      lb.bar = card.querySelector('.lab-card-bar');
+      lb.foot = card.querySelector('.lab-card-foot');
       this.push(card, 'swarm');
       this.labStat(ev);
       return;
@@ -3061,6 +3072,9 @@ class AssistantView {
         return;
       case 'lab.gen':
         this.swLine(t(ev.escape ? 'orch.lab.genEscape' : 'orch.lab.gen', { gen: ev.gen, max: ev.max, n: ev.branches || 0 }), ev.escape ? 'k-criteria' : 'k-criteria-item', ev);
+        return;
+      case 'lab.branch.stop':
+        this.swLine(t('party.lab.action.branchStopped', { branch: ev.branch || '' }), 'k-criteria-item', ev);
         return;
       case 'lab.finding':
         this.swLine(`★ ${t('orch.lab.finding', { id: ev.id || '', title: ev.title || '', sev: ev.severity || '-' })}${ev.sameProvider ? ` · ${t('orch.lab.sameProvider')}` : ''}`, 'k-check s-passed', ev);
@@ -3075,6 +3089,23 @@ class AssistantView {
         const known = ['done', 'genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped', 'error', 'baselineFailed', 'scopeNotApproved', 'cut'];
         const why = known.includes(ev.reason) ? t(`orch.lab.reason.${ev.reason}`) : String(ev.reason || '');
         this.swLine(`★ ${t('orch.lab.end', { why, verified: ev.verified || 0, doors: ev.doors || 0, left: ev.placesLeft || 0 })}`, `k-end s-${ev.status === 'done' ? 'done' : 'left'}`, ev);
+        if (lb.foot && !isGhost(lb.card)) {
+          lb.foot.hidden = false;
+          lb.foot.innerHTML = '';
+          const addBtn = (act, label, cls = 'chip mini') => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = cls;
+            btn.dataset.labAct = act;
+            btn.dataset.labRun = lb.id;
+            btn.textContent = label;
+            lb.foot.append(btn);
+          };
+          addBtn('open', t('party.lab.card.open'), 'chip mini lab-primary');
+          if (lb.track === 'optimize' && ev.bestBranchId) addBtn('adopt', t('party.lab.action.adoptBest'), 'chip mini lab-primary');
+          addBtn('md', 'Markdown');
+          addBtn('json', 'JSON');
+        }
         return;
       }
       default:
@@ -3082,11 +3113,32 @@ class AssistantView {
     }
   }
 
-  // the card's count line: generation and how many candidates passed each gate
+  // the card's count line and visual Cascade progress pills: generation and how many candidates passed each gate
   labStat(ev) {
     const c = ev && ev.c;
     if (!c || !this.lb || !this.lb.stat || isGhost(this.lb.card)) return;
     this.lb.stat.textContent = t('orch.lab.cascade', { gen: c.gen || 0, max: c.maxGen || 0, candidates: c.candidates || 0, verify: c.verifyPass || 0, refute: c.refutePass || 0, verified: c.verified || 0, doors: c.doors || 0 });
+    if (this.lb.bar) {
+      const steps = [
+        ['candidates', c.candidates || 0, ''],
+        ['verify', c.verifyPass || 0, ''],
+        ['refute', c.refutePass || 0, ''],
+        ['confirm', c.confirmPass || 0, ''],
+        ['verified', c.verified || 0, 'ok'],
+        ['doors', c.doors || 0, 'door'],
+      ];
+      this.lb.bar.innerHTML = '';
+      for (const [k, n, cls] of steps) {
+        const p = document.createElement('span');
+        p.className = `lab-cpill${cls ? ` ${cls}` : ''}`;
+        const sm = document.createElement('small');
+        sm.textContent = t(`party.lab.cascade.${k}`);
+        const b = document.createElement('b');
+        b.textContent = String(n);
+        p.append(sm, b);
+        this.lb.bar.append(p);
+      }
+    }
   }
 
   // in an AGENT LOG: where a turn of the agent begins, and why it was woken

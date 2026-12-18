@@ -13,6 +13,7 @@
 import { toVar } from './theme.js';
 import { api, readSSE } from './api.js';
 import { t } from './i18n.js';
+import { icEl } from './icons.js';
 import { showPopover, hidePopover, closeOnOutside } from './popover.js';
 import { lightbox } from './media.js';
 
@@ -22,11 +23,16 @@ export const AUTHORITIES = [
   { id: 3, roman: 'Ⅲ', name: 'MANUAL', color: '#ffb347', icon: '✋' },
 ];
 export const authOf = (id) => AUTHORITIES.find((a) => a.id === Number(id)) || AUTHORITIES[1];
-// the lever's fifth notch: the Swarm (no planner; the agents organise themselves on a board, server/swarm/)
-export const SWARM = { id: 4, roman: '🐝', name: 'SWARM', color: '#ffd84f', icon: '🐝' };
-// a lever position (1–3: the RAID's authority, 4: the Swarm) → what it shows
-export const levelInfo = (lv) => (Number(lv) === SWARM.id ? SWARM : authOf(lv));
-export const authHelp = (id) => (Number(id) === SWARM.id ? t('orch.swarm.help') : id ? t(`orch.auth.${id}.help`) : t('orch.auth.off.help'));
+// 3-position PARTY lever: 0 = OFF, 1 = SWARM, 2 = LAB (legacy RAID launch UI is retired)
+export const SWARM = { id: 1, roman: 'SWARM', name: 'SWARM', color: '#ffd84f', icon: 'bee' };
+export const LAB = { id: 2, roman: 'LAB', name: 'LAB', color: '#4fd8ff', icon: 'lab' };
+export const LAB_PRESETS = [
+  { id: 'light', maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 15 },
+  { id: 'standard', maxGenerations: 5, branchWidth: 4, maxTotalBranches: 24, timeLimitMin: 30 },
+  { id: 'deep', maxGenerations: 10, branchWidth: 5, maxTotalBranches: 50, timeLimitMin: 60 },
+];
+export const levelInfo = (lv) => (Number(lv) === LAB.id ? LAB : Number(lv) === SWARM.id ? SWARM : { id: 0, roman: 'OFF', name: 'OFF', color: '#8f84b8', icon: '' });
+export const authHelp = (id) => (Number(id) === LAB.id ? t('orch.lab.help') : Number(id) === SWARM.id ? t('orch.swarm.help') : t('orch.auth.off.help'));
 
 export const BUILTIN_TYPES = [
   { id: 'research', icon: '🔍', color: '#4fd8ff', writes: false, rank: 0, builtin: true },
@@ -61,28 +67,32 @@ const el = (tag, cls, text) => {
 // a session with no PARTY lever: GameMaster's turns are always normal ones (server/sessions.js orchOf)
 export const noParty = (s) => !!s && s.kind === 'gm';
 
-// 0 = off, 1..3 = the RAID's authority in effect for this session (null → the global default), 4 = the Swarm
-export function orchLevel(session, config) {
+// 0 = off, 1 = SWARM, 2 = LAB (legacy saved kind: 'raid' safely degrades to 0 = off)
+export function orchLevel(session) {
   if (noParty(session)) return 0;
   const o = session && session.orch;
   if (!o || !o.enabled) return 0;
   if (o.kind === 'swarm') return SWARM.id;
-  return Number(o.authority || (config && config.authority) || 2);
+  if (o.kind === 'lab') return LAB.id;
+  return 0;
 }
 
 // a lever position → the session's orch setting to save
-export const orchPatch = (lv) => (!lv ? { enabled: false } : Number(lv) === SWARM.id ? { enabled: true, kind: 'swarm' } : { enabled: true, kind: 'raid', authority: Number(lv) });
+export const orchPatch = (lv) => (!lv ? { enabled: false } : Number(lv) === LAB.id ? { enabled: true, kind: 'lab' } : { enabled: true, kind: 'swarm' });
 
 // the ⚔ PARTY chip under the chat input
-// it is a lever with five notches, OFF · Ⅰ · Ⅱ · Ⅲ · 🐝; `level` shows a position that is still being turned
+// it is a lever with three notches, OFF · SWARM · LAB; `level` shows a position that is still being turned
 export function orchChip(btn, session, config, level = null) {
   const lv = level != null ? level : orchLevel(session, config);
   const info = levelInfo(lv);
   btn.className = `tool-btn orch-btn lever${lv ? ` on a-${lv}` : ''}`;
   if (!btn.querySelector('.lever-knob')) btn.innerHTML = '<span class="lever-track" aria-hidden="true"><i class="lever-knob"></i></span><span class="dial-text"><small>PARTY</small><b></b></span>';
   btn.querySelector('.lever-knob').style.setProperty('--lv', String(lv));
-  btn.querySelector('.dial-text b').textContent = lv ? info.roman : 'OFF';
-  const name = `${info.roman} ${info.name}`;
+  const b = btn.querySelector('.dial-text b');
+  b.textContent = '';
+  if (lv && info.icon) b.append(icEl(info.icon), ' ', info.name);
+  else b.textContent = 'OFF';
+  const name = info.name;
   btn.setAttribute('aria-label', `PARTY: ${lv ? name : 'OFF'}`);
   if (lv) btn.style.setProperty('--a', toVar(info.color));
   else btn.style.removeProperty('--a');
@@ -92,10 +102,9 @@ export function orchChip(btn, session, config, level = null) {
 
 // ── the menu behind the chip ────────────────────────────────────────────
 export class OrchMenu {
-  // onPick(orch patch) · onWorkflow(id|null) · loadWorkflows(session) → [{id,title,source}]
-  // onSwarm({agents, models}) · loadModels() → [{ref, label, providerLabel, ready, harness}] (the Swarm's agents)
-  constructor(root, { anchor, onPick, onWorkflow, loadWorkflows, onSwarm, loadModels }) {
-    Object.assign(this, { root, anchor, onPick, onWorkflow, loadWorkflows, onSwarm, loadModels });
+  // onPick(orch patch) · onSwarm({agents, models}) · onLab(labCfg) · onLabConfigure() · loadModels()
+  constructor(root, { anchor, onPick, onWorkflow, loadWorkflows, onSwarm, onLab, onLabConfigure, loadModels }) {
+    Object.assign(this, { root, anchor, onPick, onWorkflow, loadWorkflows, onSwarm, onLab, onLabConfigure, loadModels });
     closeOnOutside(this); // keys, placement and focus: popover.js
   }
 
@@ -172,74 +181,93 @@ export class OrchMenu {
     return box;
   }
 
+  // under the LAB row: quick track, scale preset, local auto-mix (D6) and search toggle (D7), plus Scope Contract setup
+  labPanel(session) {
+    const box = el('div', 'om-swarm om-lab');
+    const cur = (session && session.orch && session.orch.lab) || {};
+    const track = cur.track === 'optimize' ? 'optimize' : 'audit';
+    const gens = Number(cur.maxGenerations || 5);
+    const width = Number(cur.branchWidth || 4);
+    const save = (patch) => this.onLab && this.onLab({ ...cur, ...patch });
+
+    const trRow = el('div', 'om-swarm-n');
+    trRow.append(el('span', 'om-wf-label', t('orch.lab.menu.track')));
+    for (const k of ['audit', 'optimize']) {
+      const b = el('button', `chip om-swarm-k${k === track ? ' on' : ''}`, t(`orch.lab.menu.track.${k}`));
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(k === track));
+      b.addEventListener('click', () => save({ track: k }));
+      trRow.append(b);
+    }
+    box.append(trRow);
+
+    const prRow = el('div', 'om-swarm-n');
+    prRow.append(el('span', 'om-wf-label', t('orch.lab.menu.scale')));
+    for (const pr of LAB_PRESETS) {
+      const on = gens === pr.maxGenerations && width === pr.branchWidth;
+      const b = el('button', `chip om-swarm-k${on ? ' on' : ''}`, t(`orch.lab.preset.${pr.id}`));
+      b.type = 'button';
+      b.setAttribute('aria-pressed', String(on));
+      b.addEventListener('click', () => save({ maxGenerations: pr.maxGenerations, branchWidth: pr.branchWidth, timeLimitMin: pr.timeLimitMin }));
+      prRow.append(b);
+    }
+    box.append(prRow);
+
+    const searchOn = !!(cur.scope && cur.scope.searchAllowed === true);
+    const tog = el('label', 'om-lab-check');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = searchOn;
+    cb.addEventListener('change', () => save({ scope: { ...(cur.scope || {}), searchAllowed: cb.checked } }));
+    tog.append(cb, el('span', '', t('orch.lab.menu.search')));
+    box.append(tog);
+
+    const btn = el('button', 'chip om-lab-open', t('orch.lab.menu.configure'));
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      this.close();
+      if (this.onLabConfigure) this.onLabConfigure(session);
+    });
+    box.append(btn, el('small', 'om-swarm-note', t('orch.lab.menu.note')));
+    return box;
+  }
+
   get isOpen() {
     return !this.root.hidden;
   }
 
   open(session, config, opts = {}) {
     const cur = orchLevel(session, config);
-    const def = Number((config && config.authority) || 2);
     this.root.innerHTML = '';
     const head = el('div', 'mm-head');
     head.innerHTML = '<b>⚔ PARTY MODE</b><small></small>';
     head.querySelector('small').textContent = t('orch.menu.sub');
     this.root.appendChild(head);
-    const rows = [{ id: 0, icon: '○', label: t('orch.menu.off'), color: '#8f84b8' }, ...AUTHORITIES.map((a) => ({ id: a.id, icon: a.roman, label: `${a.name}`, color: a.color })), { id: SWARM.id, icon: SWARM.icon, label: SWARM.name, color: SWARM.color }];
+    const rows = [
+      { id: 0, icon: '○', ic: '', label: t('orch.menu.off'), color: '#8f84b8' },
+      { id: SWARM.id, icon: '', ic: SWARM.icon, label: SWARM.name, color: SWARM.color },
+      { id: LAB.id, icon: '', ic: LAB.icon, label: LAB.name, color: LAB.color },
+    ];
     for (const r of rows) {
       const row = el('button', `pm-row orch-row a-${r.id}${r.id === cur ? ' on' : ''}`);
       row.type = 'button';
       row.style.setProperty('--a', toVar(r.color));
       row.innerHTML = '<span class="mm-check"></span><i class="pm-icon"></i><span class="pm-text"><b></b><small></small></span>';
       row.querySelector('.mm-check').textContent = r.id === cur ? '✓' : '';
-      row.querySelector('.pm-icon').textContent = r.icon;
+      const iconEl = row.querySelector('.pm-icon');
+      if (r.ic) iconEl.append(icEl(r.ic));
+      else iconEl.textContent = r.icon;
       row.querySelector('b').textContent = r.label;
-      if (r.id && r.id === def) row.querySelector('b').appendChild(el('em', 'om-def', t('orch.menu.default')));
       row.querySelector('small').textContent = authHelp(r.id);
       row.addEventListener('click', () => {
-        // the Swarm's row stays open on a second press: its settings are under it
-        if (r.id === SWARM.id && cur === SWARM.id) return;
+        if ((r.id === SWARM.id && cur === SWARM.id) || (r.id === LAB.id && cur === LAB.id)) return;
         this.close();
         if (r.id !== cur) this.onPick(orchPatch(r.id));
       });
       this.root.appendChild(row);
       if (r.id === SWARM.id && cur === SWARM.id) this.root.appendChild(this.swarmPanel(session, config));
+      if (r.id === LAB.id && cur === LAB.id) this.root.appendChild(this.labPanel(session));
     }
-    // the default workflow for this session's raids
-    const wf = el('label', 'om-wf');
-    wf.innerHTML = '<span class="om-wf-label"></span><select class="opt-select om-wf-select"></select>';
-    wf.querySelector('.om-wf-label').textContent = t('orch.menu.workflow');
-    const sel = wf.querySelector('select');
-    const curWf = (session && session.orch && session.orch.workflowId) || '';
-    const free = el('option', '', t('orch.menu.wfNone'));
-    free.value = '';
-    sel.appendChild(free);
-    if (curWf) {
-      const o = el('option', '', curWf);
-      o.value = curWf;
-      sel.appendChild(o);
-    }
-    sel.value = curWf;
-    sel.disabled = true;
-    sel.addEventListener('change', () => this.onWorkflow(sel.value || null));
-    wf.hidden = cur === SWARM.id; // a workflow is a RAID's plan; the Swarm has none
-    this.root.appendChild(wf);
-    Promise.resolve(this.loadWorkflows ? this.loadWorkflows(session) : [])
-      .then((list) => {
-        if (this.root.hidden) return;
-        sel.innerHTML = '';
-        sel.appendChild(free);
-        for (const w of list || []) {
-          const o = el('option', '', `${w.source === 'project' ? '🔒 ' : ''}${w.title || w.id}`);
-          o.value = w.id;
-          sel.appendChild(o);
-        }
-        sel.value = curWf;
-        sel.disabled = false;
-      })
-      .catch(() => {
-        const note = el('small', 'om-wf-err', t('orch.menu.wfError'));
-        wf.appendChild(note);
-      });
     this.root.appendChild(el('div', 'pm-note', t('orch.menu.note')));
     showPopover(this, opts.anchor || this.anchor);
     const first = this.root.querySelector('.pm-row.on') || this.root.querySelector('.pm-row');
@@ -256,13 +284,19 @@ export class OrchMenu {
   }
 }
 
-// the five steps as one row of buttons (NEW SESSION); onPick(0..4)
+// the three steps as one row of buttons (NEW SESSION); onPick(0..2)
 export function orchSegment(current, onPick) {
   const w = el('div', 'perm-seg orch-seg');
-  const rows = [{ id: 0, label: 'OFF', color: '#8f84b8' }, ...AUTHORITIES.map((a) => ({ id: a.id, label: `${a.roman} ${a.name}`, color: a.color })), { id: SWARM.id, label: `${SWARM.icon} ${SWARM.name}`, color: SWARM.color }];
+  const rows = [
+    { id: 0, label: 'OFF', ic: '', color: '#8f84b8' },
+    { id: SWARM.id, label: SWARM.name, ic: SWARM.icon, color: SWARM.color },
+    { id: LAB.id, label: LAB.name, ic: LAB.icon, color: LAB.color },
+  ];
   for (const r of rows) {
-    const b = el('button', `a-${r.id}${r.id === current ? ' on' : ''}`, r.label);
+    const b = el('button', `a-${r.id}${r.id === current ? ' on' : ''}`);
     b.type = 'button';
+    if (r.ic) b.append(icEl(r.ic), ' ', r.label);
+    else b.textContent = r.label;
     b.style.setProperty('--a', toVar(r.color));
     b.title = authHelp(r.id);
     b.addEventListener('click', () => onPick(r.id));

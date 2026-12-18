@@ -3,7 +3,7 @@
 // show. guild.js adds these methods to Guild with mixin(Guild, GuildSettings): `this` is the Guild. The helpers come
 // from guild-common.js (never guild.js).
 import { t } from './i18n.js';
-import { API, LIMIT_KEY, KEEP, AUTH, CONFIG_DEFAULTS, BACKSTAGE_JOBS, clone, h, select, sec, row, iconBtn } from './guild-common.js';
+import { API, LIMIT_KEY, KEEP, AUTH, CONFIG_DEFAULTS, BACKSTAGE_JOBS, BENCH_REF, BENCH_MAX, BENCH_COLOR, provOf, onBench, benchToggle, benchProvider, clone, h, select, sec, row, iconBtn } from './guild-common.js';
 
 export class GuildSettings {
   // ════════════════════════════════════════════════════════════════════
@@ -25,17 +25,23 @@ export class GuildSettings {
     }
     const dirs = d.value.linkIgnoredDirs || [];
     if (dirs.length > 8 || dirs.some((s) => /[\\/:*?"<>|]/.test(s) || s === '.' || s === '..' || s === '.git')) errs.push(t('guild.set.err.dirs'));
+    const bench = Array.isArray(d.bench) ? d.bench : [];
+    const bad = bench.find((x) => typeof x !== 'string' || !BENCH_REF.test(x));
+    if (bad !== undefined) errs.push(t('guild.bench.err.bad', { ref: String(bad) }));
+    if (bench.length > BENCH_MAX) errs.push(t('guild.bench.err.many', { max: BENCH_MAX }));
     return errs;
   }
 
   renderSettings() {
     const d = this.draft('settings', () => ({ ...CONFIG_DEFAULTS, ...clone(this.cache.config || {}) }));
     if (!d.limits) d.limits = Object.entries(d.value.providerLimits || {}).map(([k, v]) => [k, v]);
+    if (!d.bench) d.bench = clone(this.savedBench() || []);
     const c = d.value;
     const touch = () => this.touch('settings');
     const B = this.body;
 
     this.renderBackstage(c, touch);
+    this.renderSettingsBench(d, touch);
 
     B.append(sec(t('guild.set.raid'), t('guild.set.raidHelp')));
     const auth = h('div.gd-auth', { role: 'radiogroup', 'aria-label': t('guild.set.authority') });
@@ -267,10 +273,101 @@ export class GuildSettings {
     this.saveBar('settings', () => this.saveSettings());
   }
 
+  // 🪑 BENCH (migrated from retired POLICY tab per D4(a)): models excluded from automatic selection
+  renderSettingsBench(d, touch) {
+    const set = (next) => {
+      d.bench = next;
+      d.benchDirty = true;
+      touch();
+      this.rerender();
+    };
+    this.body.append(sec(`🪑 ${t('guild.bench.title')}`, t('guild.bench.help')));
+    const models = this.models();
+    const groups = new Map();
+    for (const m of models) {
+      const prov = provOf(m.modelRef);
+      if (!groups.has(prov)) groups.set(prov, { label: m.providerLabel || prov, models: [] });
+      groups.get(prov).models.push(m);
+    }
+    const box = h('div.gd-bench');
+    for (const [prov, g] of groups) {
+      const refs = g.models.map((m) => m.modelRef);
+      const whole = d.bench.includes(`${prov}/*`);
+      const n = refs.filter((ref) => onBench(d.bench, ref)).length;
+      const chips = h('div.gd-chips');
+      for (const m of g.models) {
+        const on = onBench(d.bench, m.modelRef);
+        const notReady = m.ready === false ? ` · ⛔ ${m.reason || t('guild.heroes.notReady')}` : '';
+        chips.append(
+          h(
+            'button.gd-chipt.gd-bchip',
+            {
+              type: 'button',
+              class: `${on ? 'on' : ''}${m.ready === false ? ' nr' : ''}`,
+              style: { '--c': BENCH_COLOR },
+              'aria-pressed': on ? 'true' : 'false',
+              title: `${m.modelRef} · ${t(on ? 'guild.bench.chipOn' : 'guild.bench.chipOff')}${notReady}`,
+              on: {
+                click: () => {
+                  this.tick();
+                  set(benchToggle(d.bench, m.modelRef, refs));
+                },
+              },
+            },
+            h('i', on ? '🪑' : '○'),
+            m.label || m.modelRef,
+          ),
+        );
+      }
+      const head = h(
+        'div.gd-bench-head',
+        h('b', g.label),
+        h('small.gd-bench-n', t('guild.bench.count', { n, total: refs.length })),
+        h('span.gd-spacer'),
+        h('div.gd-bench-all', { title: t('guild.bench.wholeHelp') }, h('small', `🪑 ${t('guild.bench.whole')}`), this.toggle(whole, (on) => set(benchProvider(d.bench, prov, on)))),
+      );
+      box.append(h('div.gd-bench-group', { class: whole ? 'whole' : n ? 'some' : null }, head, chips));
+    }
+    const known = new Set(models.map((m) => m.modelRef));
+    const extra = d.bench.filter((x) => (x.endsWith('/*') ? !groups.has(provOf(x)) : !known.has(x)));
+    if (extra.length) {
+      const chips = extra.map((x) =>
+        h(
+          'button.gd-chipt.gd-bchip.on',
+          {
+            type: 'button',
+            style: { '--c': BENCH_COLOR },
+            title: t('guild.bench.unknownHelp'),
+            on: {
+              click: () => {
+                this.tick();
+                set(d.bench.filter((y) => y !== x));
+              },
+            },
+          },
+          h('i', '🪑'),
+          h('code', x),
+          h('b.gd-bchip-x', '✕'),
+        ),
+      );
+      box.append(h('div.gd-bench-group.extra', h('div.gd-bench-head', h('b', t('guild.bench.unknown')), h('small', t('guild.bench.unknownHelp'))), h('div.gd-chips', chips)));
+    }
+    if (!models.length) box.append(h('div.opt-note', t('guild.bench.noRoster')));
+    else if (!d.bench.length) box.append(h('div.gd-bench-empty', t('guild.bench.empty')));
+    this.body.append(box);
+  }
+
   async saveSettings() {
-    const v = clone(this.drafts.settings.value);
+    const d = this.drafts.settings;
+    const v = clone(d.value);
     const r = await this.put(`${API}/config`, v);
     this.cache.config = r && typeof r === 'object' && 'maxParallel' in r ? r : v;
+    if (d.benchDirty) {
+      const nextBench = clone(d.bench || []);
+      const pr = await this.put(`${API}/policy`, { bench: nextBench });
+      this.cache.policy = pr && typeof pr === 'object' ? pr : { ...(this.cache.policy || {}), bench: nextBench };
+      this.onChanged('policy', this.cache.policy);
+    }
     delete this.drafts.settings;
     delete this.cache.backstage; // what each job uses now is read again next time
     this.onChanged('config', this.cache.config);

@@ -1,0 +1,954 @@
+// LAB Mode UI (docs/internal/lab-mode.md Ch. 5):
+//   openLabSetup(session, opts)    Scope Contract setup & confirmation card before POST /api/sessions/:id/lab
+//   openLabDetail(opts)            4-tab live/completed LAB detail panel (Cascade map, Findings, Scores, Closed-Doors)
+//   notifyLabEvent(ev)             live-refresh the open detail panel on lab.* SSE events
+//   downloadLabReport(sid, runId, format, toast)  1-click Markdown / JSON report download
+//   adoptLabBranch(sid, runId, branchId, opts)    1-click optimize branch adoption
+import { api } from './api.js';
+import { t } from './i18n.js';
+import { C } from './theme.js';
+import { icEl } from './icons.js';
+import { LAB_PRESETS } from './orch.js';
+
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+const isLocalModel = (m) => {
+  if (!m) return false;
+  const hay = `${m.provider || ''} ${m.providerLabel || ''} ${m.ref || ''} ${m.label || ''}`.toLowerCase();
+  return /\b(ollama|lmstudio|lm-studio|local|vllm|llama\.cpp|llamacpp)\b/.test(hay);
+};
+
+const DEFAULT_IMMUTABLE = ['AGENTS.md', 'CLAUDE.md', '.crunch-code/prohibitions.json', 'eval/'];
+
+const STAGE_KEYS = ['', 'lit', 'verify', 'refute', 'confirm', 'ledger', 'ledger'];
+
+function stageName(stage) {
+  const n = Number(stage) || 0;
+  if (n <= 0) return t('party.lab.stage.0');
+  if (n === 1) return t('party.lab.stage.1');
+  if (n === 2) return t('party.lab.stage.2');
+  if (n === 3) return t('party.lab.stage.3');
+  if (n === 4) return t('party.lab.stage.4');
+  return t('party.lab.stage.5');
+}
+
+function fmtScore(v) {
+  if (v == null || !Number.isFinite(Number(v))) return '-';
+  const n = Number(v);
+  return Math.abs(n) >= 100 ? n.toFixed(1) : Number.isInteger(n) ? String(n) : n.toFixed(3);
+}
+
+// ── 1-click report download ──────────────────────────────────────────────────
+export async function downloadLabReport(sessionId, runId, format = 'md', toastFn = () => {}) {
+  try {
+    const fmt = format === 'json' ? 'json' : 'md';
+    const qs = new URLSearchParams({ format: fmt, ...(runId ? { run: runId } : {}) });
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/lab/report?${qs.toString()}`);
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        if (j && j.error) msg = j.error;
+      } catch {
+        /* ignore */
+      }
+      throw new Error(msg);
+    }
+    const text = await res.text();
+    const mime = fmt === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `lab-${runId || 'report'}.${fmt}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toastFn(t('party.lab.report.saved', { fmt: fmt.toUpperCase() }), C.mint);
+    return text;
+  } catch (err) {
+    toastFn(err.message || String(err), C.red);
+    return null;
+  }
+}
+
+// ── 1-click optimize adopt ───────────────────────────────────────────────────
+export async function adoptLabBranch(sessionId, runId, branchId = null, { toast = () => {}, sfx = null } = {}) {
+  try {
+    const r = await api('POST', `/api/sessions/${encodeURIComponent(sessionId)}/lab/adopt`, {
+      ...(runId ? { run: runId } : {}),
+      ...(branchId ? { branch: branchId } : {}),
+    });
+    sfx?.equip?.();
+    toast(t('party.lab.adopt.ok', { branch: r.branch || branchId || '-', n: (r.files || []).length }), C.mint);
+    return r;
+  } catch (err) {
+    sfx?.deny?.();
+    toast(err.message || String(err), C.red);
+    return null;
+  }
+}
+
+// ── Scope Contract Setup & Confirmation Modal ────────────────────────────────
+let setupModal = null;
+
+export function openLabSetup(session, { initialGoal = '', onStarted = null, onSaveOrch = null, sfx = null, toast = () => {} } = {}) {
+  if (!session) return;
+  if (setupModal) setupModal.remove();
+
+  const saved = (session.orch && session.orch.lab) || {};
+  const state = {
+    goal: String(initialGoal || '').trim(),
+    track: saved.track === 'optimize' ? 'optimize' : 'audit',
+    maxGenerations: Number(saved.maxGenerations || 5),
+    branchWidth: Number(saved.branchWidth || 4),
+    maxTotalBranches: Number(saved.maxTotalBranches || 24),
+    timeLimitMin: Number(saved.timeLimitMin || 30),
+    bench: String((saved.evaluator && saved.evaluator.bench) || ''),
+    test: String((saved.evaluator && saved.evaluator.test) || ''),
+    better: (saved.evaluator && saved.evaluator.better) === 'lower' ? 'lower' : 'higher',
+    runs: Number((saved.evaluator && saved.evaluator.runs) || 3),
+    origins: Array.isArray(saved.scope && saved.scope.allowedOrigins) ? saved.scope.allowedOrigins.join(', ') : '',
+    searchAllowed: !!(saved.scope && saved.scope.searchAllowed === true),
+    localAutoMix: saved.localAutoMix !== false,
+    models: Array.isArray(saved.models) ? saved.models.slice() : [],
+    localModels: Array.isArray(saved.localModels) ? saved.localModels.slice() : [],
+    allModels: [],
+    loadingModels: true,
+    busy: false,
+    error: '',
+  };
+
+  const overlay = el('div', 'modal lab-modal');
+  overlay.id = 'lab-setup-modal';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', t('party.lab.setup.title'));
+
+  const close = () => {
+    window.removeEventListener('keydown', onKey);
+    overlay.remove();
+    if (setupModal === overlay) setupModal = null;
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  window.addEventListener('keydown', onKey);
+  overlay.addEventListener('pointerdown', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const panel = el('div', 'modal-panel lab-panel lab-setup-panel');
+  const head = el('div', 'lab-head');
+  const titleWrap = el('div', 'lab-head-title');
+  titleWrap.append(icEl('lab'), el('b', '', t('party.lab.setup.title')), el('small', '', t('party.lab.setup.sub')));
+  const closeBtn = el('button', 'chip icon lab-close', '✕');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', t('orch.wl.close'));
+  closeBtn.addEventListener('click', close);
+  head.append(titleWrap, closeBtn);
+
+  const body = el('div', 'lab-body');
+  const errBox = el('div', 'lab-err');
+  errBox.hidden = true;
+  const formBox = el('div', 'lab-form');
+  const contractBox = el('div', 'lab-contract');
+  body.append(errBox, formBox, contractBox);
+
+  const foot = el('div', 'lab-foot');
+  const cancelBtn = el('button', 'chip', t('party.lab.setup.cancel'));
+  cancelBtn.type = 'button';
+  cancelBtn.addEventListener('click', close);
+  const startBtn = el('button', 'chip lab-start-btn', t('party.lab.setup.start'));
+  startBtn.type = 'button';
+  foot.append(cancelBtn, startBtn);
+
+  panel.append(head, body, foot);
+  overlay.append(panel);
+  document.body.appendChild(overlay);
+  setupModal = overlay;
+
+  const parseOrigins = () =>
+    state.origins
+      .split(/[\s,]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+
+  const resolvedLocalModels = () => {
+    if (!state.localAutoMix) return [];
+    if (state.localModels.length) return state.localModels;
+    return state.allModels.filter((m) => m.ready !== false && isLocalModel(m)).map((m) => m.ref);
+  };
+
+  const resolvedFrontierModels = () => {
+    if (state.models.length) return state.models;
+    const ready = state.allModels.filter((m) => m.ready !== false && !isLocalModel(m));
+    if (ready.length) return [session.modelRef || ready[0].ref].filter(Boolean);
+    return session.modelRef ? [session.modelRef] : [];
+  };
+
+  const setError = (msg) => {
+    state.error = msg || '';
+    errBox.textContent = state.error;
+    errBox.hidden = !state.error;
+  };
+
+  const renderContract = () => {
+    contractBox.innerHTML = '';
+    contractBox.append(el('div', 'lab-sec-title', t('party.lab.contract.title')));
+    const grid = el('dl', 'lab-contract-grid');
+    const addRow = (k, v, cls = '') => {
+      grid.append(el('dt', '', k), el('dd', cls, v));
+    };
+    addRow(t('party.lab.contract.folder'), session.workspace || '-');
+    addRow(t('party.lab.contract.track'), t(`orch.lab.track.${state.track}`));
+    const origins = parseOrigins();
+    addRow(t('party.lab.contract.origins'), origins.length ? origins.join(', ') : t('party.lab.contract.originsNone'));
+    addRow(t('party.lab.contract.immutable'), DEFAULT_IMMUTABLE.join(', '));
+    addRow(
+      t('party.lab.contract.budgets'),
+      t('orch.lab.limits', {
+        gens: state.maxGenerations,
+        width: state.branchWidth,
+        total: state.maxTotalBranches,
+        min: state.timeLimitMin,
+      }),
+    );
+    const front = resolvedFrontierModels();
+    const loc = resolvedLocalModels();
+    const modelLine = [
+      front.join(', ') || '-',
+      state.localAutoMix ? (loc.length ? `${t('party.lab.contract.localMix')}: ${loc.join(', ')}` : t('party.lab.contract.localNone')) : t('party.lab.contract.localOff'),
+    ].join(' · ');
+    addRow(t('party.lab.contract.models'), modelLine);
+    if (state.track === 'optimize') {
+      addRow(t('party.lab.contract.eval'), state.bench ? `${state.bench} (${t(`party.lab.eval.better.${state.better}`)})` : t('party.lab.contract.benchRequired'), state.bench ? '' : 'warn');
+    } else if (state.test) {
+      addRow(t('party.lab.contract.eval'), state.test);
+    }
+    addRow(t('party.lab.contract.search'), state.searchAllowed ? t('party.lab.contract.searchOn') : t('party.lab.contract.searchOff'));
+    contractBox.append(grid);
+  };
+
+  const renderForm = () => {
+    formBox.innerHTML = '';
+
+    // 1. Goal
+    const gField = el('label', 'lab-field');
+    gField.append(el('span', 'lab-label', t('party.lab.setup.goal')));
+    const gTa = document.createElement('textarea');
+    gTa.className = 'lab-textarea';
+    gTa.rows = 3;
+    gTa.placeholder = t('party.lab.setup.goalPh');
+    gTa.value = state.goal;
+    gTa.addEventListener('input', () => {
+      state.goal = gTa.value;
+      setError('');
+    });
+    gField.append(gTa);
+    formBox.append(gField);
+
+    // 2. Track & Scale Preset
+    const row1 = el('div', 'lab-row');
+    const trBox = el('div', 'lab-field');
+    trBox.append(el('span', 'lab-label', t('party.lab.setup.track')));
+    const trSeg = el('div', 'lab-seg');
+    for (const k of ['audit', 'optimize']) {
+      const b = el('button', `chip${state.track === k ? ' on' : ''}`, t(`orch.lab.track.${k}`));
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        state.track = k;
+        sfx?.tick?.();
+        renderForm();
+        renderContract();
+      });
+      trSeg.append(b);
+    }
+    trBox.append(trSeg);
+
+    const prBox = el('div', 'lab-field');
+    prBox.append(el('span', 'lab-label', t('party.lab.setup.scale')));
+    const prSeg = el('div', 'lab-seg');
+    for (const pr of LAB_PRESETS) {
+      const active = state.maxGenerations === pr.maxGenerations && state.branchWidth === pr.branchWidth;
+      const b = el('button', `chip${active ? ' on' : ''}`, t(`orch.lab.preset.${pr.id}`));
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        state.maxGenerations = pr.maxGenerations;
+        state.branchWidth = pr.branchWidth;
+        state.maxTotalBranches = pr.maxTotalBranches;
+        state.timeLimitMin = pr.timeLimitMin;
+        sfx?.tick?.();
+        renderForm();
+        renderContract();
+      });
+      prSeg.append(b);
+    }
+    prBox.append(prSeg);
+    row1.append(trBox, prBox);
+    formBox.append(row1);
+
+    // 3. Evaluator (bench for optimize, test optional) & Origins (audit)
+    const row2 = el('div', 'lab-row');
+    if (state.track === 'optimize') {
+      const bField = el('label', 'lab-field');
+      bField.append(el('span', 'lab-label', t('party.lab.setup.bench')));
+      const bIn = document.createElement('input');
+      bIn.type = 'text';
+      bIn.className = 'lab-input';
+      bIn.placeholder = t('party.lab.setup.benchPh');
+      bIn.value = state.bench;
+      bIn.addEventListener('input', () => {
+        state.bench = bIn.value;
+        renderContract();
+      });
+      bField.append(bIn);
+      row2.append(bField);
+
+      const dirField = el('div', 'lab-field lab-field-narrow');
+      dirField.append(el('span', 'lab-label', t('party.lab.setup.better')));
+      const dirSeg = el('div', 'lab-seg');
+      for (const k of ['higher', 'lower']) {
+        const b = el('button', `chip${state.better === k ? ' on' : ''}`, t(`party.lab.eval.better.${k}`));
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          state.better = k;
+          sfx?.tick?.();
+          renderForm();
+          renderContract();
+        });
+        dirSeg.append(b);
+      }
+      dirField.append(dirSeg);
+      row2.append(dirField);
+    } else {
+      const oField = el('label', 'lab-field');
+      oField.append(el('span', 'lab-label', t('party.lab.setup.origins')));
+      const oIn = document.createElement('input');
+      oIn.type = 'text';
+      oIn.className = 'lab-input';
+      oIn.placeholder = 'http://127.0.0.1:3945';
+      oIn.value = state.origins;
+      oIn.addEventListener('input', () => {
+        state.origins = oIn.value;
+        renderContract();
+      });
+      oField.append(oIn, el('small', 'lab-hint', t('party.lab.setup.originsHint')));
+      row2.append(oField);
+    }
+    const tField = el('label', 'lab-field');
+    tField.append(el('span', 'lab-label', t('party.lab.setup.test')));
+    const tIn = document.createElement('input');
+    tIn.type = 'text';
+    tIn.className = 'lab-input';
+    tIn.placeholder = t('party.lab.setup.testPh');
+    tIn.value = state.test;
+    tIn.addEventListener('input', () => {
+      state.test = tIn.value;
+      renderContract();
+    });
+    tField.append(tIn);
+    row2.append(tField);
+    formBox.append(row2);
+
+    // 4. Models (Frontier + D6 Local auto-mix)
+    const mBox = el('div', 'lab-field');
+    mBox.append(el('span', 'lab-label', t('party.lab.setup.models')));
+    if (state.loadingModels) {
+      mBox.append(el('small', 'lab-hint', t('orch.wl.state.connecting')));
+    } else {
+      const ready = state.allModels.filter((m) => m.ready !== false);
+      const frontier = ready.filter((m) => !isLocalModel(m));
+      const locals = ready.filter((m) => isLocalModel(m));
+      const chips = el('div', 'lab-model-chips');
+      const selected = new Set(resolvedFrontierModels());
+      for (const m of frontier.slice(0, 14)) {
+        const on = selected.has(m.ref);
+        const b = el('button', `chip lab-mchip${on ? ' on' : ''}`, `${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label || m.ref}`);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(on));
+        b.addEventListener('click', () => {
+          const cur = new Set(resolvedFrontierModels());
+          if (cur.has(m.ref)) {
+            if (cur.size > 1) cur.delete(m.ref);
+          } else if (cur.size < 6) {
+            cur.add(m.ref);
+          }
+          state.models = [...cur];
+          sfx?.tick?.();
+          renderForm();
+          renderContract();
+        });
+        chips.append(b);
+      }
+      if (!frontier.length) chips.append(el('small', 'lab-hint', session.modelRef || '-'));
+      mBox.append(chips);
+
+      const locLabel = el('label', 'lab-check');
+      const locCb = document.createElement('input');
+      locCb.type = 'checkbox';
+      locCb.checked = state.localAutoMix;
+      locCb.addEventListener('change', () => {
+        state.localAutoMix = locCb.checked;
+        renderContract();
+      });
+      locLabel.append(locCb, el('span', '', locals.length ? t('party.lab.setup.localMix', { n: locals.length }) : t('party.lab.setup.localMixNone')));
+      mBox.append(locLabel);
+    }
+
+    // 5. D7 Reference Vault (crunch-search) default OFF
+    const sLabel = el('label', 'lab-check');
+    const sCb = document.createElement('input');
+    sCb.type = 'checkbox';
+    sCb.checked = state.searchAllowed;
+    sCb.addEventListener('change', () => {
+      state.searchAllowed = sCb.checked;
+      renderContract();
+    });
+    sLabel.append(sCb, el('span', '', t('party.lab.setup.search')));
+    mBox.append(sLabel);
+    formBox.append(mBox);
+  };
+
+  renderForm();
+  renderContract();
+
+  api('GET', '/api/models')
+    .then((d) => {
+      state.allModels = (d && d.models) || [];
+      state.loadingModels = false;
+      renderForm();
+      renderContract();
+    })
+    .catch(() => {
+      state.loadingModels = false;
+      renderForm();
+      renderContract();
+    });
+
+  startBtn.addEventListener('click', async () => {
+    if (state.busy) return;
+    const goal = state.goal.trim();
+    if (!goal) {
+      setError(t('party.lab.setup.errGoal'));
+      sfx?.deny?.();
+      return;
+    }
+    if (state.track === 'optimize' && !state.bench.trim()) {
+      setError(t('party.lab.setup.errBench'));
+      sfx?.deny?.();
+      return;
+    }
+    state.busy = true;
+    startBtn.disabled = true;
+    startBtn.textContent = t('party.lab.setup.starting');
+    setError('');
+
+    const models = resolvedFrontierModels();
+    const localModels = resolvedLocalModels();
+    const evaluator = {
+      ...(state.bench.trim() ? { bench: state.bench.trim(), better: state.better, runs: state.runs } : {}),
+      ...(state.test.trim() ? { test: state.test.trim() } : {}),
+    };
+    const scope = {
+      approved: true,
+      allowedOrigins: parseOrigins(),
+      searchAllowed: state.searchAllowed,
+    };
+    const budgets = {
+      maxGenerations: state.maxGenerations,
+      branchWidth: state.branchWidth,
+      maxTotalBranches: state.maxTotalBranches,
+      timeLimitMin: state.timeLimitMin,
+    };
+
+    try {
+      if (onSaveOrch) {
+        await onSaveOrch({
+          enabled: true,
+          kind: 'lab',
+          lab: {
+            track: state.track,
+            models,
+            localModels,
+            evaluator,
+            scope: { allowedOrigins: scope.allowedOrigins, searchAllowed: scope.searchAllowed },
+            maxGenerations: budgets.maxGenerations,
+            branchWidth: budgets.branchWidth,
+            timeLimitMin: budgets.timeLimitMin,
+          },
+        });
+      }
+      const res = await api('POST', `/api/sessions/${encodeURIComponent(session.id)}/lab`, {
+        goal,
+        track: state.track,
+        models,
+        localModels,
+        evaluator,
+        scope,
+        budgets,
+      });
+      sfx?.equip?.();
+      close();
+      if (onStarted) onStarted(res, goal);
+    } catch (err) {
+      state.busy = false;
+      startBtn.disabled = false;
+      startBtn.textContent = t('party.lab.setup.start');
+      setError(err.message || String(err));
+      sfx?.deny?.();
+    }
+  });
+}
+
+// ── 4-Tab Live & Completed LAB Detail Panel ──────────────────────────────────
+let activeDetail = null;
+
+export function notifyLabEvent(ev) {
+  if (!activeDetail || !ev) return;
+  if (ev.run && activeDetail.runId && ev.run !== activeDetail.runId) return;
+  activeDetail.scheduleRefresh();
+}
+
+export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sfx = null, toast = () => {} } = {}) {
+  if (!sessionId) return;
+  if (activeDetail) activeDetail.close();
+
+  const overlay = el('div', 'modal lab-modal');
+  overlay.id = 'lab-detail-modal';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', t('party.lab.detail.title'));
+
+  const panel = el('div', 'modal-panel lab-panel lab-detail-panel');
+  const head = el('div', 'lab-head');
+  const headLeft = el('div', 'lab-head-title');
+  const headActions = el('div', 'lab-head-actions');
+  head.append(headLeft, headActions);
+
+  const cascadeBar = el('div', 'lab-cascade-bar');
+  const tabsBar = el('div', 'lab-tabs');
+  tabsBar.setAttribute('role', 'tablist');
+  const content = el('div', 'lab-body lab-tab-body');
+
+  panel.append(head, cascadeBar, tabsBar, content);
+  overlay.append(panel);
+  document.body.appendChild(overlay);
+
+  let data = null;
+  let activeTab = null; // 'tree' | 'findings' | 'scores' | 'doors'
+  let findingFilter = 'all'; // 'all' | 'verified' | 'disputed'
+  let refreshTimer = null;
+  let destroyed = false;
+
+  const close = () => {
+    if (destroyed) return;
+    destroyed = true;
+    clearTimeout(refreshTimer);
+    window.removeEventListener('keydown', onKey);
+    overlay.remove();
+    if (activeDetail && activeDetail.overlay === overlay) activeDetail = null;
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  window.addEventListener('keydown', onKey);
+  overlay.addEventListener('pointerdown', (e) => {
+    if (e.target === overlay) close();
+  });
+
+  const refresh = async () => {
+    if (destroyed) return;
+    try {
+      const qs = runId ? `?run=${encodeURIComponent(runId)}` : '';
+      const r = await api('GET', `/api/sessions/${encodeURIComponent(sessionId)}/lab${qs}`);
+      if (destroyed) return;
+      data = r && r.lab ? r.lab : null;
+      if (data && !runId) runId = data.id;
+      if (!activeTab && data) {
+        activeTab = data.track === 'optimize' ? 'scores' : 'findings';
+      }
+      render();
+    } catch (err) {
+      if (destroyed) return;
+      content.innerHTML = '';
+      content.append(el('div', 'lab-empty', err.message || t('party.lab.detail.loadErr')));
+    }
+  };
+
+  const scheduleRefresh = () => {
+    if (destroyed || refreshTimer) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      refresh();
+    }, 350);
+  };
+
+  const renderCascade = (d) => {
+    cascadeBar.innerHTML = '';
+    const c = d.cascade || {};
+    const steps = [
+      { k: 'candidates', n: c.candidates || 0 },
+      { k: 'verify', n: c.verifyPass || 0 },
+      { k: 'refute', n: c.refutePass || 0 },
+      { k: 'confirm', n: c.confirmPass || 0 },
+      { k: 'verified', n: c.verified || 0, cls: 'ok' },
+      { k: 'doors', n: c.doors || 0, cls: 'door' },
+    ];
+    for (const s of steps) {
+      const pill = el('span', `lab-cpill${s.cls ? ` ${s.cls}` : ''}`);
+      pill.append(el('small', '', t(`party.lab.cascade.${s.k}`)), el('b', '', String(s.n)));
+      cascadeBar.append(pill);
+    }
+  };
+
+  const renderHead = (d) => {
+    headLeft.innerHTML = '';
+    headLeft.append(
+      icEl('lab'),
+      el('b', '', 'LAB'),
+      el('span', `lab-badge track-${d.track === 'optimize' ? 'optimize' : 'audit'}`, d.track === 'optimize' ? 'OPTIMIZE' : 'AUDIT'),
+      el('span', 'lab-badge', `Gen ${d.gen || 0}/${d.maxGen || 0}`),
+      el('span', `lab-badge st-${d.over ? 'done' : 'run'}`, d.over ? t('party.lab.state.over') : t('party.lab.state.running')),
+    );
+
+    headActions.innerHTML = '';
+    if (!d.over) {
+      const stopBtn = el('button', 'chip lab-danger', t('party.lab.action.stopRun'));
+      stopBtn.type = 'button';
+      stopBtn.addEventListener('click', async () => {
+        stopBtn.disabled = true;
+        try {
+          await api('POST', `/api/sessions/${encodeURIComponent(sessionId)}/lab/stop`);
+          toast(t('party.lab.action.stopSent'), C.cyan);
+          scheduleRefresh();
+        } catch (err) {
+          stopBtn.disabled = false;
+          toast(err.message || String(err), C.red);
+        }
+      });
+      headActions.append(stopBtn);
+    } else {
+      if (d.track === 'optimize' && d.bestBranchId && !d.stored) {
+        const adopted = !!d.adopted;
+        const adoptBtn = el('button', `chip${adopted ? '' : ' lab-primary'}`, adopted ? t('party.lab.adopt.done', { branch: d.adopted.branch }) : t('party.lab.action.adoptBest'));
+        adoptBtn.type = 'button';
+        adoptBtn.disabled = adopted;
+        adoptBtn.addEventListener('click', async () => {
+          adoptBtn.disabled = true;
+          const res = await adoptLabBranch(sessionId, d.id, d.bestBranchId, { toast, sfx });
+          if (res) refresh();
+          else adoptBtn.disabled = false;
+        });
+        headActions.append(adoptBtn);
+      }
+      const mdBtn = el('button', 'chip', 'Markdown');
+      mdBtn.type = 'button';
+      mdBtn.addEventListener('click', () => downloadLabReport(sessionId, d.id, 'md', toast));
+      const jsBtn = el('button', 'chip', 'JSON');
+      jsBtn.type = 'button';
+      jsBtn.addEventListener('click', () => downloadLabReport(sessionId, d.id, 'json', toast));
+      headActions.append(mdBtn, jsBtn);
+    }
+    const closeBtn = el('button', 'chip icon lab-close', '✕');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', t('orch.wl.close'));
+    closeBtn.addEventListener('click', close);
+    headActions.append(closeBtn);
+  };
+
+  const renderTabs = (d) => {
+    tabsBar.innerHTML = '';
+    const defs = [
+      { id: 'tree', label: t('party.lab.tab.tree'), count: (d.branches || []).length },
+      { id: 'findings', label: t('party.lab.tab.findings'), count: (d.findings || []).length },
+      { id: 'scores', label: t('party.lab.tab.scores'), count: (d.generations || []).length },
+      { id: 'doors', label: t('party.lab.tab.doors'), count: (d.closedDoors || []).length },
+    ];
+    for (const def of defs) {
+      const b = el('button', `lab-tab${activeTab === def.id ? ' on' : ''}`);
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(activeTab === def.id));
+      b.append(el('span', '', def.label), el('em', 'lab-tab-n', String(def.count)));
+      b.addEventListener('click', () => {
+        activeTab = def.id;
+        sfx?.tick?.();
+        render();
+      });
+      tabsBar.append(b);
+    }
+  };
+
+  // Tab 1: Generation tree / Cascade map
+  const renderTree = (d) => {
+    if (Array.isArray(d.questions) && d.questions.length) {
+      const qBox = el('div', 'lab-q-strip');
+      qBox.append(el('div', 'lab-sec-title', t('party.lab.tree.questions')));
+      const qList = el('div', 'lab-q-list');
+      for (const q of d.questions) {
+        const chip = el('div', 'lab-q-card');
+        chip.append(
+          el('b', '', `${q.id} (fit ${fmtScore(q.fitness)})`),
+          el('span', '', q.text || ''),
+        );
+        if (q.failureReasons && q.failureReasons.length) {
+          chip.append(el('small', 'lab-q-fail', q.failureReasons.slice(-2).join(', ')));
+        }
+        qList.append(chip);
+      }
+      qBox.append(qList);
+      content.append(qBox);
+    }
+
+    const branches = d.branches || [];
+    if (!branches.length) {
+      content.append(el('div', 'lab-empty', t('party.lab.tree.empty')));
+      return;
+    }
+    const byGen = new Map();
+    for (const b of branches) {
+      const g = Number(b.gen || 1);
+      if (!byGen.has(g)) byGen.set(g, []);
+      byGen.get(g).push(b);
+    }
+    for (const [gen, list] of [...byGen.entries()].sort((a, b) => a[0] - b[0])) {
+      const sec = el('div', 'lab-gen-group');
+      sec.append(el('div', 'lab-gen-head', `Gen ${gen} · ${list.length} ${t('party.lab.tree.branches')}`));
+      const grid = el('div', 'lab-branch-grid');
+      for (const b of list) {
+        const card = el('div', `lab-branch st-${b.status || 'running'}`);
+        const top = el('div', 'lab-branch-top');
+        top.append(
+          el('b', 'lab-branch-id', b.id),
+          el('span', 'lab-badge lens', b.lens || b.kind || '-'),
+          el('span', `lab-badge tier-${b.tier === 'local' ? 'local' : 'frontier'}`, b.tier === 'local' ? 'local' : 'frontier'),
+          el('span', `lab-badge st-${b.status || 'running'}`, b.status || '-'),
+        );
+        if (b.status === 'running' && !d.over) {
+          const stopB = el('button', 'chip mini lab-danger', t('party.lab.action.stopBranch'));
+          stopB.type = 'button';
+          stopB.addEventListener('click', async () => {
+            stopB.disabled = true;
+            try {
+              await api('POST', `/api/sessions/${encodeURIComponent(sessionId)}/lab/branches/${encodeURIComponent(b.id)}/stop`);
+              toast(t('party.lab.action.branchStopped', { branch: b.id }), C.cyan);
+              scheduleRefresh();
+            } catch (err) {
+              stopB.disabled = false;
+              toast(err.message || String(err), C.red);
+            }
+          });
+          top.append(stopB);
+        }
+        card.append(top);
+        const meta = el('div', 'lab-branch-meta');
+        meta.textContent = [b.model || '-', `${t('party.lab.tree.gate')}: ${stageName(b.stage)}`, b.score != null ? `score ${fmtScore(b.score)}` : ''].filter(Boolean).join(' · ');
+        card.append(meta);
+        if (b.title) card.append(el('div', 'lab-branch-title', b.title));
+        if (b.summary || b.evidenceExcerpt || (b.files && b.files.length)) {
+          const det = document.createElement('details');
+          det.className = 'lab-branch-det';
+          det.append(el('summary', '', t('party.lab.tree.log')));
+          if (b.summary) det.append(el('p', '', b.summary));
+          if (b.files && b.files.length) det.append(el('div', 'lab-files', b.files.join(', ')));
+          if (b.evidenceExcerpt) det.append(el('pre', 'lab-pre', b.evidenceExcerpt));
+          card.append(det);
+        }
+        grid.append(card);
+      }
+      sec.append(grid);
+      content.append(sec);
+    }
+  };
+
+  // Tab 2: Claims / Findings ledger
+  const renderFindings = (d) => {
+    const all = d.findings || [];
+    const bar = el('div', 'lab-filter-bar');
+    for (const f of ['all', 'verified', 'disputed']) {
+      const n = f === 'all' ? all.length : all.filter((x) => x.state === f).length;
+      const b = el('button', `chip mini${findingFilter === f ? ' on' : ''}`, `${t(`party.lab.findings.filter.${f}`)} (${n})`);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        findingFilter = f;
+        render();
+      });
+      bar.append(b);
+    }
+    content.append(bar);
+    const list = findingFilter === 'all' ? all : all.filter((x) => x.state === findingFilter);
+    if (!list.length) {
+      content.append(el('div', 'lab-empty', t('party.lab.findings.empty')));
+      return;
+    }
+    for (const f of list) {
+      const card = el('div', `lab-finding st-${f.state || 'candidate'}`);
+      const top = el('div', 'lab-finding-top');
+      top.append(
+        el('b', '', f.id || '-'),
+        el('span', `lab-badge sev-${String(f.severity || 'medium').toLowerCase()}`, String(f.severity || '-').toUpperCase()),
+        el('span', `lab-badge st-${f.state || 'candidate'}`, f.state || 'candidate'),
+        el('span', `lab-badge nov-${f.novelty || 'novel'}`, t(`party.lab.novelty.${f.novelty || 'novel'}`)),
+      );
+      if (f.sameProvider) top.append(el('span', 'lab-badge warn', 'same_provider'));
+      card.append(top);
+      card.append(el('div', 'lab-finding-title', f.title || '-'));
+      if (f.summary) card.append(el('div', 'lab-finding-sum', f.summary));
+
+      const prov = f.provenance || {};
+      const provText = [
+        prov.originBranchId || f.branch ? `branch ${prov.originBranchId || f.branch}` : '',
+        prov.lens ? `lens ${prov.lens}` : '',
+        prov.originRef ? prov.originRef : '',
+        prov.tier ? prov.tier : '',
+      ].filter(Boolean).join(' · ');
+      if (provText) card.append(el('div', 'lab-finding-meta', `${t('party.lab.findings.provenance')}: ${provText}`));
+
+      const chk = f.checks || {};
+      const badges = el('div', 'lab-finding-checks');
+      for (const [k, ok] of [
+        ['verify', chk.verify],
+        ['refute', chk.refute],
+        ['confirm', chk.confirm],
+        ['ledger', f.state === 'verified'],
+      ]) {
+        badges.append(el('span', `lab-cbadge${ok ? ' ok' : ''}`, `${ok ? '✓' : '·'} ${t(`party.lab.cascade.${k === 'ledger' ? 'verified' : k}`)}`));
+      }
+      card.append(badges);
+
+      if (f.evidenceExcerpt || f.reproPath) {
+        const pre = el('pre', 'lab-pre', [f.reproPath ? `repro: ${f.reproPath}` : '', f.evidenceExcerpt].filter(Boolean).join('\n'));
+        card.append(pre);
+      }
+
+      if (onFixFinding && d.track === 'audit' && f.state === 'verified') {
+        const act = el('div', 'lab-finding-act');
+        const fixBtn = el('button', 'chip mini lab-primary', t('party.lab.action.sendToFix'));
+        fixBtn.type = 'button';
+        fixBtn.addEventListener('click', () => {
+          close();
+          onFixFinding(f, d);
+        });
+        act.append(fixBtn);
+        card.append(act);
+      }
+      content.append(card);
+    }
+  };
+
+  // Tab 3: Score progression (optimize)
+  const renderScores = (d) => {
+    const kpi = el('div', 'lab-kpi');
+    kpi.append(
+      el('div', 'lab-kpi-cell', `${t('party.lab.scores.baseline')}: ${fmtScore(d.baselineScore)}`),
+      el('div', 'lab-kpi-cell ok', `${t('party.lab.scores.best')}: ${fmtScore(d.bestScore)}`),
+      el('div', 'lab-kpi-cell', `${t('party.lab.scores.bestBranch')}: ${d.bestBranchId || '-'}`),
+    );
+    content.append(kpi);
+
+    const gens = d.generations || [];
+    if (gens.length) {
+      const wrap = el('div', 'lab-table-wrap');
+      const tbl = document.createElement('table');
+      tbl.className = 'lab-table';
+      tbl.innerHTML = `<thead><tr><th>Gen</th><th>${t('party.lab.scores.baseline')}</th><th>${t('party.lab.scores.genBest')}</th><th>Verified</th><th>${t('party.lab.cascade.doors')}</th><th>Escape</th></tr></thead><tbody></tbody>`;
+      const tb = tbl.querySelector('tbody');
+      for (const g of gens) {
+        const tr = document.createElement('tr');
+        for (const cell of [
+          `G${g.gen}`,
+          fmtScore(d.baselineScore),
+          fmtScore(g.bestScore),
+          String(g.verified || 0),
+          String(g.doors || 0),
+          g.escape ? 'ESCAPE' : '-',
+        ]) {
+          tr.append(el('td', '', cell));
+        }
+        tb.append(tr);
+      }
+      wrap.append(tbl);
+      content.append(wrap);
+    } else {
+      content.append(el('div', 'lab-empty', t('party.lab.scores.empty')));
+    }
+
+    const winners = (d.branches || []).filter((b) => b.status === 'verified');
+    if (winners.length) {
+      content.append(el('div', 'lab-sec-title', t('party.lab.scores.branches')));
+      for (const b of winners) {
+        const row = el('div', 'lab-win-row');
+        const info = el('div', 'lab-win-info');
+        info.append(
+          el('b', '', `${b.id} (${b.lens || '-'} · ${b.model || '-'})`),
+          el('span', 'lab-badge ok', `score ${fmtScore(b.score)}`),
+          el('small', '', (b.files || []).join(', ') || b.title || '-'),
+        );
+        row.append(info);
+        if (d.over && d.track === 'optimize' && !d.stored) {
+          const isAdopted = d.adopted && d.adopted.branch === b.id;
+          const btn = el('button', `chip mini${isAdopted ? '' : ' lab-primary'}`, isAdopted ? t('party.lab.adopt.doneShort') : t('party.lab.action.adopt'));
+          btn.type = 'button';
+          btn.disabled = !!d.adopted;
+          btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            const res = await adoptLabBranch(sessionId, d.id, b.id, { toast, sfx });
+            if (res) refresh();
+            else btn.disabled = false;
+          });
+          row.append(btn);
+        }
+        content.append(row);
+      }
+    }
+  };
+
+  // Tab 4: Closed-Doors log
+  const renderDoors = (d) => {
+    const list = d.closedDoors || [];
+    if (!list.length) {
+      content.append(el('div', 'lab-empty', t('party.lab.doors.empty')));
+      return;
+    }
+    for (const c of list) {
+      const row = el('div', 'lab-door-row');
+      const top = el('div', 'lab-door-top');
+      top.append(
+        el('b', '', c.id || '-'),
+        el('span', 'lab-badge', `G${c.gen || 0} · ${c.branch || '-'}`),
+        el('span', 'lab-badge', stageName(c.stage)),
+        el('span', 'lab-badge door', c.reason || '-'),
+      );
+      row.append(top);
+      if (c.summary) row.append(el('div', 'lab-door-sum', c.summary));
+      content.append(row);
+    }
+  };
+
+  const render = () => {
+    if (!data) {
+      content.innerHTML = '';
+      content.append(el('div', 'lab-empty', t('party.lab.detail.none')));
+      return;
+    }
+    renderHead(data);
+    renderCascade(data);
+    renderTabs(data);
+    content.innerHTML = '';
+    if (activeTab === 'tree') renderTree(data);
+    else if (activeTab === 'findings') renderFindings(data);
+    else if (activeTab === 'scores') renderScores(data);
+    else renderDoors(data);
+  };
+
+  content.append(el('div', 'lab-empty', t('orch.wl.state.connecting')));
+  activeDetail = { overlay, sessionId, get runId() { return runId; }, close, scheduleRefresh };
+  refresh();
+}

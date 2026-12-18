@@ -42,6 +42,7 @@ export function sessionTags(s, draft = false) {
   if (s.gmWatched) add('gm', 'amber', t('ult.gmShort'), t(s.gmBy ? 'gmaster.child' : 'gmaster.watched'));
   if (s.runKind === 'orch') add('raid', 'rose', t('ult.tagRaid'));
   if (s.runKind === 'swarm') add('swarm', 'violet', t('ult.tagSwarm'));
+  if (s.runKind === 'lab') add('lab', 'cyan', 'LAB');
   if (s.permission === 'full') add('full', 'red', t('ult.tagFull'), t('common.perm.fullTab'));
   if (s.permission === 'read' && s.kind !== 'review') add('read', 'steel', t('ult.tagRead'), t('common.perm.read'));
   if (draft) add('draft', 'cyan', t('ult.tagDraft'), t('ses.tab.draft'));

@@ -576,25 +576,6 @@ export class GuildHeroes {
     if (hero.kind === 'model') {
       acts.push(this.benchButton(hero, true));
       acts.push(this.armButton(`⟲ ${t('guild.heroes.reset')}`, t('guild.heroes.resetConfirm', { name: hero.name }), () => this.resetStats(hero), { cls: 'chip.danger', title: t('guild.heroes.resetHelp') }));
-    } else {
-      acts.push(
-        h(
-          'button.chip',
-          {
-            type: 'button',
-            on: {
-              click: () => {
-                const list = this.drafts.profiles ? this.drafts.profiles.value.profiles : this.savedProfiles();
-                const i = list.findIndex((p) => p.id === hero.key);
-                if (i >= 0) this.ui.profIdx = i;
-                this.ui.detail = null;
-                this.switchTab('profiles');
-              },
-            },
-          },
-          `✎ ${t('guild.heroes.editProfile')}`,
-        ),
-      );
     }
     this.foot.replaceChildren(...[h('button.chip', { type: 'button', on: { click: back } }, `← ${t('guild.heroes.back')}`), h('span.gd-spacer'), hero.kind === 'profile' ? h('span.gd-hint', t('guild.heroes.profileResetNote')) : null, ...acts].filter(Boolean));
   }

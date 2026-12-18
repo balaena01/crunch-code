@@ -61,10 +61,10 @@ const PARTY_MODES = {
 const party = {
   type: 'object',
   description:
-    "Run it as a PARTY: several AIs share the work in one turn of that session. mode: draft (the one to pick: the session's AI plans the tasks, then PARTY SELECT waits for the user to check the team before it starts), auto (the plan and the team start at once, with no check: several models run at the same time and use their plans; the user is asked first, every time), manual (PARTY SELECT starts empty: the user picks the tasks and the models), swarm (the AIs share the work with no plan; the user is asked first, every time), lab (divergent multi-generation exploration with Problem Swarm, Reference Vault, and Verification Cascade; always asks the user with a Scope Contract confirmation card even in FULL ACCESS), off (a normal turn again). workflow: an id from workflows_list (draft or auto): the workflow's saved phases and tasks are the plan, instead of the AI's. It sets the session's PARTY lever, as the user does in the PARTY menu. While the lever is on, every task sent to that session must say its form with party (a task without party is refused, naming the lever); mode off makes it a normal turn again.",
+    "Run it as a PARTY: several AIs share the work in one turn of that session. mode: swarm (the AIs share the work on a board with no planner; the user is asked first, every time), lab (divergent multi-generation exploration with Problem Swarm, Reference Vault, and Verification Cascade; always asks the user with a Scope Contract confirmation card even in FULL ACCESS), off (a normal turn again). Legacy RAID modes (draft, auto, manual) are retired — use swarm, lab, or workflow_run (for pipeline workflows). It sets the session's PARTY lever, as the user does in the PARTY menu. While the lever is on, every task sent to that session must say its form with party (a task without party is refused, naming the lever); mode off makes it a normal turn again.",
   properties: {
-    mode: { type: 'string', enum: ['draft', 'auto', 'manual', 'swarm', 'lab', 'off'] },
-    workflow: { type: 'string', description: 'A workflow id from workflows_list for the session\'s folder (draft or auto only).' },
+    mode: { type: 'string', enum: ['swarm', 'lab', 'off'] },
+    workflow: { type: 'string', description: 'Retired for RAID. Start pipeline workflows with workflow_run instead.' },
     swarm: { type: 'object', description: "mode swarm only: agents (2 to 5; default GUILD → SETTINGS's number) and models (one model ref from models_list per AI, A first; A leads: give it the strongest model; a missing one is the session's model). Only models with swarm: true in models_list.", properties: { agents: { type: 'integer', minimum: 2, maximum: 5 }, models: { type: 'array', items: { type: 'string' } } } },
     lab: {
       type: 'object',
@@ -405,9 +405,7 @@ export function handlers(deps) {
       const lb = o.lab && typeof o.lab === 'object' ? o.lab : {};
       return { mode: 'lab', track: lb.track === 'optimize' ? 'optimize' : 'audit', ...(lb.models ? { models: lb.models } : {}) };
     }
-    const cfg = orch() && orch().store ? orch().store.config : null;
-    const a = [1, 2, 3].includes(o.authority) ? o.authority : cfg && [1, 2, 3].includes(cfg.authority) ? cfg.authority : 2;
-    return { mode: a === 1 ? 'auto' : a === 3 ? 'manual' : 'draft', ...(o.workflowId ? { workflow: o.workflowId } : {}) };
+    return null;
   };
   const workflowsIn = (workspace) => (orch() && orch().store && typeof orch().store.workflows === 'function' ? orch().store.workflows(workspace) : []);
   // a workflow, short: supports both legacy RAID (phases) and pipeline (steps)
@@ -511,21 +509,18 @@ export function handlers(deps) {
     if (typeof p !== 'object' || Array.isArray(p)) return { err: 'party is an object: { mode, workflow?, swarm?, lab? }.' };
     const mode = String(p.mode || '').trim().toLowerCase();
     if (mode === 'off') return { mode, orch: { enabled: false } };
+    if (mode === 'draft' || mode === 'auto' || mode === 'manual') {
+      return { err: 'RAID modes (draft, auto, manual) are retired. Use party { mode: "swarm" } for parallel team work, party { mode: "lab", lab: { track: "audit" | "optimize", ... } } for multi-generation verification, or workflow_run for saved pipeline workflows.' };
+    }
     const def = PARTY_MODES[mode];
-    if (!def) return { err: 'party.mode is draft (the one to pick), auto, manual, swarm, lab or off.' };
-    if (def.kind === 'raid' && !orch()) return { err: 'PARTY is not available here.' };
+    if (!def || def.kind === 'raid') return { err: 'party.mode is swarm, lab or off.' };
     if (def.kind === 'swarm' && !store.swarm) return { err: 'SWARM is not available here.' };
     if (def.kind === 'lab' && !store.lab) return { err: 'LAB is not available here.' };
     const want = p.workflow == null ? '' : String(p.workflow).trim();
-    let wf = null;
+    const wf = null;
     if (want) {
-      if (mode === 'manual') return { err: 'MANUAL starts with no tasks: the user picks them (and may pick a workflow) in PARTY SELECT. For a workflow, use draft (or auto).' };
-      if (mode === 'swarm') return { err: 'A SWARM has no plan, so it takes no workflow: use draft (or auto) for a workflow.' };
-      if (mode === 'lab') return { err: 'A LAB run does not take a RAID workflow.' };
-      const list = workflowsIn(workspace);
-      wf = list.find((w) => w.id === want) || list.find((w) => w.id === `project:${want}`) || null;
-      if (!wf) return { err: `No workflow "${short(want, 60)}" for the folder ${workspace}. Its workflows: ${list.map((w) => w.id).join(', ') || '(none)'} (workflows_list).` };
-      if (wf.kind === 'pipeline') return { err: `"${wf.id}" is a pipeline workflow, not a RAID workflow. Start it with workflow_run instead.` };
+      if (mode === 'swarm') return { err: 'A SWARM has no plan, so it takes no workflow. Start pipeline workflows with workflow_run instead.' };
+      if (mode === 'lab') return { err: 'A LAB run does not take a workflow. Start pipeline workflows with workflow_run instead.' };
     }
     if (p.swarm != null && mode !== 'swarm') return { err: 'party.swarm goes with mode swarm.' };
     if (p.lab != null && mode !== 'lab') return { err: 'party.lab goes with mode lab.' };

@@ -10,7 +10,7 @@ import { t } from './i18n.js';
 import { api, readSSE } from './api.js';
 import { quest } from './quest-log.js';
 import { toast } from './toast.js';
-import { SWARM, levelInfo, authOf, typeInfo, typeLabel, orchChip, orchLevel, noParty } from './orch.js';
+import { SWARM, LAB, levelInfo, authOf, typeInfo, typeLabel, orchChip, orchLevel, noParty } from './orch.js';
 import { RANK_COLORS } from './radar.js';
 import { refusalText } from './relics.js';
 import { rankUp, PARTY_DEMO } from './party.js';
@@ -94,21 +94,21 @@ export async function pickOrch(patch) {
       toast(patch.workflowId ? t('party.toast.workflow', { id: patch.workflowId }) : t('party.toast.workflowNone'), C.mint);
       return;
     }
-    if (patch.swarm !== undefined) {
+    if (patch.swarm !== undefined || patch.lab !== undefined) {
       sfx.tick();
-      return; // the Swarm's agents or models: the menu shows the new setting
+      return; // the Swarm or LAB settings: the menu shows the new setting
     }
     const lv = orchLevel(meta, orchConfig);
     const r = $('btn-orch').getBoundingClientRect();
     if (lv) {
       const a = levelInfo(lv);
-      const name = lv === SWARM.id ? a.name : `${a.roman} ${a.name}`;
+      const name = a.name;
       sfx.equip();
       sfx.cardSlam(2);
       fx.burst(r.left + r.width / 2, r.top, { count: 44, colors: [a.color, C.lemon, '#fff'], speed: 420, life: 0.7 });
       fx.ring(r.left + r.width / 2, r.top + r.height / 2, { color: a.color, radius: 200, width: 6, life: 0.5 });
-      toast(t(lv === SWARM.id ? 'orch.swarm.toastOn' : 'party.toast.on', { mode: name }), a.color);
-      quest(lv === SWARM.id ? '🐝' : '⚔', `PARTY MODE ${name}`, a.color);
+      toast(t(lv === LAB.id ? 'orch.lab.toastOn' : lv === SWARM.id ? 'orch.swarm.toastOn' : 'party.toast.on', { mode: name }), a.color);
+      quest(lv === LAB.id ? '🧪' : lv === SWARM.id ? '🐝' : '⚔', `PARTY MODE ${name}`, a.color);
     } else {
       sfx.tick();
       toast(t('party.toast.off'), C.dim);

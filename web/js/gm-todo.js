@@ -61,6 +61,20 @@ export function waitCount(hub) {
 //   "RAID: 3/6 タスク終わり · 失敗 1 · MERGE 待ち" · "SWARM: 4/7 タスク終わり · AI 3 体（1 体休み）· 残り 32 分"
 export function partyLine(p) {
   if (!p || typeof p !== 'object') return '';
+  if (p.kind === 'lab') {
+    const parts = [
+      t('gmaster.todo.party.lab', {
+        track: p.track === 'optimize' ? 'optimize' : 'audit',
+        gen: p.gen || 0,
+        maxGen: p.maxGen || 0,
+        verified: p.verified || 0,
+      }),
+    ];
+    if (p.running) parts.push(t('gmaster.todo.party.labBranches', { n: p.running }));
+    if (p.bestScore != null && p.track === 'optimize') parts.push(`best ${p.bestScore}`);
+    parts.push(p.leftMin != null ? t('gmaster.todo.party.left', { n: p.leftMin }) : t('gmaster.todo.party.elapsed', { n: p.elapsedMin || 0 }));
+    return parts.join(' · ');
+  }
   const parts = [t(p.kind === 'swarm' ? 'gmaster.todo.party.swarm' : 'gmaster.todo.party.raid', { done: p.done || 0, total: p.total || 0 })];
   if (p.failed) parts.push(t('gmaster.todo.party.failed', { n: p.failed }));
   if (p.kind === 'swarm') {
@@ -181,9 +195,9 @@ export class GmTodo {
       if (!p || !p.id) continue;
       const q = p.kind === 'question';
       const target = p.targetLong || p.target || '';
-      const start = /session_send$/.test(p.call || p.tool || '') ? (/· SWARM/.test(target) ? 'swarm' : /· PARTY AUTO/.test(target) ? 'auto' : '') : '';
+      const start = /session_(send|create)$/.test(p.call || p.tool || '') ? (/· LAB\b/.test(target) ? 'lab' : /· SWARM/.test(target) ? 'swarm' : /· PARTY AUTO/.test(target) ? 'auto' : '') : '';
       const what = q ? t('gmaster.todo.w.ownAsk') : start ? t(`gmaster.todo.w.${start}`) : `${this.bossOf({ tool: p.call || p.tool }).name} · ${this.toolShown(p.call || p.tool)}`;
-      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: p.deferred ? t('gmaster.todo.w.deferred') : 'GameMaster', text: target, go: () => (p.deferred ? this.goCard('item', p.id, g.id) : this.goOwn(p, g.id)) });
+      out.push({ key: `g:${p.id}`, icon: q ? 'question' : start === 'lab' ? 'lab' : start === 'swarm' ? 'bee' : 'skull', high: !q, what, who: p.deferred ? t('gmaster.todo.w.deferred') : 'GameMaster', text: target, go: () => (p.deferred ? this.goCard('item', p.id, g.id) : this.goOwn(p, g.id)) });
     }
     return out;
   }
@@ -274,7 +288,7 @@ export class GmTodo {
       const party = r.s.party ? partyLine(r.s.party) : '';
       // (its QUEST LOG line: the mark in front, "✎ WRITING 1.2K tok", in a box of its own size)
       const act = /^([^\p{L}\p{N}\s]+)\s+(.*)$/u.exec(r.s.activity || '');
-      const row = this.row({ key: r.key, icon: r.s.party ? (r.s.party.kind === 'swarm' ? 'bee' : 'sword') : 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', mark: party || !act ? '' : act[1], text: party || (act ? act[2] : r.s.activity || ''), go: () => this.goSession(r.s.id) });
+      const row = this.row({ key: r.key, icon: r.s.party ? (r.s.party.kind === 'lab' ? 'lab' : r.s.party.kind === 'swarm' ? 'bee' : 'sword') : 'play', what: `#${r.s.seq} ${r.s.title}`, who: '', mark: party || !act ? '' : act[1], text: party || (act ? act[2] : r.s.activity || ''), go: () => this.goSession(r.s.id) });
       if (r.s.party) row.dataset.party = r.s.party.kind;
       row.classList.add('live'); // (its QUEST LOG line changes every few seconds: one line, gmaster.css)
       const time = el('span', 'todo-time', clock(Date.now() - r.start));

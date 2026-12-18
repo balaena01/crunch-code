@@ -699,6 +699,16 @@ export class LabRun {
 
   // what the page and GameMaster read (GET /api/sessions/:id/lab)
   snapshot() {
+    const evExcerpt = (evId) => {
+      const e = evId ? this.evidence.get(evId) : null;
+      if (!e) return '';
+      const bits = [];
+      if (e.cmd) bits.push(`$ ${e.cmd}`);
+      if (e.stdout) bits.push(String(e.stdout).trim().slice(0, 260));
+      else if (e.stderr) bits.push(String(e.stderr).trim().slice(0, 260));
+      else if (e.summary) bits.push(String(e.summary).trim().slice(0, 260));
+      return maskText(bits.join('\n')).slice(0, 320);
+    };
     return {
       id: this.id,
       goal: this.goal,
@@ -713,8 +723,54 @@ export class LabRun {
       baselineScore: this.baselineScore,
       bestScore: this.bestScore,
       bestBranchId: this.bestBranchId,
-      branches: this.branches.map((b) => ({ id: b.id, gen: b.gen, questionId: b.questionId || null, lens: b.lens, kind: b.kind, model: b.modelRef, tier: b.tier, status: b.status, stage: b.cascadeStage, score: b.score, title: maskText(b.title), forbidden: (b.forbiddenPatterns || []).length })),
-      findings: this.findings.map((f) => ({ id: f.id, title: maskText(f.title), severity: f.severity, state: f.state, branch: f.branchId, questionId: f.questionId || null, novelty: f.novelty ? f.novelty.novelty : 'novel', sameProvider: !!(f.tags && f.tags.includes('same_provider')) })),
+      generations: this.generations.map((g) => ({
+        gen: g.gen,
+        escape: !!g.escape,
+        branches: g.branches || 0,
+        verified: g.verified || 0,
+        doors: g.doors || 0,
+        bestScore: g.bestScore ?? null,
+      })),
+      branches: this.branches.map((b) => ({
+        id: b.id,
+        gen: b.gen,
+        questionId: b.questionId || null,
+        lens: b.lens,
+        kind: b.kind,
+        model: b.modelRef,
+        tier: b.tier,
+        status: b.status,
+        stage: b.cascadeStage,
+        score: b.score,
+        title: maskText(b.title),
+        summary: maskText(b.summary || ''),
+        files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
+        evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
+        forbidden: (b.forbiddenPatterns || []).length,
+      })),
+      findings: this.findings.map((f) => ({
+        id: f.id,
+        title: maskText(f.title),
+        summary: maskText(f.summary || ''),
+        severity: f.severity,
+        state: f.state,
+        branch: f.branchId,
+        questionId: f.questionId || null,
+        novelty: f.novelty ? f.novelty.novelty : 'novel',
+        provenance: f.provenance || null,
+        reproPath: maskText(f.reproPath || ''),
+        expect: maskText(f.expect || ''),
+        checks: f.checks
+          ? {
+              verify: !!(f.checks.verify && f.checks.verify.ok),
+              refute: !!(f.checks.refutation && f.checks.refutation.passed),
+              confirm: !!(f.checks.confirmation && f.checks.confirmation.ok),
+              ledger: f.state === 'verified',
+            }
+          : null,
+        evidenceExcerpt: evExcerpt(f.evidenceId),
+        sameProvider: !!(f.tags && f.tags.includes('same_provider')),
+      })),
       closedDoors: this.doors.list().map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
       questions: this.swarm.top(8),
       vault: this.vault.view(),

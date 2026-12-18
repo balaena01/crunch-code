@@ -617,6 +617,8 @@ export class SessionStore {
           s.orch = { ...ORCH_OFF };
         }
         if (!s.modelRef) s.modelRef = s.partnerWas ? 'crunchserver/' + s.partnerWas : this.settings.defaultModel;
+        // Legacy RAID lever safely degrades to OFF on load while keeping past rec.orch turns readable (D1(a))
+        if (s.orch && s.orch.enabled && (!s.orch.kind || s.orch.kind === 'raid')) s.orch = { ...s.orch, enabled: false };
         const retired = retiredModel(s.modelRef) || (Array.isArray(s.orch?.swarm?.models) && s.orch.swarm.models.some(retiredModel));
         for (const item of s.queue) {
           if (retired || item.display?.from === 'partner' || retiredModel(item.modelRef)) item.manualOnly = true;
@@ -1332,7 +1334,7 @@ export class SessionStore {
     // a LAB run (server/lab/host.js): only from startLab, which hands its checked spec in (never from the PARTY setting)
     const labTurn = !!lab && !manual && !harnessSlash && !!this.lab && s.kind !== 'skill' && !isGm;
     const swarmTurn = !labTurn && !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
-    const orchestrate = !labTurn && !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    const orchestrate = !labTurn && !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled && orchOf(s).kind === 'raid'));
     if (manual) run.activity = '🔨 CRUNCH…';
     if (labTurn) {
       run.kind = 'lab';

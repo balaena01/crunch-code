@@ -17,7 +17,7 @@ import { LabRefused } from './gate.js';
 import { familyOf, tierOf } from './refuter.js';
 import { modelDriver, cleanupLabPlaces } from './branch.js';
 import { mockLabDriver } from './mocklab.js';
-import { auditReport, optimizeSummary, readPatch, applyPatch } from './report.js';
+import { auditReport, optimizeSummary, readPatch, applyPatch, maskText } from './report.js';
 
 const GOAL_MAX = 4000;
 const MODELS_MAX = 6;
@@ -165,7 +165,72 @@ export class LabHost {
     if (!hit) return null;
     if (hit.lab) return hit.lab.snapshot();
     const r = hit.rec;
-    return { id: r.id, goal: r.goal, track: r.track, status: r.status, reason: r.endReason, gen: r.currentGen, maxGen: r.budgets ? r.budgets.maxGenerations : 0, cascade: { ...(r.counts || {}), doors: r.closedDoors || 0, gen: r.currentGen, maxGen: r.budgets ? r.budgets.maxGenerations : 0 }, baselineScore: r.baselineScore, bestScore: r.bestScore, bestBranchId: r.bestBranchId, placesLeft: r.placesLeft, over: r.status !== 'running', adopted: r.adopted || null, stored: true };
+    const st = this.stateFromDisk(r, hit.dir);
+    const evExcerpt = (evId) => {
+      const e = evId ? st.evidence.get(evId) : null;
+      if (!e) return '';
+      const bits = [];
+      if (e.cmd) bits.push(`$ ${e.cmd}`);
+      if (e.stdout) bits.push(String(e.stdout).trim().slice(0, 260));
+      else if (e.stderr) bits.push(String(e.stderr).trim().slice(0, 260));
+      else if (e.summary) bits.push(String(e.summary).trim().slice(0, 260));
+      return maskText(bits.join('\n')).slice(0, 320);
+    };
+    return {
+      id: r.id,
+      goal: r.goal,
+      track: r.track,
+      status: r.status,
+      reason: r.endReason,
+      budgets: r.budgets || null,
+      gen: r.currentGen,
+      maxGen: r.budgets ? r.budgets.maxGenerations : 0,
+      cascade: { ...(r.counts || {}), doors: r.closedDoors || 0, gen: r.currentGen, maxGen: r.budgets ? r.budgets.maxGenerations : 0 },
+      baselineScore: r.baselineScore,
+      bestScore: r.bestScore,
+      bestBranchId: r.bestBranchId,
+      generations: (st.generations || []).map((g) => ({ gen: g.gen, escape: !!g.escape, branches: g.branches || 0, verified: g.verified || 0, doors: g.doors || 0, bestScore: g.bestScore ?? null })),
+      branches: (st.branches || []).map((b) => ({
+        id: b.id,
+        gen: b.gen,
+        questionId: b.questionId || null,
+        lens: b.lens,
+        kind: b.kind,
+        model: b.modelRef,
+        tier: b.tier,
+        status: b.status,
+        stage: b.cascadeStage,
+        score: b.score,
+        title: maskText(b.title),
+        summary: maskText(b.summary || ''),
+        files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
+        evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
+        forbidden: (b.forbiddenPatterns || []).length,
+      })),
+      findings: (st.findings || []).map((f) => ({
+        id: f.id,
+        title: maskText(f.title),
+        summary: maskText(f.summary || ''),
+        severity: f.severity,
+        state: f.state,
+        branch: f.branchId,
+        questionId: f.questionId || null,
+        novelty: f.novelty ? f.novelty.novelty : 'novel',
+        provenance: f.provenance || null,
+        reproPath: maskText(f.reproPath || ''),
+        expect: maskText(f.expect || ''),
+        checks: f.checks ? { verify: !!(f.checks.verify && f.checks.verify.ok), refute: !!(f.checks.refutation && f.checks.refutation.passed), confirm: !!(f.checks.confirmation && f.checks.confirmation.ok), ledger: f.state === 'verified' } : null,
+        evidenceExcerpt: evExcerpt(f.evidenceId),
+        sameProvider: !!(f.tags && f.tags.includes('same_provider')),
+      })),
+      closedDoors: (st.closedDoors || []).map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
+      questions: [],
+      vault: { searchAllowed: false, count: 0, entries: [] },
+      placesLeft: r.placesLeft,
+      over: r.status !== 'running',
+      adopted: r.adopted || null,
+      stored: true,
+    };
   }
 
   stop(sessionId) {

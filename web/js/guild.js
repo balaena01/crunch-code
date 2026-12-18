@@ -32,9 +32,6 @@ const TABS = [
   { id: 'characters', icon: '🎨', color: '#7af0ff' },
   { id: 'equipments', icon: '🎒', color: '#ff8c32' },
   { id: 'skills', icon: '🃏', color: '#ffe14f' },
-  { id: 'profiles', icon: '🗡', color: '#ff4fa3' },
-  { id: 'policy', icon: '⚖', color: '#4fd8ff' },
-  { id: 'types', icon: '🔨', color: '#ff8a3d' },
   { id: 'workflows', icon: '🗺', color: '#4fffb0' },
   { id: 'settings', icon: '⚙', color: '#a37bff' },
   { id: 'kernel', icon: '🔒', color: '#4fffb0' },
@@ -325,9 +322,6 @@ export class Guild {
       else if (this.tab === 'characters') this.renderCharacters();
       else if (this.tab === 'equipments') renderEquipTab({ h, guild: this, store: this.equipStore });
       else if (this.tab === 'skills') renderSkillsTab({ h, guild: this });
-      else if (this.tab === 'profiles') this.renderProfiles();
-      else if (this.tab === 'policy') this.renderPolicy();
-      else if (this.tab === 'types') this.renderTypes();
       else if (this.tab === 'workflows') this.renderWorkflows();
       else if (this.tab === 'kernel') renderKernelTab({ h, guild: this });
       else this.renderSettings();
