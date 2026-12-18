@@ -1587,7 +1587,7 @@ async function startBrowser(profile, home) {
   // Bound the whole session, not just an individual request. Leave time for a clean browser exit. The first answer
   // (the start) has its own limit: a first start with a new profile took more than 10 s on a busy Windows runner.
   // The session's limit counts from that answer.
-  const START_MS = 45000, SESSION_MS = 45000;
+  const START_MS = 45000, SESSION_MS = 45000, CLOSE_MS = process.platform === 'win32' ? 15000 : 8000;
   let deadline = Infinity, started = false;
   let buffer = '', serial = 0, pending, broken = false, exceptions = 0;
   const disconnect = () => {
@@ -1614,7 +1614,7 @@ async function startBrowser(profile, home) {
   });
   async function command(method, params = {}, sessionId) {
     if (pending || broken) throw new Error('Search UI browser unavailable');
-    const timeout = method === 'Browser.close' ? 4000 : !started ? START_MS : Math.min(10000, deadline - Date.now());
+    const timeout = method === 'Browser.close' ? CLOSE_MS : !started ? START_MS : Math.min(10000, deadline - Date.now());
     if (timeout <= 0) throw new Error('Search UI exceeded the browser session deadline');
     let timer;
     try {
@@ -1669,14 +1669,16 @@ async function startBrowser(profile, home) {
       const healthy = started && alive() && !broken;
       if (healthy && !pending) void command('Browser.close').catch(() => {});
       else stop();
-      const stopped = () => Promise.race([exited, delay(4000, false, { ref: false })]);
+      const stopped = () => Promise.race([exited, delay(CLOSE_MS, false, { ref: false })]);
       const graceful = await stopped();
       if (!graceful && alive()) {
         stop();
         if (!await stopped()) throw new Error('Search UI browser did not exit');
       }
       process.off('exit', stop);
-      if (healthy && (!graceful || child.exitCode !== 0)) throw new Error('Search UI browser did not close cleanly');
+      if (healthy && (!graceful || child.exitCode !== 0)) {
+        throw new Error(`Search UI browser did not close cleanly (graceful=${graceful}, code=${child.exitCode}, signal=${child.signalCode})`);
+      }
     },
   };
 }
