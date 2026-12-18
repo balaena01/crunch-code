@@ -2704,6 +2704,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const n0 = (await record(gmId)).turns.length;
       await turn(gmId, 'a raid [gm-party] list mode=draft workflow=release-check title="raid draft"');
       const [t] = (await gmTurnsAfter(n0, 30000)) || [];
+      await newKid('raid draft');
       const text = said(t);
       c(/workflows_list: ok \| <session-output[^>]*>[^]*"id":"project:release-check"[^]*"phases":1,"tasks":2/.test(text), `workflows_list lists the folder's release-check (1 phase, 2 tasks), as data ${text.slice(0, 260)}`);
       c(/RAID modes \(draft, auto, manual\) are retired/.test(text), `legacy RAID draft is refused with guidance toward swarm/lab/workflow_run ${text.slice(0, 300)}`);
@@ -3365,6 +3366,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     const n = (await record(gmId)).turns.length;
     await turn(gmId, 'plan it [gm-party] mode=draft title="watch raid" task="check the release"');
     const [t1] = (await gmTurnsAfter(n, 20000)) || [];
+    await kidOf('watch raid');
     c(/RAID modes \(draft, auto, manual\) are retired/.test(said(t1)), 'GM RAID launch is retired in partyWatched');
     await quiet();
   }
