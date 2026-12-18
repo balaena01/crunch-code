@@ -120,9 +120,17 @@ export class LabHost {
 
   // one LAB as one turn. opts: { s, run, spec, emit, uiLang, approve, mode }
   async run({ s, run, spec, emit, uiLang = 'ja', approve = null, mode = () => 'ask' }) {
-    const ctx = { s, run, approve, mode };
-    const driver = this.driverFor ? this.driverFor(spec, ctx) : spec.mock ? mockLabDriver({ delayMs: 50 }) : modelDriver({ runner: this.runner, settings: this.settings, harnesses: this.harnesses, approve, mode, sessionId: s ? s.id : null });
-    const lab = new LabRun(this, { s, run, spec, driver, emit, signal: run && run.ac ? run.ac.signal : null, lang: uiLang });
+    let lab = null;
+    const onEvent = (branchId, ev) => {
+      if (lab) lab.onBranchEvent(branchId, ev);
+    };
+    const ctx = { s, run, approve, mode, emit, onEvent };
+    const driver = this.driverFor
+      ? this.driverFor(spec, ctx)
+      : spec.mock
+        ? mockLabDriver({ delayMs: 50 })
+        : modelDriver({ runner: this.runner, settings: this.settings, harnesses: this.harnesses, approve, mode, emit, sessionId: s ? s.id : null, onEvent });
+    lab = new LabRun(this, { s, run, spec, driver, emit, signal: run && run.ac ? run.ac.signal : null, lang: uiLang });
     if (s) this.bySession.set(s.id, lab);
     this.recent.set(lab.id, lab);
     for (const old of [...this.recent.keys()].slice(0, Math.max(0, this.recent.size - RECENT_MAX))) this.recent.delete(old);
@@ -206,6 +214,11 @@ export class LabHost {
         files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
         evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
         forbidden: (b.forbiddenPatterns || []).length,
+        steps: b.steps || 0,
+        toolCalls: b.toolCalls || 0,
+        lastTool: b.lastTool || '',
+        lastActivityAt: b.lastActivityAt || null,
+        pendingApprovals: 0,
       })),
       findings: (st.findings || []).map((f) => ({
         id: f.id,
@@ -227,6 +240,7 @@ export class LabHost {
       questions: [],
       vault: { searchAllowed: false, count: 0, entries: [] },
       placesLeft: r.placesLeft,
+      pendingApprovals: 0,
       over: r.status !== 'running',
       adopted: r.adopted || null,
       stored: true,

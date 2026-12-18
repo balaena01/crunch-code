@@ -345,7 +345,7 @@ const noTailscale = envOf('PROVIDER') === 'mock' || envOf('SERVER_TAILSCALE') ==
 // watched: the outcome guard looks at this turn's commands (sessions.js: our own loop, Claude Code, Codex and the ACP
 // CLIs in a session): the rules for changing files allow commands and scripts (with the harness's own tool names), and
 // AUTO EDIT lets them through (approvals.js O6)
-async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, resumeSessionAt = null, forkSession = false, onHarnessSession, onCheckpoint = null, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, swarmAgent = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, turnId = null, parentTaskId = null, participants = null }) {
+async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WORKSPACE, model, effort, replyLang, harnessSession, resumeSessionAt = null, forkSession = false, onHarnessSession, onCheckpoint = null, permission = 'ask', maxSteps = null, system = '', worker = null, equipKit = null, guardWrite = null, extraTools = null, scratch = null, notice = '', carryHistory = null, inbox = null, swarmTools = null, swarmAgent = null, env = null, ask = null, skillCall = null, folders = null, sessionId = null, watched = false, labBranch = null, allowMouse = null, turnId = null, parentTaskId = null, participants = null }) {
   const m = model || settings.resolve(settings.defaultModel);
   if (!m) throw httpError(400, 'err.modelUnknownDefault');
   const useSh = settings.crunchSh && shHost.isAvailable();
@@ -428,8 +428,10 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       ? { sessionId, runId: liveSwarm.id, agentId: swarmAgent.agentId }
       : null;
     const canShMcp = useSh && supportsHttpMcp;
+    const mouseDenied = allowMouse === false || (!!labBranch && !(typeof labBranch === 'object' && labBranch.mouseAllowed === true));
     // Never fall back to the parent session's Mouse identity if a Swarm worker identity cannot be authenticated.
-    const canCuMcp = settings.computerUseMcp && computerUseHost.isAvailable() && supportsHttpMcp && (!swarmAgent || !!swarmMouse);
+    // D7: LAB branches never attach crunch-mouse MCP unless explicitly allowed by the scope contract.
+    const canCuMcp = settings.computerUseMcp && computerUseHost.isAvailable() && supportsHttpMcp && (!swarmAgent || !!swarmMouse) && !mouseDenied;
     // the harness runs its own loop and tools in the folder; we add the scratch folder, the repository's rules
     // and prohibitions (.crunch-code/) and our reply rules to its prompt
     const appended = [
@@ -523,7 +525,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
         else signal.addEventListener('abort', onCuAbort, { once: true });
       }
     }
-    const cuEnv = computerUse.sessionEnv();
+    const cuEnv = mouseDenied ? {} : computerUse.sessionEnv();
     const turnEnv = Object.keys(cuEnv).length || env ? { ...cuEnv, ...(env || {}) } : null;
     if (trajCaptureId) {
       try {

@@ -44,18 +44,19 @@ const appendJsonl = (file, v) => {
 // the stage a refusal or failure belongs to (Cascade numbering of the design)
 const STAGE = { lit: 1, refute: 2, confirm: 3, verify: 4, ledger: 6 };
 
-function confirmPrompt({ goal, track, claim, evidence, refutation }) {
+export function confirmPrompt({ goal, track, claim, evidence, refutation }) {
   return [
     'You are performing Cascade stage 3 (Confirmation) for a LAB candidate.',
+    'CRITICAL: Do NOT call any tools, shell commands, or file readers. All evidence you need is already included in the Claim, Harness evidence, and Refuter verdict sections below. Reply directly with one JSON object only.',
     'Check whether the reproduction or optimization holds under narrowed conditions without side effects or shortcuts.',
     `Track: ${track}. Goal: ${goal}`,
     '## Claim',
     JSON.stringify({ title: claim?.title || '', summary: claim?.summary || '', targetSurface: claim?.targetSurface || '', repro: claim?.repro || '', expect: claim?.expect || '' }, null, 2),
     '## Harness evidence',
-    JSON.stringify({ exitCode: evidence?.exitCode, metrics: evidence?.metrics || {}, outputTail: String(evidence?.outputTail || '').slice(-800) }, null, 2),
+    JSON.stringify({ commands: evidence?.commands || [], exitCode: evidence?.exitCode, metrics: evidence?.metrics || {}, outputTail: String(evidence?.outputTail || '').slice(-2000) }, null, 2),
     '## Refuter verdict',
     JSON.stringify({ verdict: refutation?.verdict, reason: refutation?.reason }, null, 2),
-    'Answer with one JSON object: {"confirmed": true|false, "reason": "<short reason>", "narrowedRepro": "<optional narrowed command>", "narrowedExpect": "<optional narrowed output>"}.',
+    'Reply with ONLY one JSON object (no tool calls, no extra prose): {"confirmed": true|false, "reason": "<short reason>", "narrowedRepro": "<optional narrowed command>", "narrowedExpect": "<optional narrowed output>"}.',
   ].join('\n');
 }
 
@@ -92,6 +93,7 @@ export class LabRun {
     this.evSeq = 0;
     this.branches = [];
     this.branchAcs = new Map(); // branchId → AbortController for stopBranch()
+    this.lastProgressAt = new Map(); // branchId → last throttled lab.progress emit timestamp
     this.generations = [];
     this.notes = []; // all TELL NOW notes received
     this.pendingNotes = []; // unread notes injected into the next generation's Problem Swarm + prompts
@@ -117,6 +119,31 @@ export class LabRun {
       this.out({ ...ev, run: this.id });
     } catch {
       /* a closed stream */
+    }
+  }
+
+  // branch-level progress and approval tracking (never forwards text.delta / thinking.delta to the parent LOG)
+  onBranchEvent(branchId, ev) {
+    if (!ev || !branchId) return;
+    const b = this.branches.find((x) => x.id === branchId);
+    if (!b) return;
+    const now = this.now();
+    b.lastActivityAt = now;
+    if (ev.type === 'step.start') {
+      b.steps = Number.isInteger(ev.step) && ev.step > 0 ? Math.max(b.steps || 0, ev.step) : (b.steps || 0) + 1;
+    } else if (ev.type === 'tool.call') {
+      b.toolCalls = (b.toolCalls || 0) + 1;
+      b.steps = Math.max(b.steps || 0, b.toolCalls);
+      b.lastTool = clip(maskText(ev.name || ''), 60);
+      const prev = this.lastProgressAt.get(branchId) || 0;
+      if (now - prev >= 1500) {
+        this.lastProgressAt.set(branchId, now);
+        this.emit({ type: 'lab.progress', branch: branchId, step: b.steps, toolCalls: b.toolCalls, tool: b.lastTool, pendingApprovals: b.pendingApprovals || 0, c: this.cascade() });
+      }
+    } else if (ev.type === 'approval.request' && !ev.again) {
+      b.pendingApprovals = (b.pendingApprovals || 0) + 1;
+    } else if (ev.type === 'approval.resolved') {
+      b.pendingApprovals = Math.max(0, (b.pendingApprovals || 0) - 1);
     }
   }
 
@@ -333,7 +360,8 @@ export class LabRun {
     const d = this.doors.add({ gen: branch.gen, branchId: branch.id, questionId: branch.questionId || null, targetSurface: branch.targetSurface || '', approachTag: branch.approachTag || branch.lens, failedAtStage: stage, reason, summary: extra.summary || branch.title || '', evidenceId: extra.evidenceId || null, refutedByProvider: extra.refutedByProvider || null, sameProvider: !!extra.sameProvider });
     branch.status = 'failed';
     branch.closedDoorId = d.id;
-    this.vault.registry.recordAttempt(branch.targetSurface || '', { closed: true });
+    const closeProblem = extra.closeProblem !== undefined ? !!extra.closeProblem : d.reason !== 'refuter_error' && d.reason !== 'error';
+    this.vault.registry.recordAttempt(branch.targetSurface || '', { closed: closeProblem });
     this.emit({ type: 'lab.door', id: d.id, branch: branch.id, reason: d.reason, stage, summary: clip(maskText(d.summary), 120), ...(d.sameProvider ? { sameProvider: true } : {}), c: this.cascade() });
     return d;
   }
@@ -358,7 +386,7 @@ export class LabRun {
     else this.ac.signal.addEventListener('abort', onRunAbort, { once: true });
     const isStopped = () => this.ac.signal.aborted || bac.signal.aborted;
 
-    const branch = { id, gen, questionId: slot.questionId || null, lens: slot.lens, kind: slot.kind, modelRef: slot.modelRef, provider: slot.provider, tier: slot.tier, forbiddenPatterns: slot.forbidden, status: 'running', cascadeStage: 0, title: '', approachTag: '', targetSurface: '', evidenceIds: [], score: null };
+    const branch = { id, gen, questionId: slot.questionId || null, lens: slot.lens, kind: slot.kind, modelRef: slot.modelRef, provider: slot.provider, tier: slot.tier, forbiddenPatterns: slot.forbidden, status: 'running', cascadeStage: 0, title: '', approachTag: '', targetSurface: '', evidenceIds: [], score: null, steps: 0, toolCalls: 0, lastTool: '', lastActivityAt: this.now(), pendingApprovals: 0 };
     this.branches.push(branch);
     this.emit({ type: 'lab.branch', branch: id, gen, questionId: branch.questionId, lens: branch.lens, kind: branch.kind, model: branch.modelRef, tier: branch.tier, forbidden: branch.forbiddenPatterns.length, c: this.cascade() });
     let opened = false;
@@ -453,8 +481,19 @@ export class LabRun {
 
       // Cascade 2: another provider refutes (D2 (a): the same provider when there is no other, tagged)
       branch.cascadeStage = STAGE.refute;
-      const refuter = pickRefuter({ ref: branch.modelRef, provider: branch.provider }, this.refuters);
-      const rr = await refute({ driver: this.driver, runId: this.id, branch, claim: claim || { title: branch.title }, evidence: vr.evidence, refuter, goal: this.goal, track: this.track, signal: bac.signal, workspace: p.root });
+      let refuter = pickRefuter({ ref: branch.modelRef, provider: branch.provider }, this.refuters);
+      let rr = await refute({ driver: this.driver, runId: this.id, branch, claim: claim || { title: branch.title }, evidence: vr.evidence, refuter, goal: this.goal, track: this.track, signal: bac.signal, workspace: p.root });
+      if (!isStopped() && rr.infraError) {
+        const remaining = (this.refuters || []).filter((r) => r && r.ref && r.ref !== refuter.ref);
+        if (remaining.length) {
+          const fallback = pickRefuter({ ref: branch.modelRef, provider: branch.provider }, remaining);
+          const allowed = !fallback.sameProvider || this.contract.allowSameProvider;
+          if (fallback.ref && fallback.ref !== refuter.ref && allowed) {
+            refuter = fallback;
+            rr = await refute({ driver: this.driver, runId: this.id, branch, claim: claim || { title: branch.title }, evidence: vr.evidence, refuter, goal: this.goal, track: this.track, signal: bac.signal, workspace: p.root });
+          }
+        }
+      }
       if (isStopped()) {
         branch.status = 'stopped';
         return;
@@ -475,7 +514,7 @@ export class LabRun {
         novelty: nov,
         state: 'candidate',
         provenance: { originBranchId: id, questionId: branch.questionId, lens: branch.lens, kind: branch.kind, originRef: branch.modelRef, originProvider: branch.provider, tier: branch.tier, targetSurface: branch.targetSurface, approachTag: branch.approachTag },
-        checks: { verify: { ok: true, evidenceId: evId, score: vr.score }, refutation: { id: refId, passed: rr.passed, verdict: rr.verdict, reason: rr.reason, refuterRef: rr.refuterRef, refuterProvider: rr.refuterProvider, sameProvider: rec.sameProvider } },
+        checks: { verify: { ok: true, evidenceId: evId, score: vr.score }, refutation: { id: refId, passed: rr.passed, verdict: rr.verdict, ...(rr.infraError ? { infraError: true } : {}), reason: rr.reason, refuterRef: rr.refuterRef, refuterProvider: rr.refuterProvider, sameProvider: rec.sameProvider } },
         ...(rec.sameProvider ? { tags: ['same_provider'] } : {}),
         evidenceId: evId,
         reproPath: claim && claim.repro ? claim.repro : '',
@@ -486,9 +525,15 @@ export class LabRun {
         finding.state = 'disputed';
         this.findings.push(finding);
         appendJsonl(path.join(this.dir, 'findings.jsonl'), finding);
-        this.emit({ type: 'lab.gate', branch: id, stage: 'refute', ok: false, reason: rr.verdict, ...(rec.sameProvider ? { sameProvider: true } : {}), c: this.cascade() });
-        const why = rr.verdict === 'known_spec' ? 'known_spec' : rr.verdict === 'not_reproduced' ? 'not_reproduced' : 'refuted_fp';
-        this.door(branch, why, STAGE.refute, { evidenceId: evId, refutedByProvider: rr.refuterProvider, sameProvider: rec.sameProvider, summary: `${branch.title || id}: ${rr.reason}` });
+        this.emit({ type: 'lab.gate', branch: id, stage: 'refute', ok: false, reason: rr.verdict, ...(rr.infraError ? { infraError: true } : {}), ...(rec.sameProvider ? { sameProvider: true } : {}), c: this.cascade() });
+        const why = rr.infraError || rr.verdict === 'refuter_error'
+          ? 'refuter_error'
+          : rr.verdict === 'known_spec'
+            ? 'known_spec'
+            : rr.verdict === 'not_reproduced'
+              ? 'not_reproduced'
+              : 'refuted_fp';
+        this.door(branch, why, STAGE.refute, { evidenceId: evId, refutedByProvider: rr.refuterProvider, sameProvider: rec.sameProvider, summary: `${branch.title || id}: ${rr.reason}`, closeProblem: why !== 'refuter_error' });
         recordQ({ stage: STAGE.refute, verifyPassed: true, failureReason: why, summary: rr.reason });
         return;
       }
@@ -516,7 +561,7 @@ export class LabRun {
             prompt: confirmPrompt({ goal: this.goal, track: this.track, claim, evidence: vr.evidence, refutation: rr }),
           });
         } catch (err) {
-          cr = { confirmed: false, reason: clip(maskText(err && err.message), 200) };
+          cr = { confirmed: false, infraError: true, reason: clip(maskText(err && err.message), 200) };
         }
         if (isStopped()) {
           branch.status = 'stopped';
@@ -524,13 +569,14 @@ export class LabRun {
         }
         if (!cr || cr.confirmed !== true) {
           const why = clip(maskText((cr && cr.reason) || 'confirmation failed'), 300);
-          finding.checks.confirmation = { ok: false, reason: why, narrowed: false };
+          const infra = !!(cr && cr.infraError);
+          finding.checks.confirmation = { ok: false, reason: why, narrowed: false, ...(infra ? { infraError: true } : {}) };
           finding.state = 'disputed';
           this.findings.push(finding);
           appendJsonl(path.join(this.dir, 'findings.jsonl'), finding);
-          this.emit({ type: 'lab.gate', branch: id, stage: 'confirm', ok: false, reason: 'not_confirmed', c: this.cascade() });
-          this.door(branch, 'not_confirmed', STAGE.confirm, { evidenceId: evId, summary: `${branch.title || id}: ${why}` });
-          recordQ({ stage: STAGE.confirm, verifyPassed: true, refutePassed: true, failureReason: 'not_confirmed', summary: why });
+          this.emit({ type: 'lab.gate', branch: id, stage: 'confirm', ok: false, reason: infra ? 'error' : 'not_confirmed', ...(infra ? { infraError: true } : {}), c: this.cascade() });
+          this.door(branch, infra ? 'error' : 'not_confirmed', STAGE.confirm, { evidenceId: evId, summary: `${branch.title || id}: ${why}`, closeProblem: !infra });
+          recordQ({ stage: STAGE.confirm, verifyPassed: true, refutePassed: true, failureReason: infra ? 'error' : 'not_confirmed', summary: why });
           return;
         }
         confirmReason = clip(maskText(cr.reason || 'confirmed'), 300);
@@ -650,6 +696,8 @@ export class LabRun {
         recordQ({ stage: branch.cascadeStage || STAGE.verify, failureReason: 'error', summary: msgStr });
       }
     } finally {
+      branch.pendingApprovals = 0;
+      this.lastProgressAt.delete(id);
       this.ac.signal.removeEventListener('abort', onRunAbort);
       this.branchAcs.delete(id);
       if (opened) await this.place.close(id).catch(() => {});
@@ -747,6 +795,11 @@ export class LabRun {
         files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
         evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
         forbidden: (b.forbiddenPatterns || []).length,
+        steps: b.steps || 0,
+        toolCalls: b.toolCalls || 0,
+        lastTool: b.lastTool || '',
+        lastActivityAt: b.lastActivityAt || null,
+        pendingApprovals: b.pendingApprovals || 0,
       })),
       findings: this.findings.map((f) => ({
         id: f.id,
@@ -775,6 +828,7 @@ export class LabRun {
       questions: this.swarm.top(8),
       vault: this.vault.view(),
       placesLeft: this.over ? this.placesLeft : null,
+      pendingApprovals: this.branches.reduce((n, b) => n + (b.pendingApprovals || 0), 0),
       over: this.over,
       adopted: this.adopted || null,
     };

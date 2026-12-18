@@ -16,15 +16,16 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { LabHost } from '../server/lab/host.js';
-import { LabRun } from '../server/lab/run.js';
+import { LabRun, confirmPrompt } from '../server/lab/run.js';
 import { LabGate, LabRefused } from '../server/lab/gate.js';
 import { normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, LabError } from '../server/lab/scope.js';
 import { ClosedDoors } from '../server/lab/deadend.js';
 import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
 import { ReferenceVault } from '../server/lab/vault.js';
-import { pickRefuter, familyOf } from '../server/lab/refuter.js';
+import { pickRefuter, familyOf, refutePrompt } from '../server/lab/refuter.js';
 import { parseScore, commandRefusal } from '../server/lab/evaluator.js';
-import { LAB_WORKTREES, branchApprove } from '../server/lab/branch.js';
+import { LAB_WORKTREES, branchApprove, modelDriver } from '../server/lab/branch.js';
+import { requestApproval, answerApproval, checkProhibited } from '../server/approvals.js';
 import { mockLabDriver, makeOptimizeProject, makeAuditProject, implJs, AUDIT_POC, FAKE_POC } from '../server/lab/mocklab.js';
 import { sessionRoute } from '../server/routes/sessions.js';
 import { HttpError, SessionStore } from '../server/sessions.js';
@@ -822,6 +823,330 @@ console.log('\n[14] GameMaster LAB integration: danger approval, party_read, par
   check(nt.includes('(LAB)') && nt.includes('high-severity Verified finding') && nt.includes('ended its LAB turn'), 'noticeText formats LAB party and end notices');
   const nv = noticeView([{ kind: 'party', seq: 7, title: 'Audit', party: 'lab', pk: 'labTamper', detail: 'g3-b1' }, { kind: 'end', seq: 7, title: 'Audit', outcome: 'ok', party: endObj }]);
   check(nv[0].pkind === 'lab' && nv[0].sub === 'labTamper' && nv[1].pt.kind === 'lab', 'noticeView preserves LAB pkind, sub, and pt.kind');
+}
+
+// ── 15. Real-model LAB regressions: approval forwarding, watched edit mode, familyOf, D7 mouse MCP ──
+console.log('\n[15] real-model LAB regressions (approval forwarding, watched edit mode, familyOf, D7 mouse MCP)');
+{
+  // 15a. modelDriver / branchApprove forwards approval.request & approval.resolved to parent emit,
+  // scopes IDs per run+branch without collision, unblocks on branch signal abort, and updates snapshot progress
+  const dir15 = makeAuditProject(projDir('real-model-regressions'));
+  const parentEvents = [];
+  const runnerCalls = [];
+  const waitingReady = [];
+  let resolveBothWaiting;
+  const bothWaiting = new Promise((r) => (resolveBothWaiting = r));
+  const stubRunner = async ({ emit: branchEmit, signal, approve, workspace, watched, labBranch, allowMouse }) => {
+    runnerCalls.push({ workspace, watched, labBranch, allowMouse, hasOutcome: !!(approve && approve.outcome) });
+    // Emit tool.call + text.delta locally (text.delta must NOT leak into parent session emit)
+    branchEmit({ type: 'step.start', step: 1 });
+    branchEmit({ type: 'tool.call', name: 'run_command', args: '{"command":"node poc.js"}' });
+    branchEmit({ type: 'text.delta', text: 'BRANCH_STREAM_DELTA_DO_NOT_LEAK ' });
+    const reqP = approve({
+      id: 'same-tc-id',
+      tool: 'run_command',
+      emit: branchEmit,
+      signal,
+      details: {
+        command: 'node poc.js',
+        target: 'node poc.js',
+        op: { kind: 'command', command: 'node poc.js', cwd: workspace },
+      },
+    });
+    waitingReady.push(labBranch.branchId);
+    if (waitingReady.length === 2) resolveBothWaiting();
+    const decision = await reqP;
+    if (decision === 'allow') {
+      fs.writeFileSync(path.join(workspace, 'poc.js'), AUDIT_POC);
+      const ans = '```json\n{"title":"repro ok","summary":"approved","severity":"medium","approachTag":"approved-tag","targetSurface":"app.validName","repro":"node poc.js","expect":"DEFECT"}\n```';
+      branchEmit({ type: 'turn.end', messages: [{ role: 'assistant', content: ans }] });
+    } else {
+      branchEmit({ type: 'turn.end', messages: [{ role: 'assistant', content: '' }] });
+    }
+  };
+  const fakeHarnesses = {
+    async runTurn() {
+      return { text: '{"verdict":"holds","reason":"ok"}' };
+    },
+  };
+  const host15 = new LabHost({ settings: fakeSettings, runner: stubRunner, harnesses: fakeHarnesses });
+  const s15 = { id: '5e551501', workspace: dir15, modelRef: 'alpha/m1' };
+  const spec15 = host15.prepare(s15, {
+    goal: 'test approval forwarding',
+    track: 'audit',
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  const baseApprove15 = (o) => requestApproval({ ...o, scope: s15.id, mode: 'ask', watched: !!o.watched });
+  baseApprove15.check = (o) => checkProhibited({ ...o, scope: s15.id, mode: 'ask', watched: !!o.watched });
+  baseApprove15.mode = () => 'ask';
+  const run15 = { ac: new AbortController(), turnId: 't15' };
+  const labPromise = host15.run({
+    s: s15,
+    run: run15,
+    spec: spec15,
+    emit: (ev) => parentEvents.push(ev),
+    uiLang: 'en',
+    approve: baseApprove15,
+    mode: () => 'ask',
+  });
+  await bothWaiting;
+  // Let approval.request microtasks flush
+  await new Promise((r) => setTimeout(r, 20));
+  const reqs15 = parentEvents.filter((e) => e.type === 'approval.request');
+  const snapDuring = host15.view(s15.id);
+  check(reqs15.length === 2, '15a: both branches forward approval.request to parent session emit', JSON.stringify(reqs15.map((r) => r.id)));
+  check(reqs15[0].id !== reqs15[1].id && reqs15.some((r) => r.id.includes('.g1-b1.same-tc-id')) && reqs15.some((r) => r.id.includes('.g1-b2.same-tc-id')), '15a: branch-scoped approval IDs prevent collisions when both use the same toolCallId', JSON.stringify(reqs15.map((r) => r.id)));
+  check(reqs15.every((r) => /^LAB g1-b[12]/.test(r.note || '') && /^g1-b[12]$/.test(r.branch || '')), '15a: approval.request carries LAB branch note and branch id', JSON.stringify(reqs15.map((r) => ({ note: r.note, branch: r.branch }))));
+  check(snapDuring && snapDuring.pendingApprovals === 2 && snapDuring.branches.every((b) => b.pendingApprovals === 1 && b.lastTool === 'run_command' && b.steps >= 1 && b.toolCalls >= 1), '15a: LabRun snapshot reflects pendingApprovals, lastTool, steps, and toolCalls while running', JSON.stringify(snapDuring && { pendingApprovals: snapDuring.pendingApprovals, branches: snapDuring.branches.map((b) => ({ id: b.id, pendingApprovals: b.pendingApprovals, lastTool: b.lastTool, steps: b.steps, toolCalls: b.toolCalls })) }));
+  check(!parentEvents.some((e) => e.type === 'text.delta' && String(e.text || '').includes('BRANCH_STREAM_DELTA_DO_NOT_LEAK')), '15a: branch text.delta stream is not forwarded to parent session LOG');
+  const reqB1 = reqs15.find((r) => r.branch === 'g1-b1');
+  const reqB2 = reqs15.find((r) => r.branch === 'g1-b2');
+  // Resolve g1-b1 with allow, and abort g1-b2 via stopBranch
+  check(answerApproval(reqB1.id, 'allow') === true, '15a: answerApproval resolves g1-b1 pending request');
+  host15.stopBranch(s15.id, 'g1-b2');
+  const lab15 = await labPromise;
+  const resolved15 = parentEvents.filter((e) => e.type === 'approval.resolved');
+  check(resolved15.some((e) => e.id === reqB1.id && e.decision === 'allow'), '15a: approval.resolved (allow) forwarded to parent session emit for g1-b1');
+  check(resolved15.some((e) => e.id === reqB2.id && e.decision === 'deny'), '15a: signal abort unblocks pending approval for g1-b2 and forwards approval.resolved (deny)');
+  check(lab15.branches.find((b) => b.id === 'g1-b2')?.status === 'stopped' && lab15.branches.every((b) => b.pendingApprovals === 0), '15a: stopped branch finishes cleanly and clears pendingApprovals');
+  check(runnerCalls.length === 2 && runnerCalls.every((c) => c.watched === true && c.hasOutcome === true && c.allowMouse === false && c.labBranch && c.labBranch.mouseAllowed === false), '15a: modelDriver passes watched: true, per-branch outcomeGuard, and labBranch.mouseAllowed: false to runner', JSON.stringify(runnerCalls));
+
+  // 15b. edit mode + watched/worktree allows normal commands without BOSS stop, while immutablePaths & commandRefusal still deny with approval.auto (lab:*)
+  const c15 = freezeContract(normalizeScope({ approved: true, immutablePaths: ['test.js'] }, { workspace: dir15, track: 'audit' }), hashFiles(dir15, ['test.js']));
+  const evs15b = [];
+  let perm15b = 'edit';
+  const baseEditApprove = (o) => requestApproval({ ...o, scope: '5e551502', mode: perm15b, watched: !!o.watched });
+  baseEditApprove.check = (o) => checkProhibited({ ...o, scope: '5e551502', mode: perm15b, watched: !!o.watched });
+  baseEditApprove.mode = () => perm15b;
+  const fenced15b = branchApprove(baseEditApprove, {
+    root: dir15,
+    contract: c15,
+    runId: 'l15b0000',
+    branchId: 'g1-b1',
+    sessionId: '5e551502',
+    emit: (e) => evs15b.push(e),
+    mode: () => perm15b,
+    watched: true,
+  });
+  for (const [cid, cmd] of [['n1', 'npm test'], ['n2', 'node test/run.mjs'], ['n3', 'Get-ChildItem']]) {
+    const d = await fenced15b({
+      id: cid,
+      tool: 'run_command',
+      details: { command: cmd, target: cmd, op: { kind: 'command', command: cmd, cwd: dir15 } },
+    });
+    check(d === 'allow', `15b: edit+watched allows normal worktree command "${cmd}" without BOSS stop`, d);
+  }
+  check(!evs15b.some((e) => e.type === 'approval.request'), '15b: normal worktree commands in edit+watched emit no approval.request');
+  check(evs15b.some((e) => e.type === 'approval.auto' && e.decision === 'allow' && e.reason === 'mode:edit:watched'), '15b: normal worktree commands auto-pass with mode:edit:watched');
+  // Refusals MUST hold even in full mode and emit approval.auto with reason: 'lab:...'
+  perm15b = 'full';
+  const immDeny = await fenced15b({
+    id: 'w1',
+    tool: 'edit_file',
+    details: { target: 'test.js', op: { kind: 'write', paths: [path.join(dir15, 'test.js')], cwd: dir15 } },
+  });
+  const outDeny = await fenced15b({
+    id: 'w2',
+    tool: 'write_file',
+    details: { target: '../escape.js', op: { kind: 'write', paths: [path.resolve(dir15, '..', 'escape.js')], cwd: dir15 } },
+  });
+  const cmdDeny = await fenced15b({
+    id: 'c3939',
+    tool: 'run_command',
+    details: { command: 'curl http://127.0.0.1:3939/api/health', target: 'curl http://127.0.0.1:3939/api/health', op: { kind: 'command', command: 'curl http://127.0.0.1:3939/api/health', cwd: dir15 } },
+  });
+  check(immDeny === 'deny' && outDeny === 'deny' && cmdDeny === 'deny', '15b: immutablePaths, out-of-branch writes, and commandRefusal are denied even in full mode');
+  check(evs15b.some((e) => e.type === 'approval.auto' && e.decision === 'deny' && e.reason === 'lab:immutable' && e.branch === 'g1-b1'), '15b: immutablePaths refusal emits approval.auto (lab:immutable, deny) to parent emit');
+  check(evs15b.some((e) => e.type === 'approval.auto' && e.decision === 'deny' && e.reason === 'lab:outside' && e.branch === 'g1-b1'), '15b: out-of-branch write refusal emits approval.auto (lab:outside, deny) to parent emit');
+  check(evs15b.some((e) => e.type === 'approval.auto' && e.decision === 'deny' && e.reason === 'lab:prodPort' && e.branch === 'g1-b1'), '15b: commandRefusal emits approval.auto (lab:prodPort, deny) to parent emit');
+  // SessionStore startLab in edit mode: verify sessions.js preserves opts.watched from branchApprove
+  const sessDir15 = path.join(BASE, 'sessions-15');
+  let sessEditCmdDecision = null;
+  const store15 = new SessionStore({ dir: sessDir15, runner: async () => {}, settings: { ...fakeSettings, defaultModel: 'alpha/m1' } });
+  const host15s = new LabHost({
+    settings: fakeSettings,
+    runner: async ({ approve, emit: bEmit, workspace }) => {
+      sessEditCmdDecision = await approve({
+        id: 'edit-cmd',
+        tool: 'run_command',
+        emit: bEmit,
+        details: { command: 'npm test', target: 'npm test', op: { kind: 'command', command: 'npm test', cwd: workspace } },
+      });
+      bEmit({ type: 'turn.end', messages: [{ role: 'assistant', content: '' }] });
+    },
+  });
+  store15.lab = host15s;
+  const s15s = store15.create({ title: 'LAB edit watched', workspace: dir15, modelRef: 'alpha/m1', permission: 'edit', quiet: true });
+  store15.startLab(s15s.id, { goal: 'edit watched check', track: 'audit', models: ['alpha/m1'], refuters: ['beta/m2'], scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }) } }, { uiLang: 'en' });
+  const dl15 = Date.now() + 8000;
+  while (store15.runs.has(s15s.id) && Date.now() < dl15) await new Promise((r) => setTimeout(r, 25));
+  check(sessEditCmdDecision === 'allow', '15b: SessionStore startLab in edit mode lets normal branch command pass via watched without BOSS stop', String(sessEditCmdDecision));
+
+  // 15c. familyOf() detects model lineage on multi-model harnesses (antigravity) and pickRefuter returns sameProvider: false
+  const agClaude = { provider: 'harness', harness: 'antigravity', ref: 'antigravity/claude-sonnet-5-5-medium', model: 'claude-sonnet-5-5-medium' };
+  const agGemini = { provider: 'harness', harness: 'antigravity', ref: 'antigravity/gemini-4-carbon-medium', model: 'gemini-4-carbon-medium' };
+  const agGpt = { provider: 'harness', harness: 'antigravity', ref: 'antigravity/gpt-5', model: 'gpt-5' };
+  const agO3 = { provider: 'harness', harness: 'antigravity', ref: 'antigravity/o3-mini', model: 'o3-mini' };
+  const agGrok = { provider: 'harness', harness: 'antigravity', ref: 'antigravity/grok-3', model: 'grok-3' };
+  const agOther = { provider: 'harness', harness: 'antigravity', ref: 'antigravity/unknown-model', model: 'unknown-model' };
+  check(familyOf(agClaude) === 'anthropic', '15c: familyOf(antigravity/claude-sonnet-5-5-medium) → anthropic', familyOf(agClaude));
+  check(familyOf(agGemini) === 'google', '15c: familyOf(antigravity/gemini-4-carbon-medium) → google', familyOf(agGemini));
+  check(familyOf(agGpt) === 'openai' && familyOf(agO3) === 'openai' && familyOf(agGrok) === 'xai', '15c: familyOf detects gpt/o3 → openai and grok → xai');
+  check(familyOf(agOther) === 'google', '15c: familyOf falls back to HARNESS_FAMILY when model has no known lineage', familyOf(agOther));
+  check(familyOf({ provider: 'mock', ref: 'mock/claude' }) === 'mock', '15c: familyOf preserves mock provider');
+  check(familyOf({ provider: 'openai', ref: 'ollama/gpt-oss', model: 'gpt-oss' }) === 'ollama', '15c: familyOf preserves ollama local family');
+  check(familyOf({ ...agClaude, family: 'custom-family' }) === 'custom-family', '15c: familyOf respects explicit m.family');
+  const picked15c = pickRefuter(
+    { ref: agClaude.ref, provider: familyOf(agClaude) },
+    [
+      { ref: agClaude.ref, provider: familyOf(agClaude) },
+      { ref: agGemini.ref, provider: familyOf(agGemini) },
+    ],
+  );
+  check(picked15c.ref === agGemini.ref && picked15c.provider === 'google' && picked15c.sameProvider === false && picked15c.sameModel === false, '15c: pickRefuter selects cross-family model on antigravity with sameProvider: false', JSON.stringify(picked15c));
+
+  // 15d. D7: server/index.js runTurn disables canCuMcp for LAB branches without explicit mouseAllowed (static check, never importing server/index.js)
+  const indexSrc = fs.readFileSync(path.resolve('server/index.js'), 'utf8');
+  const runTurnStart = indexSrc.indexOf('async function runTurn(');
+  const runTurnEnd = runTurnStart >= 0 ? indexSrc.indexOf('\n// sessions used to live', runTurnStart) : -1;
+  const runTurnSlice = runTurnStart >= 0 ? indexSrc.slice(runTurnStart, runTurnEnd > runTurnStart ? runTurnEnd : runTurnStart + 12000) : '';
+  check(runTurnSlice.includes('labBranch = null') && runTurnSlice.includes('allowMouse = null'), '15d: runTurn accepts labBranch and allowMouse flags');
+  check(/const\s+mouseDenied\s*=\s*allowMouse\s*===\s*false\s*\|\|\s*\(!!labBranch\s*&&\s*!\(typeof\s+labBranch\s*===\s*'object'\s*&&\s*labBranch\.mouseAllowed\s*===\s*true\)\)/.test(runTurnSlice), '15d: runTurn computes mouseDenied for LAB branches without mouseAllowed: true');
+  check(/const\s+canCuMcp\s*=.*&&\s*!mouseDenied\s*;/.test(runTurnSlice), '15d: canCuMcp is disabled when mouseDenied is true');
+  check(/const\s+cuEnv\s*=\s*mouseDenied\s*\?\s*\{\}\s*:\s*computerUse\.sessionEnv\(\)/.test(runTurnSlice), '15d: cuEnv is suppressed when mouseDenied is true');
+}
+
+// ── 16. Refuter / Confirm no-tool prompts, tool-denial retry, and refuter_error separation ──
+console.log('\n[16] refuter / confirm no-tool prompts, tool-denial retry, and refuter_error separation');
+{
+  // 16a. refutePrompt & confirmPrompt forbid tool calls and embed full inline evidence
+  const longTail = `HEAD_MARKER_${'x'.repeat(1600)}_TAIL_MARKER`;
+  const rp16 = refutePrompt({
+    goal: 'audit validName',
+    track: 'audit',
+    lens: 'deep',
+    claim: { title: 'empty name', summary: 'accepts empty', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' },
+    evidence: { commands: [{ kind: 'repro', command: 'node poc.js', exitCode: 0 }], exitCode: 0, metrics: { reproduced: true }, outputTail: longTail },
+  });
+  const cp16 = confirmPrompt({
+    goal: 'audit validName',
+    track: 'audit',
+    claim: { title: 'empty name', summary: 'accepts empty', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' },
+    evidence: { commands: [{ kind: 'repro', command: 'node poc.js', exitCode: 0 }], exitCode: 0, metrics: { reproduced: true }, outputTail: longTail },
+    refutation: { verdict: 'holds', reason: 'evidence matches' },
+  });
+  check(/Do NOT call any tools, shell commands, or file readers/i.test(rp16) && !/You only read/i.test(rp16), '16a: refutePrompt explicitly forbids tool/shell/file calls');
+  check(/Do NOT call any tools, shell commands, or file readers/i.test(cp16), '16a: confirmPrompt explicitly forbids tool/shell/file calls');
+  check(rp16.includes('HEAD_MARKER_') && rp16.includes('_TAIL_MARKER') && rp16.includes('"expect": "DEFECT"'), '16a: refutePrompt preserves up to 2000 chars of outputTail and claim.expect');
+  check(cp16.includes('HEAD_MARKER_') && cp16.includes('_TAIL_MARKER') && cp16.includes('"commands"'), '16a: confirmPrompt preserves commands and up to 2000 chars of outputTail');
+
+  // 16b. modelDriver.refute & confirm retry once after a tool-refusal empty-reply error from an ACP harness
+  const harnessSettings = {
+    resolve(ref) {
+      if (ref === 'antigravity/gemini-4-carbon-medium') return { ref, label: ref, provider: 'harness', harness: 'antigravity', model: 'gemini-4-carbon-medium', ready: true };
+      if (ref === 'antigravity/claude-sonnet-5-5-medium') return { ref, label: ref, provider: 'harness', harness: 'antigravity', model: 'claude-sonnet-5-5-medium', ready: true };
+      return null;
+    },
+  };
+  let refuteCalls = 0;
+  let confirmCalls = 0;
+  const seenSystems = [];
+  const seenRetryPrompts = [];
+  const mockHarnesses = {
+    caps: () => ({ acp: true, helper: true }),
+    async runTurn(harnessId, opts) {
+      seenSystems.push(opts.appendSystemPrompt || '');
+      const promptText = (opts.messages && opts.messages[0] && opts.messages[0].content) || '';
+      const isConfirm = /Cascade stage 3 \(Confirmation\)/.test(promptText);
+      if (!isConfirm) {
+        refuteCalls++;
+        if (refuteCalls === 1) {
+          // Simulate Antigravity ACP trying a tool, getting denied, and emitting silent-end error
+          await opts.approve({ id: 'tc-1', tool: 'run_command', details: { command: 'git status' } });
+          opts.emit({ type: 'error', message: 'Antigravity ended its turn without a reply after Crunch Code refused 1 of its actions (run_command git status).' });
+          return;
+        }
+        seenRetryPrompts.push(promptText);
+        opts.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: '{"verdict":"holds","reason":"reproduced by harness"}' }] });
+      } else {
+        confirmCalls++;
+        if (confirmCalls === 1) {
+          await opts.approve({ id: 'tc-2', tool: 'run_command', details: { command: 'Get-Content app.js' } });
+          opts.emit({ type: 'error', message: 'Antigravity ended its turn without a reply after Crunch Code refused 1 of its actions (run_command Get-Content app.js).' });
+          return;
+        }
+        seenRetryPrompts.push(promptText);
+        opts.emit({ type: 'turn.end', messages: [{ role: 'assistant', content: '{"confirmed":true,"reason":"minimal repro confirmed"}' }] });
+      }
+    },
+  };
+  const drv16 = modelDriver({ runner: async () => {}, settings: harnessSettings, harnesses: mockHarnesses, approve: async () => 'allow', mode: () => 'edit' });
+  const rRes = await drv16.refute({ refuter: { ref: 'antigravity/gemini-4-carbon-medium' }, prompt: rp16, signal: new AbortController().signal, workspace: BASE });
+  const cRes = await drv16.confirm({ branch: { modelRef: 'antigravity/claude-sonnet-5-5-medium' }, prompt: cp16, signal: new AbortController().signal, workspace: BASE });
+  check(refuteCalls === 2 && rRes && rRes.verdict === 'holds' && !rRes.infraError, '16b: modelDriver.refute recovers on retry after tool-refusal error', JSON.stringify({ refuteCalls, rRes }));
+  check(confirmCalls === 2 && cRes && cRes.confirmed === true && !cRes.infraError, '16b: modelDriver.confirm recovers on retry after tool-refusal error', JSON.stringify({ confirmCalls, cRes }));
+  check(seenSystems.every((s) => /Do NOT call any tools, shell commands, or file readers/i.test(s)), '16b: refute and confirm system prompts explicitly forbid tool calls');
+  check(seenRetryPrompts.length === 2 && seenRetryPrompts.every((p) => /Retry notice/.test(p) && /Do NOT call any tools/i.test(p)), '16b: retry prompt adds explicit no-tool retry notice');
+
+  // Aborted signal must NOT retry
+  let abortCalls = 0;
+  const abortAc = new AbortController();
+  const abortHarnesses = {
+    caps: () => ({ acp: true, helper: true }),
+    async runTurn() {
+      abortCalls++;
+      abortAc.abort();
+      throw new Error('aborted during call');
+    },
+  };
+  const drvAbort = modelDriver({ runner: async () => {}, settings: harnessSettings, harnesses: abortHarnesses, approve: async () => 'deny', mode: () => 'edit' });
+  const abortRes = await drvAbort.refute({ refuter: { ref: 'antigravity/gemini-4-carbon-medium' }, prompt: rp16, signal: abortAc.signal, workspace: BASE });
+  check(abortCalls === 1 && abortRes.verdict === 'refuter_error' && abortRes.infraError === true, '16b: aborted refute does not retry and returns refuter_error with infraError: true', JSON.stringify({ abortCalls, abortRes }));
+
+  // 16c. When refuter fails with exception / unusable answer, it is recorded as refuter_error (NOT refuted_fp)
+  // and does NOT mark the OpenProblem closed or add the surface to forbiddenPatterns
+  const dir16 = makeAuditProject(projDir('refuter-infra-err'));
+  const t16err = await runLab({
+    workspace: dir16,
+    scope: auditScope({ openProblems: ['app.validName'], budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'repro passes', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } }),
+      refute: () => {
+        throw new Error('Antigravity ended its turn without a reply after Crunch Code refused 1 of its actions');
+      },
+    }),
+  });
+  const errDoor = t16err.lab.doors.list()[0];
+  const openProb = t16err.lab.vault.registry.view().find((p) => p.surface === 'app.validName');
+  const errFinding = t16err.lab.findings[0];
+  check(errDoor && errDoor.reason === 'refuter_error', '16c: refuter exception closes door as refuter_error, not refuted_fp', JSON.stringify(errDoor));
+  check(errFinding && errFinding.state === 'disputed' && errFinding.checks.refutation.verdict === 'refuter_error' && errFinding.checks.refutation.infraError === true, '16c: disputed finding records refutation verdict refuter_error and infraError: true', JSON.stringify(errFinding && errFinding.checks.refutation));
+  check(openProb && openProb.status !== 'closed' && t16err.lab.vault.registry.nextOpen(5).some((p) => p.surface === 'app.validName'), '16c: refuter_error does NOT close OpenProblem so surface stays open for retry', JSON.stringify(openProb));
+  check(!t16err.lab.doors.forbiddenPatterns().includes('surface:app.validName') && !t16err.lab.doors.forbiddenPatterns().includes('empty-input'), '16c: refuter_error does not poison forbiddenPatterns for escape branches', JSON.stringify(t16err.lab.doors.forbiddenPatterns()));
+  check(t16err.lab.counts.verified === 0, '16c: refuter_error remains fail-closed (never promoted to verified)');
+
+  // 16d. Fallback refuter: when primary refuter hits infraError and another refuter exists in pool, LAB tries fallback once and promotes if it holds
+  const refuterAttempts = [];
+  const t16fb = await runLab({
+    workspace: makeAuditProject(projDir('refuter-fallback')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2', 'gamma/m3'],
+    driver: mockLabDriver({
+      diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'repro passes', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } }),
+      refute: ({ refuter }) => {
+        refuterAttempts.push(refuter.ref);
+        if (refuter.ref === 'beta/m2') throw new Error('primary refuter crashed');
+        return { verdict: 'holds', reason: 'verified by fallback refuter' };
+      },
+    }),
+  });
+  check(JSON.stringify(refuterAttempts) === JSON.stringify(['beta/m2', 'gamma/m3']), '16d: primary refuter infraError falls back once to another candidate in refuters pool', JSON.stringify(refuterAttempts));
+  check(t16fb.lab.counts.verified === 1 && t16fb.lab.findings[0]?.checks?.refutation?.refuterRef === 'gamma/m3', '16d: fallback refuter holding promotes candidate to verified');
 }
 
 // clean-up: the projects this test made, and the LAB records in the test data folder
