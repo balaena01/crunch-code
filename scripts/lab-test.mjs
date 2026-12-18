@@ -162,7 +162,7 @@ const t2 = await runLab({
       // deep: a command that does not exist / does not reproduce
       if (branch.lens === 'deep') return { claim: { title: 'null name', summary: 'node poc-missing.js shows it', severity: 'high', approachTag: 'no-poc', targetSurface: 'app.js', repro: 'node poc-missing.js', expect: 'DEFECT' } };
       // test: a real reproduction; its summary holds an e-mail address and a key-shaped value (the report masks them)
-      return { files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'Found by someone@example.com with sk-abcdefghijklmnopqrstuvwx1234.', severity: 'medium', approachTag: 'empty-input', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } };
+      return { files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'Found by someone@example.com with sk-abcdefghijklmnopqrstuvwx1234.', severity: 'medium', approachTag: 'empty-input', targetSurface: 'app.validName', repro: 'node poc.js', expect: 'DEFECT' } }; // secret-scan: allow
     },
   }),
 });
@@ -397,7 +397,7 @@ check(refusal(() => runLab.host.adopt(t2.s.id, t2lab.id, 'g1-b3')) === 'adoptOpt
 const md = runLab.host.report(t2.s.id, t2lab.id, 'md');
 check(md.format === 'md' && md.body.includes('# LAB report') && md.body.includes('F-001') && md.body.includes('empty name accepted'), 'Markdown: the verified finding is in the report');
 check(md.body.includes('node poc.js') && md.body.includes('### Reproduce'), 'Markdown: the reproduction command is in it');
-check(!md.body.includes('someone@example.com') && !md.body.includes('sk-abcdefghijklmnopqrstuvwx1234') && md.body.includes('[email]'), 'Markdown: the e-mail address and the key are masked');
+check(!md.body.includes('someone@example.com') && !md.body.includes('sk-abcdefghijklmnopqrstuvwx1234') && md.body.includes('[email]'), 'Markdown: the e-mail address and the key are masked'); // secret-scan: allow
 check(!md.body.includes('crash on long names') || md.body.includes('Closed doors'), 'Markdown: the oral claim is only in the closed doors, never a finding');
 check(!/^## F-\d+ — crash on long names/m.test(md.body), 'Markdown: the oral claim is not a finding heading');
 const js = runLab.host.report(t2.s.id, t2lab.id, 'json');
@@ -576,7 +576,7 @@ console.log('\n[11] Reference Vault: default OFF, searchAllowed mock intake, kno
   const mockSearch = async ({ queries }) => {
     searchCalls++;
     return [
-      { source: 'crunch-search', uri: 'https://docs.example/spec', title: 'Whitespace trimming spec', summary: 'Empty whitespace names are intended by legacy spec for admin@example.com with sk-1234567890abcdef1234567890.', keywords: ['whitespace', 'legacy', 'trimming'], knownSpec: true },
+      { source: 'crunch-search', uri: 'https://docs.example/spec', title: 'Whitespace trimming spec', summary: 'Empty whitespace names are intended by legacy spec for admin@example.com with sk-1234567890abcdef1234567890.', keywords: ['whitespace', 'legacy', 'trimming'], knownSpec: true }, // secret-scan: allow
       { source: 'crunch-search', uri: 'https://docs.example/notes', title: 'Validation notes', summary: 'Check null and control bytes in validName.', constraints: ['Keep ASCII compatibility'] },
     ];
   };
@@ -613,7 +613,7 @@ console.log('\n[11] Reference Vault: default OFF, searchAllowed mock intake, kno
   const labOn = await host11.run({ s: s11on, run: { ac: new AbortController(), turnId: 't11on' }, spec: specOn, emit: () => {}, uiLang: 'en' });
   check(searchCalls === 1 && labOn.vault.entries.length === 2 && labOn.vault.entries.every((e) => e.untrusted === true), 'searchAllowed: true fetches mock entries into Reference Vault as untrusted');
   const vaultFile = fs.readFileSync(path.join(labOn.dir, 'vault', 'index.jsonl'), 'utf8');
-  check(!vaultFile.includes('admin@example.com') && !vaultFile.includes('sk-1234567890abcdef1234567890'), 'Reference Vault masks emails and secret-shaped tokens before persisting');
+  check(!vaultFile.includes('admin@example.com') && !vaultFile.includes('sk-1234567890abcdef1234567890'), 'Reference Vault masks emails and secret-shaped tokens before persisting'); // secret-scan: allow
   check(labOn.doors.list().some((d) => d.branchId === 'g1-b1' && d.reason === 'known_spec'), 'known_spec candidate is filtered to Closed-Doors as known_spec');
   check(labOn.doors.list().some((d) => d.branchId === 'g2-b1' && d.reason === 'duplicate'), 'duplicate candidate is filtered to Closed-Doors as duplicate');
   check(!drv11.calls.refute.some((c) => c.id === 'g1-b1' || c.id === 'g2-b1'), 'known_spec and duplicate candidates are dropped before spending Refuter calls');
