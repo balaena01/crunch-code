@@ -7,8 +7,9 @@
 //   parseScore(text)                              → a number or null
 // The evidence record has harnessExecuted: true and the evalDigest of the files it really saw (gate.js compares it
 // with the contract's). Output kept in it is masked (report.js maskText).
+import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { safeEnv } from '../tools.js';
+import { safeEnv, OFF_LIMITS } from '../tools.js';
 import { killPid, fenceOf } from '../swarm/commands.js';
 import { tamperOf, evalDigestOf, checkCommand } from './scope.js';
 import { maskText } from './report.js';
@@ -98,15 +99,17 @@ const median = (xs) => {
 const tail = (s) => maskText(String(s || '').slice(-TAIL));
 
 // is this command one a branch may run in its folder? (the contract's rules, then the Swarm's fence: no git that
-// writes, nothing in the user's own folder)
-export function commandRefusal(cmd, { root, contract }) {
+// writes, nothing in the user's own folder, sibling branches, Crunch Code's data folders, or .git)
+export function commandRefusal(cmd, { root, contract, repo = null } = {}) {
   const bad = checkCommand(cmd);
   if (bad) return bad;
-  const f = fenceOf(cmd, { cwd: root, own: root, others: [contract.workspace] });
+  const others = [contract.workspace, path.dirname(root), ...(OFF_LIMITS || [])].filter(Boolean);
+  const gitFiles = [path.join(root, '.git'), ...(repo ? [path.join(repo, '.git')] : [])];
+  const f = fenceOf(cmd, { cwd: root, own: root, others, gitFiles });
   return f ? { code: 'fence', why: f.text } : null;
 }
 
-export async function verify({ id, branchId, root, contract, track, claim = null, signal = null, base = false }) {
+export async function verify({ id, branchId, root, contract, track, claim = null, signal = null, base = false, repo = null }) {
   const ev = contract.evaluator;
   const evidence = { id, branchId, kind: track === 'optimize' ? 'benchmark' : 'command', commands: [], exitCode: null, metrics: {}, harnessExecuted: true, redacted: true, evalDigest: null, createdAt: Date.now(), outputTail: '' };
   const fail = (reason, extra = {}) => ({ ok: false, reason, score: null, evidence: { ...evidence, ...extra } });
@@ -144,7 +147,7 @@ export async function verify({ id, branchId, root, contract, track, claim = null
     // 3b. audit: the claim's own reproduction command, run by the harness. No command → nothing to verify
     const cmd = claim && typeof claim.repro === 'string' ? claim.repro.trim() : '';
     if (!cmd) return fail('not_reproduced', { metrics: { oralOnly: true } });
-    const bad = commandRefusal(cmd, { root, contract });
+    const bad = commandRefusal(cmd, { root, contract, repo });
     if (bad) return fail('scope_denied', { metrics: { refused: bad.code }, outputTail: maskText(bad.why) });
     const r = await run(cmd, 'repro');
     if (r.aborted) return fail('error', { aborted: true });

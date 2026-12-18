@@ -263,8 +263,19 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
   //        → 202 {turnId}; 409 err.lab.scopeNotApproved, 400 err.lab.prodPort / keyFile / badBudget / …
   //   GET  /api/sessions/:id/lab?run=                 → { lab } (the running one, or the newest, or run=; null: none)
   //   POST /api/sessions/:id/lab/stop                 → { stopped, run }  the LAB ends after its branches stop
+  //   POST /api/sessions/:id/lab/branches/:branchId/stop → { stopped, run, branch } stop one running branch
   //   POST /api/sessions/:id/lab/adopt {run?, branch?} → { status, branch, files } (optimize; the best branch by default)
   //   GET  /api/sessions/:id/lab/report?run=&format=md|json → Markdown text, or the JSON report (masked)
+  const lbStop = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab\/branches\/([\w-]{1,40})\/stop$/);
+  if (lbStop && m === 'POST' && store.lab) {
+    const [, id, branchId] = lbStop;
+    const s = store.get(id);
+    try {
+      return sendJson(res, 200, store.lab.stopBranch(s.id, branchId, { sessionId: s.id }));
+    } catch (err) {
+      throw err instanceof HttpError ? err : new HttpError(err.status || 400, err.message, err.key || null, err.vars || null);
+    }
+  }
   const lb = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab(?:\/(stop|adopt|report))?$/);
   if (lb && store.lab) {
     const [, id, sub] = lb;

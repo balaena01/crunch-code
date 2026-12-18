@@ -81,7 +81,7 @@ export class LabGate {
     this.live();
     const over = this.overBudget();
     if (over) this.refuse(over);
-    if (gen !== this.gen) this.refuse('wrongGeneration', `${gen} ≠ ${this.gen}`);
+    if (this.gen < 1 || gen !== this.gen) this.refuse('wrongGeneration', `${gen} ≠ ${this.gen}`);
     if (this.branches.has(id)) this.refuse('branchExists', id);
     if (this.branches.size >= this.contract.budgets.maxTotalBranches) this.refuse('branchLimit', `${this.contract.budgets.maxTotalBranches}`);
     this.branches.set(id, { id, gen, provider: String(provider || '?'), tampered: false, disqualified: '' });
@@ -98,6 +98,7 @@ export class LabGate {
     this.live();
     const b = this.branches.get(branchId);
     if (!b) this.refuse('unknownBranch', branchId);
+    if (b.tampered || b.disqualified === 'tamper_detected') this.refuse('tampered', branchId);
     if (harnessExecuted !== true) this.refuse('notHarness', id);
     if (evalDigest !== this.contract.evalDigest) {
       b.tampered = true;
@@ -129,6 +130,7 @@ export class LabGate {
     const r = refuteId ? this.refutes.get(refuteId) : null;
     if (!b) this.refuse('unknownBranch', branchId);
     if (b.tampered || b.disqualified === 'tamper_detected') this.refuse('tampered', branchId);
+    if (b.disqualified) this.refuse('disqualified', `${branchId}: ${b.disqualified}`);
     if (!e || e.branchId !== branchId || !e.ok || !e.harnessExecuted || e.evalDigest !== this.contract.evalDigest) this.refuse('unverified', `${findingId}: no passing harness evidence`);
     if (!r || r.evidenceId !== evidenceId || !r.passed) this.refuse('unverified', `${findingId}: no passed refutation`);
     const f = { id: findingId, branchId, evidenceId, refuteId, sameProvider: r.sameProvider };

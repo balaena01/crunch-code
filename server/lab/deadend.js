@@ -3,12 +3,14 @@
 // forbiddenPatterns() as the things it must not try again.
 import fs from 'node:fs';
 
-export const REASONS = ['not_reproduced', 'refuted_fp', 'known_spec', 'test_failed', 'score_regressed', 'tamper_detected', 'scope_denied', 'no_claim', 'error'];
+export const REASONS = ['not_reproduced', 'refuted_fp', 'known_spec', 'duplicate', 'not_confirmed', 'test_failed', 'score_regressed', 'tamper_detected', 'scope_denied', 'no_claim', 'error'];
 // what each reason teaches the next generation (English: the prompts are in English)
 const LESSON = {
   not_reproduced: 'the harness ran the claimed reproduction and it did not reproduce; a claim without a working command is not evidence',
   refuted_fp: 'an independent refuter showed it was a false positive',
   known_spec: 'it is documented, intended behaviour',
+  duplicate: 'the same surface and defect was already recorded; look for a distinct surface or compound chain',
+  not_confirmed: 'the candidate did not hold up under narrowed confirmation re-verification',
   test_failed: 'the fixed tests failed with this change',
   score_regressed: 'the measured score did not improve',
   tamper_detected: 'it changed a protected evaluator or test file; such a branch is disqualified',

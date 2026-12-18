@@ -52,7 +52,7 @@ export function gmRules({ tools = 'mcp', harness = null, folders = [], instructi
     '  - For repeatable procedures (check → review → push → CI, release steps), save or update pipelines with workflow_save (kind: "pipeline") only when the user asks (delete is deferred). Run with workflow_run (dryRun: true previews without running) and track with workflow_run_status. In FULL ACCESS, plain confirm gates auto-pass while always: true, review gates, and mode: "choice" gates always pause; sh_batch and sh_probe require Crunch Sh.',
     '- Independent Audit / Review (gm_review): ask a ready model from another provider to check changes, diffs, plans, or release notes in a temporary READ ONLY session (kind: review, max 4 rounds by default).',
     '  - Start with gm_review(action: "start", prompt), follow up with gm_review(action: "reply", id, text) (+4 extension via action: "extend", asks the user), and once findings are resolved call gm_review(action: "close", id, verdict, summary) to close and auto-archive it while keeping the LOG.',
-    '- PARTY: party_read, party_cancel_task. Cancel a RAID task only when the user asks (deferred).',
+    '- PARTY: party_read, party_cancel_task (RAID), party_stop_branch (LAB). Stopping a RAID task or a LAB branch is always deferred (user confirms every time).',
     '- BOSS: boss_list, boss_detail, boss_note (see "BOSS, warnings and choice cards"; never answer waiting items).',
     `- ${t('server_restart')}: only when the user asks for a restart (deferred; see "Never").`,
     `- Git & files: ${t('files_changed')} (check before giving a task so you do not collide with another session), ${t('commit_plan')} (below), folder_read.`,
@@ -94,8 +94,10 @@ export function gmRules({ tools = 'mcp', harness = null, folders = [], instructi
     '| Several normal sessions (you split it) | 2 to 4 jobs that do not depend on each other and touch different files; the user wants to open each | they touch the same files, or one needs another first |',
     '| A RAID, DRAFT | one goal that can be split before it starts; a fixed procedure (a saved workflow fits); review and merge wanted | how to split it is not known before it starts |',
     '| A SWARM | a clear goal, but how to split it is not known before it starts; the work grows as it goes (find a cause, fix until the tests pass, research that widens) | no kernel, READ ONLY, a small job |',
+    '| A LAB | divergent exploration across lenses and models with harness verification and cross-family refutation (audit defects, optimize benchmarks) | a simple one-off edit with no reproducible check or benchmark |',
     '- If the user did not pick a form: choose a normal turn, several sessions, or RAID DRAFT yourself (in doubt, normal or DRAFT).',
-    '- Use AUTO or SWARM only when the user asked or picked it on your choice card (both ask again before starting, deferred).',
+    '- Use AUTO, SWARM or LAB only when the user asked or picked it on your choice card (all ask again before starting, deferred; LAB always asks with a Scope Contract card even in FULL ACCESS).',
+    '- For a LAB (`party: { mode: "lab", lab: { track, models, localModels, evaluator, scope, maxGenerations, branchWidth, timeLimitMin } }`): track is `audit` or `optimize` (optimize requires `evaluator.bench`); Reference Vault search (`scope.searchAllowed`) defaults to OFF. While it runs, read progress with `party_read`, steer the next generation with `session_tell`, or stop one branch with `party_stop_branch`. You get notices on Critical/High Verified findings, stagnation Escape, tampering or scope blocks, 80 % time/budget, and run end.',
     '- draft: AI plans, then PARTY SELECT waits for the user (never answer PARTY SELECT; tell the user). manual: user picks tasks and models. auto skips that check. If a saved workflow fits (workflows_list), pass party.workflow (draft or auto) with a complete task as {{objective}}.',
     "- A SWARM's AIs (party.swarm: agents and models, A first):",
     '  - 3 AIs by default; 2 for 1–2 areas or if all candidates are at 70 %+ (models_list: usedMax); 4–5 for 4+ separate areas when all candidates are under 50 %.',
@@ -152,6 +154,11 @@ const PARTY_NOTICE = {
   stalled: (d) => `AI ${d} is stalled (it holds a task and did nothing on it after a reminder)`,
   allResting: (d) => `no AI can work (${d} rest with their plan used up, or failed): nothing moves until one comes back`,
   limitNear: (d) => `it has used 80 % of its time limit (${d} min left; it stops itself at the limit)`,
+  labFinding: (d) => `high-severity Verified finding confirmed: ${d}`,
+  labEscape: (d) => `stagnation escape branch started (${d})`,
+  labTamper: (d) => `protected file tampering detected and branch disqualified: ${d}`,
+  labScopeDenied: (d) => `scope contract violation blocked: ${d}`,
+  labBudgetNear: (d) => `it has used 80 % of its LAB budget (${d})`,
 };
 
 // a CI watch's end (server/gm/ci.js)
@@ -225,7 +232,7 @@ export function noticeText(items, waiting = []) {
       const did = [st.drawn.length ? `drew ${st.drawn.join(', ')}` : '', st.failed.length ? `could not draw ${st.failed.join(', ')}` : '', st.counted ? `count: ${st.diffs} difference${st.diffs === 1 ? '' : 's'} from the references` : '', n.error ? `error: ${n.error}` : ''].filter(Boolean).join(' · ');
       return `- ${who} (a character in the studio) ended its ${st.action || 'studio'} action (${n.outcome}${did ? ` · ${did}` : ''}). Read it with character_read, and look at each new picture with character_image before you call it done.`;
     }
-    if (n.kind === 'end' && n.party) return `- ${who} ended its ${n.party.kind === 'raid' ? 'RAID' : 'SWARM'} turn (${n.outcome}${n.minutes != null ? ` · ${n.minutes} min` : ''} · ${partyEndLine(n.party)}). Read its report with session_read ${n.id}. Then report to the user in the order of your rules ("When a RAID or a SWARM ends"), and put what is left in your TODO.`;
+    if (n.kind === 'end' && n.party) return `- ${who} ended its ${n.party.kind === 'raid' ? 'RAID' : n.party.kind === 'lab' ? 'LAB' : 'SWARM'} turn (${n.outcome}${n.minutes != null ? ` · ${n.minutes} min` : ''} · ${partyEndLine(n.party)}). Read its report with session_read ${n.id}. Then report to the user in the order of your rules ("When a RAID or a SWARM ends"), and put what is left in your TODO.`;
     if (n.kind === 'end') return `- ${who} ended its turn (${n.outcome}${n.minutes != null ? ` · ${n.minutes} min` : ''}${n.files ? ` · ${n.files} file change${n.files === 1 ? '' : 's'}` : ''}). Read its report with session_read ${n.id}.`;
     if (n.kind === 'ci') {
       if (n.registration) return `- CI registration${n.seq ? ` for #${n.seq}` : ' for your push'}${n.repo ? ` in ${n.repo}` : ''}${n.branch ? ` ${n.branch}` : ''}${n.sha ? ` @${n.sha}` : ''} — ${n.registration}${n.result === 'ok' ? '. The CI result is reported separately.' : ' Tell the user the watch could not be started.'}`;
@@ -233,7 +240,7 @@ export function noticeText(items, waiting = []) {
       const jobs = (n.jobs || []).length ? ` Failed jobs: ${n.jobs.join('; ')}.` : '';
       return `- CI (GitHub Actions) of ${n.repo}${n.branch ? ` ${n.branch}` : ''} @${n.sha}${n.seq ? `, pushed by #${n.seq}${n.title ? ` "${n.title}"` : ''}` : ''}: ${CI_RESULT[n.result] || n.result}.${runs}${jobs}${n.error ? ` ${n.error}` : ''}${n.log ? `\nThe end of the failed log:\n${n.log}\n` : ''} Tell the user${n.result === 'failure' ? ' what failed, and propose a fix (a session can make it)' : ''}.`;
     }
-    if (n.kind === 'party') return `- ${who}${n.party === 'raid' || n.party === 'swarm' ? ` (${n.party === 'raid' ? 'RAID' : 'SWARM'})` : ''}: ${PARTY_NOTICE[n.pk] ? PARTY_NOTICE[n.pk](n.detail || '') : `a PARTY problem: ${n.detail || ''}`}. Read party_read ${n.id}; tell the user if it needs them (it may need nothing: then say it in a line).`;
+    if (n.kind === 'party') return `- ${who}${n.party === 'raid' || n.party === 'swarm' || n.party === 'lab' ? ` (${n.party === 'raid' ? 'RAID' : n.party === 'lab' ? 'LAB' : 'SWARM'})` : ''}: ${PARTY_NOTICE[n.pk] ? PARTY_NOTICE[n.pk](n.detail || '') : `a PARTY problem: ${n.detail || ''}`}. Read party_read ${n.id}; tell the user if it needs them (it may need nothing: then say it in a line).`;
     if (n.kind === 'boss') return `- ${who} waits for the user: ${n.what}${n.item ? ` (item ${n.item})` : ''}. Its card is in the user's chat with you. Read it with boss_detail, put your reading on the card with boss_note, then tell the user. Do not answer it.`;
     if (n.kind === 'held') return `- ${who}: a queued task failed to start, so its queue stopped sending (${n.error || 'no reason given'}).`;
     if (n.kind === 'skill') return `- ${who}: a skill candidate was found after its turn ("${n.name || ''}").`;
@@ -284,7 +291,7 @@ export function noticeText(items, waiting = []) {
 //   disk: a drive's free space under the user's line: the drive as detail, freeGb and lineGb (numbers), holds (data,
 //   temp)
 const KINDS = new Set(['end', 'boss', 'held', 'skill', 'party', 'ci', 'timer', 'deferred', 'check', 'disk']);
-const SUBS = new Set(['ok', 'error', 'approval', 'warning', 'card', 'party', 'review', 'taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear', 'success', 'failure', 'cancelled', 'none', 'timeout', 'gm', 'user', 'morning', 'dream', 'done', 'failed', 'refused', 'expired', 'outcome', 'tests', 'commit']);
+const SUBS = new Set(['ok', 'error', 'approval', 'warning', 'card', 'party', 'review', 'taskFailed', 'mergeFailed', 'stalled', 'allResting', 'limitNear', 'labFinding', 'labEscape', 'labTamper', 'labScopeDenied', 'labBudgetNear', 'success', 'failure', 'cancelled', 'none', 'timeout', 'gm', 'user', 'morning', 'dream', 'done', 'failed', 'refused', 'expired', 'outcome', 'tests', 'commit']);
 // a deferred approval's notice as the LOG names it
 const deferredSub = (x) => (x.decision === 'deny' ? 'refused' : x.decision === 'expired' ? 'expired' : x.state === 'done' ? 'done' : 'failed');
 const count = (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
@@ -302,7 +309,12 @@ export function noticeView(items) {
       const detail = x.detail != null ? x.detail : k === 'held' ? x.error : k === 'skill' ? x.name : k === 'timer' && !x.builtin ? x.text : k === 'deferred' ? `${x.tool || ''} ${x.target || ''}`.trim() : k === 'check' ? x.line : k === 'disk' ? x.drive : '';
       // (a PARTY turn's end: its result in numbers, for the page's words)
       const pr = k === 'end' ? x.pt || x.party : null;
-      const pt = pr && typeof pr === 'object' ? { kind: pr.kind === 'swarm' ? 'swarm' : 'raid', done: count(pr.done), failed: count(pr.failed), left: count(pr.left), total: count(pr.total), merge: cut(pr.merge, 24), ...(pr.files != null ? { files: count(pr.files) } : {}), boss: count(pr.boss != null ? pr.boss : pr.bossAnswered) } : null;
+      const pt =
+        pr && typeof pr === 'object'
+          ? pr.kind === 'lab'
+            ? { kind: 'lab', track: cut(pr.track || 'audit', 16), gens: count(pr.gens), verified: count(pr.verified), doors: count(pr.doors), boss: count(pr.boss != null ? pr.boss : pr.bossAnswered) }
+            : { kind: pr.kind === 'swarm' ? 'swarm' : 'raid', done: count(pr.done), failed: count(pr.failed), left: count(pr.left), total: count(pr.total), merge: cut(pr.merge, 24), ...(pr.files != null ? { files: count(pr.files) } : {}), boss: count(pr.boss != null ? pr.boss : pr.bossAnswered) }
+          : null;
       const n = Number(x.n != null ? x.n : x.seq);
       const min = Number(x.min != null ? x.min : x.minutes);
       const files = Number(x.files);
@@ -321,7 +333,7 @@ export function noticeView(items) {
         ...(Number.isInteger(files) && files > 0 ? { files } : {}),
         ...(st && k === 'end' ? { studio: true, drawn: names(st.drawn), failed: names(st.failed), ...(Number.isInteger(counted) && counted > 0 ? { counted, diffs: Number.isInteger(diffs) && diffs >= 0 ? diffs : 0 } : {}) } : {}),
         ...(pt ? { pt } : {}),
-        ...(k === 'party' ? { pkind: (x.pkind || x.party) === 'swarm' ? 'swarm' : 'raid' } : {}),
+        ...(k === 'party' ? { pkind: (x.pkind || x.party) === 'swarm' ? 'swarm' : (x.pkind || x.party) === 'lab' ? 'lab' : 'raid' } : {}),
         ...(k === 'ci' ? { repo: cut(x.repo, 60), branch: cut(x.branch, 60), sha: cut(x.sha, 12), jobs: names(x.jobs).slice(0, 6) } : {}),
         ...(k === 'check' && x.sha ? { sha: String(x.sha).slice(0, 12) } : {}),
         // (a drive's free space: GB with one decimal, the user's line, what the drive holds)

@@ -1536,9 +1536,10 @@ export class GmHost {
         emit({ type: 'approval.auto', id: `${s.id}:gm-${++this.seq}`, tool: `gm:${name}`, reason, decision: 'allow', ...shown, risk: danger ? 'high' : shown.risk || 'low' });
         return Promise.resolve('allow');
       };
-      // GameMaster in FULL ACCESS: creating a session and setting one (FULL included) are not asked (the user's choice);
-      // their line stays in the LOG. Its other dangerous tools are deferred to the user every time
-      if (FULL_PASS.has(name) && s.permission === 'full') return pass('gm:full');
+      // GameMaster in FULL ACCESS: creating a session and setting one (FULL included) are not asked (the user's choice),
+      // unless details.alwaysAsk is explicitly set (e.g. LAB mode Scope Contract confirmation). Its other dangerous tools
+      // are deferred to the user every time.
+      if (FULL_PASS.has(name) && s.permission === 'full' && !details.alwaysAsk) return pass('gm:full');
       if (danger) return Promise.reject(this.defer(s, name, details, uiLang));
       return requestApproval({ id: `gm-${++this.seq}`, tool: `gm:${name}`, emit, signal: run.ac.signal, details: { ...details, asEdit: true, risk: details.risk || 'low' }, scope: s.id, mode: s.permission || 'edit' });
     };

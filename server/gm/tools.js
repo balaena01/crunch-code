@@ -56,15 +56,33 @@ const PARTY_MODES = {
   auto: { kind: 'raid', authority: 1, label: 'PARTY AUTO' },
   manual: { kind: 'raid', authority: 3, label: 'PARTY MANUAL' },
   swarm: { kind: 'swarm', label: 'SWARM' },
+  lab: { kind: 'lab', label: 'LAB' },
 };
 const party = {
   type: 'object',
   description:
-    "Run it as a PARTY: several AIs share the work in one turn of that session. mode: draft (the one to pick: the session's AI plans the tasks, then PARTY SELECT waits for the user to check the team before it starts), auto (the plan and the team start at once, with no check: several models run at the same time and use their plans; the user is asked first, every time), manual (PARTY SELECT starts empty: the user picks the tasks and the models), swarm (the AIs share the work with no plan; the user is asked first, every time), off (a normal turn again). workflow: an id from workflows_list (draft or auto): the workflow's saved phases and tasks are the plan, instead of the AI's. It sets the session's PARTY lever, as the user does in the PARTY menu. While the lever is on, every task sent to that session must say its form with party (a task without party is refused, naming the lever); mode off makes it a normal turn again.",
+    "Run it as a PARTY: several AIs share the work in one turn of that session. mode: draft (the one to pick: the session's AI plans the tasks, then PARTY SELECT waits for the user to check the team before it starts), auto (the plan and the team start at once, with no check: several models run at the same time and use their plans; the user is asked first, every time), manual (PARTY SELECT starts empty: the user picks the tasks and the models), swarm (the AIs share the work with no plan; the user is asked first, every time), lab (divergent multi-generation exploration with Problem Swarm, Reference Vault, and Verification Cascade; always asks the user with a Scope Contract confirmation card even in FULL ACCESS), off (a normal turn again). workflow: an id from workflows_list (draft or auto): the workflow's saved phases and tasks are the plan, instead of the AI's. It sets the session's PARTY lever, as the user does in the PARTY menu. While the lever is on, every task sent to that session must say its form with party (a task without party is refused, naming the lever); mode off makes it a normal turn again.",
   properties: {
-    mode: { type: 'string', enum: ['draft', 'auto', 'manual', 'swarm', 'off'] },
+    mode: { type: 'string', enum: ['draft', 'auto', 'manual', 'swarm', 'lab', 'off'] },
     workflow: { type: 'string', description: 'A workflow id from workflows_list for the session\'s folder (draft or auto only).' },
     swarm: { type: 'object', description: "mode swarm only: agents (2 to 5; default GUILD → SETTINGS's number) and models (one model ref from models_list per AI, A first; A leads: give it the strongest model; a missing one is the session's model). Only models with swarm: true in models_list.", properties: { agents: { type: 'integer', minimum: 2, maximum: 5 }, models: { type: 'array', items: { type: 'string' } } } },
+    lab: {
+      type: 'object',
+      description: 'mode lab only: track (audit|optimize), models, localModels, refuters, evaluator ({ test?, bench?, better?, runs?, timeoutSec?, minGain? }), scope ({ targetKind?, allowedPaths?, immutablePaths?, allowedOrigins?, searchAllowed?, openProblems?, searchQueries?, allowSameProvider? }), maxGenerations, branchWidth, timeLimitMin, maxTotalBranches, stagnationLimit.',
+      properties: {
+        track: { type: 'string', enum: ['audit', 'optimize'] },
+        models: { type: 'array', items: { type: 'string' } },
+        localModels: { type: 'array', items: { type: 'string' } },
+        refuters: { type: 'array', items: { type: 'string' } },
+        evaluator: { type: 'object' },
+        scope: { type: 'object' },
+        maxGenerations: { type: 'integer', minimum: 1, maximum: 10 },
+        branchWidth: { type: 'integer', minimum: 1, maximum: 5 },
+        maxTotalBranches: { type: 'integer', minimum: 1, maximum: 60 },
+        timeLimitMin: { type: 'number', minimum: 1, maximum: 240 },
+        stagnationLimit: { type: 'integer', minimum: 1, maximum: 5 },
+      },
+    },
   },
   required: ['mode'],
 };
@@ -107,8 +125,9 @@ export const DEFS = [
   // CI after a push (server/gm/ci.js): only while the user has it on (GameMaster's menu)
   { name: 'ci_watch', level: 'read', description: "Watch GitHub Actions when CI after a push is on. You receive the result when runs finish. For a push, give the commit SHA and destination branch. A SHA alone watches all branches for that commit. With no SHA, use the named local branch tip or HEAD.", properties: { folder: { type: 'string', description: "One of the user's folders (path or name; default: the user's default folder)." }, sha: str, branch: str } },
   // a running PARTY (server/gm/party.js: the same counts as the "running" line of its TODO)
-  { name: 'party_read', level: 'read', description: "A session's running RAID or SWARM in full: progress (tasks done, failed, running, waiting; a RAID's stage and what it waits for: PARTY SELECT, the MERGE TITAN; a SWARM's AIs working, resting, stalled, its time left), each task (a RAID: status, worker, attempts, files, review; a SWARM: status, owner), a SWARM's AIs (state, usage), the BOSS the user answered. With none running: the last PARTY turn's result.", properties: { id }, required: ['id'] },
-  { name: 'party_cancel_task', level: 'danger', description: "Stop one task of a session's running RAID (task: its id from party_read, e.g. t2). Tasks that wait for it stop too. The user is asked every time: use it only when the user asked for it. A SWARM's tasks are its AIs': tell them with session_tell, or stop the turn. " + DEFER, properties: { id, task: str }, required: ['id', 'task'] },
+  { name: 'party_read', level: 'read', description: "A session's running RAID, SWARM or LAB in full: progress (tasks or LAB generations/branches/Cascade counts/Verified findings/best score/Closed-Doors/remaining budget/Problem Swarm top questions), each task or branch, each AI's state, and the BOSS the user answered. With none running: the last PARTY turn's result.", properties: { id }, required: ['id'] },
+  { name: 'party_cancel_task', level: 'danger', description: "Stop one task of a session's running RAID (task: its id from party_read, e.g. t2). Tasks that wait for it stop too. The user is asked every time: use it only when the user asked for it. For a running LAB, use party_stop_branch instead. A SWARM's tasks are its AIs': tell them with session_tell, or stop the turn. " + DEFER, properties: { id, task: str }, required: ['id', 'task'] },
+  { name: 'party_stop_branch', level: 'danger', description: "Stop a single running branch of a session's running LAB (branch: its id from party_read, e.g. g1-b2) without stopping the rest of the LAB run. Always asks the user (deferred even in FULL ACCESS). " + DEFER, properties: { id, branch: { type: 'string', description: 'The running LAB branch id from party_read (e.g. g1-b2).' } }, required: ['id', 'branch'] },
   { name: 'session_tell', level: 'normal', description: "Add words to a session's running turn (it reads them at its next step).", properties: { id, text: str }, required: ['id', 'text'] },
   { name: 'session_stop', level: 'normal', description: "Stop a session's running turn.", properties: { id }, required: ['id'] },
   { name: 'session_rename', level: 'normal', description: "Change a session's title.", properties: { id, title: str }, required: ['id', 'title'] },
@@ -382,6 +401,10 @@ export function handlers(deps) {
       const n = Number.isInteger(sw.agents) && sw.agents >= 2 && sw.agents <= 5 ? sw.agents : swarmCfg().agents;
       return { mode: 'swarm', agents: n, models: Array.from({ length: n }, (_, i) => (Array.isArray(sw.models) && sw.models[i]) || s.modelRef) };
     }
+    if (o.kind === 'lab') {
+      const lb = o.lab && typeof o.lab === 'object' ? o.lab : {};
+      return { mode: 'lab', track: lb.track === 'optimize' ? 'optimize' : 'audit', ...(lb.models ? { models: lb.models } : {}) };
+    }
     const cfg = orch() && orch().store ? orch().store.config : null;
     const a = [1, 2, 3].includes(o.authority) ? o.authority : cfg && [1, 2, 3].includes(cfg.authority) ? cfg.authority : 2;
     return { mode: a === 1 ? 'auto' : a === 3 ? 'manual' : 'draft', ...(o.workflowId ? { workflow: o.workflowId } : {}) };
@@ -430,28 +453,82 @@ export function handlers(deps) {
     const same = (ws) => !dir || (o && o.store && norm(o.store.projectWorkflowDir(ws)) === norm(o.store.projectWorkflowDir(dir)));
     return [...store.sessions.values()].filter((s) => s.orch && s.orch.enabled && s.orch.workflowId === w.id && (w.source !== 'project' || same(s.workspace))).map((s) => `#${s.seq}`);
   };
-  // party → { none } | { err } | { mode, def, wf, swarm, orch: the session's new PARTY setting }; workspace: where it
+  // Build a LabHost.prepare body from GM party.lab arguments
+  const labBodyFrom = (labCfg, goal) => {
+    const cfg = labCfg && typeof labCfg === 'object' ? labCfg : {};
+    const rawScope = cfg.scope && typeof cfg.scope === 'object' && !Array.isArray(cfg.scope) ? cfg.scope : {};
+    const rawBudgets = rawScope.budgets && typeof rawScope.budgets === 'object' ? rawScope.budgets : {};
+    const budgets = {
+      ...rawBudgets,
+      ...(cfg.maxGenerations !== undefined ? { maxGenerations: cfg.maxGenerations } : {}),
+      ...(cfg.branchWidth !== undefined ? { branchWidth: cfg.branchWidth } : {}),
+      ...(cfg.maxTotalBranches !== undefined ? { maxTotalBranches: cfg.maxTotalBranches } : {}),
+      ...(cfg.timeLimitMin !== undefined ? { timeLimitMin: cfg.timeLimitMin } : {}),
+      ...(cfg.stagnationLimit !== undefined ? { stagnationLimit: cfg.stagnationLimit } : {}),
+    };
+    const evaluator = {
+      ...(rawScope.evaluator && typeof rawScope.evaluator === 'object' ? rawScope.evaluator : {}),
+      ...(cfg.evaluator && typeof cfg.evaluator === 'object' ? cfg.evaluator : {}),
+    };
+    return {
+      goal,
+      track: cfg.track === undefined ? 'audit' : cfg.track,
+      ...(cfg.models !== undefined ? { models: cfg.models } : {}),
+      ...(cfg.localModels !== undefined ? { localModels: cfg.localModels } : {}),
+      ...(cfg.refuters !== undefined ? { refuters: cfg.refuters } : {}),
+      scope: {
+        ...rawScope,
+        ...(Object.keys(evaluator).length ? { evaluator } : {}),
+        ...(Object.keys(budgets).length ? { budgets } : {}),
+      },
+    };
+  };
+  const labDeparture = (s, text, spec) => {
+    const c = spec.contract;
+    const b = c.budgets || {};
+    const models = (spec.slots || []).map((m) => `${modelName(m.modelRef)}${m.tier === 'local' ? ' [local]' : ''}`);
+    const refuters = (spec.refuters || []).map((r) => modelName(r.ref));
+    const lines = [
+      say('gmAsk.labDepart.head', { track: c.track }),
+      '',
+      say('gmAsk.depart.goal', { goal: short(String(text).replace(/\s+/g, ' '), 240) }),
+      say('gmAsk.labDepart.folder', { folder: s.workspace }),
+      say('gmAsk.labDepart.models', { list: models.join(', ') || '-' }),
+      say('gmAsk.labDepart.refuters', { list: refuters.join(', ') || '-' }),
+      say('gmAsk.labDepart.budgets', { gens: b.maxGenerations, width: b.branchWidth, total: b.maxTotalBranches, min: b.timeLimitMin }),
+      ...(c.evaluator.test ? [say('gmAsk.labDepart.test', { cmd: short(c.evaluator.test, 120) })] : []),
+      ...(c.evaluator.bench ? [say('gmAsk.labDepart.bench', { cmd: short(c.evaluator.bench, 120) })] : []),
+      say('gmAsk.labDepart.immutable', { list: c.immutablePaths.length ? c.immutablePaths.join(', ') : say('gmAsk.depart.none') }),
+      ...(c.allowedOrigins.length ? [say('gmAsk.labDepart.origins', { list: c.allowedOrigins.join(', ') })] : []),
+      say('gmAsk.labDepart.search', { state: c.searchAllowed ? 'ON' : 'OFF' }),
+    ];
+    return { preview: lines.join('\n'), list: lines.slice(2), wrap: true };
+  };
+  // party → { none } | { err } | { mode, def, wf, swarm, lab, orch: the session's new PARTY setting }; workspace: where it
   // runs; sessionRef: the session's model (a Swarm's AI with no model of its own)
   const partyOf = (p, workspace, sessionRef) => {
     if (p == null) return { none: true };
-    if (typeof p !== 'object' || Array.isArray(p)) return { err: 'party is an object: { mode, workflow?, swarm? }.' };
+    if (typeof p !== 'object' || Array.isArray(p)) return { err: 'party is an object: { mode, workflow?, swarm?, lab? }.' };
     const mode = String(p.mode || '').trim().toLowerCase();
     if (mode === 'off') return { mode, orch: { enabled: false } };
     const def = PARTY_MODES[mode];
-    if (!def) return { err: 'party.mode is draft (the one to pick), auto, manual, swarm or off.' };
+    if (!def) return { err: 'party.mode is draft (the one to pick), auto, manual, swarm, lab or off.' };
     if (def.kind === 'raid' && !orch()) return { err: 'PARTY is not available here.' };
     if (def.kind === 'swarm' && !store.swarm) return { err: 'SWARM is not available here.' };
+    if (def.kind === 'lab' && !store.lab) return { err: 'LAB is not available here.' };
     const want = p.workflow == null ? '' : String(p.workflow).trim();
     let wf = null;
     if (want) {
       if (mode === 'manual') return { err: 'MANUAL starts with no tasks: the user picks them (and may pick a workflow) in PARTY SELECT. For a workflow, use draft (or auto).' };
       if (mode === 'swarm') return { err: 'A SWARM has no plan, so it takes no workflow: use draft (or auto) for a workflow.' };
+      if (mode === 'lab') return { err: 'A LAB run does not take a RAID workflow.' };
       const list = workflowsIn(workspace);
       wf = list.find((w) => w.id === want) || list.find((w) => w.id === `project:${want}`) || null;
       if (!wf) return { err: `No workflow "${short(want, 60)}" for the folder ${workspace}. Its workflows: ${list.map((w) => w.id).join(', ') || '(none)'} (workflows_list).` };
       if (wf.kind === 'pipeline') return { err: `"${wf.id}" is a pipeline workflow, not a RAID workflow. Start it with workflow_run instead.` };
     }
     if (p.swarm != null && mode !== 'swarm') return { err: 'party.swarm goes with mode swarm.' };
+    if (p.lab != null && mode !== 'lab') return { err: 'party.lab goes with mode lab.' };
     // a Swarm: how many AIs (2 to 5; none given: GUILD → SETTINGS's number) and each one's model (A first: A leads)
     let swarm = null;
     if (mode === 'swarm') {
@@ -473,10 +550,31 @@ export function handlers(deps) {
       }
       swarm = { agents: n, models };
     }
-    return { mode, def, wf, swarm, orch: def.kind === 'swarm' ? { enabled: true, kind: 'swarm', swarm } : { enabled: true, kind: 'raid', authority: def.authority, workflowId: wf ? wf.id : null } };
+    let lab = null;
+    if (mode === 'lab') {
+      const lb = p.lab == null ? {} : p.lab;
+      if (typeof lb !== 'object' || Array.isArray(lb)) return { err: 'party.lab is an object: { track, models?, localModels?, evaluator?, scope?, maxGenerations?, branchWidth?, timeLimitMin? }.' };
+      lab = lb;
+    }
+    return {
+      mode,
+      def,
+      wf,
+      swarm,
+      lab,
+      orch: def.kind === 'swarm' ? { enabled: true, kind: 'swarm', swarm } : def.kind === 'lab' ? { enabled: true, kind: 'lab', lab } : { enabled: true, kind: 'raid', authority: def.authority, workflowId: wf ? wf.id : null },
+    };
   };
   // the lever a party sets (for the result, the question, the user's TODO): a Swarm's with its AIs' models
-  const leverFrom = (pt, sessionRef) => (pt.none || pt.mode === 'off' ? null : { mode: pt.mode, ...(pt.wf ? { workflow: pt.wf.id } : {}), ...(pt.swarm ? { agents: pt.swarm.agents, models: pt.swarm.models.map((r) => r || sessionRef) } : {}) });
+  const leverFrom = (pt, sessionRef) =>
+    pt.none || pt.mode === 'off'
+      ? null
+      : {
+          mode: pt.mode,
+          ...(pt.wf ? { workflow: pt.wf.id } : {}),
+          ...(pt.swarm ? { agents: pt.swarm.agents, models: pt.swarm.models.map((r) => r || sessionRef) } : {}),
+          ...(pt.lab ? { track: pt.lab.track === 'optimize' ? 'optimize' : 'audit' } : {}),
+        };
   // the SWARM departure card (docs/internal/swarm-gm.md 2-3): what the user checks before a Swarm starts, as nothing
   // else of it can be checked (a Swarm has no plan): the goal, who (each AI, its model and usage; A leads), how long
   // (the time limit), where (a git branch, or a SAVE POINT of a folder that is not git). In the user's language
@@ -503,7 +601,7 @@ export function handlers(deps) {
   const partyLine = (lever, workspace, forUser = false) => {
     if (!lever) return '';
     const w = lever.workflow ? workflowsIn(workspace).find((x) => x.id === lever.workflow) : null;
-    const label = `${PARTY_MODES[lever.mode].label}${lever.mode === 'swarm' && lever.agents ? ` ×${lever.agents}` : ''}`;
+    const label = `${PARTY_MODES[lever.mode].label}${lever.mode === 'swarm' && lever.agents ? ` ×${lever.agents}` : lever.mode === 'lab' && lever.track ? ` (${lever.track})` : ''}`;
     const tasks = w ? (forUser ? say('gmAsk.tasks', { n: wfBrief(w).tasks }) : `${wfBrief(w).tasks} tasks`) : '';
     return `${label}${lever.workflow ? ` · workflow ${lever.workflow}${tasks ? ` (${tasks})` : ''}` : ''}`;
   };
@@ -512,6 +610,7 @@ export function handlers(deps) {
     auto: 'The plan and the team start at once, with no check.',
     manual: 'PARTY SELECT waits for the user, who picks the tasks and the models. You never answer it: tell the user it waits for them.',
     swarm: 'The AIs start at once, with no plan: A posts the tasks first, then the others take them. You get a notice when it ends.',
+    lab: 'LAB runs multiple generations with Problem Swarm, Reference Vault and Verification Cascade. Use party_read to monitor, session_tell to steer the next generation, and party_stop_branch to stop a single branch.',
   };
 
   return {
@@ -566,13 +665,29 @@ export function handlers(deps) {
       if (pt.err) return fail(pt.err);
       const groupName = typeof a.group === 'string' ? a.group.trim() : '';
       const lever = leverFrom(pt, modelRef);
-      const level = permission === 'full' ? 'danger' : 'normal';
-      const d = await ask(level, 'session_create', { target: `${title}${groupName ? ` · [${short(groupName, 40)}]` : ''} · ${folder} · ${modelRef} · ${permission}${lever ? ` · ${partyLine(lever, folder, true)}` : ''}`, note: permission === 'full' ? say('gmAsk.createFull') : '' });
+      const isLab = !!(lever && lever.mode === 'lab');
+      let labDep = null;
+      if (isLab) {
+        const body = labBodyFrom(pt.lab, title);
+        try {
+          const previewSpec = store.lab.prepare({ id: 'preview', workspace: folder, modelRef }, { ...body, scope: { ...body.scope, approved: true } });
+          labDep = labDeparture({ workspace: folder }, title, previewSpec);
+        } catch (err) {
+          return fail(`Invalid LAB config: ${orchErr(err)}`);
+        }
+      }
+      const level = permission === 'full' || isLab ? 'danger' : 'normal';
+      const d = await ask(level, 'session_create', {
+        target: `${title}${groupName ? ` · [${short(groupName, 40)}]` : ''} · ${folder} · ${modelRef} · ${permission}${lever ? ` · ${partyLine(lever, folder, true)}` : ''}`,
+        ...(labDep ? { preview: labDep.preview, list: labDep.list, wrap: true } : {}),
+        note: isLab ? say('gmAsk.lab') : permission === 'full' ? say('gmAsk.createFull') : '',
+        ...(isLab ? { alwaysAsk: true } : {}),
+      });
       if (d === 'deny') return fail('The user refused to create this session.', 'refused');
       const s = store.create({ title, workspace: folder, modelRef, effort: a.effort ? String(a.effort) : undefined, permission, quiet: true, ...(groupName ? { groupName } : {}) });
       host.adopt(s);
       if (lever) store.patch(s.id, { orch: pt.orch });
-      return ok({ id: s.id, n: s.seq, title: s.title, group: s.group ? store.groups.nameOf(s.group) : null, folder: s.workspace, model: modelRef, permission: s.permission, party: lever, ...(lever ? { partyNote: `Its PARTY lever is ${partyLine(lever, folder)}. Every task you send to it must say its form: party { mode: "${lever.mode}" } (or "off" for a normal turn); a task without party is refused while the lever is on.${pt.mode === 'swarm' ? ` ${PARTY_NOTE.swarm}` : ''}` } : {}) }, `#${s.seq} created`);
+      return ok({ id: s.id, n: s.seq, title: s.title, group: s.group ? store.groups.nameOf(s.group) : null, folder: s.workspace, model: modelRef, permission: s.permission, party: lever, ...(lever ? { partyNote: `Its PARTY lever is ${partyLine(lever, folder)}. Every task you send to it must say its form: party { mode: "${lever.mode}" } (or "off" for a normal turn); a task without party is refused while the lever is on.${pt.mode === 'swarm' ? ` ${PARTY_NOTE.swarm}` : pt.mode === 'lab' ? ` ${PARTY_NOTE.lab}` : ''}` } : {}) }, `#${s.seq} created`);
     },
 
     session_send: async (a = {}) => {
@@ -598,26 +713,49 @@ export function handlers(deps) {
       // models at once with no check in PARTY SELECT, using the user's plans: asked every time, also in EDIT and FULL; a
       // SWARM's question is its departure card (who, how long, where)
       const lever = leverFrom(pt, s.modelRef);
-      const big = !!lever && (lever.mode === 'auto' || lever.mode === 'swarm');
+      const isLab = !!(lever && lever.mode === 'lab');
+      const big = !!lever && (lever.mode === 'auto' || lever.mode === 'swarm' || isLab);
       const line = partyLine(lever, s.workspace);
       const lineUser = partyLine(lever, s.workspace, true);
-      const dep = lever && lever.mode === 'swarm' ? departure(s, text, lever) : null;
+      let labBody = null;
+      let dep = lever && lever.mode === 'swarm' ? departure(s, text, lever) : null;
+      if (isLab) {
+        const mergedCfg = { ...(s.orch && s.orch.lab ? s.orch.lab : {}), ...(pt.lab || {}) };
+        labBody = labBodyFrom(mergedCfg, text);
+        try {
+          const previewSpec = store.lab.prepare(s, { ...labBody, scope: { ...labBody.scope, approved: true } });
+          dep = labDeparture(s, text, previewSpec);
+        } catch (err) {
+          return fail(`Invalid LAB config: ${orchErr(err)}`);
+        }
+      }
       const d = await ask(big ? 'danger' : 'normal', 'session_send', {
         target: `#${s.seq} ${s.title}${rename ? ` → ${rename}` : ''}${lineUser ? ` · ${lineUser}` : ''}`,
         preview: dep ? dep.preview : short(text, 2000),
         ...(dep ? { list: dep.list, wrap: true } : {}),
-        ...(big ? { note: say(lever.mode === 'swarm' ? 'gmAsk.swarm' : 'gmAsk.partyAuto') } : {}),
+        ...(big ? { note: say(isLab ? 'gmAsk.lab' : lever.mode === 'swarm' ? 'gmAsk.swarm' : 'gmAsk.partyAuto') } : {}),
+        ...(isLab ? { alwaysAsk: true } : {}),
       });
       if (d === 'deny') return fail('The user refused to send this.', 'refused');
       if (!pt.none && store.runs.has(s.id)) return fail(busy());
       host.watch(s.id, true);
       if (rename) store.patch(s.id, { title: rename });
-      // the lever, as the PARTY menu sets it; then the turn reads it. A RAID's or SWARM's objective is the task as
-      // written (the footer asks for a report the RAID writes itself)
+      // the lever, as the PARTY menu sets it; then the turn reads it. A RAID's, SWARM's or LAB's objective is the task as
+      // written (the footer asks for a report the PARTY writes itself)
       if (!pt.none) store.patch(s.id, { orch: pt.orch });
-      // (mode: the form it is sent with; a task that waits in the queue starts in it, whatever the lever says by then)
-      const body = { content: lever ? text : `${text}${TASK_FOOTER}`, display: { text, from: 'gm', info: { power: 0, mult: 1, lines: 0 } }, mode: !lever ? 'normal' : lever.mode === 'swarm' ? 'swarm' : 'orchestrate' };
-      const r = store.runs.has(s.id) ? store.enqueue(s.id, body, { uiLang: deps.uiLang || 'ja' }) : { mode: 'started', ...store.startTurn(s.id, body, { uiLang: deps.uiLang || 'ja' }) };
+      let r;
+      if (isLab) {
+        // The user explicitly approved the Scope Contract departure card above.
+        try {
+          r = { mode: 'started', ...store.startLab(s.id, { ...labBody, scope: { ...labBody.scope, approved: true } }, { uiLang: deps.uiLang || 'ja' }) };
+        } catch (err) {
+          return fail(`Could not start LAB: ${orchErr(err)}`);
+        }
+      } else {
+        // (mode: the form it is sent with; a task that waits in the queue starts in it, whatever the lever says by then)
+        const body = { content: lever ? text : `${text}${TASK_FOOTER}`, display: { text, from: 'gm', info: { power: 0, mult: 1, lines: 0 } }, mode: !lever ? 'normal' : lever.mode === 'swarm' ? 'swarm' : 'orchestrate' };
+        r = store.runs.has(s.id) ? store.enqueue(s.id, body, { uiLang: deps.uiLang || 'ja' }) : { mode: 'started', ...store.startTurn(s.id, body, { uiLang: deps.uiLang || 'ja' }) };
+      }
       const notes = lever
         ? [
             // (the id only: a project workflow's title is a file of the user's folder, data)
@@ -645,18 +783,21 @@ export function handlers(deps) {
       return ok({ watching: w, again: !!r.again, note: `${note} You get a notice when its runs end.` }, `CI ${w.repo}${w.branch ? ` ${w.branch}` : ''} @${w.sha}`);
     },
 
-    // a running RAID or SWARM (server/gm/party.js: the same counts as its TODO's line); none: the last PARTY turn's result
+    // a running RAID, SWARM or LAB (server/gm/party.js: the same counts as its TODO's line); none: the last PARTY turn's result
     party_read: async (a = {}) => {
       const f = find(a.id);
       if (f.err) return fail(f.err, 'no such session');
       const s = f.s;
       const view = partyRead(store, s, store.runs.get(s.id), modelName);
-      if (view) return ok(data({ n: s.seq, ...view }, s.seq), `#${s.seq} ${view.kind === 'raid' ? 'RAID' : 'SWARM'} ${view.progress.done}/${view.progress.total}`);
-      const last = [...s.turns].reverse().find((t) => t.kind === 'orch' || t.kind === 'swarm');
-      const recovery = last ? await store.swarm?.recoveryOf?.(s, last.id) : null;
+      if (view) {
+        const label = view.kind === 'lab' ? `LAB G${view.gen}/${view.maxGen} · V${view.cascade.verified}` : `${view.kind === 'raid' ? 'RAID' : 'SWARM'} ${view.progress.done}/${view.progress.total}`;
+        return ok(data({ n: s.seq, ...view }, s.seq), `#${s.seq} ${label}`);
+      }
+      const last = [...s.turns].reverse().find((t) => t.kind === 'orch' || t.kind === 'swarm' || t.kind === 'lab');
+      const recovery = last && last.kind === 'swarm' ? await store.swarm?.recoveryOf?.(s, last.id) : null;
       if (recovery) return ok(data({ n: s.seq, kind: 'swarm', running: false, last: recovery }, s.seq), `#${s.seq} SWARM interrupted`);
       const end = last ? partyEnd(store.turnOf(s, last)) : null;
-      if (!end) return fail(`#${s.seq} runs no RAID or SWARM, and has run none.`, 'no PARTY');
+      if (!end) return fail(`#${s.seq} runs no RAID, SWARM or LAB, and has run none.`, 'no PARTY');
       return ok(data({ n: s.seq, running: false, last: { ...end, endedAt: last.endedAt || null } }, s.seq), `#${s.seq} last PARTY`);
     },
 
@@ -669,6 +810,7 @@ export function handlers(deps) {
       const task = String(a.task || '').trim();
       const run = store.runs.get(s.id);
       if (run && run.kind === 'swarm') return fail(`#${s.seq} runs a SWARM: its tasks are its AIs'. Tell them with session_tell (it goes on their board), or stop the turn with session_stop.`, 'a SWARM');
+      if (run && run.kind === 'lab') return fail(`#${s.seq} runs a LAB: stop a single branch with party_stop_branch (branch: "${short(task, 20)}"), or stop the run with session_stop.`, 'a LAB');
       const raid = run && run.kind === 'orch' && store.orchestrator ? store.orchestrator.raidOf(s.id) : null;
       if (!raid) return fail(`#${s.seq} runs no RAID now.`, 'no RAID');
       const t = (raid.tasks || []).find((x) => x.id === task);
@@ -683,6 +825,28 @@ export function handlers(deps) {
         return fail(`It could not be stopped: ${short(err && err.message, 200)}`, 'failed');
       }
       return ok({ n: s.seq, task: t.id, stopped, note: stopped ? 'It stops now; tasks that wait for it stop too. Its worker\'s changes are not merged.' : 'It was over already.' }, `#${s.seq} ${t.id} ${stopped ? 'stopped' : 'over'}`);
+    },
+
+    // stop a single running branch of a LAB run (danger: always asks the user, deferred)
+    party_stop_branch: async (a = {}) => {
+      const f = find(a.id, { forWork: true });
+      if (f.err) return fail(f.err);
+      const s = f.s;
+      const branchId = String(a.branch || '').trim();
+      if (!branchId) return fail('branch is required: a running branch id from party_read (e.g. g1-b2).');
+      const lab = store.lab && typeof store.lab.labOf === 'function' ? store.lab.labOf(s.id) : null;
+      if (!lab || lab.over) return fail(`#${s.seq} runs no LAB now.`, 'no LAB');
+      const br = (lab.branches || []).find((x) => x.id === branchId);
+      if (!br) return fail(`#${s.seq}'s LAB has no branch "${short(branchId, 30)}". Read party_read.`, 'no such branch');
+      if (br.status !== 'running') return fail(`Branch ${br.id} is not running (${br.status}).`, 'over');
+      const d = await ask('danger', 'party_stop_branch', { target: `#${s.seq} ${s.title} · LAB ${br.id} (${br.lens})`, note: say('gmAsk.stopBranch'), alwaysAsk: true });
+      if (d === 'deny') return fail('The user refused to stop this branch.', 'refused');
+      try {
+        const res = store.lab.stopBranch(s.id, br.id, { sessionId: s.id });
+        return ok({ n: s.seq, run: res.run, branch: res.branch, stopped: true }, `#${s.seq} ${res.branch} stopped`);
+      } catch (err) {
+        return fail(`Could not stop branch ${br.id}: ${orchErr(err)}`, 'failed');
+      }
     },
 
     session_tell: async (a = {}) => {

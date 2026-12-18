@@ -19,13 +19,13 @@ const wait = (ms, signal) =>
 const DEFAULT_DIVERGE = ({ branch }) => ({ claim: { title: `mock ${branch.lens} idea`, summary: 'The mock branch changed nothing.', approachTag: `mock-${branch.lens}`, targetSurface: 'mock' } });
 const DEFAULT_REFUTE = () => ({ verdict: 'holds', reason: 'the mock refuter found nothing against it' });
 
-export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFUTE, delayMs = 0 } = {}) {
-  const calls = { diverge: [], refute: [] };
-  return {
+export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFUTE, confirm = null, lit = null, delayMs = 0 } = {}) {
+  const calls = { diverge: [], refute: [], confirm: [], lit: [] };
+  const drv = {
     calls,
-    async diverge({ gen, branch, prompt, root, signal }) {
-      calls.diverge.push({ id: branch.id, gen, lens: branch.lens, kind: branch.kind, model: branch.modelRef, prompt, forbidden: (branch.forbiddenPatterns || []).slice() });
-      const r = (await diverge({ gen, branch, prompt, root })) || {};
+    async diverge({ gen, branch, prompt, root, signal, question }) {
+      calls.diverge.push({ id: branch.id, gen, lens: branch.lens, kind: branch.kind, model: branch.modelRef, tier: branch.tier, questionId: question ? question.id : null, prompt, forbidden: (branch.forbiddenPatterns || []).slice() });
+      const r = (await diverge({ gen, branch, prompt, root, question })) || {};
       await wait(r.delayMs != null ? r.delayMs : delayMs, signal);
       if (signal && signal.aborted) return { text: '', claim: null };
       for (const [rel, text] of Object.entries(r.files || {})) {
@@ -41,6 +41,26 @@ export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFU
       return (await refute({ branch, claim, evidence, refuter })) || DEFAULT_REFUTE();
     },
   };
+  if (typeof confirm === 'function') {
+    drv.confirm = async ({ branch, claim, evidence, refutation, root, prompt, signal }) => {
+      calls.confirm.push({ id: branch.id, claim, evidenceId: evidence?.id || null, prompt });
+      const r = (await confirm({ branch, claim, evidence, refutation, root, prompt, signal })) || { confirmed: true, reason: 'confirmed' };
+      if (signal && signal.aborted) return { confirmed: false, reason: 'aborted' };
+      for (const [rel, text] of Object.entries(r.files || {})) {
+        const abs = path.join(root, rel);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, text);
+      }
+      return r;
+    };
+  }
+  if (typeof lit === 'function') {
+    drv.lit = async (ctx) => {
+      calls.lit.push({ id: ctx.branch?.id || null, claim: ctx.claim, vaultCount: (ctx.vault || []).length });
+      return lit(ctx);
+    };
+  }
+  return drv;
 }
 
 // an optimize project: impl.js says its own cost; bench.js prints it as {"score": cost} (lower is better); test.js
