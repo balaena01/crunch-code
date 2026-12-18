@@ -54,6 +54,7 @@ import { rewindRoute } from './routes/rewind.js';
 import { storageRoute } from './routes/storage.js';
 import { trajectoryRoute } from './routes/trajectory.js';
 import { createTrajectoryService } from './trajectory/index.js';
+import { ownLoopToolDefs, harnessToolDefs } from './trajectory/turn-tools.js';
 import { tailnetRoute } from './routes/tailnet.js';
 import { computerUseRoute } from './routes/computer-use.js';
 import { createComputerUseClient, swarmMouseAgentId } from './computer-use.js';
@@ -360,7 +361,9 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       const agentRole = isGmTurn ? 'gm' : worker ? 'worker' : isSwarmTurn ? 'swarm_worker' : 'solo';
       const taskId = (worker && worker.taskId) || turnId || undefined;
       const resolvedParentTaskId = parentTaskId || (worker && worker.parentTaskId) || (sess && (sess.parent || sess.parentSessionId)) || null;
-      const rawToolDefs = Array.isArray(extraTools) ? extraTools.map((x) => (x && x.def) || x).filter(Boolean) : [];
+      // the tools this turn really has (server/trajectory/turn-tools.js): our loop's list now; a harness's Crunch Code
+      // MCP tools are set below, once its kit is built (trajectory.collector.setTools)
+      const rawToolDefs = m.provider === 'harness' ? [] : ownLoopToolDefs({ workspace, extraTools, ask, equipKit, swarmTools, crunchSh: useSh });
       const traceParticipants = Array.isArray(participants) ? participants.slice() : [];
       if (worker && Array.isArray(worker.participants)) traceParticipants.push(...worker.participants);
       // Track upstream GM / parent session model for strict mixed-model provenance
@@ -521,6 +524,13 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     }
     const cuEnv = computerUse.sessionEnv();
     const turnEnv = Object.keys(cuEnv).length || env ? { ...cuEnv, ...(env || {}) } : null;
+    if (trajCaptureId) {
+      try {
+        trajectory.collector.setTools(trajCaptureId, harnessToolDefs({ ids: kit && Array.isArray(kit.ids) ? kit.ids : [], swarm: !!swarmAgent }));
+      } catch {
+        /* the trace never changes the turn */
+      }
+    }
     try {
       return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, resumeSessionAt, forkSession, onSession: onHarnessSession, onCheckpoint, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(turnEnv ? { env: turnEnv } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
     } finally {

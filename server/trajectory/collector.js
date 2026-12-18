@@ -306,6 +306,18 @@ export class TrajectoryCollector {
     }
   }
 
+  // Replace the tool definitions of a running capture (a harness turn knows its MCP tools only after its kit is built)
+  setTools(captureId, tools) {
+    try {
+      if (!captureId || !Array.isArray(tools)) return;
+      const capture = this._active.get(captureId);
+      if (!capture || capture.finished || capture.dropped) return;
+      capture.meta.tools = tools.slice();
+    } catch {
+      /* ignore */
+    }
+  }
+
   // Optional incremental checkpoint for long-running tasks (masked & leak-checked before write)
   recordCheckpointMessage(captureId, message) {
     try {
