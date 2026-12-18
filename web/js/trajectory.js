@@ -108,11 +108,25 @@ export function trajectorySection(menu, container) {
 
   async function loadAll() {
     try {
-      const [settingsView, stats, list] = await Promise.all([
-        api('GET', '/api/trajectory/settings'),
-        api('GET', '/api/trajectory/stats'),
-        api('GET', '/api/trajectory/list?limit=30'),
-      ]);
+      let settingsView;
+      let stats;
+      let list;
+      try {
+        const ov = await api('GET', '/api/trajectory/overview?limit=30');
+        settingsView = ov?.settingsView;
+        stats = ov?.stats;
+        list = ov?.list;
+      } catch (err) {
+        if (err && err.status === 404) {
+          [settingsView, stats, list] = await Promise.all([
+            api('GET', '/api/trajectory/settings'),
+            api('GET', '/api/trajectory/stats'),
+            api('GET', '/api/trajectory/list?limit=30'),
+          ]);
+        } else {
+          throw err;
+        }
+      }
       if (!wrap.isConnected) return;
       state.settingsView = settingsView;
       state.stats = stats;
@@ -504,6 +518,59 @@ export function trajectorySection(menu, container) {
     download.onclick = () => { if (!selection) run(false); };
   }
 
+  function makeOutcomeFilter(testidPrefix) {
+    const box = el('div', 'tj-field tj-field-wide tj-outcome-field');
+    box.dataset.testid = `${testidPrefix}-group`;
+    const head = el('div', 'tj-outcome-head');
+    head.appendChild(el('label', '', t('traj.filter.outcome')));
+    const meta = el('div', 'tj-outcome-meta');
+    const summary = el('span', 'tj-help', t('traj.filter.outcomeAll'));
+    summary.dataset.testid = `${testidPrefix}-status`;
+    const clearBtn = el('button', 'chip mini', t('traj.filter.outcomeClear'));
+    clearBtn.type = 'button';
+    clearBtn.dataset.testid = `${testidPrefix}-clear`;
+    clearBtn.hidden = true;
+    meta.append(summary, clearBtn);
+    head.appendChild(meta);
+
+    const group = el('div', 'tj-outcome-checks');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', t('traj.filter.outcome'));
+    const checks = [];
+    const sync = () => {
+      const n = checks.filter((c) => c.checked).length;
+      summary.textContent = n ? t('traj.filter.outcomeSelected', { n: fmtNum(n) }) : t('traj.filter.outcomeAll');
+      clearBtn.hidden = n === 0;
+    };
+    for (const k of OUTCOME_KEYS) {
+      const lab = el('label', 'tj-chk tj-outcome-chk');
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.value = k;
+      inp.dataset.testid = `${testidPrefix}-${k}`;
+      inp.addEventListener('change', sync);
+      checks.push(inp);
+      lab.append(inp, el('span', '', t(`traj.outcome.${k}`)));
+      group.appendChild(lab);
+    }
+    clearBtn.addEventListener('click', () => {
+      let changed = false;
+      for (const c of checks) {
+        if (c.checked) {
+          c.checked = false;
+          changed = true;
+        }
+      }
+      sync();
+      if (changed) group.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    box.append(head, group, el('small', 'tj-help', t('traj.filter.outcomeHelp')));
+    return {
+      el: box,
+      getValue: () => checks.filter((c) => c.checked).map((c) => c.value).join(','),
+    };
+  }
+
   function render() {
     if (!wrap.isConnected || !state.settingsView) return;
     const { config, workspaces, policies } = state.settingsView;
@@ -830,6 +897,10 @@ export function trajectorySection(menu, container) {
     dHead.appendChild(el('h4', '', t('traj.debugExportTitle')));
     debugCard.append(dHead, el('p', 'tj-help', t('traj.debugExportHelp')));
 
+    const dbgControls = el('div', 'tj-train-controls');
+    const dbgOutcome = makeOutcomeFilter('traj-debug-outcome');
+    dbgControls.appendChild(dbgOutcome.el);
+
     const dbgAct = el('div', 'tj-actions');
     const dbgReviewBtn = el('button', 'chip', t('traj.debugReviewBtn'));
     dbgReviewBtn.type = 'button';
@@ -839,14 +910,16 @@ export function trajectorySection(menu, container) {
     dbgExportBtn.dataset.testid = 'traj-debug-export-btn';
     const dbgStatus = el('span', 'tj-status', '');
     dbgAct.append(dbgReviewBtn, dbgExportBtn, dbgStatus);
-    debugCard.appendChild(dbgAct);
+    dbgControls.appendChild(dbgAct);
 
     const dbgReviewBox = el('div', 'tj-review');
     dbgReviewBox.dataset.testid = 'traj-debug-review-box';
     bindExportActions(dbgReviewBtn, dbgExportBtn, dbgStatus, dbgReviewBox,
-      () => ({ exportMode: 'debug', format: 'debug_trace' }));
+      () => ({ exportMode: 'debug', format: 'debug_trace', outcome: dbgOutcome.getValue() }),
+      dbgControls);
 
-    debugCard.appendChild(dbgReviewBox);
+    dbgControls.appendChild(dbgReviewBox);
+    debugCard.appendChild(dbgControls);
     wrap.appendChild(debugCard);
 
     // 10. Separated Export Card B: Training Dataset Export (independent setting, default OFF!)
@@ -899,14 +972,8 @@ export function trajectorySection(menu, container) {
       modelInp.placeholder = 'qwen, llama...';
       makeField(t('traj.filter.model'), modelInp);
 
-      const outcomeSel = document.createElement('select');
-      outcomeSel.appendChild(el('option', '', t('traj.filter.any'))).value = '';
-      for (const k of OUTCOME_KEYS) {
-        const o = el('option', '', t(`traj.outcome.${k}`));
-        o.value = k;
-        outcomeSel.appendChild(o);
-      }
-      makeField(t('traj.filter.outcome'), outcomeSel);
+      const trainOutcome = makeOutcomeFilter('traj-train-outcome');
+      fGrid.appendChild(trainOutcome.el);
 
       const thinkSel = document.createElement('select');
       for (const [val, lbl] of [['any', 'traj.filter.any'], ['yes', 'traj.filter.thinkingYes'], ['no', 'traj.filter.thinkingNo'], ['complete', 'traj.filter.thinkingComplete']]) {
@@ -965,7 +1032,7 @@ export function trajectorySection(menu, container) {
         format: fmtSel.value,
         agent: agentInp.value.trim(),
         model: modelInp.value.trim(),
-        outcome: outcomeSel.value,
+        outcome: trainOutcome.getValue(),
         verifiedOnly: verChk.checked,
         hasThinking: thinkSel.value,
         tool: toolInp.value.trim(),

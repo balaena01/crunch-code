@@ -2871,6 +2871,170 @@ await test('T4. normalizeToolDefs path: duplicates dropped, long descriptions ke
   assert.deepEqual(trace.tools[0].function.parameters.required, ['p']);
 });
 
+// ── Test O1: Multi-outcome filter works in debug & training review/export and storage.list ──
+await test('O1. Multi-outcome filter (comma-separated, array, empty=all) works in debug/training review, export, and list', async () => {
+  const dataDir = makeTempDataDir('multi-outcome');
+  writeOverrides(dataDir, [{
+    match: { model_provider: 'ollama', model_name: 'qwen2.5-coder:32b' },
+    training_allowed: true,
+    custom_agreement: makeValidAgreement('AGR-OUTCOME-01'),
+  }]);
+  const svc = createTrajectoryService({ dataDir });
+  svc.updateSettings({ enabled: true, trainingExportEnabled: true });
+
+  const makeRec = (id, status) => {
+    const base = normalizeTrajectory({
+      sessionId: `s-${id}`,
+      workspace: '/home/dev/proj',
+      model: { provider: 'ollama', model: 'qwen2.5-coder:32b' },
+      dataDir,
+      inputMessages: [{ role: 'user', content: `Task ${id}` }],
+      events: [{ type: 'text.delta', text: `Reply ${id}` }, { type: 'turn.end' }],
+    });
+    base.trajectory_id = id;
+    base.outcome = { status, completion_state: 'complete', verified: status === 'success' };
+    return base;
+  };
+
+  const outcomes = ['success', 'partial_success', 'failed', 'interrupted', 'unverified'];
+  for (const st of outcomes) {
+    await svc.storage.appendRecord(`traj_oc_${st}`, { record_type: 'complete', trajectory: makeRec(`traj_oc_${st}`, st) });
+  }
+
+  // Empty outcome -> all 5
+  assert.equal(svc.list({ outcome: '' }).total, 5);
+  assert.equal(svc.reviewExport({ exportMode: 'debug', format: 'debug_trace', outcome: '' }).matchedCount, 5);
+  assert.equal(svc.reviewExport({ exportMode: 'training', format: 'full', outcome: '' }).matchedCount, 5);
+
+  // Comma-separated multi-outcome -> exact subset
+  const dbgRev = svc.reviewExport({ exportMode: 'debug', format: 'debug_trace', outcome: 'success,partial_success' });
+  assert.equal(dbgRev.matchedCount, 2);
+  const dbgExp = svc.exportJsonl({ exportMode: 'debug', format: 'debug_trace', outcome: 'success,partial_success' });
+  assert.equal(dbgExp.blocked, false);
+  assert.equal(dbgExp.trajectoryCount, 2);
+  const dbgOutcomes = dbgExp.jsonl.trim().split('\n').map((l) => JSON.parse(l).outcome.status).sort();
+  assert.deepEqual(dbgOutcomes, ['partial_success', 'success']);
+
+  // Array multi-outcome in training mode
+  const trRev = svc.reviewExport({ exportMode: 'training', format: 'full', outcome: ['failed', 'interrupted', 'unverified'] });
+  assert.equal(trRev.matchedCount, 3);
+  const trExp = svc.exportJsonl({ exportMode: 'training', format: 'full', outcome: 'failed,interrupted' });
+  assert.equal(trExp.blocked, false);
+  assert.equal(trExp.trajectoryCount, 2);
+  const trOutcomes = trExp.jsonl.trim().split('\n').map((l) => JSON.parse(l).outcome.status).sort();
+  assert.deepEqual(trOutcomes, ['failed', 'interrupted']);
+
+  // storage.list also accepts comma-separated and array outcome
+  assert.equal(svc.list({ outcome: 'success,failed' }).total, 2);
+  assert.equal(svc.list({ outcome: ['partial_success', 'unverified'] }).total, 2);
+});
+
+// ── Test C1: Summary cache consistency & invalidation (add, delete, modify, override change, overview route) ──
+await test('C1. Summary cache reflects add/modify/delete/override changes and /api/trajectory/overview matches individual endpoints', async () => {
+  const dataDir = makeTempDataDir('cache-invalidation');
+  const svc = createTrajectoryService({ dataDir });
+  svc.updateSettings({ enabled: true, trainingExportEnabled: true });
+
+  const writeComplete = async (id, status, tokens = 100) => {
+    const t = normalizeTrajectory({
+      sessionId: `s-${id}`,
+      workspace: '/home/dev/proj',
+      model: { provider: 'ollama', model: 'qwen2.5-coder:32b' },
+      inputMessages: [{ role: 'user', content: `Prompt ${id}` }],
+      events: [{ type: 'text.delta', text: `Answer ${id}` }, { type: 'turn.end' }],
+    });
+    t.trajectory_id = id;
+    t.outcome = { status, completion_state: 'complete', verified: status === 'success' };
+    t.metadata.token_estimates = { recorded: tokens, model_generated: Math.floor(tokens / 2), training_eligible: 0, assistant_turns: 1, tool_calls: 0 };
+    for (const m of t.messages) {
+      if (m.origin) delete m.origin.derived_from_restricted;
+    }
+    t.metadata.provenance = {
+      status: 'verified',
+      participants: [{ role: 'solo', provider: 'ollama', harness: 'crunch-loop', model: 'qwen2.5-coder:32b' }],
+      has_mixed_models: false,
+      has_restricted_upstream: false,
+    };
+    await svc.storage.appendRecord(id, { record_type: 'start', schema_version: SCHEMA_VERSION, trajectory_id: id, started_at: t.metadata.created_at });
+    await svc.storage.appendRecord(id, { record_type: 'complete', trajectory: t });
+  };
+
+  await writeComplete('traj_cache_01', 'success', 200);
+  await writeComplete('traj_cache_02', 'failed', 300);
+
+  // Initial load populates cache; second load hits cache with identical results
+  const s1 = svc.getStats();
+  const l1 = svc.list({ limit: 30 });
+  const ov1 = svc.getOverview({ limit: 30 });
+  assert.equal(s1.trajectoryCount, 2);
+  assert.equal(s1.trainingEligibleCount, 0);
+  assert.equal(s1.recordedTokens, 500);
+  assert.deepEqual(ov1.stats, s1);
+  assert.deepEqual(ov1.list, l1);
+
+  // Override file added -> cache must invalidate and re-evaluate training eligibility immediately
+  writeOverrides(dataDir, [{
+    match: { model_provider: 'ollama', model_name: 'qwen2.5-coder:32b' },
+    training_allowed: true,
+    custom_agreement: makeValidAgreement('AGR-CACHE-01'),
+  }]);
+  const sOv = svc.getStats();
+  const lOv = svc.list({ limit: 30 });
+  assert.equal(sOv.trainingEligibleCount, 2, 'override addition must invalidate cached policy evaluation');
+  assert.equal(sOv.trainingEligibleTokens, 250);
+  assert.equal(lOv.items.every((it) => it.training_allowed === true), true);
+
+  // Override file removed -> reverts to fail-closed immediately
+  fs.unlinkSync(path.join(dataDir, OVERRIDES_FILENAME));
+  const sNoOv = svc.getStats();
+  assert.equal(sNoOv.trainingEligibleCount, 0, 'override removal must invalidate cached policy evaluation');
+  assert.equal(sNoOv.trainingEligibleTokens, 0);
+
+  // Add new trace -> reflected immediately
+  await writeComplete('traj_cache_03', 'partial_success', 400);
+  assert.equal(svc.getStats().trajectoryCount, 3);
+  assert.equal(svc.getStats().recordedTokens, 900);
+
+  // Delete one trace -> reflected immediately
+  assert.equal(svc.deleteItem('traj_cache_02'), true);
+  assert.equal(svc.getStats().trajectoryCount, 2);
+  assert.equal(svc.list({ limit: 30 }).total, 2);
+
+  // External file removal -> reflected immediately
+  fs.unlinkSync(svc.storage.recordPath('traj_cache_03'));
+  assert.equal(svc.getStats().trajectoryCount, 1);
+
+  // Verify GET /api/trajectory/overview HTTP route
+  const srv = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const sendJson = (r, code, data) => {
+      r.writeHead(code, { 'Content-Type': 'application/json' });
+      r.end(JSON.stringify(data));
+    };
+    const readJson = async () => ({});
+    const out = await trajectoryRoute(req, res, url, url.pathname, req.method, { trajectory: svc, readJson, sendJson });
+    if (out === NEXT) sendJson(res, 404, { error: 'not found' });
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = srv.address();
+    const { status, body } = await new Promise((resolve, reject) => {
+      http.get(`http://127.0.0.1:${port}/api/trajectory/overview?limit=30`, (res) => {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => { buf += c; });
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(buf) }));
+      }).on('error', reject);
+    });
+    assert.equal(status, 200);
+    assert.equal(body.stats.trajectoryCount, 1);
+    assert.equal(body.list.total, 1);
+    assert.equal(body.settingsView.config.enabled, true);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
 // Clean up temporary test folder
 fs.rmSync(baseTmp, { recursive: true, force: true });
 

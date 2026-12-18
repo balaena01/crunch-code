@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATH_MASK_MODES } from './masker.js';
 import { SCHEMA_VERSION, computeOutcome, computeTokenEstimates } from './normalizer.js';
-import { evaluateTrajectoryPolicy } from './policy.js';
+import { evaluateTrajectoryPolicy, loadPolicyOverrides, OVERRIDES_FILENAME } from './policy.js';
 
 export const DEFAULT_TARGETS = {
   systemPrompt: true,
@@ -147,6 +147,15 @@ export function atomicWriteFileSync(targetPath, content, { fsImpl = fs, maxRetri
   }
 }
 
+function toList(val) {
+  if (!val) return [];
+  if (Array.isArray(val)) return val.map((x) => String(x || '').trim()).filter(Boolean);
+  return String(val)
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
 function parseJsonlFile(filePath) {
   let text;
   try {
@@ -154,6 +163,33 @@ function parseJsonlFile(filePath) {
   } catch {
     return null;
   }
+
+  // Fast path: normal completed traces end with a single `record_type: 'complete'` line.
+  // Checking the last non-empty line first avoids parsing earlier `start` and `message` lines.
+  let end = text.length;
+  while (end > 0 && (text.charCodeAt(end - 1) === 10 || text.charCodeAt(end - 1) === 13 || text.charCodeAt(end - 1) === 32 || text.charCodeAt(end - 1) === 9)) {
+    end--;
+  }
+  if (end > 0) {
+    const lastNl = text.lastIndexOf('\n', end - 1);
+    const lastLine = text.slice(lastNl + 1, end).trim();
+    if (lastLine.startsWith('{') && lastLine.endsWith('}')) {
+      try {
+        const obj = JSON.parse(lastLine);
+        if (obj && typeof obj === 'object') {
+          if (obj.record_type === 'complete' && obj.trajectory && typeof obj.trajectory === 'object') {
+            return obj.trajectory;
+          }
+          if (obj.schema_version && obj.trajectory_id && Array.isArray(obj.messages)) {
+            return obj;
+          }
+        }
+      } catch {
+        /* fall through to full forward scan for incomplete / corrupt-tail recovery */
+      }
+    }
+  }
+
   const lines = text.split(/\r?\n/);
   let startRec = null;
   let completeRec = null;
@@ -311,6 +347,8 @@ export class TrajectoryStorage {
     this.defaultStorageDir = path.join(this.dataDir, 'trajectories');
     this.config = this._loadConfig();
     this._metrics = this._loadMetrics();
+    this._summaryCache = new Map();
+    this._overridesCache = { rawText: undefined, version: 0, overrides: [] };
   }
 
   get storageDir() {
@@ -391,7 +429,11 @@ export class TrajectoryStorage {
         merged.projectModes = nextModes;
       }
     }
+    const prevStorageDir = this.storageDir;
     this.config = sanitizeConfig(merged);
+    if (this.storageDir !== prevStorageDir) {
+      this._summaryCache.clear();
+    }
     fs.mkdirSync(this.dataDir, { recursive: true });
     atomicWriteFileSync(this.configFile, JSON.stringify(this.config, null, 2));
     this._metrics = this._loadMetrics();
@@ -427,9 +469,11 @@ export class TrajectoryStorage {
     await fs.promises.mkdir(this.recordsDir, { recursive: true });
     const line = `${JSON.stringify(recordObj)}\n`;
     await fs.promises.appendFile(file, line, 'utf8');
+    this._summaryCache.delete(trajectoryId);
   }
 
   async discard(trajectoryId) {
+    this._summaryCache.delete(trajectoryId);
     try {
       const file = this.recordPath(trajectoryId);
       await fs.promises.rm(file, { force: true });
@@ -506,25 +550,103 @@ export class TrajectoryStorage {
     return list;
   }
 
-  list({ limit = 50, offset = 0, agent = '', outcome = '', role = '' } = {}) {
-    const all = this.loadAll();
-    const filtered = all.filter(({ trajectory: t }) => {
-      if (agent && t.source_agent !== agent) return false;
-      if (outcome && (t.outcome && t.outcome.status) !== outcome) return false;
-      if (role && t.agent_role !== role) return false;
+  _loadOverridesCached() {
+    const file = path.join(this.dataDir, OVERRIDES_FILENAME);
+    let rawText = null;
+    try {
+      if (fs.existsSync(file)) rawText = fs.readFileSync(file, 'utf8');
+    } catch {
+      rawText = null;
+    }
+    if (this._overridesCache.rawText !== rawText) {
+      const loaded = loadPolicyOverrides(this.dataDir);
+      this._overridesCache = {
+        rawText,
+        version: this._overridesCache.version + 1,
+        overrides: loaded.overrides,
+      };
+    }
+    return this._overridesCache;
+  }
+
+  _getSummaryEntries() {
+    const ov = this._loadOverridesCached();
+    const files = this._listFiles();
+    const seen = new Set();
+    const entries = [];
+
+    for (const f of files) {
+      seen.add(f.id);
+      let cached = this._summaryCache.get(f.id);
+      if (
+        !cached ||
+        cached.file !== f.file ||
+        cached.size !== f.size ||
+        cached.mtimeMs !== f.mtimeMs ||
+        cached.overrideVersion !== ov.version
+      ) {
+        const traj = parseJsonlFile(f.file);
+        if (!traj) {
+          cached = {
+            file: f.file,
+            size: f.size,
+            mtimeMs: f.mtimeMs,
+            overrideVersion: ov.version,
+            invalid: true,
+          };
+        } else {
+          const ev = evaluateTrajectoryPolicy(traj, { overrides: ov.overrides });
+          const summary = summaryOf(traj, f.size, ev);
+          const createdMs = Date.parse(summary.created_at || '') || f.mtimeMs;
+          const trainingAllowed = !!(ev.policy.collection_allowed && ev.policy.training_allowed && ev.provenance.status === 'verified');
+          cached = {
+            file: f.file,
+            size: f.size,
+            mtimeMs: f.mtimeMs,
+            overrideVersion: ov.version,
+            invalid: false,
+            createdMs,
+            summary,
+            collectionAllowed: ev.policy.collection_allowed !== false,
+            trainingAllowed,
+            trainingStatus: ev.policy.training_status,
+            provenanceStatus: ev.provenance.status,
+          };
+        }
+        this._summaryCache.set(f.id, cached);
+      }
+      if (!cached.invalid) entries.push(cached);
+    }
+
+    if (this._summaryCache.size > seen.size) {
+      for (const id of this._summaryCache.keys()) {
+        if (!seen.has(id)) this._summaryCache.delete(id);
+      }
+    }
+
+    entries.sort((a, b) => b.createdMs - a.createdMs);
+    return entries;
+  }
+
+  _listFromEntries(entries, { limit = 50, offset = 0, agent = '', outcome = '', role = '' } = {}) {
+    const outcomes = toList(outcome);
+    const filtered = entries.filter(({ summary: s }) => {
+      if (agent && s.source_agent !== agent) return false;
+      if (outcomes.length && !outcomes.includes(s.outcome)) return false;
+      if (role && s.agent_role !== role) return false;
       return true;
     });
     const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
     const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 50)));
-    const items = filtered.slice(safeOffset, safeOffset + safeLimit).map(({ trajectory, bytes }) => {
-      const ev = evaluateTrajectoryPolicy(trajectory, { dataDir: this.dataDir });
-      return summaryOf(trajectory, bytes, ev);
-    });
+    const items = filtered.slice(safeOffset, safeOffset + safeLimit).map((e) => e.summary);
     return { items, total: filtered.length, limit: safeLimit, offset: safeOffset };
   }
 
-  getStats() {
-    const all = this.loadAll();
+  list(query = {}) {
+    return this._listFromEntries(this._getSummaryEntries(), query);
+  }
+
+  _statsFromEntries(entries) {
     let completeCount = 0;
     let incompleteCount = 0;
     let assistantTurnCount = 0;
@@ -546,41 +668,44 @@ export class TrajectoryStorage {
     const byRole = {};
     const byOutcome = { success: 0, partial_success: 0, failed: 0, interrupted: 0, unverified: 0 };
 
-    for (const { trajectory: t, bytes } of all) {
-      storageBytes += bytes;
-      const out = t.outcome || {};
-      const ts = (t.metadata && t.metadata.thinking_summary) || {};
-      const ev = evaluateTrajectoryPolicy(t, { dataDir: this.dataDir });
-      const trainingAllowed = !!(ev.policy.collection_allowed && ev.policy.training_allowed && ev.provenance.status === 'verified');
+    for (const entry of entries) {
+      const s = entry.summary;
+      storageBytes += entry.size;
+      const trainingAllowed = entry.trainingAllowed;
 
-      if (ev.policy.collection_allowed !== false) debugCollectableCount++;
+      if (entry.collectionAllowed) debugCollectableCount++;
       if (trainingAllowed) trainingEligibleCount++;
-      else if (ev.provenance.status === 'mixed_restricted') {
+      else if (entry.provenanceStatus === 'mixed_restricted') {
         mixedRestrictedCount++;
         trainingRestrictedCount++;
-      } else if (ev.policy.training_status === 'restricted') {
+      } else if (entry.trainingStatus === 'restricted') {
         trainingRestrictedCount++;
       } else {
         trainingUnverifiedCount++;
       }
 
-      if (out.completion_state === 'incomplete') incompleteCount++;
+      if (s.completion_state === 'incomplete') incompleteCount++;
       else completeCount++;
 
-      const st = out.status || 'unverified';
+      const st = s.outcome || 'unverified';
       byOutcome[st] = (byOutcome[st] || 0) + 1;
       if (st === 'success') successCount++;
-      if (out.verified) verifiedCount++;
-      if (ts.has_thinking) thinkingCapturedCount++;
+      if (s.verified) verifiedCount++;
+      if (s.has_thinking) thinkingCapturedCount++;
 
-      const tok = tokenTripletOf(t, trainingAllowed);
-      assistantTurnCount += tok.assistantTurns;
-      recordedTokens += tok.recorded;
-      modelGeneratedTokens += tok.modelGenerated;
-      trainingEligibleTokens += tok.trainingEligible;
-      toolCallCount += tok.toolCalls;
+      const recTok = s.recorded_tokens || 0;
+      const genTok = s.model_generated_tokens || 0;
+      const eligTok = trainingAllowed ? genTok : 0;
+      const turns = s.assistant_turns || 0;
+      const tools = s.tool_calls || 0;
 
-      const ag = t.source_agent || 'unknown';
+      assistantTurnCount += turns;
+      recordedTokens += recTok;
+      modelGeneratedTokens += genTok;
+      trainingEligibleTokens += eligTok;
+      toolCallCount += tools;
+
+      const ag = s.source_agent || 'unknown';
       if (!byAgent[ag]) {
         byAgent[ag] = {
           count: 0,
@@ -593,18 +718,18 @@ export class TrajectoryStorage {
         };
       }
       byAgent[ag].count++;
-      byAgent[ag].assistantTurns += tok.assistantTurns;
-      byAgent[ag].recordedTokens += tok.recorded;
-      byAgent[ag].modelGeneratedTokens += tok.modelGenerated;
-      byAgent[ag].trainingEligibleTokens += tok.trainingEligible;
-      byAgent[ag].trainableTokens += tok.trainingEligible;
+      byAgent[ag].assistantTurns += turns;
+      byAgent[ag].recordedTokens += recTok;
+      byAgent[ag].modelGeneratedTokens += genTok;
+      byAgent[ag].trainingEligibleTokens += eligTok;
+      byAgent[ag].trainableTokens += eligTok;
       if (trainingAllowed) byAgent[ag].trainingEligibleCount++;
 
-      const role = t.agent_role || 'solo';
+      const role = s.agent_role || 'solo';
       byRole[role] = (byRole[role] || 0) + 1;
     }
 
-    const total = all.length;
+    const total = entries.length;
     return {
       enabled: this.config.enabled,
       trainingExportEnabled: this.config.trainingExportEnabled,
@@ -642,8 +767,21 @@ export class TrajectoryStorage {
     };
   }
 
+  getStats() {
+    return this._statsFromEntries(this._getSummaryEntries());
+  }
+
+  getOverview(query = {}) {
+    const entries = this._getSummaryEntries();
+    return {
+      stats: this._statsFromEntries(entries),
+      list: this._listFromEntries(entries, query),
+    };
+  }
+
   deleteOne(trajectoryId) {
     const file = this.recordPath(trajectoryId);
+    this._summaryCache.delete(trajectoryId);
     if (!fs.existsSync(file)) return false;
     fs.unlinkSync(file);
     return true;
@@ -660,6 +798,7 @@ export class TrajectoryStorage {
         /* ignore race */
       }
     }
+    this._summaryCache.clear();
     this._metrics = { maskedDropped: 0, collectorErrors: 0, policySkipped: 0, dropReasons: {}, skipReasons: {} };
     if (fs.existsSync(this.metricsFile)) {
       try {
@@ -685,6 +824,7 @@ export class TrajectoryStorage {
       if (maxAgeMs > 0 && now - f.mtimeMs > maxAgeMs) {
         try {
           fs.unlinkSync(f.file);
+          this._summaryCache.delete(f.id);
           deletedByAge++;
           continue;
         } catch {
@@ -700,6 +840,7 @@ export class TrajectoryStorage {
       const oldest = kept.pop();
       try {
         fs.unlinkSync(oldest.file);
+        this._summaryCache.delete(oldest.id);
         totalBytes -= oldest.size;
         deletedBySize++;
       } catch {

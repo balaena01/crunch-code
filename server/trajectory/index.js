@@ -104,6 +104,14 @@ export function createTrajectoryService({ dataDir, settings = null, getSecrets =
     list(query) {
       return storage.list(query);
     },
+    getOverview(query) {
+      const { stats, list } = storage.getOverview(query);
+      return {
+        settingsView: this.getSettingsView(),
+        stats,
+        list,
+      };
+    },
     getItem(id) {
       const raw = storage.get(id);
       if (!raw) return null;
