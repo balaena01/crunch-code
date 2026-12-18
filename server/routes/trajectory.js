@@ -29,6 +29,16 @@ export async function trajectoryRoute(req, res, url, p, m, { trajectory, readJso
     return sendJson(res, 200, trajectory.getPolicies());
   }
 
+  // GET /api/trajectory/overview (single-pass settings + stats + list for fast OPTIONS → TRACE load)
+  if (p === '/api/trajectory/overview' && m === 'GET') {
+    const limit = url.searchParams.get('limit');
+    const offset = url.searchParams.get('offset');
+    const agent = url.searchParams.get('agent') || '';
+    const outcome = url.searchParams.get('outcome') || '';
+    const role = url.searchParams.get('role') || '';
+    return sendJson(res, 200, trajectory.getOverview({ limit, offset, agent, outcome, role }));
+  }
+
   // GET /api/trajectory/stats
   if (p === '/api/trajectory/stats' && m === 'GET') {
     return sendJson(res, 200, trajectory.getStats());
