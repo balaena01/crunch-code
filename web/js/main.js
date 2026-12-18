@@ -912,6 +912,8 @@ function viewEvent(v, ev) {
     default:
       // a Swarm's board (server/swarm/run.js): its card and one line per event
       if (ev.type.startsWith('swarm.')) v.swarm(ev);
+      // a LAB run (server/lab/run.js): its card with the Cascade counts, and a line per event that matters
+      else if (ev.type.startsWith('lab.')) v.lab(ev);
       // the SAVE POINT of a Swarm or a RAID (server/swarm/savepoint.js): its check, what it recorded, what went back
       else if (ev.type.startsWith('savepoint.')) v.savepoint(ev);
       break;

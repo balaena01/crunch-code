@@ -257,6 +257,43 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     const d = store.pendingDetail(pdm[1], decodeURIComponent(pdm[2]));
     return d ? sendJson(res, 200, d) : sendJson(res, 404, { error: 'it no longer waits' });
   }
+  // a LAB run (server/lab/host.js; docs/internal/lab-mode.md). Refusals of the LAB (LabError: a status and a key
+  // err.lab.<code>) answer as they are
+  //   POST /api/sessions/:id/lab {goal, track, scope: {approved: true, …}, models?, localModels?, refuters?}
+  //        → 202 {turnId}; 409 err.lab.scopeNotApproved, 400 err.lab.prodPort / keyFile / badBudget / …
+  //   GET  /api/sessions/:id/lab?run=                 → { lab } (the running one, or the newest, or run=; null: none)
+  //   POST /api/sessions/:id/lab/stop                 → { stopped, run }  the LAB ends after its branches stop
+  //   POST /api/sessions/:id/lab/adopt {run?, branch?} → { status, branch, files } (optimize; the best branch by default)
+  //   GET  /api/sessions/:id/lab/report?run=&format=md|json → Markdown text, or the JSON report (masked)
+  const lb = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab(?:\/(stop|adopt|report))?$/);
+  if (lb && store.lab) {
+    const [, id, sub] = lb;
+    const labCall = (fn) => {
+      try {
+        return fn();
+      } catch (err) {
+        throw err instanceof HttpError ? err : new HttpError(err.status || 400, err.message, err.key || null, err.vars || null);
+      }
+    };
+    const s = store.get(id);
+    if (!sub && m === 'POST') {
+      const body = await readJson(req, 64 * 1024);
+      if (!store.runs.has(id)) await store.ensureModelReady(id);
+      return sendJson(res, 202, labCall(() => store.startLab(id, body, { uiLang: reqLang(req) })));
+    }
+    if (!sub && m === 'GET') return sendJson(res, 200, { lab: store.lab.view(s.id, url.searchParams.get('run') || null) });
+    if (sub === 'stop' && m === 'POST') return sendJson(res, 200, labCall(() => store.lab.stop(s.id)));
+    if (sub === 'adopt' && m === 'POST') {
+      const body = await readJson(req, 4096);
+      return sendJson(res, 200, labCall(() => store.lab.adopt(s.id, typeof body.run === 'string' ? body.run : null, typeof body.branch === 'string' ? body.branch : null)));
+    }
+    if (sub === 'report' && m === 'GET') {
+      const r = labCall(() => store.lab.report(s.id, url.searchParams.get('run') || null, url.searchParams.get('format') || 'md'));
+      if (r.format === 'json') return sendJson(res, 200, r.body);
+      res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+      return res.end(r.body);
+    }
+  }
   // lean=1 (the session, its older turns, the running turn's replay): without what the LOG shows only when a row is
   // opened (sessions.js leanEvents); a left-out output: GET …/output?turn=<turn id>&tool=<tool call id> → {output}
   // GET …/diff?turn=<turn id>&tool=<tool call id> → the file change that call made, as lines (server/diffs.js)

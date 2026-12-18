@@ -75,6 +75,7 @@ import { migrateHome } from './skills/index.js';
 import { kernelSelection, readRelease, fetchKernel, Kernel } from './kernel/index.js';
 import { readKernelStats } from './kernel/stats.js';
 import { SwarmHost } from './swarm/host.js';
+import { LabHost } from './lab/host.js';
 import { mcpRoute } from './swarm/mcp.js';
 import { ShHost, shKit, shBinaryStatus } from './sh/index.js';
 import { GmHost } from './gm/host.js';
@@ -618,6 +619,15 @@ const extensions = new ExtensionsManager({ settings, shHost, computerUse, dataDi
 const swarms = new SwarmHost({ settings, harnesses, runner: runTurn, config: () => orchestrator.store.config, mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/swarm/mcp`, mouse: computerUseHost });
 store.swarm = swarms;
 swarms.turnOf = (s, row) => store.turnOf(s, row); // (a stored turn whole: its events are read when asked for)
+// a LAB run (server/lab/host.js): one session turn of diverging branches, the harness's own verification and a refuter
+// from another provider; started by POST /api/sessions/:id/lab (server/routes/sessions.js). A run cut off by a stop
+// of this server leaves no worktree: recover() removes them at the start
+const labs = new LabHost({ settings, harnesses, runner: runTurn });
+store.lab = labs;
+labs
+  .recover()
+  .then((n) => n && console.log(`  ✓ LAB: ${n} cut-off run(s) cleaned up`))
+  .catch((err) => console.warn(`  ! lab recovery: ${err.message}`));
 // GameMaster (server/gm/): one session that runs the others; its Claude Code / Codex / Grok turns reach its tools over
 // MCP at mcpUrl. secrets(): what it never passes on from another session (the providers' keys, the equipment's values)
 const gm = new GmHost({

@@ -1,0 +1,244 @@
+// The LAB host: a LAB run is one session turn (sessions.js startTurn with a lab spec, run.kind 'lab'), like a Swarm.
+//   prepare(s, body)               the request checked: goal, track, Scope Contract (approved), models → spec
+//   run(opts)                      one LAB = one turn (turn.start … turn.end with the report)
+//   labOf(sessionId)               the session's running LAB, or null
+//   view(sessionId, runId)         GET  /api/sessions/:id/lab              → the snapshot (live, in memory, or on disk)
+//   stop(sessionId)                POST /api/sessions/:id/lab/stop         → the LAB ends safely after its branches stop
+//   note(sessionId, text)          words for the next generation (TELL NOW while a LAB runs)
+//   adopt(sessionId, runId, br)    POST /api/sessions/:id/lab/adopt        → the branch's change into the user's folder
+//   report(sessionId, runId, fmt)  GET  /api/sessions/:id/lab/report       → Markdown or JSON (masked)
+//   recover()                      after a restart: a cut-off run's worktrees and copies are removed
+// Errors are LabError (scope.js): status + key err.lab.<code>; routes/sessions.js turns them into HTTP answers.
+import fs from 'node:fs';
+import path from 'node:path';
+import { LabRun, LAB_RUNS_DIR, LAB_RUN_ID } from './run.js';
+import { LabError, normalizeScope, TRACKS } from './scope.js';
+import { LabRefused } from './gate.js';
+import { familyOf, tierOf } from './refuter.js';
+import { modelDriver, cleanupLabPlaces } from './branch.js';
+import { mockLabDriver } from './mocklab.js';
+import { auditReport, optimizeSummary, readPatch, applyPatch } from './report.js';
+
+const GOAL_MAX = 4000;
+const MODELS_MAX = 6;
+const RECENT_MAX = 24; // runs kept in memory (adoption needs the gate's state, which lives only there)
+const readJsonl = (file) => {
+  try {
+    return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+};
+const readJson = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+};
+
+export class LabHost {
+  // settings: the model registry; runner: index.js runTurn; harnesses: for the refuter's JSON (structured.js);
+  // runsDir: where runs are kept (tests: a temp folder); driverFor(spec, ctx): a driver for a run (tests: the mock)
+  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null } = {}) {
+    this.settings = settings;
+    this.runner = runner;
+    this.harnesses = harnesses;
+    this.runsDir = runsDir;
+    this.driverFor = driverFor;
+    this.bySession = new Map();
+    this.recent = new Map(); // run id → LabRun (the last few: adoption and reports read them from memory)
+  }
+
+  // a model ref → a slot { modelRef, provider (family), tier, mock }
+  slotOf(ref) {
+    const m = this.settings ? this.settings.resolve(ref) : null;
+    if (!m) throw new LabError('badModel', { model: String(ref || '').slice(0, 200) });
+    if (!m.ready) throw new LabError('modelNotReady', { model: m.label || ref });
+    return { modelRef: m.ref, provider: familyOf(m), tier: tierOf(m), mock: m.provider === 'mock' };
+  }
+
+  // body: { goal, track, scope: { approved: true, immutablePaths, evaluator, budgets, … }, models?: [ref],
+  // localModels?: [ref], refuters?: [ref] } → the spec startTurn carries
+  prepare(s, body = {}) {
+    const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
+    if (!goal) throw new LabError('needGoal');
+    if (goal.length > GOAL_MAX) throw new LabError('goalTooLong', { max: GOAL_MAX });
+    const track = body.track === undefined ? 'audit' : body.track;
+    if (!TRACKS.includes(track)) throw new LabError('badTrack');
+    if (s.kind && s.kind !== 'chat') throw new LabError('badSession', {}, 409);
+    const contract = normalizeScope(body.scope, { workspace: s.workspace, track });
+    const refs = (list) => {
+      if (list === undefined) return [];
+      if (!Array.isArray(list) || list.length > MODELS_MAX || list.some((r) => typeof r !== 'string' || !r || r.length > 200)) throw new LabError('badModel', { model: '' });
+      return [...new Set(list)];
+    };
+    const slots = refs(body.models).map((r) => this.slotOf(r));
+    if (!slots.length) slots.push(this.slotOf(s.modelRef));
+    // D6 (a): local models (Ollama …) join the diverge slots when they are ready; one that is not is left out
+    for (const r of refs(body.localModels)) {
+      try {
+        const slot = this.slotOf(r);
+        slots.push({ ...slot, tier: 'local' });
+      } catch {
+        /* not ready: the run goes on with the others */
+      }
+    }
+    const pool = [...refs(body.refuters).map((r) => this.slotOf(r)), ...slots].map((x) => ({ ref: x.modelRef, provider: x.provider, mock: x.mock }));
+    const refuters = [];
+    for (const p of pool) if (!refuters.some((q) => q.ref === p.ref)) refuters.push(p);
+    return { goal, contract, slots: slots.slice(0, MODELS_MAX), refuters, mock: slots.every((x) => x.mock) && refuters.every((x) => x.mock) };
+  }
+
+  // one LAB as one turn. opts: { s, run, spec, emit, uiLang, approve, mode }
+  async run({ s, run, spec, emit, uiLang = 'ja', approve = null, mode = () => 'ask' }) {
+    const ctx = { s, run, approve, mode };
+    const driver = this.driverFor ? this.driverFor(spec, ctx) : spec.mock ? mockLabDriver({ delayMs: 50 }) : modelDriver({ runner: this.runner, settings: this.settings, harnesses: this.harnesses, approve, mode, sessionId: s ? s.id : null });
+    const lab = new LabRun(this, { s, run, spec, driver, emit, signal: run && run.ac ? run.ac.signal : null, lang: uiLang });
+    if (s) this.bySession.set(s.id, lab);
+    this.recent.set(lab.id, lab);
+    for (const old of [...this.recent.keys()].slice(0, Math.max(0, this.recent.size - RECENT_MAX))) this.recent.delete(old);
+    emit({ type: 'turn.start' });
+    let text = '';
+    try {
+      text = await lab.play();
+    } finally {
+      if (s && this.bySession.get(s.id) === lab) this.bySession.delete(s.id);
+      if (run) run.lab = lab.record();
+    }
+    emit({ type: 'text.delta', text });
+    emit({ type: 'turn.end', messages: [{ role: 'assistant', content: text }] });
+    return lab;
+  }
+
+  labOf(sessionId) {
+    return this.bySession.get(sessionId) || null;
+  }
+
+  // a LAB of this session: { lab } (in memory) or { rec, dir } (on disk); another session's: null
+  find(sessionId, runId) {
+    const live = this.labOf(sessionId);
+    if (live && (!runId || live.id === runId)) return { lab: live };
+    if (!runId) {
+      // the newest one of this session in memory
+      const mine = [...this.recent.values()].filter((l) => l.sessionId === sessionId);
+      return mine.length ? { lab: mine[mine.length - 1] } : null;
+    }
+    if (!LAB_RUN_ID.test(String(runId))) return null;
+    const mem = this.recent.get(runId);
+    if (mem) return mem.sessionId === sessionId ? { lab: mem } : null;
+    const dir = path.join(this.runsDir, runId);
+    const rec = readJson(path.join(dir, 'run.json'));
+    return rec && rec.sessionId === sessionId ? { rec, dir } : null;
+  }
+
+  view(sessionId, runId = null) {
+    const hit = this.find(sessionId, runId);
+    if (!hit) return null;
+    if (hit.lab) return hit.lab.snapshot();
+    const r = hit.rec;
+    return { id: r.id, goal: r.goal, track: r.track, status: r.status, reason: r.endReason, gen: r.currentGen, maxGen: r.budgets ? r.budgets.maxGenerations : 0, cascade: { ...(r.counts || {}), doors: r.closedDoors || 0, gen: r.currentGen, maxGen: r.budgets ? r.budgets.maxGenerations : 0 }, baselineScore: r.baselineScore, bestScore: r.bestScore, bestBranchId: r.bestBranchId, placesLeft: r.placesLeft, over: r.status !== 'running', adopted: r.adopted || null, stored: true };
+  }
+
+  stop(sessionId) {
+    const lab = this.labOf(sessionId);
+    if (!lab || lab.over) throw new LabError('notRunning', {}, 409);
+    lab.stop('stopped');
+    return { stopped: true, run: lab.id };
+  }
+
+  note(sessionId, text) {
+    const lab = this.labOf(sessionId);
+    if (!lab || lab.over) throw new LabError('notRunning', {}, 409);
+    return { mode: 'lab', n: lab.note(text) };
+  }
+
+  // the branch's change written into the user's folder: only after the run, only a verified untampered branch (the
+  // gate), only when the user's files are still what the branch started from
+  adopt(sessionId, runId, branchId) {
+    const hit = this.find(sessionId, runId);
+    if (!hit) throw new LabError('runGone', {}, 404);
+    if (!hit.lab) throw new LabError('runGone', {}, 409);
+    const lab = hit.lab;
+    if (!lab.over) throw new LabError('stillRunning', {}, 409);
+    if (lab.track !== 'optimize') throw new LabError('adoptOptimizeOnly', {}, 409);
+    const id = branchId || lab.bestBranchId;
+    if (!id) throw new LabError('nothingToAdopt', {}, 409);
+    try {
+      lab.gate.adopt(id);
+    } catch (err) {
+      if (err instanceof LabRefused) throw new LabError(err.code === 'tampered' ? 'adoptTampered' : 'adoptUnverified', { branch: id }, 409);
+      throw err;
+    }
+    const patch = readPatch(lab.dir, id);
+    const res = applyPatch({ patch, workspace: lab.raw.workspace });
+    if (res.status === 'conflict') throw new LabError('adoptConflict', { files: res.conflicts.slice(0, 8).join(', ') }, 409);
+    lab.adopted = { branch: id, files: res.files, at: Date.now() };
+    lab.saveRun();
+    return { status: res.status, branch: id, files: res.files };
+  }
+
+  // format: 'md' | 'json' → { format, body } (audit: the Verified ledger; optimize: the scores, plus the ledger)
+  report(sessionId, runId, format = 'md') {
+    const hit = this.find(sessionId, runId);
+    if (!hit) throw new LabError('runGone', {}, 404);
+    const state = hit.lab ? hit.lab.state() : this.stateFromDisk(hit.rec, hit.dir);
+    if (hit.lab && !hit.lab.over) throw new LabError('stillRunning', {}, 409);
+    const fmt = format === 'json' ? 'json' : 'md';
+    if (fmt === 'json') {
+      const body = auditReport(state, 'json');
+      if (state.track === 'optimize') body.optimize = optimizeSummary(state);
+      return { format: 'json', body };
+    }
+    return { format: 'md', body: auditReport(state, 'md') };
+  }
+
+  stateFromDisk(rec, dir) {
+    const evidence = new Map();
+    try {
+      for (const f of fs.readdirSync(path.join(dir, 'evidence'))) {
+        const e = readJson(path.join(dir, 'evidence', f));
+        if (e && e.id) evidence.set(e.id, e);
+      }
+    } catch {
+      /* none */
+    }
+    const branches = [];
+    try {
+      for (const f of fs.readdirSync(path.join(dir, 'branches'))) {
+        const b = readJson(path.join(dir, 'branches', f));
+        if (b && b.id) branches.push(b);
+      }
+    } catch {
+      /* none */
+    }
+    return { id: rec.id, goal: rec.goal, track: rec.track, findings: readJsonl(path.join(dir, 'findings.jsonl')), evidence, closedDoors: readJsonl(path.join(dir, 'closed-doors.jsonl')), generations: readJsonl(path.join(dir, 'generations.jsonl')), branches, baselineScore: rec.baselineScore, bestScore: rec.bestScore, bestBranchId: rec.bestBranchId };
+  }
+
+  // after a restart: every run still marked running was cut off; its places go, and it is marked so
+  async recover() {
+    let names = [];
+    try {
+      names = fs.readdirSync(this.runsDir);
+    } catch {
+      return 0;
+    }
+    let n = 0;
+    for (const id of names) {
+      if (!LAB_RUN_ID.test(id)) continue;
+      const file = path.join(this.runsDir, id, 'run.json');
+      const rec = readJson(file);
+      if (!rec || rec.status !== 'running') continue;
+      await cleanupLabPlaces(rec);
+      rec.status = 'failed';
+      rec.endReason = 'cut';
+      try {
+        fs.writeFileSync(file, JSON.stringify(rec, null, 2));
+      } catch {
+        /* read-only */
+      }
+      n++;
+    }
+    return n;
+  }
+}

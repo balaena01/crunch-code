@@ -466,6 +466,7 @@ export class SessionStore {
     this.battle = null; // the shared battle of every session (server/battle.js), set by index.js
     this.progress = null; // Cr, levels, the SHOP, STREAK, the TOOL DEX (server/progress.js), set by index.js
     this.swarm = null; // the Swarm host (server/swarm/host.js): a Swarm runs as one turn, set by index.js
+    this.lab = null; // the LAB host (server/lab/host.js): a LAB run is one turn (run.kind 'lab'), set by index.js
     this.gm = null; // GameMaster (server/gm/host.js): its turns' tools, and the notices of the sessions it watches, set by index.js
     this.sessions = new Map();
     this.runs = new Map();
@@ -1156,7 +1157,18 @@ export class SessionStore {
     }
   }
 
-  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null, permission = null, modelRef = null, receipt } = {}) {
+  // a LAB run (server/lab/host.js): the request is checked (goal, track, an approved Scope Contract, models), then it
+  // starts as one turn whose prompt is the goal. → { turnId } like startTurn; a refused request throws its LabError
+  startLab(id, body, opts = {}) {
+    const s = this.get(id);
+    if (!this.lab) throw httpError(503, 'err.lab.unavailable');
+    if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
+    const spec = this.lab.prepare(s, body || {});
+    const text = `LAB (${spec.contract.track}): ${spec.goal}`;
+    return this.startTurn(id, { content: spec.goal, display: { text } }, { ...opts, lab: spec });
+  }
+
+  startTurn(id, { content, display, mode, character } = {}, { uiLang = 'ja', origin = null, auto = false, swarmResume = null, permission = null, modelRef = null, receipt, lab = null } = {}) {
     const s = this.get(id);
     if (this.frozen) throw httpError(503, 'err.restart.busy'); // (the server hands over to its restart)
     requireCurrent(s.modelRef);
@@ -1184,7 +1196,7 @@ export class SessionStore {
     // /compact in a session (not GameMaster's, not a skill session): for our own loop and the mock, CRUNCH every earlier
     // turn into one summary at once, with no model answer (server/crunch.js crunchSession). A harness gets it as typed
     // (Claude Code compacts its own conversation; its CRUNCH line comes from server/harness/claude.js)
-    const compactAsk = !swarmResume && s.kind !== 'skill' && !isGm ? compactCommand(content) : null;
+    const compactAsk = !swarmResume && !lab && s.kind !== 'skill' && !isGm ? compactCommand(content) : null;
     // the backstage setting, for the model that writes a CRUNCH summary (server/crunch.js)
     if (this.rulesDeps) crunchDeps(this.rulesDeps);
     // (its TODO items the user put on the prompt: their words from the TODO, in front of the prompt and on the LOG's row)
@@ -1231,9 +1243,9 @@ export class SessionStore {
     const typed = content;
     const hCaps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
     const manual = compactAsk && model.provider !== 'harness' ? compactAsk : null;
-    const reviewAsk = !swarmResume && s.kind !== 'skill' && !isGm ? reviewCommand(content) : null;
+    const reviewAsk = !swarmResume && !lab && s.kind !== 'skill' && !isGm ? reviewCommand(content) : null;
     const harnessSlash = model.provider === 'harness' && ((compactAsk && ['claude-code', 'codex', 'antigravity'].includes(model.harness)) || (reviewAsk && (model.harness === 'claude-code' || model.harness === 'codex')));
-    const asked = s.kind === 'skill' || isGm || manual || harnessSlash ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
+    const asked = s.kind === 'skill' || isGm || manual || harnessSlash || lab ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
     content = asked.content;
     const mark = s.messages.length;
     // a harness reads its own instruction files (CLAUDE.md / AGENTS.md); ours are for our agent loop
@@ -1295,9 +1307,15 @@ export class SessionStore {
     };
     // a Swarm (🐝): mode 'swarm', or the session's PARTY setting on SWARM (server/swarm/host.js)
     // (GameMaster's turns are never a RAID or a Swarm: it starts those in other sessions)
-    const swarmTurn = !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
-    const orchestrate = !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
+    // a LAB run (server/lab/host.js): only from startLab, which hands its checked spec in (never from the PARTY setting)
+    const labTurn = !!lab && !manual && !harnessSlash && !!this.lab && s.kind !== 'skill' && !isGm;
+    const swarmTurn = !labTurn && !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
+    const orchestrate = !labTurn && !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled));
     if (manual) run.activity = '🔨 CRUNCH…';
+    if (labTurn) {
+      run.kind = 'lab';
+      run.activity = 'LAB…';
+    }
     if (orchestrate) {
       run.kind = 'orch';
       run.activity = '⚑ RAID…';
@@ -1308,7 +1326,7 @@ export class SessionStore {
     }
     // B: a RAID or a Swarm has no inbox (their agents are turns of their own); a steer for a RAID asks the desk, for a
     // Swarm it is a message on the board. Set before the first broadcast, which carries canSteer
-    if (!manual && !orchestrate && !swarmTurn && this.steerable(model)) run.inbox = makeInbox();
+    if (!manual && !orchestrate && !swarmTurn && !labTurn && this.steerable(model)) run.inbox = makeInbox();
     // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
@@ -1425,6 +1443,10 @@ export class SessionStore {
           // a Swarm: the agents post, take and finish tasks on a board, every operation through the kernel; it emits
           // the board's events into this turn and turn.end with its report (server/swarm/run.js)
           await this.swarm.run({ s, run, content, display: disp, model, uiLang, replyLang, emit, resume: swarmResume, mode: () => turnPerm() });
+        } else if (labTurn) {
+          // a LAB: branches diverge in their own folders, the harness verifies, another provider refutes; it emits
+          // lab.* events and turn.end with its report (server/lab/run.js)
+          await this.lab.run({ s, run, spec: lab, emit, uiLang, approve, mode: () => turnPerm() });
         } else if (orchestrate) {
           // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
           await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => turnPerm(), equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
@@ -2316,6 +2338,14 @@ export class SessionStore {
       case 'swarm.end':
         urgent = true;
         break;
+      // a LAB (server/lab/run.js): the generation and the counts in the tab change at once
+      case 'lab.start':
+      case 'lab.gen':
+      case 'lab.finding':
+      case 'lab.end':
+        if (run.kind === 'lab') run.activity = ev.type === 'lab.end' ? 'LAB END' : `LAB G${(ev.c && ev.c.gen) || 0}/${(ev.c && ev.c.maxGen) || 0}`;
+        urgent = true;
+        break;
       default:
         break;
     }
@@ -2401,6 +2431,8 @@ export class SessionStore {
     if (run.kind === 'orch') Object.assign(rec, { kind: 'orch', orch: run.orch || null });
     // (a Swarm's files merged task by task, from its events: server/gm/party.js; GameMaster's report counts them)
     if (run.kind === 'swarm') Object.assign(rec, { kind: 'swarm', swarm: run.swarm ? { ...run.swarm, ...(run.party && run.party.mergedFiles ? { mergedFiles: run.party.mergedFiles } : {}) } : null });
+    // (a LAB run: its run.json in short, server/lab/run.js record; the full ledger stays in DATA_DIR/lab/runs/<id>/)
+    if (run.kind === 'lab') Object.assign(rec, { kind: 'lab', lab: run.lab || null });
     clearTimeout(run.partyTimer);
     if (run.origin) rec.origin = run.origin;
     if (run.handoffDeferred) rec.handoffDeferred = true;

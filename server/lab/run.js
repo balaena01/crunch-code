@@ -1,0 +1,446 @@
+// One LAB run as one session turn (run.kind 'lab', docs/internal/lab-mode.md 3, 6 Phase 1).
+// Generation loop: diverge (leap / deep / test branches, each in its own folder) → Independent Verifier first
+// (fast-fail, tamper check, 0 tokens) → Cross-family Check (another provider refutes) → Ledger (verified / disputed)
+// and the Closed-Doors Index → the generation's summary. Two stagnant generations in a row (stagnationLimit) → an
+// escape branch with the Closed-Doors Index's forbidden patterns; twice that many → converged.
+// Every step goes through the JS gate (gate.js); the budgets (generations, branches, time) and STOP end the run
+// safely, and every worktree or copy is removed before the turn ends (place.closeAll + gate.assertClean).
+// Records: DATA_DIR/lab/runs/<id>/ run.json, scope.json, generations.jsonl, findings.jsonl, closed-doors.jsonl,
+// branches/<id>.json, evidence/<id>.json, patches/<id>.json.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DATA_DIR } from '../settings.js';
+import { LabGate, LabRefused } from './gate.js';
+import { freezeContract, hashFiles } from './scope.js';
+import { ClosedDoors } from './deadend.js';
+import { verify } from './evaluator.js';
+import { pickRefuter, refute } from './refuter.js';
+import { BranchPlace, DIVERGE_LENSES, branchPrompt } from './branch.js';
+import { maskText } from './report.js';
+import { msg } from '../i18n.js';
+
+export const LAB_RUNS_DIR = path.join(DATA_DIR, 'lab', 'runs');
+export const LAB_RUN_ID = /^l[0-9a-f]{8}$/;
+const clip = (s, n) => {
+  const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
+  return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join('');
+};
+const writeJson = (file, v) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(v, null, 2));
+};
+const appendJsonl = (file, v) => {
+  try {
+    fs.appendFileSync(file, `${JSON.stringify(v)}\n`);
+  } catch {
+    /* the folder is gone */
+  }
+};
+// the stage a refusal or failure belongs to (Cascade numbering of the design)
+const STAGE = { verify: 4, refute: 2, ledger: 6 };
+
+export class LabRun {
+  // host: LabHost; spec: { goal, contract (normalized, not frozen), slots: [{ modelRef, provider, tier }], refuters:
+  // [{ ref, provider }] }; driver: { diverge, refute } (branch.js modelDriver or mocklab.js); emit: the turn's emit
+  constructor(host, { s = null, run = null, spec, driver, emit = () => {}, signal = null, lang = 'ja', now = () => Date.now() }) {
+    this.host = host;
+    this.id = `l${crypto.randomBytes(4).toString('hex')}`;
+    this.sessionId = s ? s.id : null;
+    this.turn = run;
+    this.goal = String(spec.goal || '');
+    this.raw = spec.contract;
+    this.track = spec.contract ? spec.contract.track : '';
+    this.slots = spec.slots && spec.slots.length ? spec.slots : [];
+    this.refuters = spec.refuters || [];
+    this.driver = driver;
+    this.out = emit;
+    this.lang = lang === 'en' ? 'en' : 'ja';
+    this.now = now;
+    this.gate = new LabGate({ now });
+    this.dir = path.join(host && host.runsDir ? host.runsDir : LAB_RUNS_DIR, this.id);
+    this.doors = new ClosedDoors(null);
+    this.findings = [];
+    this.evidence = new Map();
+    this.branches = [];
+    this.generations = [];
+    this.notes = []; // the user's words for the next generation (steer)
+    this.prompts = new Map(); // branch id → the prompt it got (kept for the record and the tests)
+    this.counts = { candidates: 0, verifyPass: 0, refutePass: 0, verified: 0 };
+    this.status = 'starting';
+    this.endReason = '';
+    this.gen = 0;
+    this.stagnation = 0;
+    this.baselineScore = null;
+    this.bestScore = null;
+    this.bestBranchId = null;
+    this.over = false;
+    this.ac = new AbortController();
+    if (signal) {
+      if (signal.aborted) this.ac.abort();
+      else signal.addEventListener('abort', () => this.stop('stopped'), { once: true });
+    }
+  }
+
+  emit(ev) {
+    try {
+      this.out({ ...ev, run: this.id });
+    } catch {
+      /* a closed stream */
+    }
+  }
+
+  stop(why = 'stopped') {
+    this.gate.stop(why);
+    if (!this.ac.signal.aborted) this.ac.abort();
+  }
+
+  note(text) {
+    const t = clip(text, 500);
+    if (t) this.notes.push(t);
+    return this.notes.length;
+  }
+
+  better(a, b) {
+    if (a == null) return false;
+    if (b == null) return true;
+    return this.contract.evaluator.better === 'higher' ? a > b : a < b;
+  }
+
+  // the relative gain of a over b (positive: better)
+  gain(a, b) {
+    if (a == null || b == null || b === 0) return a != null && b == null ? 1 : 0;
+    const d = this.contract.evaluator.better === 'higher' ? a - b : b - a;
+    return d / Math.abs(b);
+  }
+
+  cascade() {
+    return { ...this.counts, doors: this.doors.size, gen: this.gen, maxGen: this.raw ? this.raw.budgets.maxGenerations : 0 };
+  }
+
+  async play() {
+    let turnText = '';
+    this.status = 'running';
+    try {
+      // L1: no run without an approved contract, before anything is made on disk
+      if (!this.raw || this.raw.approved !== true) throw new LabRefused('scopeNotApproved');
+      fs.mkdirSync(this.dir, { recursive: true });
+      this.made = true;
+      this.doors.file = path.join(this.dir, 'closed-doors.jsonl');
+      this.place = new BranchPlace({ runId: this.id, workspace: this.raw.workspace, runDir: this.dir, gate: this.gate });
+      await this.place.prepare();
+      // the base every branch starts from: its immutable files are what the contract locks
+      const b0 = await this.place.open('g0-b0');
+      this.contract = freezeContract(this.raw, hashFiles(b0.root, this.raw.immutablePaths));
+      this.gate.init(this.contract);
+      writeJson(path.join(this.dir, 'scope.json'), this.contract);
+      this.saveRun();
+      this.emit({ type: 'lab.start', id: this.id, goal: this.goal, track: this.track, budgets: this.contract.budgets, place: this.place.mode, immutable: this.contract.immutablePaths.length, digest: this.contract.digest.slice(0, 12), models: this.slots.map((m) => ({ ref: m.modelRef, provider: m.provider, tier: m.tier })), refuters: this.refuters.map((r) => ({ ref: r.ref, provider: r.provider })), c: this.cascade() });
+      if (this.track === 'optimize') {
+        const base = await verify({ id: 'E-000', branchId: 'g0-b0', root: b0.root, contract: this.contract, track: this.track, signal: this.ac.signal, base: true });
+        this.evidence.set(base.evidence.id, base.evidence);
+        writeJson(path.join(this.dir, 'evidence', 'E-000.json'), base.evidence);
+        if (!base.ok) {
+          await this.place.close('g0-b0');
+          this.endReason = 'baselineFailed';
+          throw new LabRefused('baselineFailed', base.reason);
+        }
+        this.baselineScore = base.score;
+        this.bestScore = base.score;
+        this.emit({ type: 'lab.baseline', score: base.score, c: this.cascade() });
+      }
+      await this.place.close('g0-b0');
+      const ms = this.contract.budgets.timeLimitMin * 60000;
+      this.timer = setTimeout(() => this.stop('timeLimit'), ms);
+      if (this.timer.unref) this.timer.unref();
+      for (let gen = 1; ; gen++) {
+        try {
+          this.gate.openGeneration(gen);
+        } catch (err) {
+          if (!(err instanceof LabRefused)) throw err;
+          this.endReason = err.code;
+          break;
+        }
+        this.gen = gen;
+        const plan = this.allocate(gen);
+        const before = this.bestScore;
+        const verifiedBefore = this.counts.verified;
+        this.emit({ type: 'lab.gen', gen, max: this.contract.budgets.maxGenerations, escape: plan.some((p) => p.kind === 'escape'), branches: plan.length, c: this.cascade() });
+        await Promise.all(plan.map((slot, i) => this.runBranch(gen, i, slot)));
+        const newVerified = this.counts.verified - verifiedBefore;
+        const improved = this.track === 'optimize' ? this.gain(this.bestScore, before) >= this.contract.evaluator.minGain : newVerified > 0;
+        this.stagnation = improved ? 0 : this.stagnation + 1;
+        const g = { gen, branchIds: this.branches.filter((b) => b.gen === gen).map((b) => b.id), lensAllocation: plan.map((p) => p.lens), escaped: plan.some((p) => p.kind === 'escape'), newFindingIds: this.findings.filter((f) => f.gen === gen && f.state === 'verified').map((f) => f.id), newClosedDoorIds: this.doors.list().filter((d) => d.gen === gen).map((d) => d.id), bestScoreBefore: before, bestScoreAfter: this.bestScore, stagnationCount: this.stagnation };
+        this.generations.push(g);
+        appendJsonl(path.join(this.dir, 'generations.jsonl'), g);
+        this.emit({ type: 'lab.gen.end', gen, verified: newVerified, best: this.bestScore, stagnation: this.stagnation, c: this.cascade() });
+        this.saveRun();
+        if (this.ac.signal.aborted) {
+          this.endReason = this.gate.stopped || 'stopped';
+          break;
+        }
+        if (this.stagnation >= this.contract.budgets.stagnationLimit * 2) {
+          this.endReason = 'converged';
+          break;
+        }
+      }
+    } catch (err) {
+      if (err instanceof LabRefused) this.endReason = this.endReason || err.code;
+      else {
+        this.endReason = this.endReason || 'error';
+        this.error = clip(maskText(err && err.message), 300);
+      }
+    } finally {
+      clearTimeout(this.timer);
+      let left = [];
+      if (this.place) {
+        try {
+          await this.place.closeAll();
+        } catch {
+          /* checked below */
+        }
+        left = this.place.leftovers();
+      }
+      try {
+        this.gate.assertClean();
+      } catch {
+        /* reported as placesLeft */
+      }
+      this.placesLeft = left.length + this.gate.places.size;
+      this.over = true;
+      this.status = ['genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped'].includes(this.endReason) ? 'done' : this.endReason ? 'failed' : 'done';
+      if (!this.endReason) this.endReason = 'done';
+      this.saveRun();
+      this.emit({ type: 'lab.end', status: this.status, reason: this.endReason, verified: this.counts.verified, doors: this.doors.size, best: this.bestScore, baseline: this.baselineScore, bestBranch: this.bestBranchId, gens: this.generations.length, placesLeft: this.placesLeft, ...(this.error ? { error: this.error } : {}), c: this.cascade() });
+      turnText = this.reportText();
+    }
+    return turnText;
+  }
+
+  // the branches of one generation: leap / deep / test over the models (a local model takes leap first, D6 (a));
+  // after stagnationLimit stagnant generations the last slot is an escape branch with the forbidden patterns
+  allocate(gen) {
+    const width = this.contract.budgets.branchWidth;
+    const models = this.slots.length ? this.slots : [{ modelRef: null, provider: '?', tier: 'frontier' }];
+    const local = models.filter((m) => m.tier === 'local');
+    const frontier = models.filter((m) => m.tier !== 'local');
+    const precise = frontier.length ? frontier : models; // deep / test: frontier models when there are any
+    const plan = [];
+    for (let i = 0; i < width; i++) {
+      const lens = DIVERGE_LENSES[i % DIVERGE_LENSES.length];
+      const m = lens === 'leap' && local.length ? local[(gen + i) % local.length] : precise[i % precise.length];
+      plan.push({ lens, kind: gen === 1 ? 'explore' : 'exploit', modelRef: m.modelRef, provider: m.provider, tier: m.tier, forbidden: [] });
+    }
+    if (this.stagnation >= this.contract.budgets.stagnationLimit && plan.length) {
+      const tried = [...new Set(this.branches.map((b) => b.approachTag).filter(Boolean))];
+      const forbidden = [...new Set([...this.doors.forbiddenPatterns(), ...tried])].slice(0, 40);
+      const last = plan[plan.length - 1];
+      Object.assign(last, { lens: 'leap', kind: 'escape', forbidden });
+    }
+    return plan;
+  }
+
+  door(branch, reason, stage, extra = {}) {
+    const d = this.doors.add({ gen: branch.gen, branchId: branch.id, targetSurface: branch.targetSurface || '', approachTag: branch.approachTag || branch.lens, failedAtStage: stage, reason, summary: extra.summary || branch.title || '', evidenceId: extra.evidenceId || null, refutedByProvider: extra.refutedByProvider || null, sameProvider: !!extra.sameProvider });
+    branch.status = 'failed';
+    branch.closedDoorId = d.id;
+    this.emit({ type: 'lab.door', id: d.id, branch: branch.id, reason: d.reason, stage, ...(d.sameProvider ? { sameProvider: true } : {}), c: this.cascade() });
+    return d;
+  }
+
+  async runBranch(gen, i, slot) {
+    const id = `g${gen}-b${i + 1}`;
+    try {
+      this.gate.openBranch({ id, gen, provider: slot.provider });
+    } catch (err) {
+      if (!(err instanceof LabRefused)) throw err;
+      this.emit({ type: 'lab.skip', branch: id, reason: err.code, c: this.cascade() });
+      if (err.code === 'branchLimit' && !this.endReason) {
+        this.endReason = 'branchLimit';
+        this.stop('branchLimit');
+      }
+      return;
+    }
+    const branch = { id, gen, lens: slot.lens, kind: slot.kind, modelRef: slot.modelRef, provider: slot.provider, tier: slot.tier, forbiddenPatterns: slot.forbidden, status: 'running', cascadeStage: 0, title: '', approachTag: '', targetSurface: '', evidenceIds: [], score: null };
+    this.branches.push(branch);
+    this.emit({ type: 'lab.branch', branch: id, gen, lens: branch.lens, kind: branch.kind, model: branch.modelRef, tier: branch.tier, forbidden: branch.forbiddenPatterns.length, c: this.cascade() });
+    let opened = false;
+    try {
+      const p = await this.place.open(id);
+      opened = true;
+      if (this.ac.signal.aborted) {
+        branch.status = 'stopped';
+        return;
+      }
+      const prompt = branchPrompt({ goal: this.goal, track: this.track, lens: branch.lens, kind: branch.kind, gen, closedDoors: this.doors.promptBlock(), forbidden: branch.forbiddenPatterns, notes: this.notes.slice(-5), best: this.bestScore });
+      this.prompts.set(id, prompt);
+      const out = await this.driver.diverge({ runId: this.id, gen, branch, prompt, root: p.root, signal: this.ac.signal, track: this.track, goal: this.goal });
+      if (this.ac.signal.aborted) {
+        branch.status = 'stopped';
+        return;
+      }
+      const claim = (out && out.claim) || null;
+      if (claim) Object.assign(branch, { title: clip(claim.title, 200), approachTag: clip(claim.approachTag, 80), targetSurface: clip(claim.targetSurface, 200) });
+      if (!claim && this.track === 'audit') {
+        this.door(branch, 'no_claim', STAGE.verify, { summary: 'no claim in the answer' });
+        return;
+      }
+      if (this.track === 'optimize') branch.files = (await this.place.collect(id)).files;
+      this.counts.candidates++;
+      // Cascade 4 first (fast-fail): the harness runs the tests, the benchmark or the PoC itself
+      branch.cascadeStage = 4;
+      const evId = `E-${String(this.evidence.size + 1).padStart(3, '0')}-${id}`;
+      const vr = await verify({ id: evId, branchId: id, root: p.root, contract: this.contract, track: this.track, claim, signal: this.ac.signal });
+      this.evidence.set(evId, vr.evidence);
+      branch.evidenceIds.push(evId);
+      writeJson(path.join(this.dir, 'evidence', `${evId}.json`), vr.evidence);
+      let reason = vr.reason;
+      try {
+        this.gate.recordEvidence({ id: evId, branchId: id, ok: vr.ok, evalDigest: vr.evidence.evalDigest, harnessExecuted: vr.evidence.harnessExecuted });
+      } catch (err) {
+        if (!(err instanceof LabRefused)) throw err;
+        reason = err.code === 'evalTampered' ? 'tamper_detected' : 'scope_denied';
+      }
+      if (this.ac.signal.aborted && !reason) reason = 'error';
+      if (!reason && this.track === 'optimize' && !this.better(vr.score, this.baselineScore)) reason = 'score_regressed';
+      branch.score = vr.score;
+      if (reason) {
+        this.emit({ type: 'lab.gate', branch: id, stage: 'verify', ok: false, reason, c: this.cascade() });
+        if (reason === 'tamper_detected') this.emit({ type: 'lab.tamper', branch: id, changed: (vr.evidence.changed || []).slice(0, 10), c: this.cascade() });
+        if (!this.ac.signal.aborted || reason !== 'error') this.door(branch, reason, STAGE.verify, { evidenceId: evId, summary: vr.evidence.metrics && vr.evidence.metrics.oralOnly ? `${branch.title || 'claim'} (no reproduction command: oral report only)` : branch.title });
+        else branch.status = 'stopped';
+        return;
+      }
+      this.counts.verifyPass++;
+      this.emit({ type: 'lab.gate', branch: id, stage: 'verify', ok: true, score: vr.score, c: this.cascade() });
+      // Cascade 2: another provider refutes (D2 (a): the same provider when there is no other, tagged)
+      branch.cascadeStage = 2;
+      const refuter = pickRefuter({ ref: branch.modelRef, provider: branch.provider }, this.refuters);
+      const rr = await refute({ driver: this.driver, runId: this.id, branch, claim: claim || { title: branch.title }, evidence: vr.evidence, refuter, goal: this.goal, track: this.track, signal: this.ac.signal, workspace: p.root });
+      const refId = `R-${id}`;
+      const rec = this.gate.recordRefute({ id: refId, evidenceId: evId, originProvider: branch.provider, refuterProvider: rr.refuterProvider, passed: rr.passed });
+      const finding = {
+        id: `F-${String(this.findings.length + 1).padStart(3, '0')}`,
+        gen,
+        title: branch.title || `${branch.lens} ${id}`,
+        severity: claim && claim.severity ? clip(claim.severity, 20) : '',
+        category: this.track,
+        summary: claim ? clip(claim.summary, 2000) : '',
+        state: 'candidate',
+        provenance: { originBranchId: id, lens: branch.lens, kind: branch.kind, originRef: branch.modelRef, originProvider: branch.provider, tier: branch.tier },
+        checks: { verify: { ok: true, evidenceId: evId, score: vr.score }, refutation: { id: refId, passed: rr.passed, verdict: rr.verdict, reason: rr.reason, refuterRef: rr.refuterRef, refuterProvider: rr.refuterProvider, sameProvider: rec.sameProvider } },
+        ...(rec.sameProvider ? { tags: ['same_provider'] } : {}),
+        evidenceId: evId,
+        reproPath: claim && claim.repro ? claim.repro : '',
+        expect: claim && claim.expect ? claim.expect : '',
+        branchId: id,
+      };
+      if (!rr.passed) {
+        finding.state = 'disputed';
+        this.findings.push(finding);
+        appendJsonl(path.join(this.dir, 'findings.jsonl'), finding);
+        this.emit({ type: 'lab.gate', branch: id, stage: 'refute', ok: false, reason: rr.verdict, ...(rec.sameProvider ? { sameProvider: true } : {}), c: this.cascade() });
+        this.door(branch, rr.verdict === 'known_spec' ? 'known_spec' : rr.verdict === 'not_reproduced' ? 'not_reproduced' : 'refuted_fp', STAGE.refute, { evidenceId: evId, refutedByProvider: rr.refuterProvider, sameProvider: rec.sameProvider, summary: `${branch.title || id}: ${rr.reason}` });
+        return;
+      }
+      this.counts.refutePass++;
+      this.emit({ type: 'lab.gate', branch: id, stage: 'refute', ok: true, ...(rec.sameProvider ? { sameProvider: true } : {}), c: this.cascade() });
+      // Cascade 6: the ledger takes only what the gate promotes (L2)
+      branch.cascadeStage = 6;
+      this.gate.promote({ findingId: finding.id, branchId: id, evidenceId: evId, refuteId: refId });
+      finding.state = 'verified';
+      this.findings.push(finding);
+      appendJsonl(path.join(this.dir, 'findings.jsonl'), finding);
+      this.counts.verified++;
+      branch.status = 'verified';
+      if (this.track === 'optimize' && this.better(vr.score, this.bestScore)) {
+        this.bestScore = vr.score;
+        this.bestBranchId = id;
+        this.emit({ type: 'lab.score', branch: id, score: vr.score, baseline: this.baselineScore, c: this.cascade() });
+      }
+      this.emit({ type: 'lab.finding', id: finding.id, branch: id, title: clip(maskText(finding.title), 120), severity: finding.severity, ...(rec.sameProvider ? { sameProvider: true } : {}), c: this.cascade() });
+    } catch (err) {
+      if (this.ac.signal.aborted) branch.status = 'stopped';
+      else this.door(branch, 'error', branch.cascadeStage || STAGE.verify, { summary: clip(maskText(err && (err.code || err.message)), 200) });
+    } finally {
+      if (opened) await this.place.close(id).catch(() => {});
+      writeJson(path.join(this.dir, 'branches', `${id}.json`), { ...branch, prompt: (this.prompts.get(id) || '').slice(0, 20000) });
+    }
+  }
+
+  saveRun() {
+    if (!this.made) return; // (a run refused before it started writes nothing)
+    try {
+      writeJson(path.join(this.dir, 'run.json'), this.record());
+    } catch {
+      /* the folder is gone */
+    }
+  }
+
+  // run.json (also what a restart reads to remove a cut-off run's places)
+  record() {
+    return {
+      id: this.id,
+      sessionId: this.sessionId,
+      turnId: this.turn ? this.turn.turnId : null,
+      track: this.track,
+      goal: this.goal,
+      status: this.over ? this.status : 'running',
+      endReason: this.endReason || null,
+      scopeDigest: this.contract ? this.contract.digest : null,
+      workspace: this.raw ? this.raw.workspace : null,
+      budgets: this.raw ? this.raw.budgets : null,
+      currentGen: this.gen,
+      bestBranchId: this.bestBranchId,
+      bestScore: this.bestScore,
+      baselineScore: this.baselineScore,
+      counts: this.counts,
+      closedDoors: this.doors.size,
+      placesLeft: this.over ? this.placesLeft : null,
+      repo: this.place && this.place.mode === 'git' ? this.place.repo : null,
+      places: this.place ? this.place.record : null,
+      adopted: this.adopted || null,
+      updatedAt: Date.now(),
+    };
+  }
+
+  // what the page and GameMaster read (GET /api/sessions/:id/lab)
+  snapshot() {
+    return {
+      id: this.id,
+      goal: this.goal,
+      track: this.track,
+      status: this.over ? this.status : 'running',
+      reason: this.endReason || null,
+      gen: this.gen,
+      maxGen: this.raw ? this.raw.budgets.maxGenerations : 0,
+      cascade: this.cascade(),
+      baselineScore: this.baselineScore,
+      bestScore: this.bestScore,
+      bestBranchId: this.bestBranchId,
+      branches: this.branches.map((b) => ({ id: b.id, gen: b.gen, lens: b.lens, kind: b.kind, model: b.modelRef, tier: b.tier, status: b.status, stage: b.cascadeStage, score: b.score, title: maskText(b.title), forbidden: (b.forbiddenPatterns || []).length })),
+      findings: this.findings.map((f) => ({ id: f.id, title: maskText(f.title), severity: f.severity, state: f.state, branch: f.branchId, sameProvider: !!(f.tags && f.tags.includes('same_provider')) })),
+      closedDoors: this.doors.list().map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
+      placesLeft: this.over ? this.placesLeft : null,
+      over: this.over,
+      adopted: this.adopted || null,
+    };
+  }
+
+  // the report state (report.js)
+  state() {
+    return { id: this.id, goal: this.goal, track: this.track, findings: this.findings, evidence: this.evidence, closedDoors: this.doors.list(), generations: this.generations, branches: this.branches, baselineScore: this.baselineScore, bestScore: this.bestScore, bestBranchId: this.bestBranchId };
+  }
+
+  // the turn's answer: what happened, in the page's language
+  reportText() {
+    const L = (k, v) => msg(this.lang, k, v);
+    const lines = [L('lab.report.head', { id: this.id, track: this.track, gens: this.generations.length, reason: L(`lab.reason.${this.endReason}`) })];
+    lines.push(L('lab.report.cascade', { candidates: this.counts.candidates, verify: this.counts.verifyPass, refute: this.counts.refutePass, verified: this.counts.verified, doors: this.doors.size }));
+    if (this.track === 'optimize' && this.baselineScore != null) lines.push(L('lab.report.score', { base: this.baselineScore, best: this.bestScore, branch: this.bestBranchId || '-' }));
+    for (const f of this.findings.filter((x) => x.state === 'verified').slice(0, 10)) lines.push(`- ${f.id} ${maskText(f.title)}${f.severity ? ` (${f.severity})` : ''}${f.tags && f.tags.includes('same_provider') ? ' [same_provider]' : ''}`);
+    if (this.error) lines.push(L('lab.report.error', { error: this.error }));
+    lines.push(L('lab.report.places', { n: this.placesLeft || 0 }));
+    return lines.join('\n');
+  }
+}
