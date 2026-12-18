@@ -3029,6 +3029,66 @@ class AssistantView {
     return t(`orch.sw.check.${ev.state === 'denied' || ev.state === 'refused' ? ev.state : 'stopped'}`, { cmd });
   }
 
+  // ── a LAB run (server/lab/run.js): one card that keeps the generation and the Cascade counts up to date, then one
+  // line per event that matters (a generation, Verified, a better score, tampering, the end). Every lab.* event
+  // carries the counts (ev.c), so the card's count line follows any of them
+  lab(ev) {
+    if (!this.lb || ev.type === 'lab.start') this.lb = { id: ev.run || '', card: null, stat: null };
+    const lb = this.lb;
+    if (ev.type === 'lab.start') {
+      if (this.ghostNow) {
+        lb.card = this.ghost('swarm');
+        return;
+      }
+      const card = document.createElement('div');
+      card.className = 'swarm-card lab-card';
+      card.dataset.lab = lb.id;
+      card.innerHTML = '<div class="sw-head"><b>LAB</b><span class="sw-goal"></span></div><div class="sw-place lab-meta"></div><div class="sw-place lab-cascade"></div>';
+      card.querySelector('.sw-goal').textContent = ev.goal || '';
+      const b = ev.budgets || {};
+      const models = (ev.models || []).map((m) => `${m.ref || '?'}${m.tier === 'local' ? ' (local)' : ''}`).join(', ');
+      card.querySelector('.lab-meta').textContent = [t(`orch.lab.track.${ev.track === 'optimize' ? 'optimize' : 'audit'}`), t('orch.lab.limits', { gens: b.maxGenerations || 0, width: b.branchWidth || 0, total: b.maxTotalBranches || 0, min: b.timeLimitMin || 0 }), t('orch.lab.protected', { n: ev.immutable || 0 }), models].filter(Boolean).join(' · ');
+      lb.card = card;
+      lb.stat = card.querySelector('.lab-cascade');
+      this.push(card, 'swarm');
+      this.labStat(ev);
+      return;
+    }
+    this.labStat(ev);
+    switch (ev.type) {
+      case 'lab.baseline':
+        this.swLine(t('orch.lab.baseline', { score: ev.score }), 'k-check', ev);
+        return;
+      case 'lab.gen':
+        this.swLine(t(ev.escape ? 'orch.lab.genEscape' : 'orch.lab.gen', { gen: ev.gen, max: ev.max, n: ev.branches || 0 }), ev.escape ? 'k-criteria' : 'k-criteria-item', ev);
+        return;
+      case 'lab.finding':
+        this.swLine(`★ ${t('orch.lab.finding', { id: ev.id || '', title: ev.title || '', sev: ev.severity || '-' })}${ev.sameProvider ? ` · ${t('orch.lab.sameProvider')}` : ''}`, 'k-check s-passed', ev);
+        return;
+      case 'lab.score':
+        this.swLine(t('orch.lab.score', { score: ev.score, base: ev.baseline == null ? '-' : ev.baseline, branch: ev.branch || '' }), 'k-check s-passed', ev);
+        return;
+      case 'lab.tamper':
+        this.swLine(t('orch.lab.tamper', { branch: ev.branch || '', files: (ev.changed || []).join(', ') || '-' }), 'k-check s-failed', ev);
+        return;
+      case 'lab.end': {
+        const known = ['done', 'genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped', 'error', 'baselineFailed', 'scopeNotApproved', 'cut'];
+        const why = known.includes(ev.reason) ? t(`orch.lab.reason.${ev.reason}`) : String(ev.reason || '');
+        this.swLine(`★ ${t('orch.lab.end', { why, verified: ev.verified || 0, doors: ev.doors || 0, left: ev.placesLeft || 0 })}`, `k-end s-${ev.status === 'done' ? 'done' : 'left'}`, ev);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  // the card's count line: generation and how many candidates passed each gate
+  labStat(ev) {
+    const c = ev && ev.c;
+    if (!c || !this.lb || !this.lb.stat || isGhost(this.lb.card)) return;
+    this.lb.stat.textContent = t('orch.lab.cascade', { gen: c.gen || 0, max: c.maxGen || 0, candidates: c.candidates || 0, verify: c.verifyPass || 0, refute: c.refutePass || 0, verified: c.verified || 0, doors: c.doors || 0 });
+  }
+
   // in an AGENT LOG: where a turn of the agent begins, and why it was woken
   swarmTurn(ev) {
     if (this.ghostNow) return this.ghost('swarm');
