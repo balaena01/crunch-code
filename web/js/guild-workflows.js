@@ -507,7 +507,6 @@ export class GuildWorkflows {
       h(
         'div.gd-wf-add-row',
         h('button.gd-add.gd-add-pipe', { type: 'button', on: { click: () => this.newPipelineWorkflow() } }, `+ ${t('guild.wf.pipeline.addNew')}`),
-        h('button.gd-add', { type: 'button', on: { click: () => this.newWorkflow() } }, `+ ${t('guild.wf.add')}`),
       ),
     );
     for (const src of ['global', 'project']) {
@@ -556,7 +555,7 @@ export class GuildWorkflows {
                     h('span.gd-tag.pipe', t('wf.badge.pipeline')),
                     needsSh ? h('span.gd-tag.sh', { class: shOk ? null : 'missing' }, t('wf.badge.sh')) : null,
                   )
-                : null,
+                : h('span.gd-li-tags', h('span.gd-tag.ro', t('guild.wf.legacyRaid'))),
               h('small', { 'data-bind': sel ? 'wf-flow' : null }, this.flowIcons(shown)),
               h('small.gd-li-meta', { 'data-bind': sel ? 'wf-meta' : null }, this.wfCounts(shown)),
               shown && shown.description ? h('small.gd-li-desc', { title: shown.description }, shown.description) : null,
@@ -575,10 +574,11 @@ export class GuildWorkflows {
 
   wfEditor(ed, it) {
     const key = it.key;
-    const ro = it.ro;
+    const isPipe = isPipelineWorkflow(it.wf);
+    const ro = it.ro || !isPipe; // legacy RAID (phases[]) workflows are read-only (D4(a))
     const d = ro ? { value: stripWf(it.wf) } : this.draft(key, () => stripWf(it.wf));
     if (!ro && !d.isNew && d.origId == null) d.origId = d.value.id;
-    if (isPipelineWorkflow(d.value)) return this.pipelineEditor(ed, it, d, key, ro);
+    if (isPipelineWorkflow(d.value)) return this.pipelineEditor(ed, it, d, key, it.ro);
     if (!isFormable(d.value)) this.ui.wfMode[key] = 'json';
     const mode = this.ui.wfMode[key] || 'form';
     if (mode === 'json' && this.ui.wfJson[key] == null) this.ui.wfJson[key] = JSON.stringify(d.value, null, 2);
@@ -589,17 +589,9 @@ export class GuildWorkflows {
     const flow = h('div.gd-flow', this.flowStrip(wf));
     const valid = h('div.gd-valid', { role: 'status' });
     const where = h('div.gd-wf-where', { title: it.file || '' }, this.wfWhere(wf.id, it.source));
-    // "Start a PARTY with this workflow": the saved one, in the session open now (not GameMaster's: it has no lever)
-    const useBtn = it.isNew ? null : h('button.chip.mini.gd-wf-use', { type: 'button', on: { click: () => this.onUseWorkflow && this.onUseWorkflow(it.wf.id) } }, `⚔ ${t('guild.wf.use')}`);
-    const syncUse = () => {
-      if (!useBtn) return;
-      const s = this.getSession() || {};
-      const ws = this.wfWorkspace();
-      const wsMismatch = it.source === 'project' && !!ws && !!s.workspace && normPath(ws) !== normPath(s.workspace);
-      const why = this.demo || !this.onUseWorkflow ? t('guild.wf.useDemo') : !s.id || s.kind === 'gm' ? t('guild.wf.useNoSession') : wsMismatch ? t('guild.wf.pipeline.runOtherFolder') : this.isDirty(key) ? t('guild.wf.useSaveFirst') : '';
-      useBtn.disabled = !!why;
-      useBtn.title = why || t('guild.wf.useHelp');
-    };
+    // Legacy RAID launch is retired (D1(a)/D4(a)): view-only (deletion of global legacy files remains allowed)
+    const useBtn = null;
+    const syncUse = () => {};
     let jsonTa = null;
     let prev = null;
     const paint = () => {
@@ -633,7 +625,7 @@ export class GuildWorkflows {
       h('span.gd-ed-ico', ro ? '🔒' : '🗺'),
       h('div.gd-ed-title', titleOut, idOut),
       ro
-        ? h('span.gd-tag.ro', { title: t('guild.wf.projectHelp') }, `🔒 ${t('guild.wf.readOnly')}`)
+        ? h('span.gd-tag.ro', { title: t('guild.wf.legacyRaidHelp') }, `🔒 ${t('guild.wf.legacyRaid')}`)
         : it.isNew
           ? h('span.gd-tag', `✦ ${t('guild.wf.newTag')}`)
           : h('span.gd-tag', { title: it.source === 'project' ? t('guild.wf.projectHelp') : t('guild.wf.globalHelp') }, it.source === 'project' ? t('guild.wf.project') : t('guild.wf.global')),
@@ -646,8 +638,7 @@ export class GuildWorkflows {
         (m) => this.setWfMode(key, m, d, ro),
       ),
       useBtn,
-      h('button.chip.mini', { type: 'button', title: t('guild.wf.duplicateHelp'), on: { click: () => this.newWorkflow(d.value) } }, `⧉ ${t('guild.wf.duplicate')}`),
-      !ro && !it.isNew ? this.armButton(`🗑 ${t('guild.delete')}`, t('guild.deleteConfirm'), () => this.deleteWorkflow(key, d.origId || wf.id)) : null,
+      !it.ro && !it.isNew ? this.armButton(`🗑 ${t('guild.delete')}`, t('guild.deleteConfirm'), () => this.deleteWorkflow(key, wf.id)) : null,
       it.isNew
         ? h(
             'button.chip.mini.danger',
@@ -790,7 +781,7 @@ export class GuildWorkflows {
     ed.append(prev);
     paint();
 
-    if (ro) this.foot.replaceChildren(h('span.gd-hint', `🔒 ${t('guild.wf.projectFoot')}`), h('span.gd-spacer'), h('button.chip', { type: 'button', on: { click: () => this.newWorkflow(d.value) } }, `⧉ ${t('guild.wf.duplicate')}`));
+    if (ro) this.foot.replaceChildren(h('span.gd-hint', `🔒 ${t('guild.wf.legacyRaidHelp')}`));
     else this.saveBar(key, () => this.saveWorkflow(key));
   }
 

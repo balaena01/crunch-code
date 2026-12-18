@@ -1360,7 +1360,7 @@ export async function gmUnitChecks({ check }) {
     c(!fancy.length && wfSave && J(wfSave.inputSchema.required) === J(['id', 'scope']) && J(wfSave.inputSchema.properties.scope.enum) === J(['global', 'project']) && wfTask && wfTask.required.includes('type') && wfTask.properties.dependsOn.type === 'array' && wfSave.inputSchema.properties.steps && wfSave.inputSchema.properties.steps.type === 'array', `no tool's schema uses anyOf, oneOf or $ref (${J(fancy)}); workflow_save takes id, scope (global | project), and phases or steps`);
     const send = T.MCP_TOOLS.find((x) => x.name === 'session_send');
     const pm = send && send.inputSchema.properties.party;
-    c(pm && J(pm.properties.mode.enum) === J(['draft', 'auto', 'manual', 'swarm', 'lab', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: draft | auto | manual | swarm | lab | off, workflow } (${J(pm && pm.properties.mode.enum)})`);
+    c(pm && J(pm.properties.mode.enum) === J(['swarm', 'lab', 'off']) && pm.required.includes('mode') && T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.party, `session_send and session_create take party { mode: swarm | lab | off } (${J(pm && pm.properties.mode.enum)})`);
     const crGrp = T.MCP_TOOLS.find((x) => x.name === 'session_create').inputSchema.properties.group;
     const setGrp = T.MCP_TOOLS.find((x) => x.name === 'session_set').inputSchema.properties.group;
     const listGrp = T.MCP_TOOLS.find((x) => x.name === 'sessions_list').inputSchema.properties.group;
@@ -2699,44 +2699,16 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       await until(async () => !(await meta(id)).running, 20000);
     };
     try {
-      // 1. the list; DRAFT with the workflow: a usual send in EDIT; the child's RAID waits in PARTY SELECT, its plan the
-      //    workflow's two tasks; its PARTY lever is on
+      // 1. workflows_list still lists saved workflows; legacy RAID modes (draft, auto, manual) are retired and refused
       await quiet();
       const n0 = (await record(gmId)).turns.length;
       await turn(gmId, 'a raid [gm-party] list mode=draft workflow=release-check title="raid draft"');
       const [t] = (await gmTurnsAfter(n0, 30000)) || [];
       const text = said(t);
-      const k = await newKid('raid draft');
-      const g = k ? await until(async () => ((await meta(k.id)).pendings || []).some((p) => p.kind === 'party') && (await orchOf(k.id)).gate, 30000) : null;
-      const km = k ? await meta(k.id) : null;
       c(/workflows_list: ok \| <session-output[^>]*>[^]*"id":"project:release-check"[^]*"phases":1,"tasks":2/.test(text), `workflows_list lists the folder's release-check (1 phase, 2 tasks), as data ${text.slice(0, 260)}`);
-      c(t && /session_send: ok \| [^\n]*"party":\{"mode":"draft","workflow":"project:release-check"\}[^\n]*PARTY SELECT waits for the user/.test(text) && t.events.some((e) => e.type === 'approval.auto' && e.tool === 'gm:session_send') && !t.events.some((e) => e.type === 'approval.request'), `DRAFT with a workflow: a usual send in EDIT (no question), and it says PARTY SELECT waits for the user ${text.slice(text.indexOf('session_send'), text.indexOf('session_send') + 300)}`);
-      c(g && g.authority === 2 && g.plannerSource === 'workflow' && (g.tasks || []).length === 2 && km.orch.enabled === true && km.orch.kind === 'raid' && km.orch.authority === 2 && km.orch.workflowId === 'project:release-check', `the child's turn is a DRAFT RAID whose plan is the workflow, waiting in PARTY SELECT; its lever: ${J(km && km.orch)} (${J(g && { authority: g.authority, source: g.plannerSource, tasks: (g.tasks || []).length })})`);
-      if (k) await settle(k.id);
+      c(/RAID modes \(draft, auto, manual\) are retired/.test(text), `legacy RAID draft is refused with guidance toward swarm/lab/workflow_run ${text.slice(0, 300)}`);
 
-      // 2. AUTO: deferred every time (GameMaster in EDIT), with what it does; allowed, the server sends it once and it
-      //    starts with no PARTY SELECT
-      const U = await deferTurn('go [gm-party] mode=auto workflow=release-check title="raid auto"');
-      const ev1 = U.ev;
-      const U2 = await answerDeferred(U.p, 'allow');
-      const k1 = await newKid('raid auto');
-      // (live, or from the turn's events once it ended: a RAID of two reading tasks on the mock can end fast)
-      const r1 = k1
-        ? await until(async () => {
-            const o = await orchOf(k1.id);
-            if (o.run && o.run.plan && o.run.plan.source) return { authority: o.run.authority, source: o.run.plan.source, auto: o.run.authority === 1 };
-            const done = (await record(k1.id)).turns.find((x) => x.kind === 'orch');
-            if (!done) return null;
-            const ev = (type) => (done.events || []).find((e) => e.type === type) || {};
-            return { authority: (ev('orch.start').run || {}).authority, source: ev('orch.plan').source, auto: !!ev('orch.party').auto };
-          }, 30000)
-        : null;
-      const gate1 = k1 ? ((await meta(k1.id)).pendings || []).some((p) => p.kind === 'party') : true;
-      c(U.t && /session_send: ok \| Deferred/.test(said(U.t)) && ev1 && ev1.tool === 'gm:session_send' && ev1.risk === 'high' && ev1.noAlways === true && /PARTY AUTO/.test(J(ev1)) && /PARTY AUTO: 計画とチームが、PARTY SELECT で確かめずにすぐ始まる/.test(J(ev1)), `AUTO is deferred every time, also in EDIT, never with ALWAYS, and the card says what it does, in the page's language (${J(ev1 && { tool: ev1.tool, risk: ev1.risk, target: ev1.target, note: ev1.note })})`);
-      c(r1 && r1.authority === 1 && r1.source === 'workflow' && r1.auto && !gate1 && U2.st && U2.st.state === 'done' && /Crunch Code ran it once\. Its result: \{/.test(U2.text), `allowed, the server sends it once: the child's RAID starts as AUTO from the workflow, with no PARTY SELECT (${J(r1)})`);
-      if (k1) await settle(k1.id);
-
-      // 3. SWARM: deferred every time; refused, nothing is sent and the lever stays off
+      // 2. SWARM: deferred every time; refused, nothing is sent and the lever stays off
       const W = await deferTurn('swarm [gm-party] mode=swarm title="swarm kid"');
       const ev2 = W.ev;
       const W2 = await answerDeferred(W.p, 'deny');
@@ -2744,9 +2716,9 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       const r2 = k2 ? await record(k2.id) : null;
       c(ev2 && ev2.risk === 'high' && /SWARM/.test(ev2.target || '') && /^SWARM: /.test(ev2.note || '') && !/試用|trial/i.test(`${ev2.target || ''} ${ev2.note || ''}`) && W2.st && W2.st.state === 'refused' && r2 && r2.turns.length === 0 && !r2.session.orch.enabled, `SWARM is deferred every time; refused, no turn and the lever stays off (${J(ev2 && ev2.target)})`);
 
-      // 4. refused before anything: MANUAL with a workflow, an unknown workflow, an unknown mode
+      // 3. refused before anything: retired RAID modes (auto, manual) and unknown mode
       const n3 = (await record(gmId)).turns.length;
-      for (const how of ['mode=manual workflow=release-check', 'mode=draft workflow=nope', 'mode=wild']) {
+      for (const how of ['mode=auto workflow=release-check', 'mode=manual', 'mode=wild']) {
         await quiet();
         const nb = (await record(gmId)).turns.length;
         await turn(gmId, `bad [gm-party] on=${k2 ? k2.seq : 0} ${how} title="swarm kid"`);
@@ -2754,30 +2726,22 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       }
       await quiet();
       const bad = (await record(gmId)).turns.slice(n3).filter((x) => x.display && /^bad /.test(x.display.text)).map(said).join('\n');
-      c(/MANUAL starts with no tasks/.test(bad) && /No workflow "nope"[^\n]*project:release-check/.test(bad) && /party\.mode is draft/.test(bad) && k2 && (await record(k2.id)).turns.length === 0, `refused with the reason: MANUAL with a workflow, an unknown workflow (with the ones there are), an unknown mode ${bad.replace(/\n/g, ' ').slice(0, 300)}`);
+      c(/RAID modes \(draft, auto, manual\) are retired/.test(bad) && /party\.mode is swarm, lab or off/.test(bad) && k2 && (await record(k2.id)).turns.length === 0, `refused with the reason: retired RAID modes and unknown mode ${bad.replace(/\n/g, ' ').slice(0, 300)}`);
 
-      // 5. the lever from session_create: a task sent without party is refused, naming the lever (nothing starts); sent
-      //    with party draft, a DRAFT RAID; sessions_list shows the lever; party off: a normal turn, the lever off
+      // 4. the lever from session_create (mode=swarm): a task sent without party is refused; sessions_list shows the lever; party off runs normal turn
       await quiet();
       const n4 = (await record(gmId)).turns.length;
-      await turn(gmId, 'made for it [gm-party] via=create mode=draft title="lever kid"');
+      await turn(gmId, 'made for it [gm-party] via=create mode=swarm title="lever kid"');
       const [t4] = (await gmTurnsAfter(n4, 30000)) || [];
       const k4 = await newKid('lever kid');
       const k4r = k4 ? await record(k4.id) : null;
-      c(t4 && /session_create: ok \| [^\n]*"party":\{"mode":"draft"\}[^\n]*Every task you send to it must say its form/.test(said(t4)) && new RegExp(`session_send: refused \\| #${k4 ? k4.seq : 0}'s PARTY lever is on: PARTY DRAFT\\. Say this turn's form: party \\{ mode: "draft" \\}[^\\n]*party \\{ mode: "off" \\}`).test(said(t4)) && k4r && k4r.turns.length === 0 && !k4r.session.running, `session_create with party sets the lever; a task sent without party is refused, naming the lever, and nothing starts ${said(t4).slice(said(t4).indexOf('session_send'), said(t4).indexOf('session_send') + 220)}`);
-      await quiet();
-      const n4b = (await record(gmId)).turns.length;
-      await turn(gmId, `again [gm-party] on=${k4 ? k4.seq : 0} mode=draft title="lever kid"`);
-      await gmTurnsAfter(n4b, 30000);
-      const g4 = k4 ? await until(async () => ((await meta(k4.id)).pendings || []).some((p) => p.kind === 'party'), 30000) : null;
-      c(g4, 'sent with party draft, it is a RAID waiting in PARTY SELECT');
-      if (k4) await settle(k4.id);
+      c(t4 && /session_create: ok \| [^\n]*"party":\{"mode":"swarm"/.test(said(t4)) && new RegExp(`session_send: refused \\| #${k4 ? k4.seq : 0}'s PARTY lever is on: SWARM[^\\n]*party \\{ mode: "off" \\}`).test(said(t4)) && k4r && k4r.turns.length === 0 && !k4r.session.running, `session_create with party sets the lever; a task sent without party is refused, naming the lever, and nothing starts ${said(t4).slice(said(t4).indexOf('session_send'), said(t4).indexOf('session_send') + 220)}`);
       await quiet();
       const n5 = (await record(gmId)).turns.length;
       await turn(gmId, 'list [gm-list]');
       const [t5] = (await gmTurnsAfter(n5, 20000)) || [];
       const row5 = (said(t5).match(/"title":"lever kid"(?:(?!"title":)[^])*/) || [''])[0];
-      c(/"party":\{"mode":"draft"\}/.test(row5), `sessions_list shows a session's PARTY lever ${row5.slice(0, 400)}`);
+      c(/"party":\{"mode":"swarm"/.test(row5), `sessions_list shows a session's PARTY lever ${row5.slice(0, 400)}`);
       await quiet();
       const n6 = (await record(gmId)).turns.length;
       // (the quick task of [gm-create]; any BOSS it meets is denied, and the turn is waited for to its end)
@@ -3396,77 +3360,12 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     }
   });
   async function partyWatched() {
-    // 1. DRAFT: PARTY SELECT waits; boss_detail reads the plan (each task, what it waits for, the worker proposed)
+    // Legacy GM RAID launch is retired (D1(a)): confirm draft/auto are refused while party_read stays available for SWARM/LAB
     await quiet();
-    let n = (await record(gmId)).turns.length;
-    await turn(gmId, 'plan it [gm-party] mode=draft title="watch raid" task="check the release [tasks: research, implement]"');
-    await gmTurnsAfter(n, 30000);
-    const k = await kidOf('watch raid');
-    const gate = k ? await until(async () => ((await meta(k.id)).pendings || []).find((p) => p.kind === 'party'), 30000) : null;
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, `read the plan [gm-detail:${k ? k.seq : 0}:${gate ? gate.id : 'g1'}]`);
+    const n = (await record(gmId)).turns.length;
+    await turn(gmId, 'plan it [gm-party] mode=draft title="watch raid" task="check the release"');
     const [t1] = (await gmTurnsAfter(n, 20000)) || [];
-    const plan = quoted(said(t1), 'boss_detail');
-    c(plan && plan.kind === 'PARTY SELECT' && plan.authority === 'DRAFT' && plan.tasks.length === 2 && plan.tasks[0].id === 't1' && plan.tasks[1].type === 'implement' && J(plan.tasks[1].waitsFor) === J(['t1']) && plan.tasks.every((x) => typeof x.worker === 'string' && x.worker && Array.isArray(x.proposed) && x.proposed.length > 0) && /Read only/.test(plan.note), `boss_detail reads PARTY SELECT's plan: the tasks, what each waits for, the workers proposed; read only (${J(plan && plan.tasks.map((x) => [x.id, x.type, x.waitsFor, x.worker, x.proposed]))})`);
-    c(k && ((await meta(k.id)).pendings || []).some((p) => p.kind === 'party' && gate && p.id === gate.id), 'PARTY SELECT still waits for the user: GameMaster only read it');
-    if (k) await stopTurn(k.id);
-    // 2. AUTO with a task that fails on every attempt: the failure wakes GameMaster (or goes into its running turn);
-    //    the end comes with the RAID's numbers
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, 'go [gm-party] mode=auto title="fail raid" task="check it [tasks: research, research] [fail:t1]"');
-    const q1 = await gmWaiting();
-    if (q1) await request('POST', '/api/approval', { id: q1.id, decision: 'allow' });
-    const kf = await kidOf('fail raid');
-    const fail = await partyNotice(n, 'taskFailed');
-    const endN = await until(async () => {
-      for (const t of (await record(gmId)).turns.slice(n)) {
-        const x = ((t.display && t.display.notices) || []).find((y) => y.k === 'end' && y.pt && kf && y.n === kf.seq);
-        if (x) return x;
-      }
-      return null;
-    }, 40000);
-    c(fail && fail.hit.pkind === 'raid' && /^t1/.test(fail.hit.detail), `a failed RAID task wakes GameMaster: a notice of its own (${J(fail && fail.hit)})`);
-    c(endN && endN.pt.kind === 'raid' && endN.pt.failed >= 1 && endN.pt.total === 2, `the RAID's end comes with its numbers (${J(endN && endN.pt)})`);
-    if (kf) await stopTurn(kf.id);
-    // 3. a task that hangs: party_read and the TODO's line (meta.party) count the same; party_cancel_task is asked
-    //    every time and stops it
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, 'go [gm-party] mode=auto title="hang raid" task="look [tasks: research] [hang:t1]"');
-    const q2 = await gmWaiting();
-    if (q2) await request('POST', '/api/approval', { id: q2.id, decision: 'allow' });
-    await gmTurnsAfter(n, 30000);
-    const kh = await kidOf('hang raid');
-    const running = kh ? await until(async () => ((await meta(kh.id)).party || {}).running >= 1, 30000) : null;
-    await quiet();
-    n = (await record(gmId)).turns.length;
-    await turn(gmId, `how far [gm-party-read:${kh ? kh.seq : 0}]`);
-    const [t3] = (await gmTurnsAfter(n, 20000)) || [];
-    const view = quoted(said(t3), 'party_read');
-    const line = kh ? (await meta(kh.id)).party : null;
-    c(running && view && view.kind === 'raid' && view.running === true && counts(view.progress) === counts(line) && view.tasks.length === 1 && view.tasks[0].id === 't1' && view.tasks[0].status === 'dispatched' && view.tasks[0].worker && view.progress.running === 1, `party_read: the RAID's progress and tasks (state, worker); the same counts as the TODO's line (${counts(view && view.progress)} / ${counts(line)})`);
-    // (deferred: the card waits; allowed, the server runs it once and the notice gives its result)
-    const X = await deferTurn(`stop it [gm-cancel:${kh ? kh.seq : 0}:t1]`);
-    const ask = X.ev;
-    const X2 = await answerDeferred(X.p, 'allow');
-    const out = (() => {
-      try {
-        return JSON.parse((/Its result: (\{[^\n]*?\}) Tell the user/.exec(X2.text) || [])[1] || 'null');
-      } catch {
-        return null;
-      }
-    })();
-    const stopped = kh ? await until(async () => {
-      const o = (await request('GET', `/api/sessions/${kh.id}/orch`)).json;
-      const t = o && o.run ? (o.run.tasks || []).find((x) => x.id === 't1') : null;
-      if (t) return t.status === 'cancelled' ? t : null;
-      const rec = (await record(kh.id)).turns.find((x) => x.kind === 'orch');
-      return rec && rec.orch && (rec.orch.tasks || []).some((x) => x.id === 't1' && x.status === 'cancelled') ? true : null;
-    }, 20000) : null;
-    c(X.t && /party_cancel_task: ok \| Deferred/.test(said(X.t)) && ask && ask.tool === 'gm:party_cancel_task' && ask.risk === 'high' && ask.noAlways === true && /t1/.test(ask.target) && /待つタスクも止まる/.test(ask.note || '') && out && out.task === 't1' && out.stopped === true && stopped, `party_cancel_task: deferred every time (never ALWAYS), with what it stops; allowed, the server stops t1 once (${J(ask && { target: ask.target, risk: ask.risk })} ${J(out)})`);
-    if (kh) await stopTurn(kh.id);
+    c(/RAID modes \(draft, auto, manual\) are retired/.test(said(t1)), 'GM RAID launch is retired in partyWatched');
     await quiet();
   }
 

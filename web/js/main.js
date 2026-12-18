@@ -25,7 +25,8 @@ import { EquipStore, EquipMenu, paintEquipChip } from './equipments.js';
 import { t, applyStatic } from './i18n.js';
 import { PartySelect, PARTY_DEMO } from './party.js';
 import { showPopover, hidePopover, closeOnOutside, openPopover } from './popover.js';
-import { OrchMenu, WorkerLog, SWARM } from './orch.js';
+import { OrchMenu, WorkerLog, SWARM, LAB, orchLevel } from './orch.js';
+import { openLabSetup, openLabDetail, notifyLabEvent, downloadLabReport, adoptLabBranch } from './lab-ui.js';
 import './radar.js';
 import { startIconizer, plain, ic } from './icons.js';
 import { Kujira } from './kujira.js';
@@ -913,7 +914,10 @@ function viewEvent(v, ev) {
       // a Swarm's board (server/swarm/run.js): its card and one line per event
       if (ev.type.startsWith('swarm.')) v.swarm(ev);
       // a LAB run (server/lab/run.js): its card with the Cascade counts, and a line per event that matters
-      else if (ev.type.startsWith('lab.')) v.lab(ev);
+      else if (ev.type.startsWith('lab.')) {
+        v.lab(ev);
+        notifyLabEvent(ev);
+      }
       // the SAVE POINT of a Swarm or a RAID (server/swarm/savepoint.js): its check, what it recorded, what went back
       else if (ev.type.startsWith('savepoint.')) v.savepoint(ev);
       break;
@@ -1190,6 +1194,43 @@ transcript.el.addEventListener('click', (e) => {
   workerLog.open({ sessionId: focusId, runId, agent, label: `🐝 ${agent}`, model: chip ? (chip.querySelector('small') || {}).textContent || '' : '', icon: '🐝', live, status: chip ? chip.dataset.state : 'idle' });
 });
 
+// LAB card actions in the LOG: open 4-tab detail, 1-click report export, 1-click optimize adopt
+transcript.el.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-lab-act]');
+  if (!b || !transcript.el.contains(b) || !focusId) return;
+  const act = b.dataset.labAct;
+  const runId = b.dataset.labRun || (b.closest('.lab-card') && b.closest('.lab-card').dataset.lab) || null;
+  sfx.init();
+  if (act === 'open') {
+    openLabDetail({
+      sessionId: focusId,
+      runId,
+      sfx,
+      toast,
+      onFixFinding: async (finding) => {
+        const s = hub.get(focusId);
+        if (s && orchLevel(s, orchConfig) === LAB.id) await pickOrch({ enabled: false });
+        const lines = [
+          t('party.lab.fix.promptHead', { id: finding.id || '-', title: finding.title || '' }),
+          finding.severity ? `Severity: ${finding.severity}` : '',
+          finding.summary ? `Summary: ${finding.summary}` : '',
+          finding.reproPath ? `Repro: ${finding.reproPath}` : '',
+          finding.evidenceExcerpt ? `Evidence:\n${finding.evidenceExcerpt}` : '',
+        ].filter(Boolean);
+        const inp = $('input');
+        inp.value = lines.join('\n');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.focus();
+        toast(t('party.lab.fix.ready', { id: finding.id || '-' }), C.mint);
+      },
+    });
+  } else if (act === 'md' || act === 'json') {
+    downloadLabReport(focusId, runId, act, toast);
+  } else if (act === 'adopt') {
+    adoptLabBranch(focusId, runId, null, { toast, sfx });
+  }
+});
+
 function newTurn({ view, info, startWall, turnId = null, sessionId = null, live = true }) {
   return {
     view,
@@ -1241,6 +1282,31 @@ async function runTurn(text, info) {
   const wfCmd = !REPLAY && !attachments.items.length ? parseWorkflowCommand(text) : null;
   if (wfCmd) {
     launchWorkflowUi({ workflowId: wfCmd.workflowId, objective: wfCmd.objective });
+    return;
+  }
+  const curS = focusId ? hub.get(focusId) : null;
+  if (!REPLAY && curS && orchLevel(curS, orchConfig) === LAB.id) {
+    // Keep the typed goal in the input until the user confirms the Scope Contract card
+    $('input').value = text;
+    openLabSetup(curS, {
+      initialGoal: text,
+      sfx,
+      toast,
+      onSaveOrch: (o) => pickOrch(o),
+      onStarted: (res, goal) => {
+        $('input').value = '';
+        dropDraft(curS.id);
+        attachments.clear();
+        if (focusId === curS.id && res && res.turnId) {
+          transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
+          transcript.addUser(goal, info, [], { at: Date.now() });
+          setBusy(true);
+          if (!turn || turn.turnId !== res.turnId) {
+            attachRun(curS.id, { turnId: res.turnId, startedAt: Date.now(), display: { text: goal, info } }, { own: true, info });
+          }
+        }
+      },
+    });
     return;
   }
   sfx.send();
@@ -1342,7 +1408,7 @@ const showSteer = (s) => busy && !REPLAY && !!s?.canSteer;
 function gmEnterMode(s) {
   if (!busy || REPLAY || s?.kind !== 'gm') return '';
   if (questionWaiting(s)) return 'answer';
-  return showSteer(s) && s.steerKind !== 'desk' && s.steerKind !== 'board' ? 'tell' : '';
+  return showSteer(s) && s.steerKind !== 'desk' && s.steerKind !== 'board' && s.steerKind !== 'lab' ? 'tell' : '';
 }
 
 async function sendWhileBusy(text, { steer = false } = {}) {
@@ -1412,7 +1478,7 @@ function renderQueue(s = hub.get(focusId), extra = null) {
   const held = s && s.queueHold && q.length ? s.queueHold : null;
   // while the running turn takes words mid-turn (meta.canSteer), each row can be told to it now, by the same way as
   // the TELL NOW button: TELL NOW, ASK during a RAID (the desk), TO BOARD during a Swarm (queueAct 'steer')
-  const tell = busy && !REPLAY && s && s.canSteer ? (s.steerKind === 'desk' || s.steerKind === 'board' ? s.steerKind : 'steer') : '';
+  const tell = busy && !REPLAY && s && s.canSteer ? (s.steerKind === 'desk' || s.steerKind === 'board' || s.steerKind === 'lab' ? s.steerKind : 'steer') : '';
   const key = JSON.stringify([busy, tell, queueNoteText, held && held.at, q.map((x) => [x.id, x.text || '', attachCount(x), !!x.manualOnly])]);
   if (key === queueKey) return;
   queueKey = key;
@@ -1451,7 +1517,7 @@ function renderQueue(s = hub.get(focusId), extra = null) {
     if (go) go.textContent = t('main.queue.sendNow');
     const now = row.querySelector('[data-act="steer"]');
     if (now) {
-      now.textContent = t(tell === 'desk' ? 'main.desk.btn' : tell === 'board' ? 'main.queue.toBoard' : 'html.steer.label');
+      now.textContent = t(tell === 'desk' ? 'main.desk.btn' : tell === 'board' ? 'main.queue.toBoard' : tell === 'lab' ? 'main.lab.btn' : 'html.steer.label');
       now.title = t('main.queue.steerTitle');
     }
     return row;
@@ -3123,7 +3189,7 @@ function paintSendBtn() {
   const changed = send.dataset.shown !== key;
   if (changed) {
     send.dataset.shown = key;
-    const label = busy ? '<span></span>' : lv === SWARM.id ? 'SWARM ▶' : lv ? 'RAID ▶' : 'SEND';
+    const label = busy ? '<span></span>' : lv === LAB.id ? 'LAB ▶' : lv === SWARM.id ? 'SWARM ▶' : 'SEND';
     send.innerHTML = tell ? label : `${label}<small class="kb-only">Ctrl + ⏎</small>`;
     if (busy) send.querySelector('span').textContent = t('main.queue.btn');
     send.title = busy ? t(mode === 'answer' ? 'ask.input.hint' : tell ? 'main.queue.gmTitle' : 'main.queue.btnTitle') : '';
@@ -3143,14 +3209,13 @@ function paintSendBtn() {
     stop.title = bgOnly ? t('main.bg.stopTitle') : '';
     stop.classList.toggle('bg', bgOnly);
   }
-  // during a RAID the button is ASK: the question goes to the session's own agent (the desk); during a Swarm it is
-  // WRITE ON BOARD: "@B …" for agent B, no "@" for everyone (server/swarm/host.js post)
-  const kind = s && (s.steerKind === 'desk' || s.steerKind === 'board') ? s.steerKind : 'steer';
+  // during a RAID the button is ASK (desk); during a Swarm it is WRITE ON BOARD (board); during a LAB it is TELL LAB (lab)
+  const kind = s && (s.steerKind === 'desk' || s.steerKind === 'board' || s.steerKind === 'lab') ? s.steerKind : 'steer';
   if (changed || steer.dataset.kind !== kind) {
     steer.dataset.kind = kind;
-    steer.querySelector('span').textContent = t(kind === 'desk' ? 'main.desk.btn' : kind === 'board' ? 'main.board.btn' : 'html.steer.label');
+    steer.querySelector('span').textContent = t(kind === 'desk' ? 'main.desk.btn' : kind === 'board' ? 'main.board.btn' : kind === 'lab' ? 'main.lab.btn' : 'html.steer.label');
     steer.querySelector('small').textContent = tell ? 'Ctrl + ⏎' : 'Ctrl + ⇧ + ⏎';
-    const title = kind === 'desk' ? 'main.desk.btnTitle' : kind === 'board' ? 'main.board.btnTitle' : 'html.steer.title';
+    const title = kind === 'desk' ? 'main.desk.btnTitle' : kind === 'board' ? 'main.board.btnTitle' : kind === 'lab' ? 'main.lab.btnTitle' : 'html.steer.title';
     steer.title = t(mode === 'answer' ? 'ask.input.hint' : tell ? 'main.steer.gmTitle' : title);
   }
 }
@@ -3176,12 +3241,14 @@ function paintInputHint() {
       $('input').placeholder = t('main.input.busyGm');
       return;
     }
-    $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : s.steerKind === 'board' ? 'Board' : 'Steer') : ''}`);
+    $('input').placeholder = t(`main.input.busy${kind}${!rest && s && s.canSteer ? (s.steerKind === 'desk' ? 'Desk' : s.steerKind === 'board' ? 'Board' : s.steerKind === 'lab' ? 'Lab' : 'Steer') : ''}`);
     return;
   }
   const fs0 = hub.get(focusId);
+  const lvNow = Number($('btn-send').dataset.raid || 0);
   if (fs0 && fs0.kind === 'gm') $('input').placeholder = t(phone ? 'gmaster.input.hintTouch' : 'gmaster.input.hint');
-  else if (Number($('btn-send').dataset.raid || 0) === SWARM.id) $('input').placeholder = t(`party.input.swarm${kind}`);
+  else if (lvNow === LAB.id) $('input').placeholder = t(`party.input.lab${kind}`);
+  else if (lvNow === SWARM.id) $('input').placeholder = t(`party.input.swarm${kind}`);
   else $('input').placeholder = t(`${raid ? 'party' : 'html'}.input.placeholder${kind}`);
 }
 
@@ -3204,6 +3271,33 @@ const orchMenu = new OrchMenu(orchMenuEl, {
   onSwarm: async (sw) => {
     await pickOrch({ swarm: sw });
     if (orchMenu.isOpen) orchMenu.open(hub.get(focusId), orchConfig);
+  },
+  onLab: async (lb) => {
+    await pickOrch({ lab: lb });
+    if (orchMenu.isOpen) orchMenu.open(hub.get(focusId), orchConfig);
+  },
+  onLabConfigure: (s) => {
+    const target = s || hub.get(focusId);
+    if (!target) return;
+    openLabSetup(target, {
+      initialGoal: $('input').value.trim(),
+      sfx,
+      toast,
+      onSaveOrch: (o) => pickOrch(o),
+      onStarted: (res, goal) => {
+        $('input').value = '';
+        dropDraft(target.id);
+        attachments.clear();
+        if (focusId === target.id && res && res.turnId) {
+          transcript.el.querySelectorAll('.msg.sys.empty-hint').forEach((n) => n.remove());
+          transcript.addUser(goal, { power: 0, mult: 1, lines: 0 }, [], { at: Date.now() });
+          setBusy(true);
+          if (!turn || turn.turnId !== res.turnId) {
+            attachRun(target.id, { turnId: res.turnId, startedAt: Date.now(), display: { text: goal, info: { power: 0, mult: 1, lines: 0 } } }, { own: true });
+          }
+        }
+      },
+    });
   },
   loadModels: () => api('GET', '/api/models').then((d) => d.models || []),
 });

@@ -109,8 +109,8 @@ export function turnLever(dir) {
   const s = hub.get(focusId);
   if (!s || noParty(s)) return; // (GameMaster has no lever: orch.js noParty)
   const cur = leverTurn ? leverTurn.level : orchLevel(s, orchConfig);
-  // five notches: OFF · Ⅰ · Ⅱ · Ⅲ · SWARM
-  const level = (cur + dir + 5) % 5;
+  // three notches: OFF · SWARM · LAB
+  const level = (cur + dir + 3) % 3;
   setLeverTurn({ id: s.id, level });
   updateOrchChip(s);
   sfx.tick();

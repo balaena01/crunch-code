@@ -26,7 +26,7 @@ export const NEEDS = {
   policy: { req: ['policy'], opt: ['profiles', 'catalog', 'roster'] },
   types: { req: ['catalog'] },
   workflows: { req: ['workflows'], opt: ['catalog', 'profiles'] },
-  settings: { req: ['config'], opt: ['profiles', 'roster', 'backstage'] },
+  settings: { req: ['config'], opt: ['profiles', 'roster', 'backstage', 'policy'] },
   kernel: { req: ['kernel'] },
 };
 
