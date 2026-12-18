@@ -5,6 +5,9 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { blank, decodePNG, encodePNG } from '../server/characters/png.js';
 import { buildHost } from '../server/characters/host-atlas.js';
+import { CharacterStudio } from '../server/characters/studio.js';
+import { backendOf } from '../server/characters/backends.js';
+import { studioHandlers } from '../server/gm/studio.js';
 import { atlasLandmarks, guidePose } from '../server/characters/host-guide.js';
 import { customNeck } from '../web/js/ultimate/host.js';
 import { BACKGROUNDS, gridOf, jobPrompt, promptFor } from '../server/characters/pipeline.js';
@@ -58,6 +61,7 @@ async function capture({ assets = poses, refs = [], files = [], background = 'tr
 }
 
 function checkStyle(prompt) {
+  assert.match(prompt, /both eyes open in every pose/);
   assert.match(prompt, /Image 1 shows a DIFFERENT character.*Exclude Image 1 from all identity checks/);
   assert.match(prompt, /actual illustration across its three poses/);
   assert.match(prompt, /face.*eyes and pupils.*mouth.*hair and clothing/);
@@ -131,6 +135,74 @@ for (const id of ['codex', 'grok', 'gemini', 'antigravity']) {
   });
 }
 
+test('the current fitted atlas controls blink warnings, restores, shares and GM reads', async () => {
+  const studio = new CharacterStudio({ dataDir: root });
+  const id = studio.create({ name: 'Blink' });
+  const image = blank(1536, 1024);
+  const url = img => 'data:image/png;base64,' + encodePNG(img).toString('base64');
+  for (let i = 0; i < 3; i++) {
+    const center = 512 * i + 256;
+    for (let y = 32; y < 992; y++) for (let x = -100; x <= 100; x++) {
+      const dx = Math.abs(Math.abs(x) - 43);
+      let color = [250, 194, 149, 255];
+      if (i !== 1 && dx < 24 && y >= 185 && y <= 212) {
+        color = [21, 22, 40, 255];
+        if (dx < 21 && dx >= 5 && y >= 191 && y < 210) {
+          color = dx >= 15 ? [250, 251, 249, 255] : [242, 118, 43, 255];
+        }
+      }
+      image.data.set(color, (y * image.width + center + x) * 4);
+    }
+  }
+  const working = url(crop(image, 0, { cols: 3, rows: 1 }));
+  studio.replaceArt(id, { asset: poses[0], dataUrl: working });
+  assert(studio.detail(id).hostRaws.every(r => r.blink === null && !r.wrong?.length));
+  studio.replaceArt(id, { asset: 'host-sheet', dataUrl: url(image) });
+  const expected = { ready: 2, total: 3, missing: [poses[1]] };
+  assert.deepEqual(buildHost(studio.must(id)), expected);
+  const review = key => {
+    const d = studio.detail(key);
+    assert.deepEqual(d.hostBlink, expected);
+    assert.deepEqual(d.hostRaws.map(r => r.blink), [true, false, true]);
+    assert.deepEqual(d.hostRaws.filter(r => r.wrong?.length).map(r => r.asset), [poses[1]]);
+  };
+  review(id);
+  const gm = studioHandlers({ store: { characters: studio }, ok: x => x, data: x => x });
+  const read = await gm.character_read({ id });
+  assert.deepEqual(read.hostBlink, expected);
+  assert.equal(read.poses[1].blink, false);
+  assert.match(read.poses[1].off[0], /^EYES\. WRONG/);
+  studio.replaceArt(id, { asset: poses[1], dataUrl: working });
+  assert(studio.detail(id).hostRaws.every(r => r.blink && !r.wrong?.length));
+  studio.replaceArt(id, { asset: poses[1], version: 1 });
+  review(id);
+  review(studio.importShare(studio.shareFile(id).body));
+  // A pre-existing character has no in-memory result.
+  const copy = studio.create({ name: 'Existing' });
+  for (const dir of ['assets', 'raw']) {
+    fs.cpSync(path.join(studio.must(id).dir, dir), path.join(studio.must(copy).dir, dir), { recursive: true });
+  }
+  review(copy);
+
+  // Exercise both completion messages without invoking a drawing CLI.
+  const backend = backendOf('codex');
+  const originalDraw = backend.draw;
+  studio.backends = () => [{ id: backend.id, ready: true }];
+  try {
+    backend.draw = ({ file }) => fs.writeFileSync(file, encodePNG(image));
+    for (const uiLang of ['ja', 'en']) {
+      const events = [];
+      await studio.run({ s: { character: id }, body: { action: 'ultimate', assets: poses, backend: backend.id },
+        uiLang, emit: event => events.push(event) });
+      const message = events.at(-1).messages[0].content;
+      assert.match(message, uiLang === 'ja' ? /まばたき対応は2\/3.*host-take/ : /Blinking works in 2\/3.*host-take/);
+      review(id);
+    }
+  } finally {
+    backend.draw = originalDraw;
+  }
+});
+
 test('fitted landmarks keep both eyes and chin above the neck, including the tilted pose', async () => {
   const { prompt } = await capture();
   const dir = fs.mkdtempSync(path.join(root, 'fit-'));
@@ -158,7 +230,7 @@ test('fitted landmarks keep both eyes and chin above the neck, including the til
     }
     fs.writeFileSync(path.join(dir, previous[i]), encodePNG(img));
   }
-  assert(buildHost({ dir, outDir: dir }));
+  assert.deepEqual(buildHost({ dir, outDir: dir }), { ready: 0, total: 3, missing: poses });
   const atlas = decodePNG(fs.readFileSync(path.join(dir, 'ultimate.png')));
   for (const [i, key] of poses.entries()) {
     const fit = atlasLandmarks(guidePose(key));

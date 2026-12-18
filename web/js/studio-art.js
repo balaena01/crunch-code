@@ -179,6 +179,38 @@ export class StudioArt {
     return h('div.st-history', select, restore);
   }
 
+  blinkPreview(d, row, column) {
+    const { h } = this;
+    if (row.blink == null) return row.file ? h('small.st-dim', t('studio.blink.pending')) : null;
+    if (!row.blink) return h('small.st-wrong', t('studio.blink.missing'));
+    const canvas = h('canvas', { width: 512, hidden: true });
+    let frames, closed = false;
+    const draw = () => {
+      canvas.getContext('2d').putImageData(closed ? frames.closed : frames.open, -column * 512, 0);
+      button.textContent = t(closed ? 'studio.blink.open' : 'studio.blink.close');
+    };
+    const button = h('button.chip.mini', { type: 'button', hidden: true, on: { click: () => {
+      closed = !closed;
+      draw();
+    } } });
+    const status = h('small.st-dim', t('studio.loading'));
+    const panel = h('details.st-blink', { on: { toggle: async () => {
+      if (!panel.open || frames) return;
+      try {
+        const { blinkFrames } = await import('./studio-blink.js');
+        frames = await blinkFrames(d.ultimate, column);
+        canvas.height = frames.open.height;
+        draw();
+        canvas.hidden = button.hidden = false;
+        status.hidden = true;
+      } catch {
+        frames = null;
+        status.textContent = t('studio.blink.error');
+      }
+    } } }, h('summary', t('studio.blink.preview')), status, canvas, button);
+    return panel;
+  }
+
   review(d, busy) {
     const { h, studio } = this;
     const host = this.isHost(d);
@@ -210,10 +242,10 @@ export class StudioArt {
       if (warn) for (const r of issues) selected.add(r.asset);
       studio.render();
     };
-    const grid = h('div.st-grid', { class: host ? 'st-poses' : 'st-pixels' }, raws.map((r) => {
+    const grid = h('div.st-grid', { class: host ? 'st-poses' : 'st-pixels' }, raws.map((r, column) => {
       const a = r.asset;
       const name = host ? t('studio.' + a) : a;
-      const wrong = (r.wrong || []).map(warning);
+      const wrong = (r.wrong || []).filter((line) => !host || !line.startsWith('EYES. WRONG')).map(warning);
       const image = r.file ? h('img', { src: studio.file(r.file), alt: name, loading: 'lazy', on: { click: () => lightbox(image.src, name) } }) : null;
       const note = h('input.st-note', {
         type: 'text', placeholder: t('studio.note.ph'), 'aria-label': name + ' · ' + t('studio.note.ph'),
@@ -231,10 +263,11 @@ export class StudioArt {
         else selected.delete(a);
         refresh();
       } } });
-      return h('div.st-cell', { dataset: { asset: a }, class: r.file ? (wrong.length ? 'warn' : 'ok') : 'empty' },
+      return h('div.st-cell', { dataset: { asset: a }, class: r.wrong?.length ? 'warn' : r.file ? 'ok' : 'empty' },
         h('label.st-part', check, h('b', name)),
         image || h('span.st-placeholder', host ? String(raws.indexOf(r) + 1).padStart(2, '0') : t('studio.notyet')),
         this.revisions(r, busy, image),
+        host ? this.blinkPreview(d, r, column) : null,
         host && r.file ? this.drawnProp(d, a, busy) : null,
         wrong.length ? h('small.st-wrong', { title: wrong.join('\n') }, wrong.slice(0, 2).join(' / ')) : null,
         note,

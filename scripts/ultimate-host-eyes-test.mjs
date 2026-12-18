@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { eyeProfile, eyeRows } from '../web/js/ultimate/host-eyes.js';
 import { HostMotion } from '../web/js/ultimate/host.js';
+import { closedStrip } from '../web/js/studio-blink.js';
 
 const width=1536;
 const blank=()=>new Uint8ClampedArray(width*eyeRows*4);
@@ -72,6 +73,17 @@ draw(mixed,1,{hidden:true});
 draw(mixed,2,{offset:47});
 const map=eyeProfile(mixed);
 assert.deepEqual(poses.map((_,i)=>visible(map,i)),[true,false,true]);
+const preview=closedStrip(mixed,map);
+for (let y=0;y<eyeRows;y++) {
+  const start=4*(y*width+512);
+  assert.deepEqual(preview.subarray(start,start+2048),mixed.subarray(start,start+2048));
+}
+// The upper pupil becomes skin. The lash moves down over the lower pupil.
+const pupil=4*(197*width+254+43);
+assert.deepEqual([...mixed.slice(pupil,pupil+4)],ink);
+assert.deepEqual([...preview.slice(pupil,pupil+4)],[250,194,149,255]);
+const lash=4*(204*width+254+43);
+assert.deepEqual([...preview.slice(lash,lash+4)],ink);
 assert.equal(eyeProfile(blank()),null);
 
 // A flat upper lash crosses a white fringe. The iris and its dark
@@ -108,6 +120,8 @@ const fringe=blank();
 poses.forEach((_,i)=>narrow(i,fringe));
 const marked=eyeProfile(fringe);
 assert(marked && marked.every(Number.isFinite));
+const folded=closedStrip(fringe,marked);
+assert.notDeepEqual(folded,fringe);
 for (const [i,[cx,y]] of poses.entries()) {
   for (const side of [-1,1]) {
     const x=i*512+cx+side*34;

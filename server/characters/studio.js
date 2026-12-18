@@ -26,7 +26,7 @@ import { ASSETS, CUTINS, FACES, BUILTIN_ART, BUILTIN_OUT, loadSheet, generate, i
 import { exportShare, readShare, cleanManifest, cleanWording, shareSizes } from './share.js';
 import { decodePNG } from './png.js';
 import { HOST_ASSETS, checkPart, crop, existingArt, frameCount, generateSheets, quickPhases, replaceFrame, revisions, savePart, sheetJobs, unpackPixels, validFrame } from './sheets.js';
-import { buildHost } from './host-atlas.js';
+import { buildHost, hostBlink } from './host-atlas.js';
 import { backendOf, listBackends } from './backends.js';
 import { httpError } from '../sessions.js';
 
@@ -155,13 +155,22 @@ export class CharacterStudio {
       return { asset, file: rel(f), history, frames, wrong: f ? wrongLines(f.replace(/\.png$/, '.check.txt')) : null, trial };
     };
     const raws = ASSETS.map(part);
+    const blink = w.builtIn ? null : hostBlink(w);
+    const hostRaws = HOST_ASSETS.map((asset) => {
+      const row = part(asset);
+      row.blink = blink ? !blink.missing.includes(asset) : null;
+      if (row.blink === false) {
+        row.wrong = [...(row.wrong || []), 'EYES. WRONG (pair not detected): Show both open eyes clearly, with visible pupils and whites. Keep hair clear of the eyes.'];
+      }
+      return row;
+    });
     const cmpDir = path.join(w.dir, 'compare');
     const compare = fs.existsSync(cmpDir) ? fs.readdirSync(cmpDir).filter((f) => f.endsWith('.png')).map((f) => `compare/${f}`) : [];
     return {
       ...this.summary(id),
       sheet: { ...sheet },
       raws,
-      hostRaws: HOST_ASSETS.map(part),
+      hostRaws, hostBlink: blink,
       quickCount: sheetJobs(raws.filter((a) => !a.file).map((a) => a.asset)).length,
       trials,
       compare,
@@ -347,6 +356,7 @@ export class CharacterStudio {
       const has = (f) => files.has(`assets/${f}`);
       if (manifest) fs.writeFileSync(path.join(tmp, 'assets', 'character.json'), `${JSON.stringify(cleanManifest(manifest, { id, name: nm, romaji: sheet.romaji, has }), null, 2)}\n`);
       fs.renameSync(tmp, path.join(this.root, id));
+      if (host) hostBlink(this.must(id), host);
     } catch (err) {
       fs.rmSync(tmp, { recursive: true, force: true });
       throw err;
@@ -496,6 +506,14 @@ export class CharacterStudio {
         if (signal && signal.aborted) throw new Error('aborted');
         if (compact) say(L(uiLang, `${ok.length}/${results.length} 種類の素材を保存しました。`, `Saved ${ok.length}/${results.length} parts.`));
         else say(L(uiLang, `${ok.length}/${results.length} 枚描けました。`, `${ok.length}/${results.length} picture(s) drawn.`));
+        if (action === 'ultimate') {
+          const blink = hostBlink(w);
+          if (blink) {
+            const { ready, total, missing } = blink;
+            say(L(uiLang, ` まばたき対応は${ready}/${total}ポーズです。`, ` Blinking works in ${ready}/${total} poses.`));
+            if (missing.length) say(L(uiLang, ` 両目を検出できなかったポーズは${missing.join('・')}です。確認ボードで描き直せます。`, ` Eye pair not detected in ${missing.join(', ')}. You can redraw these poses on the review board.`));
+          } else say(L(uiLang, ' 3ポーズがそろうとまばたきを判定します。', ' Blinking is checked once all three poses are ready.'));
+        }
         const diffs = counted.reduce((n, c) => n + c.diffs.length, 0);
         if (counted.length) say(diffs ? L(uiLang, ` 数を数え直したら、お手本とちがう所が ${diffs} つありました（確認ボードで黄色）。`, ` The side-by-side count found ${diffs} difference(s) from the references (yellow on the review board).`) : L(uiLang, ' 縞や輪の数は、お手本と同じでした。', ' The stripes and rings count the same as the references.'));
         if (off.length) say(L(uiLang, ` ${off.length} 枚は、描いた AI の自己チェックで「まだ違う」所が残っています（確認ボードに出ます）。`, ` In ${off.length}, the AI's own check still lists something off (shown on the review board).`));
