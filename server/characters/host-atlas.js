@@ -7,6 +7,32 @@ import { blank, decodePNG, encodePNG } from './png.js';
 import { latestRaw, maskOf } from './pipeline.js';
 import { HOST_ASSETS } from './sheets.js';
 import { hostBox, hostScale } from './host-guide.js';
+import { eyeProfile, eyeRows, poseHasEyes } from '../../web/js/ultimate/host-eyes.js';
+
+// Keep only the verdicts. A revision's check file describes its raw drawing,
+// whereas blinking depends on the fitted pixels in the current atlas.
+const checks = new Map();
+export function hostBlink({ outDir }, atlas) {
+  const file = path.join(outDir, 'ultimate.png');
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const stamp = [stat.ino, stat.mtimeMs, stat.ctimeMs, stat.size].join('/');
+  const cached = checks.get(file);
+  if (!atlas && cached?.stamp === stamp) return cached.result;
+  if (!atlas) {
+    try {
+      atlas = decodePNG(fs.readFileSync(file));
+    } catch {
+      return null;
+    }
+  }
+  if (atlas.width !== 1536 || atlas.height !== 1024) return null;
+  const profile = eyeProfile(atlas.data.subarray(0, 1536 * eyeRows * 4));
+  const missing = HOST_ASSETS.filter((_, i) => !poseHasEyes(profile, i));
+  const result = { ready: HOST_ASSETS.length - missing.length, total: HOST_ASSETS.length, missing };
+  checks.set(file, { stamp, result });
+  return result;
+}
 
 function paintPose(out, img, column) {
   const { width: w, height: h, data } = img;
@@ -67,5 +93,5 @@ export function buildHost({ dir, outDir }) {
   const file = path.join(outDir, 'ultimate.png');
   fs.writeFileSync(file + '.tmp', encodePNG(atlas));
   fs.renameSync(file + '.tmp', file);
-  return true;
+  return hostBlink({ outDir }, atlas);
 }

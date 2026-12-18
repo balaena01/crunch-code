@@ -80,7 +80,10 @@ export async function checkWorkshop({page,phone,flat,E,click,shot,sleep,action,m
     if (phone) assert.equal(d.refs,0);
     assert.equal(d.hostDrawn,3);
     assert(d.ultimate);
-    assert(d.hostRaws.every(r=>r.history.length===1 && !r.wrong?.length));
+    // The fixture has two solid squares for eyes, with no pupils or whites.
+    assert(d.hostRaws.every(r=>r.history.length===1 && r.blink===false &&
+      r.wrong?.length===1 && r.wrong[0].startsWith('EYES. WRONG')));
+    assert.equal(await E("document.querySelectorAll('#studio .st-poses .st-cell.warn').length"),3);
     await E(q(host)+'.scrollIntoView({block:"center"})');
     await fits('studio-poses');
     await click('#studio .st-apply');

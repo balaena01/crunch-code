@@ -301,7 +301,8 @@ export class Studio {
         this.art.modesBar(d),
         this.art.plan(d, busy),
         this.blockSettings(d, ready, busy),
-        host ? this.block(2, t('studio.host.poses'), true, h('p.st-dim', t('studio.host.order')), this.art.review(d, busy)) :
+        host ? this.block(2, t('studio.host.poses'), true, h('p.st-dim', t('studio.host.order')),
+          d.hostBlink ? h('b', t('studio.blink.count', d.hostBlink)) : null, this.art.review(d, busy)) :
           [this.blockTrial(d, ready, busy), this.blockFull(d, busy), this.blockReview(d, busy), this.blockDone(d, busy)],
       ]),
     );

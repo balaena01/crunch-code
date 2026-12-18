@@ -109,6 +109,7 @@ function drawingFor({ keys, kind, cols, rows }, sheet, note, background, frame, 
     }
     lines.push(
       'Center the stance in each column. Keep a consistent body scale and ground line. Leave 5% clear space all around. No furniture. Only include paper where explicitly requested.',
+      'For blinking, keep both eyes open in every pose. Leave the pupils and some white visible under the bangs.',
       ...keys.map((a, i) => {
         const paper = a === 'host-take' && sheet.hostProps?.ticket ? 'Show the ticket between the fingers.' :
           a === 'host-give' && sheet.hostProps?.report ? 'Hold a sealed envelope in both hands.' :

@@ -2138,6 +2138,9 @@ html.is-mobile .ci-text { font-size: 32px; }
 .st-placeholder { height: 96px; display: grid; place-items: center; color: var(--dim); background: var(--bg); }
 .st-poses .st-cell img, .st-poses .st-placeholder { height: clamp(138px,20vh,226px); image-rendering: auto; }
 .st-poses .st-placeholder { font: 34px/1 var(--display); }
+.st-blink { min-width: 0; }
+.st-blink summary { color: var(--mint); cursor: pointer; line-height: 1.5; }
+.st-blink canvas { width: 100%; max-width: 320px; }
 .st-review .st-note { font-size: 12px; padding: 7px 5px; margin-top: auto; }
 .st-history, .st-part-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .st-history .st-sel { flex: 1 1 70px; font-size: 12px; }

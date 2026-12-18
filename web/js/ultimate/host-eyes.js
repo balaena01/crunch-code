@@ -2,6 +2,11 @@
 // are atlas pixels from the top left, including the tilt of each drawing.
 const width=1536;
 export const eyeRows=344;
+// Only accepted pairs write lid spans to the first row.
+export function poseHasEyes(profile, column) {
+  const start=column*512*4;
+  return !!profile?.subarray(start,start+512*4).some(Boolean);
+}
 const median=a=>a.sort((a,b)=>a-b)[a.length>>1];
 
 // Find repeated white / iris / white cross sections. A single glint,
