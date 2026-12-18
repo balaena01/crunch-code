@@ -288,7 +288,8 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     };
     const s = store.get(id);
     if (!sub && m === 'POST') {
-      const body = await readJson(req, 64 * 1024);
+      const rawBody = await readJson(req, 64 * 1024);
+      const { taster: _ignoredTaster, ...body } = rawBody && typeof rawBody === 'object' ? rawBody : {};
       if (!store.runs.has(id)) await store.ensureModelReady(id);
       return sendJson(res, 202, labCall(() => store.startLab(id, body, { uiLang: reqLang(req) })));
     }

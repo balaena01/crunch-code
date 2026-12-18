@@ -24,6 +24,7 @@ import { swarmLimits } from '../swarm/limits.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
 import { COMPUTER_USE_DEFS, computerUseHandlers } from './computer-use.js';
 import { partyRead, partyEnd, partyProgress } from './party.js';
+import { formatTastingRecord } from '../lab/taster.js';
 import { pickReviewModel, buildReviewPrompt, REVIEW_DEFAULT_MAX_ROUNDS, REVIEW_MIN_ROUNDS, REVIEW_MAX_ROUNDS, REVIEW_EXTEND_STEP, REVIEW_EXTEND_CAP, REVIEW_VERDICTS } from './review-session.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
@@ -793,6 +794,19 @@ export function handlers(deps) {
       if (recovery) return ok(data({ n: s.seq, kind: 'swarm', running: false, last: recovery }, s.seq), `#${s.seq} SWARM interrupted`);
       const end = last ? partyEnd(store.turnOf(s, last)) : null;
       if (!end) return fail(`#${s.seq} runs no RAID, SWARM or LAB, and has run none.`, 'no PARTY');
+      if (end.kind === 'lab') {
+        let rows = Array.isArray(end.tasting) ? end.tasting : [];
+        let totalTastings = Number(end.tastings) || rows.length;
+        if (!rows.length && store.lab && typeof store.lab.tastingSummary === 'function') {
+          const sum = store.lab.tastingSummary(s.id, end.id || null, 5);
+          if (sum) {
+            rows = sum.tasting;
+            totalTastings = Math.max(totalTastings, sum.tastings);
+          }
+        }
+        end.tastings = totalTastings;
+        end.tasting = rows.slice(-5).map((x) => formatTastingRecord(x, { modelLabel: modelName, dishMax: 400, feedbackMax: 400, includeCreatedAt: false }));
+      }
       return ok(data({ n: s.seq, running: false, last: { ...end, endedAt: last.endedAt || null } }, s.seq), `#${s.seq} last PARTY`);
     },
 

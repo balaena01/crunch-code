@@ -19,7 +19,7 @@ import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js'
 import { expandWorkflow, normalizePlan } from './planner.js';
 import { SWARM_LIMIT_DEFAULTS } from '../swarm/limits.js';
 import { isPipelineWorkflow, cleanPipelineWorkflow } from '../workflow/schema.js';
-import { DEFAULT_TASTER_CONFIG, PERSONA_MODES, checkPersonaFilePath, writePersonaText, clearPersonaText, publicTasterConfig } from '../lab/taster.js';
+import { DEFAULT_TASTER_CONFIG, PERSONA_MODES, stripWrappingQuotes, checkPersonaFilePath, writePersonaText, clearPersonaText, publicTasterConfig } from '../lab/taster.js';
 
 export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
 const WF_DIR = path.join(ORCH_DIR, 'workflows');
@@ -144,7 +144,7 @@ export class OrchStore {
       chefModelRef: typeof raw.chefModelRef === 'string' && raw.chefModelRef.trim() ? raw.chefModelRef.trim() : null,
       tasterModelRef: typeof raw.tasterModelRef === 'string' && raw.tasterModelRef.trim() ? raw.tasterModelRef.trim() : null,
       personaMode,
-      personaFile: typeof raw.personaFile === 'string' && raw.personaFile.trim() ? raw.personaFile.trim() : null,
+      personaFile: typeof raw.personaFile === 'string' && stripWrappingQuotes(raw.personaFile) ? stripWrappingQuotes(raw.personaFile) : null,
     };
   }
 
@@ -220,21 +220,26 @@ export class OrchStore {
     const chefModelRef = cleanModelRef(raw.chefModelRef, prevTaster.chefModelRef);
     const tasterModelRef = cleanModelRef(raw.tasterModelRef, prevTaster.tasterModelRef);
 
-    // personaFile: validate before saving; never expose raw path in GET
+    // personaFile: strip wrapping quotes (e.g. Windows "Copy as path"), validate before saving; never expose raw path in GET
     let personaFile = prevTaster.personaFile || null;
     if (raw.clearPersonaFile === true || raw.personaFile === '' || raw.personaFile === null) {
       personaFile = null;
     } else if (raw.personaFile !== undefined) {
       if (typeof raw.personaFile !== 'string') throw keyed('err.orch.field', { field: 'lab.taster.personaFile' });
-      const chk = checkPersonaFilePath(raw.personaFile);
-      if (!chk.ok) {
-        if (chk.code === 'key_file') throw keyed('err.lab.tasterKeyFile');
-        if (chk.code === 'directory') throw keyed('err.lab.tasterNotFile');
-        if (chk.code === 'too_large') throw keyed('err.lab.tasterTooLarge', { kb: 32 });
-        if (chk.code === 'missing') throw keyed('err.lab.tasterFileMissing');
-        throw keyed('err.lab.tasterFileBad');
+      const cleanedFile = stripWrappingQuotes(raw.personaFile);
+      if (!cleanedFile) {
+        personaFile = null;
+      } else {
+        const chk = checkPersonaFilePath(cleanedFile);
+        if (!chk.ok) {
+          if (chk.code === 'key_file') throw keyed('err.lab.tasterKeyFile');
+          if (chk.code === 'directory') throw keyed('err.lab.tasterNotFile');
+          if (chk.code === 'too_large') throw keyed('err.lab.tasterTooLarge', { kb: 32 });
+          if (chk.code === 'missing') throw keyed('err.lab.tasterFileMissing');
+          throw keyed('err.lab.tasterFileBad');
+        }
+        personaFile = chk.abs;
       }
-      personaFile = chk.abs;
     }
 
     // personaText: write-only into DATA_DIR/lab/taster-persona.txt (never written into config.json)

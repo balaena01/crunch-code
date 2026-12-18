@@ -17,7 +17,8 @@ import { LabRefused } from './gate.js';
 import { familyOf, tierOf } from './refuter.js';
 import { modelDriver, cleanupLabPlaces } from './branch.js';
 import { mockLabDriver } from './mocklab.js';
-import { auditReport, optimizeSummary, readPatch, applyPatch, maskText } from './report.js';
+import { auditReport, optimizeSummary, readPatch, applyPatch, maskText, evidenceExcerpt, generationSummary } from './report.js';
+import { formatTastingRecord } from './taster.js';
 
 const GOAL_MAX = 4000;
 const MODELS_MAX = 6;
@@ -80,47 +81,53 @@ export class LabHost {
       if (!Array.isArray(list) || list.length > MODELS_MAX || list.some((r) => typeof r !== 'string' || !r || r.length > 200)) throw new LabError('badModel', { model: '' });
       return [...new Set(list)];
     };
-    const slots = refs(body.models).map((r) => this.slotOf(r));
-    if (!slots.length) slots.push(this.slotOf(s.modelRef));
-    // D6 (a): local models (Ollama …) join the diverge slots when they are ready; one that is not is left out.
-    // When localModels is omitted and autoLocal !== false, ready local models registered in settings join automatically.
+    const explicitModelRefs = refs(body.models);
+    const slots = explicitModelRefs.map((r) => ({ ...this.slotOf(r), explicit: true, autoLocal: false }));
+    if (!slots.length) slots.push({ ...this.slotOf(s.modelRef), explicit: false, autoLocal: false });
+    // Single-rule D6(a): explicit user models get 1 slot each first; autoLocal fills ONLY surplus slots
+    // (branchWidth - explicit.length) when localModels is omitted and autoLocal !== false.
     const explicitLocal = body.localModels !== undefined ? refs(body.localModels) : null;
+    const branchWidth = contract.budgets.branchWidth;
+    const surplus = Math.max(0, branchWidth - slots.length);
     const localSlots = [];
     if (explicitLocal !== null) {
       for (const r of explicitLocal) {
         try {
           const slot = this.slotOf(r);
-          localSlots.push({ ...slot, tier: 'local' });
+          localSlots.push({ ...slot, tier: 'local', autoLocal: false });
         } catch {
           /* not ready: the run goes on with the others */
         }
       }
-    } else if (body.autoLocal !== false && this.settings && typeof this.settings.models === 'function') {
+    } else if (body.autoLocal !== false && surplus > 0 && this.settings && typeof this.settings.models === 'function') {
+      const cap = Math.min(2, surplus);
       for (const m of this.settings.models()) {
         if (!m || !m.ready || tierOf(m) !== 'local') continue;
         if (slots.some((x) => x.modelRef === m.ref) || localSlots.some((x) => x.modelRef === m.ref)) continue;
-        localSlots.push({ modelRef: m.ref, provider: familyOf(m), tier: 'local', mock: m.provider === 'mock' });
-        if (localSlots.length >= 2) break;
+        localSlots.push({ modelRef: m.ref, provider: familyOf(m), tier: 'local', autoLocal: true, mock: m.provider === 'mock' });
+        if (localSlots.length >= cap) break;
       }
     }
     const mergedSlots = [];
     for (const x of [...slots, ...localSlots]) {
       if (!mergedSlots.some((y) => y.modelRef === x.modelRef)) mergedSlots.push(x);
     }
-    // Keep at least one local slot if present even when frontier slots fill MODELS_MAX
+    // Keep at least one local slot if present even when frontier slots fill MODELS_MAX (unless explicit models already fill MODELS_MAX)
     let cappedSlots = mergedSlots.slice(0, MODELS_MAX);
     const firstLocal = mergedSlots.find((x) => x.tier === 'local');
-    if (firstLocal && !cappedSlots.some((x) => x.tier === 'local')) cappedSlots = [...cappedSlots.slice(0, MODELS_MAX - 1), firstLocal];
+    if (firstLocal && !cappedSlots.some((x) => x.tier === 'local') && (explicitLocal !== null || explicitModelRefs.length < MODELS_MAX)) {
+      cappedSlots = [...cappedSlots.slice(0, MODELS_MAX - 1), firstLocal];
+    }
     const pool = [...refs(body.refuters).map((r) => this.slotOf(r)), ...cappedSlots].map((x) => ({ ref: x.modelRef, provider: x.provider, mock: x.mock }));
     const refuters = [];
     for (const p of pool) if (!refuters.some((q) => q.ref === p.ref)) refuters.push(p);
+    // Security: body.taster is NEVER accepted from HTTP/request input; LabRun reads taster config exclusively from host.getTasterConfig().
     return {
       goal,
       contract,
       slots: cappedSlots,
       refuters,
       ...(typeof body.searchProvider === 'function' ? { searchProvider: body.searchProvider } : {}),
-      ...(body.taster && typeof body.taster === 'object' ? { taster: body.taster } : {}),
       mock: cappedSlots.every((x) => x.mock) && refuters.every((x) => x.mock),
     };
   }
@@ -181,16 +188,7 @@ export class LabHost {
     if (hit.lab) return hit.lab.snapshot();
     const r = hit.rec;
     const st = this.stateFromDisk(r, hit.dir);
-    const evExcerpt = (evId) => {
-      const e = evId ? st.evidence.get(evId) : null;
-      if (!e) return '';
-      const bits = [];
-      if (e.cmd) bits.push(`$ ${e.cmd}`);
-      if (e.stdout) bits.push(String(e.stdout).trim().slice(0, 260));
-      else if (e.stderr) bits.push(String(e.stderr).trim().slice(0, 260));
-      else if (e.summary) bits.push(String(e.summary).trim().slice(0, 260));
-      return maskText(bits.join('\n')).slice(0, 320);
-    };
+    const evExcerpt = (evId) => evidenceExcerpt(evId ? st.evidence.get(evId) : null);
     return {
       id: r.id,
       goal: r.goal,
@@ -204,7 +202,7 @@ export class LabHost {
       baselineScore: r.baselineScore,
       bestScore: r.bestScore,
       bestBranchId: r.bestBranchId,
-      generations: (st.generations || []).map((g) => ({ gen: g.gen, escape: !!g.escape, branches: g.branches || 0, verified: g.verified || 0, doors: g.doors || 0, bestScore: g.bestScore ?? null })),
+      generations: (st.generations || []).map((g) => generationSummary(g)),
       branches: (st.branches || []).map((b) => ({
         id: b.id,
         gen: b.gen,
@@ -246,21 +244,24 @@ export class LabHost {
       closedDoors: (st.closedDoors || []).map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
       questions: [],
       vault: { searchAllowed: false, count: 0, entries: [] },
-      tasting: (st.tasting || []).slice(-10).map((t) => ({
-        gen: t.gen,
-        chefModel: t.chefModel || null,
-        tasterModel: t.tasterModel || null,
-        personaMode: t.personaMode || 'default',
-        usedCustomPersona: !!t.usedCustomPersona,
-        dish: maskText(t.dish || ''),
-        feedback: maskText(t.feedback || ''),
-        createdAt: t.createdAt || null,
-      })),
+      tasting: (st.tasting || []).slice(-10).map((t) => formatTastingRecord(t)),
       placesLeft: r.placesLeft,
       pendingApprovals: 0,
       over: r.status !== 'running',
       adopted: r.adopted || null,
       stored: true,
+    };
+  }
+
+  // Safe Chef → Taster summary for GM party_read (never exposes personaText or personaFile)
+  tastingSummary(sessionId, runId = null, limit = 5) {
+    const hit = this.find(sessionId, runId);
+    if (!hit) return null;
+    const raw = hit.lab ? hit.lab.tastings || [] : readJsonl(path.join(hit.dir, 'tasting.jsonl'));
+    const max = Math.max(1, Math.min(10, Number(limit) || 5));
+    return {
+      tastings: raw.length,
+      tasting: raw.slice(-max).map((t) => formatTastingRecord(t, { dishMax: 400, feedbackMax: 400, includeCreatedAt: false })),
     };
   }
 

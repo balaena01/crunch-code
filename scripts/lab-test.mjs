@@ -23,10 +23,12 @@ import { ClosedDoors } from '../server/lab/deadend.js';
 import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
 import { ReferenceVault } from '../server/lab/vault.js';
 import { pickRefuter, familyOf, refutePrompt } from '../server/lab/refuter.js';
-import { parseScore, commandRefusal } from '../server/lab/evaluator.js';
-import { LAB_WORKTREES, branchApprove, branchPrompt, modelDriver } from '../server/lab/branch.js';
+import { parseScore, commandRefusal, matchExpect, runCommand } from '../server/lab/evaluator.js';
+import { fenceOf } from '../server/swarm/commands.js';
+import { LAB_WORKTREES, branchApprove, branchPrompt, claimOf, modelDriver } from '../server/lab/branch.js';
 import {
   BASE_TASTER_PROMPT,
+  stripWrappingQuotes,
   checkPersonaFilePath,
   loadTasterPersona,
   writePersonaText,
@@ -109,14 +111,20 @@ let sessionN = 0;
 async function runLab({ workspace, track = 'audit', scope = {}, driver, models, refuters, localModels, taster, goal = 'find what is wrong', abortAfterMs = 0, stopAfterMs = 0 }) {
   const host = runLab.host;
   const s = { id: `5e55${String(++sessionN).padStart(4, '0')}`, workspace, modelRef: 'alpha/m1' };
-  const spec = host.prepare(s, { goal, track, scope: { approved: true, ...scope }, ...(models ? { models } : {}), ...(refuters ? { refuters } : {}), ...(localModels ? { localModels } : {}), ...(taster ? { taster } : {}) });
-  host.driverFor = () => driver;
-  const events = [];
-  const run = { ac: new AbortController(), turnId: `${s.id}-1` };
-  if (abortAfterMs) setTimeout(() => run.ac.abort(), abortAfterMs);
-  if (stopAfterMs) setTimeout(() => host.stop(s.id), stopAfterMs);
-  const lab = await host.run({ s, run, spec, emit: (ev) => events.push(ev), uiLang: 'en' });
-  return { lab, events, spec, s, driver, run };
+  const prevTaster = host.tasterConfig;
+  host.tasterConfig = taster || null;
+  try {
+    const spec = host.prepare(s, { goal, track, scope: { approved: true, ...scope }, ...(models ? { models } : {}), ...(refuters ? { refuters } : {}), ...(localModels ? { localModels } : {}) });
+    host.driverFor = () => driver;
+    const events = [];
+    const run = { ac: new AbortController(), turnId: `${s.id}-1` };
+    if (abortAfterMs) setTimeout(() => run.ac.abort(), abortAfterMs);
+    if (stopAfterMs) setTimeout(() => host.stop(s.id), stopAfterMs);
+    const lab = await host.run({ s, run, spec, emit: (ev) => events.push(ev), uiLang: 'en' });
+    return { lab, events, spec, s, driver, run };
+  } finally {
+    host.tasterConfig = prevTaster;
+  }
 }
 runLab.host = new LabHost({ settings: fakeSettings });
 
@@ -1549,6 +1557,413 @@ console.log('\n[20] #251 improvements: EN/JA duplicate detection & verified re-r
     const bp = branchPrompt({ goal: 'audit app', track: 'audit', lens, kind, gen: 2, findings: verifiedFindings });
     check(bp.includes('F-001') && bp.includes('F-002') && /do NOT re-report the same root cause/i.test(bp), `20: branchPrompt(${lens}/${kind}) lists verified findings and suppresses re-reporting`);
   }
+}
+
+// ── 21. #255 review: UTF-8 runCommand, strict literal matchExpect + expectExit & Confirmation re-verify ─
+console.log('\n[21] #255 review: UTF-8 chunk decoding, strict expectExit (0|nonzero) & Stage 3 Confirmation re-verify');
+{
+  const bpWin = branchPrompt({ goal: 'find UTF-8 bugs', track: 'audit', lens: 'deep', kind: 'explore', gen: 1, platform: 'win32' });
+  check(/Windows \(cmd\.exe, UTF-8\)/i.test(bpWin) && /grep\/sed\/awk/i.test(bpWin), '21: branchPrompt on win32 states Windows cmd.exe UTF-8 and warns against POSIX tools');
+  check(/exact literal substring/i.test(bpWin) && /"expectExit": "nonzero"/i.test(bpWin), '21: branchPrompt states strict literal expect and expectExit: "nonzero" contract');
+  const cpWin = confirmPrompt({ goal: 'find UTF-8 bugs', track: 'audit', claim: { title: 'x' }, evidence: {}, refutation: { verdict: 'holds', reason: 'ok' }, platform: 'win32' });
+  check(/Windows \(cmd\.exe, UTF-8\)/i.test(cpWin) && /narrowedExpectExit/.test(cpWin), '21: confirmPrompt on win32 includes narrowedExpectExit and concise exact-substring rule');
+
+  // runCommand UTF-8 multi-byte chunk-split decoding + stdout/stderr separation
+  const utf8Dir = makeAuditProject(projDir('utf8-chunks'));
+  fs.writeFileSync(
+    path.join(utf8Dir, 'split-utf8.js'),
+    "const b = Buffer.from('あいう', 'utf8');\n(async () => { for (let i = 0; i < b.length; i++) { process.stdout.write(b.subarray(i, i + 1)); await new Promise((r) => setTimeout(r, 5)); } process.stderr.write('ERR_MARK'); })();\n",
+  );
+  const utf8Res = await runCommand('node split-utf8.js', { cwd: utf8Dir });
+  check(utf8Res.code === 0 && utf8Res.stdout === 'あいう' && !utf8Res.stdout.includes('\uFFFD') && utf8Res.stderr.includes('ERR_MARK'), '21: runCommand decodes chunk-split UTF-8 cleanly without U+FFFD and separates stdout/stderr', JSON.stringify(utf8Res));
+
+  // Strict literal matchExpect (CRLF normalized, NO natural-language / parenthetical / count-guessing heuristics)
+  check(matchExpect({ code: 0, out: 'line1\r\nline2\r\n' }, 'line1\nline2').matched === true, '21: matchExpect normalizes CRLF to LF for strict literal match');
+  check(matchExpect({ code: 0, out: 'replacement chars: 3\n' }, 'replacement chars: 2 (note...)').matched === false, '21: matchExpect rejects parenthetical/count-mismatched expect (no heuristic guessing)');
+  check(matchExpect({ code: 0, out: 'U+FFFD count : 2\nround trip : BROKEN\n' }, 'round trip : BROKEN かつ U+FFFD count が 0 より大きい').matched === false, '21: matchExpect rejects Japanese natural-language conjunction in expect');
+  check(matchExpect({ code: 0, out: '' }, '').matched === false, '21: matchExpect rejects empty stdout even when expect is empty');
+  check(matchExpect({ code: 0, out: 'DEFECT_REPRODUCED\n' }, '').matched === true, '21: matchExpect accepts non-empty stdout when expect is empty and code is 0');
+
+  // expectExit: 'nonzero' strict 4-condition gate (zero false positives)
+  check(matchExpect({ code: 1, out: 'RangeError: Invalid string length\n', stderr: 'RangeError: Invalid string length\n' }, 'RangeError: Invalid string length', { expectExit: 'nonzero' }).matched === true, '21: expectExit nonzero passes on real non-zero crash matching literal expect');
+  check(matchExpect({ code: 0, out: 'RangeError: Invalid string length\n', stderr: '' }, 'RangeError: Invalid string length', { expectExit: 'nonzero' }).matched === false, '21: expectExit nonzero rejects exit code 0');
+  check(matchExpect({ code: 1, out: 'some error\n', stderr: 'some error\n' }, '', { expectExit: 'nonzero' }).matched === false, '21: expectExit nonzero requires non-empty expect');
+  check(matchExpect({ code: 127, out: 'RangeError: Invalid string length\n', stderr: 'RangeError: Invalid string length\n' }, 'RangeError: Invalid string length', { expectExit: 'nonzero' }).matched === false, '21: expectExit nonzero rejects exit code 127');
+  check(matchExpect({ code: 9009, out: 'RangeError: Invalid string length\n', stderr: 'RangeError: Invalid string length\n' }, 'RangeError: Invalid string length', { expectExit: 'nonzero' }).matched === false, '21: expectExit nonzero rejects exit code 9009');
+  check(matchExpect({ code: 1, out: 'Cannot find module\nRangeError', stderr: 'Error: Cannot find module ./foo.js\n' }, 'RangeError', { expectExit: 'nonzero' }).matched === false, '21: expectExit nonzero rejects unexpected Cannot find module in stderr');
+  check(matchExpect({ code: 1, out: 'SyntaxError: Unexpected token', stderr: 'SyntaxError: Unexpected token' }, 'RangeError', { expectExit: 'nonzero' }).matched === false, '21: expectExit nonzero rejects unexpected SyntaxError in stderr');
+  check(matchExpect({ code: 1, out: 'SyntaxError: Bad JSON input', stderr: 'SyntaxError: Bad JSON input' }, 'SyntaxError: Bad JSON input', { expectExit: 'nonzero' }).matched === true, '21: expectExit nonzero allows SyntaxError when explicitly named in expect');
+
+  // claimOf parses expectExit
+  const parsedCrashClaim = claimOf('```json\n{"title":"crash","repro":"node crash.js","expect":"RangeError","expectExit":"nonzero"}\n```');
+  const parsedNumClaim = claimOf('```json\n{"title":"crash2","repro":"node crash.js","expect":"RangeError","expectExit":1}\n```');
+  check(parsedCrashClaim && parsedCrashClaim.expectExit === 'nonzero' && parsedNumClaim && parsedNumClaim.expectExit === 'nonzero', '21: claimOf parses expectExit "nonzero" and non-zero integer');
+
+  // Full LAB run with expectExit: 'nonzero' crashing PoC promotes to Verified
+  const crashPoc = "throw new RangeError('Invalid string length');\n";
+  const t21crash = await runLab({
+    workspace: makeAuditProject(projDir('nonzero-crash-poc')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({ files: { 'crash.js': crashPoc }, claim: { title: 'uncaught RangeError', summary: 'repro crashes', severity: 'high', approachTag: 'range-crash', targetSurface: 'app.js:build', repro: 'node crash.js', expect: 'RangeError: Invalid string length', expectExit: 'nonzero' } }),
+      confirm: () => ({ confirmed: true, reason: 'already minimal' }),
+    }),
+  });
+  check(t21crash.lab.counts.verified === 1, '21: LAB verifies audit candidate with expectExit: "nonzero" crashing PoC', JSON.stringify(t21crash.lab.counts));
+
+  // Stage 3 Confirmation ALWAYS re-runs original audit repro even when driver.confirm omits narrowedRepro (catches flaky 1-shot PoCs)
+  const flakyPoc = "const fs = require('fs');\nif (fs.existsSync('ran.flag')) { console.log('NOT_REPRODUCED'); process.exit(1); }\nfs.writeFileSync('ran.flag', '1'); console.log('DEFECT: once'); process.exit(0);\n";
+  const t21flaky = await runLab({
+    workspace: makeAuditProject(projDir('confirm-reverify-flaky')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({ files: { 'flaky.js': flakyPoc }, claim: { title: 'flaky defect', summary: 'runs once', severity: 'medium', approachTag: 'flaky', targetSurface: 'app.js:flaky', repro: 'node flaky.js', expect: 'DEFECT: once' } }),
+      confirm: () => ({ confirmed: true, reason: 'looks ok without narrowedRepro' }),
+    }),
+  });
+  check(t21flaky.lab.counts.verified === 0 && t21flaky.lab.doors.list().some((d) => d.reason === 'not_confirmed'), '21: Stage 3 Confirmation re-runs original repro even when narrowedRepro is omitted and catches flaky PoC', JSON.stringify(t21flaky.lab.doors.list()));
+
+  // Stage 3 Confirmation isolates narrowedRepro invocation typo (Cannot find module) and re-verifies original PoC instead of falsely discarding a real bug
+  const t21typo = await runLab({
+    workspace: makeAuditProject(projDir('confirm-narrow-typo')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name accepted', summary: 'repro', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } }),
+      confirm: () => ({ confirmed: true, reason: 'narrowed', narrowedRepro: 'node does-not-exist-typo.js', narrowedExpect: 'DEFECT' }),
+    }),
+  });
+  check(t21typo.lab.counts.verified === 1 && t21typo.lab.findings[0]?.reproPath === 'node poc.js', '21: Confirmation isolates narrowedRepro invocation typo and falls back to re-verifying original repro', JSON.stringify(t21typo.lab.counts));
+
+  // Stage 3 Confirmation still rejects a valid narrowedRepro that genuinely fails to reproduce (non-invocation exit 1)
+  const failPoc = "console.log('no defect'); process.exit(1);\n";
+  const t21neg = await runLab({
+    workspace: makeAuditProject(projDir('confirm-narrow-fail')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({ files: { 'poc.js': AUDIT_POC, 'narrow.js': failPoc }, claim: { title: 'empty name accepted', summary: 'repro', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } }),
+      confirm: () => ({ confirmed: true, reason: 'narrowed', narrowedRepro: 'node narrow.js', narrowedExpect: 'DEFECT' }),
+    }),
+  });
+  check(t21neg.lab.counts.verified === 0 && t21neg.lab.doors.list().some((d) => d.reason === 'not_confirmed'), '21: Confirmation rejects valid narrowedRepro that genuinely fails to reproduce');
+}
+
+// ── 22. #251 real-run fix: explicit models are never evicted by D6 auto-local ─
+console.log('\n[22] Explicit models preserved against D6 local auto-mix');
+{
+  const mixSettings = {
+    resolve(ref) {
+      if (ref === 'alpha/helium') return { ref, label: ref, provider: 'openai', providerLabel: 'alpha', model: 'helium', ready: true, baseURL: 'https://api.invalid/v1' };
+      if (ref === 'beta/sonnet') return { ref, label: ref, provider: 'openai', providerLabel: 'beta', model: 'sonnet', ready: true, baseURL: 'https://api.invalid/v1' };
+      if (ref === 'ollama/qwen3') return { ref, label: ref, provider: 'openai', providerLabel: 'ollama', model: 'qwen3', ready: true, baseURL: 'http://127.0.0.1:11434/v1' };
+      return null;
+    },
+    models() {
+      return [this.resolve('alpha/helium'), this.resolve('beta/sonnet'), this.resolve('ollama/qwen3')];
+    },
+  };
+  const host22 = new LabHost({ settings: mixSettings });
+  const dir22 = makeAuditProject(projDir('explicit-models'));
+  const s22 = { id: '5e552201', workspace: dir22, modelRef: 'alpha/helium' };
+
+  // Case A: 2 explicit models, branchWidth: 2, localModels omitted -> BOTH explicit models run, ollama does NOT evict Helium
+  const spec22a = host22.prepare(s22, {
+    goal: 'test explicit 2 models',
+    track: 'audit',
+    models: ['alpha/helium', 'beta/sonnet'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  host22.driverFor = () => mockLabDriver({ diverge: ({ branch }) => ({ claim: { title: branch.id, approachTag: branch.id, targetSurface: branch.id } }) });
+  const lab22a = await host22.run({ s: s22, run: { ac: new AbortController(), turnId: 't22a' }, spec: spec22a, emit: () => {}, uiLang: 'en' });
+  const mods22a = lab22a.branches.map((b) => b.modelRef).sort();
+  check(JSON.stringify(mods22a) === JSON.stringify(['alpha/helium', 'beta/sonnet']), '22a: branchWidth <= explicit models runs all explicit models without D6 local eviction', JSON.stringify(mods22a));
+
+  // Case B: 2 explicit models, branchWidth: 3, localModels omitted -> surplus slot uses ollama, BOTH explicit models still run!
+  const spec22b = host22.prepare(s22, {
+    goal: 'test surplus local mix',
+    track: 'audit',
+    models: ['alpha/helium', 'beta/sonnet'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 3, maxTotalBranches: 6, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  const lab22b = await host22.run({ s: s22, run: { ac: new AbortController(), turnId: 't22b' }, spec: spec22b, emit: () => {}, uiLang: 'en' });
+  const mods22b = lab22b.branches.map((b) => b.modelRef).sort();
+  check(JSON.stringify(mods22b) === JSON.stringify(['alpha/helium', 'beta/sonnet', 'ollama/qwen3']), '22b: branchWidth > explicit models gives surplus slot to local auto-mix while running all explicit models', JSON.stringify(mods22b));
+
+  // Case C: explicit localModels IS honored even when branchWidth === 2
+  const spec22c = host22.prepare(s22, {
+    goal: 'test explicit localModels',
+    track: 'audit',
+    models: ['alpha/helium', 'beta/sonnet'],
+    localModels: ['ollama/qwen3'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  const lab22c = await host22.run({ s: s22, run: { ac: new AbortController(), turnId: 't22c' }, spec: spec22c, emit: () => {}, uiLang: 'en' });
+  check(lab22c.branches.some((b) => b.modelRef === 'ollama/qwen3'), '22c: explicit localModels is honored on divergent lens even when branchWidth === 2', JSON.stringify(lab22c.branches.map((b) => b.modelRef)));
+
+  // Case D: 1 explicit model with branchWidth === 1 -> explicit model runs, NOT evicted by autoLocal
+  const spec22d = host22.prepare(s22, {
+    goal: 'test 1 explicit model width 1',
+    track: 'audit',
+    models: ['alpha/helium'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }) },
+  });
+  const lab22d = await host22.run({ s: s22, run: { ac: new AbortController(), turnId: 't22d' }, spec: spec22d, emit: () => {}, uiLang: 'en' });
+  check(lab22d.branches.length === 1 && lab22d.branches[0].modelRef === 'alpha/helium', '22d: 1 explicit model with branchWidth 1 is NOT evicted by autoLocal', JSON.stringify(lab22d.branches.map((b) => b.modelRef)));
+
+  // Case E: escape branch after stagnation does NOT evict explicit models with autoLocal
+  const spec22e = host22.prepare(s22, {
+    goal: 'test escape keeps explicit models',
+    track: 'audit',
+    models: ['alpha/helium', 'beta/sonnet'],
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 3, branchWidth: 2, maxTotalBranches: 8, timeLimitMin: 5, stagnationLimit: 1 } }) },
+  });
+  const lab22e = await host22.run({ s: s22, run: { ac: new AbortController(), turnId: 't22e' }, spec: spec22e, emit: () => {}, uiLang: 'en' });
+  const escGenBranches = lab22e.branches.filter((b) => b.gen === 2);
+  check(escGenBranches.some((b) => b.kind === 'escape') && escGenBranches.every((b) => b.modelRef !== 'ollama/qwen3'), '22e: escape generation does not evict explicit models with autoLocal', JSON.stringify(escGenBranches.map((b) => ({ id: b.id, kind: b.kind, model: b.modelRef }))));
+}
+
+// ── 23. Taster path wrapping-quote stripping (Windows "Copy as path") ─────────
+console.log('\n[23] Taster personaFile strips wrapping quotes while preserving key-file blocking');
+{
+  check(stripWrappingQuotes('"\\\\wsl.localhost\\Ubuntu\\home\\u\\taster.md"') === '\\\\wsl.localhost\\Ubuntu\\home\\u\\taster.md', '23: stripWrappingQuotes strips double quotes around UNC/WSL path');
+  check(stripWrappingQuotes("  '~/prompts/taster.md'  ") === '~/prompts/taster.md', '23: stripWrappingQuotes strips single quotes and surrounding spaces');
+
+  const qPersona = path.join(BASE, 'quoted-taster.md');
+  fs.writeFileSync(qPersona, 'Quoted persona instructions.');
+  const qChk = checkPersonaFilePath(`"${qPersona}"`);
+  check(qChk.ok === true && qChk.name === 'quoted-taster.md', '23: checkPersonaFilePath accepts double-quoted valid file path', JSON.stringify(qChk));
+
+  const qKeyChk = checkPersonaFilePath(`"${path.join(dataDir, 'config.json')}"`);
+  check(!qKeyChk.ok && qKeyChk.code === 'key_file', '23: checkPersonaFilePath still refuses quoted key file path', JSON.stringify(qKeyChk));
+
+  const os23 = new OrchStore({ resolveModel: (r) => fakeSettings.resolve(r) });
+  const saved23 = os23.setConfig({ lab: { taster: { enabled: true, personaMode: 'file', personaFile: `"${qPersona}"` } } });
+  check(saved23.lab.taster.enabled === true && saved23.lab.taster.hasPersonaFile === true && saved23.lab.taster.personaFileName === 'quoted-taster.md' && saved23.lab.taster.personaFileOk === true, '23: OrchStore.setConfig accepts double-quoted personaFile path');
+  const rt23 = os23.labTasterRuntime();
+  const ld23 = loadTasterPersona(rt23);
+  check(ld23.usedCustomPersona === true && ld23.system.includes('Quoted persona instructions.'), '23: runtime loads persona saved from quoted path');
+  check(refusal(() => os23.setConfig({ lab: { taster: { enabled: true, personaMode: 'file', personaFile: `"${path.join(dataDir, 'config.json')}"` } } })) === 'err.lab.tasterKeyFile', '23: OrchStore.setConfig refuses quoted key file path');
+  os23.setConfig({ lab: { taster: { enabled: false, personaMode: 'default', clearPersonaFile: true } } });
+}
+
+// ── 24. GM party_read tasting summary (live & finished) with 0-byte secret guard ─
+console.log('\n[24] GM party_read includes Chef → Taster summary (live & finished) without exposing private persona');
+{
+  const SECRET_GM_TOKEN = 'SECRET_GM_TASTER_NEVER_LEAK_776655';
+  const dir24 = makeAuditProject(projDir('gm-party-read-tasting'));
+  const t24 = await runLab({
+    workspace: dir24,
+    scope: auditScope({ budgets: { maxGenerations: 2, branchWidth: 1, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1', 'beta/m2'],
+    taster: { enabled: true, personaMode: 'text', personaText: `Top-secret GM persona: ${SECRET_GM_TOKEN}` },
+    driver: mockLabDriver({
+      diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name', summary: 'repro', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } }),
+      chef: ({ gen }) => `⟪GM-G${gen}::copper+salt⟫`,
+      taster: ({ gen }) => `GM feedback ${gen}: explore error paths.`,
+    }),
+  });
+
+  // 24a: Live partyRead via trackParty + snapshot
+  const fakeRun = { kind: 'lab', events: [] };
+  for (const ev of t24.events) {
+    trackParty(fakeRun, ev, {});
+    fakeRun.events.push(ev);
+  }
+  const fakeLiveStore = {
+    lab: { labOf: () => t24.lab },
+  };
+  const liveView = partyRead(fakeLiveStore, t24.s, fakeRun, (r) => `lbl:${r}`);
+  check(liveView && liveView.tastings === 2 && Array.isArray(liveView.tasting) && liveView.tasting.length === 2, '24a: live partyRead includes tastings count and tasting entries', JSON.stringify(liveView && { tastings: liveView.tastings, len: liveView.tasting?.length }));
+  check(liveView.tasting[0].dish === '⟪GM-G1::copper+salt⟫' && liveView.tasting[0].feedback === 'GM feedback 1: explore error paths.' && liveView.tasting[0].usedCustomPersona === true, '24a: live partyRead exposes dish, feedback, usedCustomPersona', JSON.stringify(liveView.tasting[0]));
+  check(!JSON.stringify(liveView).includes(SECRET_GM_TOKEN), '24a: live partyRead leaks 0 bytes of private Taster persona');
+
+  // 24b: Finished partyEnd + gmHandlers.party_read (both with events and with empty events falling back to LabHost.tastingSummary)
+  const endedTurn = { kind: 'lab', id: 'turn-24', endedAt: Date.now(), lab: t24.lab.record(), events: t24.events };
+  const endSummary = partyEnd(endedTurn);
+  check(endSummary && endSummary.tastings === 2 && Array.isArray(endSummary.tasting) && endSummary.tasting.length === 2, '24b: partyEnd includes tastings count and tasting entries from turn events', JSON.stringify(endSummary && { tastings: endSummary.tastings, len: endSummary.tasting?.length }));
+  check(!JSON.stringify(endSummary).includes(SECRET_GM_TOKEN), '24b: partyEnd leaks 0 bytes of private Taster persona');
+
+  const fakeSession = { id: t24.s.id, seq: 24, name: 'lab-24', workspace: dir24, turns: [{ kind: 'lab', id: 'turn-24', endedAt: endedTurn.endedAt }] };
+  const gmStore = {
+    sessions: new Map([[fakeSession.id, fakeSession]]),
+    runs: new Map(),
+    lab: runLab.host,
+    // Return turn with empty events to verify fallback to LabHost.tastingSummary()
+    turnOf: () => ({ kind: 'lab', id: 'turn-24', lab: t24.lab.record(), events: [] }),
+  };
+  const h24 = gmHandlers({ store: gmStore, settings: fakeSettings, gm: { id: 'gm24' }, permit: async () => 'allow', host: {}, uiLang: 'en' });
+  const prRes = await h24.party_read({ id: '#24' });
+  const prData = prRes && prRes.ok ? JSON.parse(prRes.output.replace(/^<session-output[^>]*>\n|\n<\/session-output>$/g, '')) : null;
+  check(prData && prData.running === false && prData.last && prData.last.tastings === 2 && Array.isArray(prData.last.tasting) && prData.last.tasting.length === 2, '24b: gm party_read returns last.tasting via LabHost.tastingSummary fallback when turn events are absent', JSON.stringify(prData && prData.last));
+  check(prData && prData.last.tasting[1].dish === '⟪GM-G2::copper+salt⟫' && prData.last.tasting[1].usedCustomPersona === true, '24b: gm party_read last.tasting has expected dish and usedCustomPersona');
+  check(!JSON.stringify(prData).includes(SECRET_GM_TOKEN), '24b: gm party_read leaks 0 bytes of private Taster persona');
+}
+
+// ── 25. #251 l6a5ace86: piped .git filter exemption, security regression & denial Closed-Door ─
+console.log('\n[25] #251 fenceOf piped .git exclusion filter, security regressions & command-denial Closed-Door');
+{
+  const root25 = makeAuditProject(projDir('fence-git-filter'));
+  const contract25 = normalizeScope({ approved: true, immutablePaths: ['test.js'], evaluator: { test: 'node test.js' } }, { workspace: root25, track: 'audit' });
+  const fenceOpts = { cwd: root25, dialect: 'cmd', own: root25, others: [path.dirname(root25)], gitFiles: [path.join(root25, '.git')] };
+
+  // 25a: Safe piped invert-match filters excluding ".git" MUST pass both fenceOf and commandRefusal
+  const allowedCmds = [
+    'cmd /c "dir /s /b /a-d | findstr /v node_modules | findstr /v .git\\\\"',
+    'dir /s /b | findstr /v /i ".git\\\\"',
+    'dir /s /b | findstr /v /c:".git\\\\"',
+    'ls | grep -v .git',
+    'ls | grep -ivE .git/',
+    'ls | grep -v -e .git/',
+  ];
+  for (const c of allowedCmds) {
+    const fRes = fenceOf(c, fenceOpts);
+    const crRes = commandRefusal(c, { root: root25, contract: contract25 });
+    check(fRes === null && crRes === null, `25a: piped .git exclusion filter allowed (${c})`, JSON.stringify({ fRes, crRes }));
+  }
+
+  // 25b: Security regressions — actual .git access, file args, unpiped filters, missing /v|-v, redirects, parent dirs MUST STILL BE REFUSED
+  const refusedCmds = [
+    'findstr secret .git\\config',
+    'findstr /v foo .git\\config',
+    'dir | findstr /v foo .git\\config',
+    'findstr /v .git\\',
+    'dir | findstr .git\\',
+    'dir | findstr /v /s .git\\',
+    'dir | findstr /v ..\\.git',
+    'dir | findstr /v .git\\ > .git\\HEAD',
+    'grep -v foo .git/HEAD',
+    'ls | grep -v foo .git/HEAD',
+    'grep -v .git',
+    'ls | grep .git',
+    'cat .git/HEAD',
+    'type .git\\config',
+    'dir .git',
+    'ls .git',
+    'rm -rf .git',
+    'cmd /c "dir .git"',
+  ];
+  for (const c of refusedCmds) {
+    const fRes = fenceOf(c, fenceOpts);
+    const crRes = commandRefusal(c, { root: root25, contract: contract25 });
+    check(fRes !== null && crRes !== null, `25b: unsafe .git command refused (${c})`, JSON.stringify({ fRes, crRes }));
+  }
+
+  // 25c: Branch denied by commandRefusal that exits with empty answer records Closed-Door reason 'scope_denied' with refusal detail (not 'no_claim')
+  const drv25 = modelDriver({
+    settings: fakeSettings,
+    harnesses: null,
+    approve: async () => 'allow',
+    mode: () => 'edit',
+    runner: async ({ approve, emit }) => {
+      const dec = await approve({
+        id: 'c1',
+        tool: 'run_command',
+        details: { command: 'cat .git/HEAD', target: 'cat .git/HEAD' },
+        emit,
+      });
+      if (dec === 'deny') {
+        emit({ type: 'turn.end', messages: [{ role: 'assistant', content: '' }] });
+      }
+    },
+  });
+  const t25 = await runLab({
+    workspace: makeAuditProject(projDir('denial-closed-door')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    driver: drv25,
+  });
+  const d25 = t25.lab.doors.list()[0];
+  check(d25 && d25.reason === 'scope_denied', '25c: empty turn after command refusal records scope_denied instead of no_claim', JSON.stringify(d25));
+  check(d25 && /LAB refused command/.test(d25.summary) && /cat \.git\/HEAD/.test(d25.summary), '25c: scope_denied Closed-Door summary includes refusal reason and command snippet', JSON.stringify(d25));
+}
+
+// ── 26. #255 review: security (body.taster & relative paths), evExcerpt/generations, vault/branch/refuter ─
+console.log('\n[26] #255 review: body.taster blocked, relative persona path rejected, snapshot bugs & precision fixes');
+{
+  // 26a: host.prepare() strictly ignores body.taster (security)
+  const host26 = new LabHost({ settings: fakeSettings });
+  const dir26 = makeAuditProject(projDir('body-taster-blocked'));
+  const s26 = { id: '5e552601', workspace: dir26, modelRef: 'alpha/m1' };
+  const spec26 = host26.prepare(s26, {
+    goal: 'ignore body taster',
+    track: 'audit',
+    scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }) },
+    taster: { enabled: true, personaMode: 'text', personaText: 'INJECTED' },
+  });
+  check(spec26.taster === undefined, '26a: host.prepare() ignores body.taster');
+  const drv26 = mockLabDriver({ diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'empty name', summary: 'repro', severity: 'high', approachTag: 'empty-input', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } }) });
+  host26.driverFor = () => drv26;
+  const lab26 = await host26.run({ s: s26, run: { ac: new AbortController(), turnId: 't26' }, spec: spec26, emit: () => {}, uiLang: 'en' });
+  check(drv26.calls.chef.length === 0 && drv26.calls.taster.length === 0, '26a: LabRun does not run Chef/Taster from injected body.taster');
+
+  // 26b: Relative personaFile paths are rejected as invalid
+  check(checkPersonaFilePath('relative/taster.md').code === 'invalid', '26b: checkPersonaFilePath rejects relative path');
+  check(checkPersonaFilePath('./taster.md').code === 'invalid', '26b: checkPersonaFilePath rejects dot-relative path');
+
+  // 26c: snapshot() and disk host.view() populate evExcerpt and generations accurately
+  const snap26 = lab26.snapshot();
+  check(snap26.generations.length === 1 && snap26.generations[0].branches === 1 && snap26.generations[0].verified === 1, '26c: snapshot().generations reports real branch and verified counts', JSON.stringify(snap26.generations[0]));
+  check(snap26.findings.length === 1 && snap26.findings[0].evidenceExcerpt.includes('$ node poc.js') && snap26.findings[0].evidenceExcerpt.includes('DEFECT'), '26c: snapshot().findings evidenceExcerpt contains command and outputTail', snap26.findings[0]?.evidenceExcerpt);
+  host26.recent.delete(lab26.id); // force disk read in view()
+  const diskView26 = host26.view(s26.id, lab26.id);
+  check(diskView26 && diskView26.generations[0].branches === 1 && diskView26.generations[0].verified === 1 && diskView26.findings[0].evidenceExcerpt.includes('$ node poc.js'), '26c: disk host.view() matches snapshot() generations and evidenceExcerpt', JSON.stringify(diskView26 && { gen0: diskView26.generations[0], ex: diskView26.findings[0]?.evidenceExcerpt }));
+
+  // 26d: vault.js sameLocation does NOT collapse different functions when one side omits symbols
+  const vault26 = new ReferenceVault({ searchAllowed: false });
+  const v26Findings = [{ id: 'F-001', state: 'verified', title: 'Path traversal in serveFile', summary: 'server/routes/files.js serveFile', targetSurface: 'server/routes/files.js:serveFile', approachTag: 'path-traversal' }];
+  const fileOnlyClaim = await vault26.checkNovelty({
+    claim: { title: 'Path traversal in upload handler', summary: 'arbitrary file path in server/routes/files.js', targetSurface: 'server/routes/files.js', approachTag: 'upload-traversal' },
+    findings: v26Findings,
+    track: 'audit',
+  });
+  check(fileOnlyClaim.novelty === 'novel', '26d: vault sameLocation does not falsely duplicate file-only surface against specific function finding', JSON.stringify(fileOnlyClaim));
+
+  // 26e: branchApprove resets lastRefusal after a subsequent allowed action (no misclassified scope_denied)
+  const drv26reset = modelDriver({
+    settings: fakeSettings,
+    harnesses: null,
+    approve: async () => 'allow',
+    mode: () => 'edit',
+    runner: async ({ approve, emit }) => {
+      await approve({ id: 'r1', tool: 'run_command', details: { command: 'cat .git/HEAD', target: 'cat .git/HEAD' }, emit });
+      await approve({ id: 'r2', tool: 'run_command', details: { command: 'node test.js', target: 'node test.js' }, emit });
+      emit({ type: 'tool.result', name: 'run_command' });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: '' }] });
+    },
+  });
+  const t26reset = await runLab({
+    workspace: makeAuditProject(projDir('denial-reset')),
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    driver: drv26reset,
+  });
+  check(t26reset.lab.doors.list()[0]?.reason === 'no_claim', '26e: allowed tool after earlier denial resets refusal state so later empty exit records no_claim', JSON.stringify(t26reset.lab.doors.list()[0]));
+
+  // 26f: branchApprove blocks delete_file/move_file on parent directory of immutablePaths while allowing sibling files
+  const immRoot = makeAuditProject(projDir('imm-parent'));
+  fs.mkdirSync(path.join(immRoot, 'eval'), { recursive: true });
+  fs.writeFileSync(path.join(immRoot, 'eval', 'spec.js'), 'ok\n');
+  const immContract = normalizeScope({ approved: true, immutablePaths: ['eval/spec.js'], evaluator: { test: 'node test.js' } }, { workspace: immRoot, track: 'audit' });
+  const immApprove = branchApprove(async () => 'allow', { root: immRoot, contract: immContract });
+  check((await immApprove({ tool: 'delete_file', details: { path: 'eval' } })) === 'deny', '26f: branchApprove refuses deleting parent folder of immutable file');
+  check((await immApprove({ tool: 'move_file', details: { paths: ['eval', 'eval2'] } })) === 'deny', '26f: branchApprove refuses moving parent folder of immutable file');
+  check((await immApprove({ tool: 'write_file', details: { path: 'eval/other.js' } })) === 'allow', '26f: branchApprove allows writing sibling file next to immutable file');
+
+  // 26g: modelDriver.confirm fails closed when model is unknown
+  const drv26closed = modelDriver({ runner: async () => {}, settings: fakeSettings, harnesses: null, approve: async () => 'deny', mode: () => 'ask' });
+  const confMissing = await drv26closed.confirm({ branch: { modelRef: 'missing/m1' }, prompt: 'p', signal: new AbortController().signal, workspace: BASE });
+  check(confMissing && confMissing.confirmed === false && confMissing.infraError === true, '26g: modelDriver.confirm fails closed when model cannot be resolved', JSON.stringify(confMissing));
+
+  // 26h: familyOf o1/o3/o4 matches model name prefix only (no false hit on org/repo names)
+  check(familyOf({ ref: 'org-o3/custom-llm', model: 'org-o3/custom-llm' }) === 'org-o3', '26h: familyOf does not misclassify org-o3/custom-llm as openai');
+  check(familyOf({ ref: 'openai/o3-mini', model: 'o3-mini' }) === 'openai' && familyOf({ ref: 'proxy/o4-mini', model: 'o4-mini' }) === 'openai', '26h: familyOf classifies o3-mini and o4-mini as openai');
 }
 
 // clean-up: the projects this test made, and the LAB records in the test data folder

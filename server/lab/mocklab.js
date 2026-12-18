@@ -36,7 +36,7 @@ export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFU
         fs.writeFileSync(abs, text);
       }
       for (const rel of r.remove || []) fs.rmSync(path.join(root, rel), { force: true });
-      return { text: r.claim ? `\`\`\`json\n${JSON.stringify(r.claim)}\n\`\`\`` : '', claim: r.claim || null };
+      return { text: r.claim ? `\`\`\`json\n${JSON.stringify(r.claim)}\n\`\`\`` : '', claim: r.claim || null, ...(r.denied ? { denied: r.denied } : {}) };
     },
     async refute({ branch, claim, evidence, refuter, prompt }) {
       calls.refute.push({ id: branch.id, refuterRef: refuter.ref, refuterProvider: refuter.provider, sameProvider: !!refuter.sameProvider, prompt });

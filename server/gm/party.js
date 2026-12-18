@@ -11,6 +11,8 @@
 //   partyEnd(rec)                a finished PARTY turn in a few numbers (the notice of its end, session_read)
 // The words for the model are English; the page words the numbers in its own language.
 
+import { formatTastingRecord } from '../lab/taster.js';
+
 const TERMINAL = new Set(['completed', 'failed', 'blocked', 'cancelled']);
 const MERGE_BAD = new Set(['failed', 'conflict', 'blocked-dirty', 'blocked-kernel']);
 const short = (v, n) => {
@@ -68,6 +70,7 @@ export function trackParty(run, ev, ctx = {}) {
         topQuestions: [],
         findings: [],
         closedDoors: [],
+        tasting: [],
         over: false,
       };
       return out;
@@ -144,6 +147,11 @@ export function trackParty(run, ev, ctx = {}) {
         }
         break;
       }
+      case 'lab.tasting':
+        if (!Array.isArray(lp.tasting)) lp.tasting = [];
+        lp.tasting.push(formatTastingRecord({ ...ev, gen: Number(ev.gen) || lp.gen }, { dishMax: 400, feedbackMax: 400, includeCreatedAt: false }));
+        if (lp.tasting.length > 10) lp.tasting = lp.tasting.slice(-10);
+        break;
       case 'lab.end':
         lp.over = true;
         lp.status = ev.status || 'done';
@@ -384,6 +392,8 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
     const gen = (snap && snap.gen) ?? lp.gen ?? 0;
     const maxGen = (snap && snap.maxGen) ?? lp.maxGen ?? (Number(budgets.maxGenerations) || 0);
     const maxBranches = Number(budgets.maxTotalBranches) || 0;
+    const rawTasting = (snap && Array.isArray(snap.tasting) ? snap.tasting : Array.isArray(lp.tasting) ? lp.tasting : []);
+    const tasting = rawTasting.slice(-5).map((x) => formatTastingRecord(x, { modelLabel, dishMax: 400, feedbackMax: 400, includeCreatedAt: false }));
     return {
       ...base,
       run: (snap && snap.id) || lp.id || '',
@@ -428,6 +438,8 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
         timeLimitMin: budgets.timeLimitMin || null,
       },
       topQuestions: (snap && snap.questions) || lp.topQuestions || [],
+      tastings: rawTasting.length,
+      tasting,
       ...(snap && snap.vault ? { vault: snap.vault } : {}),
     };
   }
@@ -466,6 +478,10 @@ export function partyEnd(rec) {
   if (rec.lab) {
     const l = rec.lab;
     const c = l.counts || {};
+    const evTasting = (Array.isArray(rec.events) ? rec.events : [])
+      .filter((e) => e && e.type === 'lab.tasting')
+      .map((x) => formatTastingRecord(x, { dishMax: 400, feedbackMax: 400, includeCreatedAt: false }));
+    const tasting = evTasting.slice(-5);
     return {
       kind: 'lab',
       id: l.id || '',
@@ -482,6 +498,8 @@ export function partyEnd(rec) {
       bestScore: l.bestScore ?? null,
       baselineScore: l.baselineScore ?? null,
       bestBranchId: l.bestBranchId || null,
+      tastings: Math.max(Number(l.tastings) || 0, evTasting.length),
+      tasting,
       bossAnswered: answered(rec.events),
     };
   }

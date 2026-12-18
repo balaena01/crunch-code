@@ -16,13 +16,13 @@ import { DATA_DIR } from '../settings.js';
 import { LabGate, LabRefused } from './gate.js';
 import { freezeContract, hashFiles, tamperOf } from './scope.js';
 import { ClosedDoors } from './deadend.js';
-import { verify } from './evaluator.js';
+import { verify, normalizeExpectExit } from './evaluator.js';
 import { pickRefuter, refute } from './refuter.js';
 import { BranchPlace, DIVERGE_LENSES, LOCAL_LENSES, branchPrompt } from './branch.js';
 import { ProblemSwarm } from './questions.js';
 import { ReferenceVault } from './vault.js';
-import { runChefTaster } from './taster.js';
-import { maskText } from './report.js';
+import { runChefTaster, formatTastingRecord } from './taster.js';
+import { maskText, evidenceExcerpt, generationSummary } from './report.js';
 import { msg } from '../i18n.js';
 
 export const LAB_RUNS_DIR = path.join(DATA_DIR, 'lab', 'runs');
@@ -45,19 +45,23 @@ const appendJsonl = (file, v) => {
 // the stage a refusal or failure belongs to (Cascade numbering of the design)
 const STAGE = { lit: 1, refute: 2, confirm: 3, verify: 4, ledger: 6 };
 
-export function confirmPrompt({ goal, track, claim, evidence, refutation }) {
+export function confirmPrompt({ goal, track, claim, evidence, refutation, platform = process.platform }) {
+  const osNote = platform === 'win32'
+    ? 'Runtime OS: Windows (cmd.exe, UTF-8). Avoid grep/sed/awk/single quotes if narrowing.'
+    : `Runtime OS: ${platform}.`;
   return [
     'You are performing Cascade stage 3 (Confirmation) for a LAB candidate.',
-    'CRITICAL: Do NOT call any tools, shell commands, or file readers. All evidence you need is already included in the Claim, Harness evidence, and Refuter verdict sections below. Reply directly with one JSON object only.',
+    'CRITICAL: Do NOT call any tools, shell commands, or file readers. Use only the Claim, Harness evidence, and Refuter verdict below. Reply directly with one JSON object only.',
     'Check whether the reproduction or optimization holds under narrowed conditions without side effects or shortcuts.',
-    `Track: ${track}. Goal: ${goal}`,
+    `Track: ${track}. ${osNote} Goal: ${goal}`,
+    'If the original repro is already minimal, omit "narrowedRepro", "narrowedExpect", and "narrowedExpectExit" (the harness will re-verify the original command). If you narrow it, set "narrowedExpect" to an exact literal substring only (no parenthetical notes) and set "narrowedExpectExit" to 0 or "nonzero".',
     '## Claim',
-    JSON.stringify({ title: claim?.title || '', summary: claim?.summary || '', targetSurface: claim?.targetSurface || '', repro: claim?.repro || '', expect: claim?.expect || '' }, null, 2),
+    JSON.stringify({ title: claim?.title || '', summary: claim?.summary || '', targetSurface: claim?.targetSurface || '', repro: claim?.repro || '', expect: claim?.expect || '', ...(claim?.expectExit ? { expectExit: claim.expectExit } : {}) }, null, 2),
     '## Harness evidence',
     JSON.stringify({ commands: evidence?.commands || [], exitCode: evidence?.exitCode, metrics: evidence?.metrics || {}, outputTail: String(evidence?.outputTail || '').slice(-2000) }, null, 2),
     '## Refuter verdict',
     JSON.stringify({ verdict: refutation?.verdict, reason: refutation?.reason }, null, 2),
-    'Reply with ONLY one JSON object (no tool calls, no extra prose): {"confirmed": true|false, "reason": "<short reason>", "narrowedRepro": "<optional narrowed command>", "narrowedExpect": "<optional narrowed output>"}.',
+    'Reply with ONLY one JSON object: {"confirmed": true|false, "reason": "<short reason>", "narrowedRepro": "<optional>", "narrowedExpect": "<optional exact literal substring>", "narrowedExpectExit": 0}.',
   ].join('\n');
 }
 
@@ -73,6 +77,8 @@ export class LabRun {
     this.raw = spec.contract;
     this.track = spec.contract ? spec.contract.track : '';
     this.slots = spec.slots && spec.slots.length ? spec.slots : [];
+    this.explicitModelsCount = Number.isInteger(spec.explicitModelsCount) ? spec.explicitModelsCount : 0;
+    this.explicitLocal = spec.explicitLocal === true;
     this.refuters = spec.refuters || [];
     this.driver = driver;
     this.out = emit;
@@ -98,7 +104,7 @@ export class LabRun {
     this.generations = [];
     this.notes = []; // all TELL NOW notes received
     this.pendingNotes = []; // unread notes injected into the next generation's Problem Swarm + prompts
-    this.tasterConfig = spec.taster || (host && typeof host.getTasterConfig === 'function' ? host.getTasterConfig() : null);
+    this.tasterConfig = host && typeof host.getTasterConfig === 'function' ? host.getTasterConfig() : null;
     this.tastings = [];
     this.latestTasterFeedback = '';
     this.prompts = new Map(); // branch id → the prompt it got (kept for the record and the tests)
@@ -148,6 +154,20 @@ export class LabRun {
       b.pendingApprovals = (b.pendingApprovals || 0) + 1;
     } else if (ev.type === 'approval.resolved') {
       b.pendingApprovals = Math.max(0, (b.pendingApprovals || 0) - 1);
+      if (ev.decision === 'allow') b.lastDenied = null;
+    } else if (ev.type === 'approval.auto') {
+      if (ev.decision === 'deny') {
+        b.lastDenied = {
+          code: String(ev.reason || 'scope_denied'),
+          why: clip(maskText(ev.note || ev.reason || 'command refused'), 200),
+          tool: String(ev.tool || ''),
+          target: clip(maskText(ev.target || ''), 160),
+        };
+      } else if (ev.decision === 'allow') {
+        b.lastDenied = null;
+      }
+    } else if (ev.type === 'tool.result') {
+      b.lastDenied = null;
     }
   }
 
@@ -359,33 +379,45 @@ export class LabRun {
     return pool.slice(0, width);
   }
 
-  // the branches of one generation: assigns lenses, models (D6(a) local/frontier mix), Problem Swarm questions, notes,
-  // and after stagnationLimit stagnant generations converts the last slot into an escape branch with forbidden patterns
+  // Single-rule allocation:
+  //   - Explicit user models (slots without autoLocal: true) are guaranteed 1 slot each before autoLocal is used.
+  //   - autoLocal slots ONLY fill surplus slots beyond explicit models (Math.max(0, width - explicitSlots.length)).
+  //   - Escape branches never evict an explicit model in favor of an autoLocal model.
   allocate(gen, genQuestions = [], genNotes = []) {
     const width = this.contract.budgets.branchWidth;
-    const models = this.slots.length ? this.slots : [{ modelRef: null, provider: '?', tier: 'frontier' }];
-    const local = models.filter((m) => m.tier === 'local');
-    const frontier = models.filter((m) => m.tier !== 'local');
-    const precise = frontier.length ? frontier : models;
+    const models = this.slots.length ? this.slots : [{ modelRef: null, provider: '?', tier: 'frontier', autoLocal: false }];
+    const explicitSlots = models.filter((m) => !m.autoLocal);
+    const explicitLocal = explicitSlots.filter((m) => m.tier === 'local');
+    const explicitFrontier = explicitSlots.filter((m) => m.tier !== 'local');
+    const autoLocalSlots = models.filter((m) => m.autoLocal === true);
+    const precise = explicitFrontier.length ? explicitFrontier : explicitSlots.length ? explicitSlots : models;
+    const localPool = explicitLocal.length ? explicitLocal : autoLocalSlots;
+    const localBudget = explicitLocal.length ? width : Math.max(0, width - explicitSlots.length);
+
     const lenses = this.lensesFor(gen, width);
     const hasVerified = this.findings.some((f) => f.state === 'verified');
     const plan = [];
+    let localUsed = 0;
+    let preciseIdx = 0;
     for (let i = 0; i < width; i++) {
       const lens = lenses[i % lenses.length];
-      const useLocal = LOCAL_LENSES.has(lens) && local.length > 0;
-      const m = useLocal ? local[(gen + i) % local.length] : precise[i % precise.length];
+      const useLocal = LOCAL_LENSES.has(lens) && localPool.length > 0 && localUsed < localBudget;
+      const m = useLocal ? localPool[(gen + localUsed++) % localPool.length] : precise[preciseIdx++ % precise.length];
       const q = genQuestions.length ? genQuestions[i % genQuestions.length] : null;
       let kind = gen === 1 ? 'explore' : 'exploit';
       if (lens === 'invent' && hasVerified) kind = this.track === 'optimize' ? 'crossover' : 'chain';
       else if (q && q.operator === 'crossover') kind = this.track === 'optimize' ? 'crossover' : 'chain';
-      plan.push({ lens, kind, modelRef: m.modelRef, provider: m.provider, tier: m.tier, forbidden: [], question: q, questionId: q ? q.id : null, notes: genNotes });
+      plan.push({ lens, kind, modelRef: m.modelRef, provider: m.provider, tier: m.tier, autoLocal: !!m.autoLocal, forbidden: [], question: q, questionId: q ? q.id : null, notes: genNotes });
     }
     if (this.stagnation >= this.contract.budgets.stagnationLimit && plan.length) {
       const tried = [...new Set(this.branches.map((b) => b.approachTag).filter(Boolean))];
       const forbidden = [...new Set([...this.doors.forbiddenPatterns(), ...tried])].slice(0, 40);
       const last = plan[plan.length - 1];
-      const escModel = local.length ? local[gen % local.length] : precise[0];
-      Object.assign(last, { lens: 'leap', kind: 'escape', forbidden, modelRef: escModel.modelRef, provider: escModel.provider, tier: escModel.tier });
+      const prevRefs = new Set(plan.slice(0, -1).map((p) => p.modelRef));
+      const allExplicitCovered = explicitSlots.every((m) => prevRefs.has(m.modelRef));
+      const canUseLocalForEscape = explicitLocal.length > 0 || (autoLocalSlots.length > 0 && localBudget > 0 && allExplicitCovered);
+      const escModel = canUseLocalForEscape ? localPool[gen % localPool.length] : (last.autoLocal ? precise[0] : last);
+      Object.assign(last, { lens: 'leap', kind: 'escape', forbidden, modelRef: escModel.modelRef, provider: escModel.provider, tier: escModel.tier, autoLocal: !!escModel.autoLocal });
     }
     return plan;
   }
@@ -461,6 +493,15 @@ export class LabRun {
       if (claim) Object.assign(branch, { title: clip(claim.title, 200), approachTag: clip(claim.approachTag, 80), targetSurface: clip(claim.targetSurface, 200) });
       if (branch.targetSurface) this.vault.registry.recordAttempt(branch.targetSurface, {});
       if (!claim && this.track === 'audit') {
+        const denied = (out && out.denied) || branch.lastDenied || null;
+        if (denied) {
+          const whyBit = clip(maskText(denied.why || denied.code || 'command refused'), 180);
+          const targetBit = denied.target && !whyBit.includes(denied.target) ? ` [${clip(maskText(denied.target), 120)}]` : '';
+          const sum = `${whyBit}${targetBit}`;
+          this.door(branch, 'scope_denied', STAGE.verify, { summary: sum });
+          recordQ({ stage: STAGE.verify, failureReason: 'scope_denied', summary: sum });
+          return;
+        }
         this.door(branch, 'no_claim', STAGE.verify, { summary: 'no claim in the answer' });
         recordQ({ stage: STAGE.verify, failureReason: 'no_claim', summary: 'no claim' });
         return;
@@ -617,46 +658,83 @@ export class LabRun {
         confirmReason = clip(maskText(cr.reason || 'confirmed'), 300);
         const narrowedRepro = typeof cr.narrowedRepro === 'string' && cr.narrowedRepro.trim() ? cr.narrowedRepro.trim() : '';
         const narrowedExpect = typeof cr.narrowedExpect === 'string' ? cr.narrowedExpect : claim && claim.expect ? claim.expect : '';
+        const narrowedExpectExit = cr.narrowedExpectExit !== undefined ? normalizeExpectExit(cr.narrowedExpectExit) : normalizeExpectExit(claim && claim.expectExit);
         const needsReverify = !!narrowedRepro || !!(cr.files && Object.keys(cr.files).length);
-        if (needsReverify) {
-          narrowed = true;
-          const confirmClaim = claim ? { ...claim, ...(narrowedRepro ? { repro: narrowedRepro, expect: narrowedExpect } : {}) } : claim;
-          const ev2Id = this.nextEvidenceId(`${id}-c`);
-          const vr2 = await verify({ id: ev2Id, branchId: id, root: p.root, contract: this.contract, track: this.track, claim: confirmClaim, signal: bac.signal, repo: this.place.repo || null });
-          this.evidence.set(ev2Id, vr2.evidence);
-          branch.evidenceIds.push(ev2Id);
-          writeJson(path.join(this.dir, 'evidence', `${ev2Id}.json`), vr2.evidence);
-          let cReason = vr2.reason;
+
+        const runConfirmVerify = async (targetClaim, suffix) => {
+          const cid = this.nextEvidenceId(suffix);
+          const vrCheck = await verify({ id: cid, branchId: id, root: p.root, contract: this.contract, track: this.track, claim: targetClaim, signal: bac.signal, repo: this.place.repo || null });
+          this.evidence.set(cid, vrCheck.evidence);
+          branch.evidenceIds.push(cid);
+          writeJson(path.join(this.dir, 'evidence', `${cid}.json`), vrCheck.evidence);
+          let reason = vrCheck.reason;
           try {
-            this.gate.recordEvidence({ id: ev2Id, branchId: id, ok: vr2.ok, evalDigest: vr2.evidence.evalDigest, harnessExecuted: vr2.evidence.harnessExecuted });
+            this.gate.recordEvidence({ id: cid, branchId: id, ok: vrCheck.ok, evalDigest: vrCheck.evidence.evalDigest, harnessExecuted: vrCheck.evidence.harnessExecuted });
           } catch (err) {
             if (!(err instanceof LabRefused)) throw err;
-            cReason = err.code === 'evalTampered' ? 'tamper_detected' : 'scope_denied';
+            reason = err.code === 'evalTampered' ? 'tamper_detected' : 'scope_denied';
           }
-          if (!cReason && this.track === 'optimize' && !this.better(vr2.score, this.baselineScore)) cReason = 'score_regressed';
+          if (!reason && this.track === 'optimize' && !this.better(vrCheck.score, this.baselineScore)) reason = 'score_regressed';
+          return { cid, vrCheck, reason };
+        };
+
+        const rejectConfirm = (cReason, evFailId, wasNarrowed, label) => {
+          const doorWhy = cReason === 'tamper_detected' || cReason === 'scope_denied' ? cReason : 'not_confirmed';
+          finding.checks.confirmation = { ok: false, reason: `${label} (${cReason})`, evidenceId: evFailId, narrowed: wasNarrowed };
+          finding.state = 'disputed';
+          this.findings.push(finding);
+          appendJsonl(path.join(this.dir, 'findings.jsonl'), finding);
+          this.emit({ type: 'lab.gate', branch: id, stage: 'confirm', ok: false, reason: doorWhy, c: this.cascade() });
+          if (cReason === 'tamper_detected') {
+            const evObj = this.evidence.get(evFailId);
+            this.emit({ type: 'lab.tamper', branch: id, changed: ((evObj && evObj.changed) || []).slice(0, 10), c: this.cascade() });
+          }
+          this.door(branch, doorWhy, STAGE.confirm, { evidenceId: evFailId, summary: `${branch.title || id}: ${label} (${cReason})` });
+          recordQ({ stage: STAGE.confirm, verifyPassed: true, refutePassed: true, failureReason: doorWhy, summary: cReason });
+        };
+
+        if (needsReverify) {
+          const confirmClaim = claim
+            ? { ...claim, ...(narrowedRepro ? { repro: narrowedRepro, expect: narrowedExpect, ...(narrowedExpectExit !== 0 ? { expectExit: narrowedExpectExit } : { expectExit: 0 }) } : {}) }
+            : claim;
+          const { cid: ev2Id, vrCheck: vr2, reason: cReason } = await runConfirmVerify(confirmClaim, `${id}-c`);
           if (cReason) {
-            const doorWhy = cReason === 'tamper_detected' || cReason === 'scope_denied' ? cReason : 'not_confirmed';
-            finding.checks.confirmation = { ok: false, reason: `narrowed check failed (${cReason})`, evidenceId: ev2Id, narrowed: true };
-            finding.state = 'disputed';
-            this.findings.push(finding);
-            appendJsonl(path.join(this.dir, 'findings.jsonl'), finding);
-            this.emit({ type: 'lab.gate', branch: id, stage: 'confirm', ok: false, reason: doorWhy, c: this.cascade() });
-            if (cReason === 'tamper_detected') this.emit({ type: 'lab.tamper', branch: id, changed: (vr2.evidence.changed || []).slice(0, 10), c: this.cascade() });
-            this.door(branch, doorWhy, STAGE.confirm, { evidenceId: ev2Id, summary: `${branch.title || id}: narrowed check failed (${cReason})` });
-            recordQ({ stage: STAGE.confirm, verifyPassed: true, refutePassed: true, failureReason: doorWhy, summary: cReason });
+            // If a tool-less Confirmation step wrote a broken narrowedRepro command (invocation typo such as 127/9009/SyntaxError/Cannot find module),
+            // isolate it from the finding itself by re-verifying the original reproduction command.
+            const isNarrowedTypo = this.track === 'audit' && !!narrowedRepro && cReason === 'not_reproduced' && !!(vr2.evidence.metrics && vr2.evidence.metrics.invocationFailure);
+            if (isNarrowedTypo) {
+              const { cid: evOrigId, reason: origReason } = await runConfirmVerify(claim, `${id}-c2`);
+              if (origReason) {
+                rejectConfirm(origReason, evOrigId, false, 'repeat check failed after narrowed command typo');
+                return;
+              }
+              finding.checks.confirmation = { ok: true, reason: `${confirmReason} (narrowed command typo; original repro re-verified)`, evidenceId: evOrigId, narrowed: false };
+            } else {
+              rejectConfirm(cReason, ev2Id, true, 'narrowed check failed');
+              return;
+            }
+          } else {
+            narrowed = true;
+            if (this.track === 'optimize') {
+              branch.files = (await this.place.collect(id)).files;
+              branch.score = vr2.score;
+            }
+            if (narrowedRepro) {
+              finding.reproPath = narrowedRepro;
+              finding.expect = narrowedExpect;
+            }
+            finding.checks.confirmation = { ok: true, reason: confirmReason, evidenceId: ev2Id, narrowed: true };
+          }
+        } else if (this.track === 'audit') {
+          // Even when driver.confirm omits narrowedRepro, ALWAYS re-run the original audit reproduction once to confirm repeatability.
+          const { cid: ev2Id, reason: cReason } = await runConfirmVerify(claim, `${id}-c`);
+          if (cReason) {
+            rejectConfirm(cReason, ev2Id, false, 'repeat check failed');
             return;
           }
-          if (this.track === 'optimize') {
-            branch.files = (await this.place.collect(id)).files;
-            branch.score = vr2.score;
-          }
-          if (narrowedRepro) {
-            finding.reproPath = narrowedRepro;
-            finding.expect = narrowedExpect;
-          }
-          finding.checks.confirmation = { ok: true, reason: confirmReason, evidenceId: ev2Id, narrowed: true };
+          finding.checks.confirmation = { ok: true, reason: confirmReason, evidenceId: ev2Id, narrowed: false };
         } else {
-          // still verify tamper integrity after confirm step
+          // optimize without narrowed files: verify tamper integrity after confirm step
           const postC = tamperOf(p.root, this.contract);
           if (!postC.ok) {
             this.gate.disqualify(id, 'tamper_detected');
@@ -783,16 +861,7 @@ export class LabRun {
 
   // what the page and GameMaster read (GET /api/sessions/:id/lab)
   snapshot() {
-    const evExcerpt = (evId) => {
-      const e = evId ? this.evidence.get(evId) : null;
-      if (!e) return '';
-      const bits = [];
-      if (e.cmd) bits.push(`$ ${e.cmd}`);
-      if (e.stdout) bits.push(String(e.stdout).trim().slice(0, 260));
-      else if (e.stderr) bits.push(String(e.stderr).trim().slice(0, 260));
-      else if (e.summary) bits.push(String(e.summary).trim().slice(0, 260));
-      return maskText(bits.join('\n')).slice(0, 320);
-    };
+    const evExcerpt = (evId) => evidenceExcerpt(evId ? this.evidence.get(evId) : null);
     return {
       id: this.id,
       goal: this.goal,
@@ -807,14 +876,7 @@ export class LabRun {
       baselineScore: this.baselineScore,
       bestScore: this.bestScore,
       bestBranchId: this.bestBranchId,
-      generations: this.generations.map((g) => ({
-        gen: g.gen,
-        escape: !!g.escape,
-        branches: g.branches || 0,
-        verified: g.verified || 0,
-        doors: g.doors || 0,
-        bestScore: g.bestScore ?? null,
-      })),
+      generations: this.generations.map((g) => generationSummary(g)),
       branches: this.branches.map((b) => ({
         id: b.id,
         gen: b.gen,
@@ -863,7 +925,7 @@ export class LabRun {
       closedDoors: this.doors.list().map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
       questions: this.swarm.top(8),
       vault: this.vault.view(),
-      tasting: this.tastings.slice(-10),
+      tasting: this.tastings.slice(-10).map((t) => formatTastingRecord(t)),
       placesLeft: this.over ? this.placesLeft : null,
       pendingApprovals: this.branches.reduce((n, b) => n + (b.pendingApprovals || 0), 0),
       over: this.over,

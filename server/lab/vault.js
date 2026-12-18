@@ -319,9 +319,7 @@ export class ReferenceVault {
           const sameLocation =
             sameExactSurf ||
             (sharedFiles.length > 0 && sharedSymbols.length > 0) ||
-            sharedEndpoints.length > 0 ||
-            (sharedFiles.length > 0 && (claimSig.symbols.size === 0 || fSig.symbols.size === 0)) ||
-            (sharedSymbols.length > 0 && (claimSig.files.size === 0 || fSig.files.size === 0));
+            sharedEndpoints.length > 0;
           const fRepro = norm(f.reproPath || f.repro || '');
           const sameRepro = !!(claimRepro && fRepro && claimRepro === fRepro);
           if (sameLocation && (sharedFams.length > 0 || sameRepro)) {
