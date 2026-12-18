@@ -17,8 +17,11 @@ import {
   reviewExport,
   exportJsonl,
   validateExportLine,
+  formatTrajectoryRecords,
+  repairLegacyHistory,
   TRAINING_EXPORT_FORMATS,
 } from '../server/trajectory/exporter.js';
+import { ownLoopToolDefs, harnessToolDefs } from '../server/trajectory/turn-tools.js';
 import {
   evaluateProviderPolicy,
   evaluateTrajectoryPolicy,
@@ -2650,6 +2653,222 @@ await test('24. atomicWriteFileSync retries transient Windows EPERM/EBUSY rename
   assert.equal(reloaded.config.enabled, true);
   assert.equal(reloaded.config.maxSizeMb, 250);
   assert.equal(reloaded.config.retentionDays, 30);
+});
+
+// ── History context: earlier assistant / tool messages are kept, never trainable ─────────────────────────────
+const historyInput = (extra = {}) => ({
+  sessionId: 's-history',
+  workspace: '/home/dev/app',
+  model: { provider: 'ollama', model: 'qwen2.5-coder' },
+  ...extra,
+});
+
+await test('H1. earlier assistant / tool messages are kept in order and only this turn is loss_mask_eligible', () => {
+  const trace = normalizeTrajectory(historyInput({
+    inputMessages: [
+      { role: 'user', content: 'first question' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'old_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.js"}' } }] },
+      { role: 'tool', tool_call_id: 'old_1', name: 'read_file', content: 'file a' },
+      { role: 'assistant', content: 'first answer' },
+      { role: 'user', content: 'second question' },
+      { role: 'assistant', content: 'second answer' },
+      { role: 'user', content: 'third question (this turn)' },
+    ],
+    events: [{ type: 'text.delta', text: 'third answer' }, { type: 'turn.end' }],
+  }));
+  const roles = trace.messages.map((m) => m.role);
+  assert.deepEqual(roles, ['user', 'assistant', 'tool', 'assistant', 'user', 'assistant', 'user', 'assistant']);
+  for (let i = 1; i < roles.length; i++) assert.ok(!(roles[i] === 'user' && roles[i - 1] === 'user'), 'no user -> user in this history');
+  const eligible = trace.messages.filter((m) => m.loss_mask_eligible);
+  assert.equal(eligible.length, 1, 'only this turn\'s assistant output is trainable');
+  assert.equal(eligible[0].content, 'third answer');
+  assert.equal(eligible[0], trace.messages[trace.messages.length - 1]);
+  for (const m of trace.messages.slice(0, -1)) assert.equal(m.is_model_output, false, 'earlier ' + m.role + ' is context');
+  const call = trace.messages[1].tool_calls[0];
+  assert.equal(call.id, 'old_1');
+  assert.equal(trace.messages[2].tool_call_id, 'old_1');
+  assert.equal(trace.metadata.history_format, 2);
+  assert.equal(trace.metadata.token_estimates.assistant_turns, 4);
+});
+
+await test('H2. harness history (user + assistant text only) interleaves; a turn without events trains nothing', () => {
+  const inputMessages = [
+    { role: 'user', content: 'q1' }, { role: 'assistant', content: 'a1' },
+    { role: 'user', content: 'q2' }, { role: 'assistant', content: 'a2' },
+    { role: 'user', content: 'q3' },
+  ];
+  const trace = normalizeTrajectory(historyInput({ inputMessages, events: [{ type: 'text.delta', text: 'a3' }] }));
+  assert.deepEqual(trace.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant', 'user', 'assistant']);
+  assert.deepEqual(trace.messages.map((m) => m.loss_mask_eligible), [false, false, false, false, false, true]);
+  const none = normalizeTrajectory(historyInput({ inputMessages, events: [] }));
+  assert.equal(none.messages.filter((m) => m.loss_mask_eligible).length, 0, 'no events: earlier answers are not trained again');
+});
+
+await test('H3. tool_call_id pairing: a call without a result and a result without a call are dropped; ids stay unique', () => {
+  const trace = normalizeTrajectory(historyInput({
+    inputMessages: [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'working', tool_calls: [
+        { id: 'dup', type: 'function', function: { name: 'read_file', arguments: '{"path":"x.js"}' } },
+        { id: 'lost', type: 'function', function: { name: 'read_file', arguments: '{"path":"y.js"}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'dup', name: 'read_file', content: 'x body' },
+      { role: 'tool', tool_call_id: 'ghost', name: 'read_file', content: 'orphan result' },
+      { role: 'user', content: 'again' },
+    ],
+    events: [
+      { type: 'tool.call', id: 'dup', name: 'read_file', args: '{"path":"z.js"}' },
+      { type: 'tool.result', id: 'dup', ok: true, output: 'z body' },
+      { type: 'text.delta', text: 'done' },
+    ],
+  }));
+  const ctxAssistant = trace.messages.find((m) => m.role === 'assistant' && !m.loss_mask_eligible);
+  assert.equal(ctxAssistant.tool_calls.length, 1, 'the call without a result is dropped');
+  assert.notEqual(ctxAssistant.tool_calls[0].id, 'dup', 'the context id is renamed away from this turn\'s id');
+  const toolMsgs = trace.messages.filter((m) => m.role === 'tool');
+  assert.equal(toolMsgs.length, 2, 'the orphan result is dropped');
+  assert.ok(!trace.messages.some((m) => m.content === 'orphan result'));
+  const all = new Set();
+  for (const m of trace.messages) for (const c of m.tool_calls || []) { assert.ok(!all.has(c.id), 'call id unique: ' + c.id); all.add(c.id); }
+  for (const t of toolMsgs) assert.ok(all.has(t.tool_call_id), 'every tool result has its call');
+});
+
+await test('H4. repeated identical user text is kept once; earlier results of key files stay hidden', () => {
+  const trace = normalizeTrajectory(historyInput({
+    inputMessages: [
+      { role: 'user', content: 'same' }, { role: 'user', content: 'same' }, { role: 'user', content: 'same' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 's1', type: 'function', function: { name: 'read_file', arguments: '{"path":"/home/dev/app/.env"}' } }] },
+      { role: 'tool', tool_call_id: 's1', name: 'read_file', content: 'API_TOKEN=plain-text-value-123' },
+      { role: 'user', content: 'now' },
+    ],
+    events: [{ type: 'text.delta', text: 'ok' }],
+  }));
+  assert.equal(trace.messages.filter((m) => m.content === 'same').length, 1);
+  const tool = trace.messages.find((m) => m.role === 'tool');
+  assert.ok(tool && !String(tool.content).includes('plain-text-value-123'), 'a key file\'s earlier result is excluded');
+});
+
+await test('H5. openai_messages export: loss_mask follows eligibility and has no user -> user run of earlier history', () => {
+  const trace = normalizeTrajectory(historyInput({
+    inputMessages: [
+      { role: 'user', content: 'q1' }, { role: 'assistant', content: 'a1' },
+      { role: 'user', content: 'q2' },
+    ],
+    events: [{ type: 'text.delta', text: 'a2' }],
+  }));
+  const [rec] = formatTrajectoryRecords(trace, 'openai_messages');
+  assert.deepEqual(rec.loss_mask, [false, false, false, true]);
+  assert.equal(rec.messages.length, rec.loss_mask.length);
+});
+
+await test('H6. legacy traces (no history_format) with a long user-only run are cut in memory on export', () => {
+  const mk = (n, meta = {}) => ({
+    trajectory_id: 'traj_legacy_hist', schema_version: '2.0.0', metadata: meta,
+    messages: [
+      ...Array.from({ length: n }, (_, i) => ({ role: 'user', content: 'old ' + i })),
+      { role: 'assistant', content: 'now', loss_mask_eligible: true, is_model_output: true },
+    ],
+  });
+  const legacy = mk(40);
+  const before = JSON.stringify(legacy);
+  const fixed = repairLegacyHistory(legacy);
+  assert.equal(JSON.stringify(legacy), before, 'the input is never changed');
+  assert.deepEqual(fixed.messages.map((m) => m.content), ['old 39', 'now']);
+  assert.equal(fixed.metadata.history_repaired.dropped_user_messages, 39);
+  const small = mk(3);
+  assert.equal(repairLegacyHistory(small), small, 'a short run is left alone');
+  const stamped = mk(40, { history_format: 2 });
+  assert.equal(repairLegacyHistory(stamped), stamped, 'a trace with history_format 2 is left alone');
+});
+
+// ── Tool definitions ──────────────────────────────────────────────────────────────────────────────────────
+await test('T1. own loop: standard tools + extra tools + ask_user are listed as OpenAI function defs with JSON Schema', () => {
+  const extra = [{ def: { type: 'function', function: { name: 'extra_probe', description: 'extra', parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } } }, run: () => ({}) }];
+  const defs = ownLoopToolDefs({ workspace: '', extraTools: extra, ask: () => ({}), equipKit: null, swarmTools: null, crunchSh: false });
+  const names = defs.map((d) => d.function.name);
+  for (const n of ['read_file', 'write_file', 'edit_file', 'run_command', 'extra_probe', 'ask_user']) assert.ok(names.includes(n), 'has ' + n);
+  assert.equal(new Set(names).size, names.length, 'names unique');
+  const read = defs.find((d) => d.function.name === 'read_file');
+  assert.equal(read.type, 'function');
+  assert.equal(read.function.parameters.type, 'object');
+  assert.ok(Array.isArray(read.function.parameters.required) && read.function.parameters.required.length, 'required is kept');
+  assert.deepEqual(defs.find((d) => d.function.name === 'extra_probe').function.parameters.required, ['q']);
+  const swarmCmd = { type: 'function', function: { name: 'run_command', description: 'swarm run', parameters: { type: 'object', properties: { command: { type: 'string' }, background: { type: 'boolean' } }, required: ['command'] } } };
+  const swarm = ownLoopToolDefs({ workspace: '', swarmTools: { commandDef: swarmCmd }, crunchSh: false });
+  assert.equal(swarm.find((d) => d.function.name === 'run_command').function.description, 'swarm run', 'a Swarm agent\'s own run_command');
+});
+
+await test('T2. harness: only the Crunch Code MCP servers connected for the turn are listed, named mcp__<server>__<tool>', () => {
+  const all = harnessToolDefs({ ids: ['crunch', 'crunch-sh', 'crunch-mouse', 'crunch-search', 'some-equipment'] });
+  const names = all.map((d) => d.function.name);
+  assert.ok(names.includes('mcp__crunch-sh__run'));
+  assert.ok(names.includes('mcp__crunch-sh__run_batch'));
+  assert.ok(names.includes('mcp__crunch-sh__session'));
+  assert.ok(names.some((n) => n.startsWith('mcp__crunch-mouse__')));
+  assert.ok(names.includes('mcp__crunch-search__search'));
+  assert.ok(names.includes('mcp__crunch__session_send') || names.some((n) => n.startsWith('mcp__crunch__')), 'GameMaster tools');
+  assert.ok(!names.some((n) => n.includes('some-equipment')), 'equipment is not listed');
+  const run = all.find((d) => d.function.name === 'mcp__crunch-sh__run');
+  assert.deepEqual(run.function.parameters.required, ['cmd']);
+  assert.equal(run.function.parameters.properties.cmd.type, 'string');
+  const only = harnessToolDefs({ ids: ['crunch-sh'] }).map((d) => d.function.name);
+  assert.ok(only.length && only.every((n) => n.startsWith('mcp__crunch-sh__')), 'a turn without the others lists only crunch-sh');
+  const swarm = harnessToolDefs({ ids: ['crunch'], swarm: true }).map((d) => d.function.name);
+  assert.ok(swarm.includes('mcp__crunch__swarm_board'));
+  assert.ok(!swarm.includes('mcp__crunch__session_send'), 'a Swarm agent does not get GameMaster tools');
+  assert.deepEqual(harnessToolDefs({ ids: [] }), []);
+});
+
+await test('T3. the tools reach the saved trace; setTools after start; toolDefinitions:false gives []; secrets and paths are masked', async () => {
+  const dataDir = makeTempDataDir('tools');
+  const storage = new TrajectoryStorage({ dataDir });
+  storage.updateConfig({ enabled: true });
+  const collector = new TrajectoryCollector({ storage, dataDirs: [dataDir] });
+  const defs = harnessToolDefs({ ids: ['crunch-sh'] });
+  const id = collector.startCapture({
+    sessionId: 's-tools', workspace: '/home/dev/app', model: { provider: 'harness', harness: 'claude-code', model: 'claude-sonnet-4-6' },
+    inputMessages: [{ role: 'user', content: 'hi' }], tools: [],
+  });
+  collector.setTools(id, [...defs, { type: 'function', function: { name: 'leaky', description: 'see C:\\Users\\alice\\proj for ' + FAKE_ANTHROPIC, parameters: { type: 'object', properties: {} } } }]);
+  collector.recordEvent(id, { type: 'text.delta', text: 'hello' });
+  collector.finishCapture(id, {});
+  await collector.flush();
+  const raw = fs.readFileSync(storage.recordPath(id), 'utf8');
+  assert.equal(raw.includes(FAKE_ANTHROPIC), false, 'a secret in a tool description is masked');
+  assert.equal(raw.includes('C:\\\\Users\\\\alice'), false, 'a user path in a tool description is masked');
+  const saved = storage.get(id);
+  const names = saved.tools.map((t) => t.function.name);
+  assert.ok(names.includes('mcp__crunch-sh__run'), 'tools are saved');
+  assert.deepEqual(saved.tools.find((t) => t.function.name === 'mcp__crunch-sh__run').function.parameters.required, ['cmd']);
+
+  const dataDir2 = makeTempDataDir('tools-off');
+  const storage2 = new TrajectoryStorage({ dataDir: dataDir2 });
+  storage2.updateConfig({ enabled: true, targets: { toolDefinitions: false } });
+  const collector2 = new TrajectoryCollector({ storage: storage2, dataDirs: [dataDir2] });
+  const id2 = collector2.startCapture({
+    sessionId: 's-tools2', workspace: '/home/dev/app', model: { provider: 'harness', harness: 'claude-code', model: 'claude-sonnet-4-6' },
+    inputMessages: [{ role: 'user', content: 'hi' }], tools: defs,
+  });
+  collector2.setTools(id2, defs);
+  collector2.recordEvent(id2, { type: 'text.delta', text: 'hello' });
+  collector2.finishCapture(id2, {});
+  await collector2.flush();
+  assert.deepEqual(storage2.get(id2).tools, [], 'toolDefinitions:false keeps tools empty');
+});
+
+await test('T4. normalizeToolDefs path: duplicates dropped, long descriptions kept up to the cap', () => {
+  const long = 'd'.repeat(1500);
+  const trace = normalizeTrajectory({
+    sessionId: 's-t4', workspace: '/home/dev/app', model: { provider: 'ollama', model: 'qwen2.5-coder' },
+    inputMessages: [{ role: 'user', content: 'x' }], events: [{ type: 'text.delta', text: 'y' }],
+    tools: [
+      { type: 'function', function: { name: 'a', description: long, parameters: { type: 'object', properties: { p: { type: 'string' } }, required: ['p'] } } },
+      { type: 'function', function: { name: 'a', description: 'dup', parameters: { type: 'object', properties: {} } } },
+    ],
+  });
+  assert.equal(trace.tools.length, 1);
+  assert.equal(trace.tools[0].function.description.length, 1500);
+  assert.deepEqual(trace.tools[0].function.parameters.required, ['p']);
 });
 
 // Clean up temporary test folder

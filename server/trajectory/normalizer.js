@@ -13,6 +13,9 @@ import { isSensitiveFilePath, EXCLUDED_FILE_PLACEHOLDER } from './masker.js';
 import { evaluateProviderPolicy, resolveRuntimeDescriptors } from './policy.js';
 
 export const SCHEMA_VERSION = '2.0.0';
+// Version of how the earlier conversation is stored in `messages` (context assistant / tool kept, never trainable).
+// Traces without it (history_format absent) lost their earlier assistant / tool messages.
+export const HISTORY_FORMAT = 2;
 export const LEGACY_SCHEMA_VERSIONS = ['1.0.0'];
 
 export const REASONING_TYPES = ['complete', 'summarized', 'unavailable'];
@@ -166,6 +169,8 @@ function extractCommandFromArgs(argsObj) {
   return '';
 }
 
+const TOOL_DESCRIPTION_MAX = 2000;
+
 function normalizeToolDefs(rawTools) {
   if (!Array.isArray(rawTools)) return [];
   const out = [];
@@ -180,7 +185,7 @@ function normalizeToolDefs(rawTools) {
       type: 'function',
       function: {
         name,
-        description: typeof fn.description === 'string' ? fn.description.slice(0, 500) : '',
+        description: typeof fn.description === 'string' ? fn.description.slice(0, TOOL_DESCRIPTION_MAX) : '',
         parameters: fn.parameters && typeof fn.parameters === 'object' ? fn.parameters : { type: 'object', properties: {} },
       },
     });
@@ -269,6 +274,117 @@ function buildProvenance({ agentRole, primaryPolicy, participants = [], parentTa
   };
 }
 
+// Prior conversation → context messages (see buildMessagesFromEvents step 2).
+//  - keeps system / user / assistant / tool in the original order
+//  - assistant / tool context is never trainable (loss_mask_eligible / is_model_output false)
+//  - tool_calls ↔ tool results are paired by tool_call_id: a call without a result and a result without a call
+//    are dropped, so the history is a valid OpenAI-style conversation
+//  - an id that is also used by this turn's own events is renamed (context ids only), so ids stay unique
+//  - the result of a call on a sensitive file (key files, .env …) is replaced by the placeholder, as for live calls
+//  - the same user text repeated back to back (a lost assistant between them) is kept once
+function buildContextMessages(inputMessages, events, { include, dataDirs, makeInputOrigin, makeAssistantOrigin, makeToolOrigin, sensitiveCallIds }) {
+  if (!Array.isArray(inputMessages) || !inputMessages.length) return [];
+  const liveIds = new Set();
+  for (const ev of Array.isArray(events) ? events : []) {
+    if (ev && ev.type === 'tool.call' && typeof ev.id === 'string' && ev.id.trim()) liveIds.add(ev.id.trim());
+  }
+  const rename = new Map();
+  const idOf = (raw) => {
+    const id = String(raw || '').trim();
+    if (!id || !liveIds.has(id)) return id;
+    if (!rename.has(id)) rename.set(id, `ctx_${rename.size + 1}_${id}`);
+    return rename.get(id);
+  };
+  const out = [];
+  for (const m of inputMessages) {
+    if (!m || typeof m !== 'object') continue;
+    const role = m.role;
+    const text = contentText(m.content);
+    if (role === 'system') {
+      if (include.systemPrompt && text.trim()) {
+        out.push({ role: 'system', content: text, loss_mask_eligible: false, is_model_output: false, origin: makeInputOrigin('system', m.origin) });
+      }
+    } else if (role === 'user') {
+      if (include.userPrompt && text.trim()) {
+        const prev = out[out.length - 1];
+        if (prev && prev.role === 'user' && prev.content === text) continue;
+        out.push({ role: 'user', content: text, loss_mask_eligible: false, is_model_output: false, origin: makeInputOrigin(m._kind === 'orch' ? 'orchestrator' : 'user', m.origin) });
+      }
+    } else if (role === 'assistant') {
+      const rc = typeof m.reasoning_content === 'string' && m.reasoning_content.length ? m.reasoning_content : null;
+      const rtype = REASONING_TYPES.includes(m.reasoning_type) ? m.reasoning_type : rc ? 'complete' : 'unavailable';
+      const calls = include.toolCalls && Array.isArray(m.tool_calls)
+        ? m.tool_calls.filter((c) => c && typeof c === 'object' && c.function && typeof c.function === 'object').map((c) => ({ ...c, id: idOf(c.id) }))
+        : [];
+      out.push({
+        role: 'assistant',
+        reasoning_content: include.thinking ? rc : null,
+        reasoning_type: include.thinking ? rtype : 'unavailable',
+        content: include.assistantMessage ? (text || null) : null,
+        tool_calls: calls,
+        loss_mask_eligible: false,
+        is_model_output: false,
+        origin: m.origin && typeof m.origin === 'object' ? m.origin : makeAssistantOrigin(),
+      });
+    } else if (role === 'tool') {
+      if (include.toolResults) {
+        out.push({
+          role: 'tool',
+          tool_call_id: idOf(m.tool_call_id),
+          name: String(m.name || ''),
+          content: text,
+          ok: m.ok !== false,
+          duration_ms: typeof m.duration_ms === 'number' ? m.duration_ms : null,
+          loss_mask_eligible: false,
+          is_model_output: false,
+          origin: m.origin && typeof m.origin === 'object' ? m.origin : makeToolOrigin(),
+        });
+      }
+    }
+  }
+
+  // sensitive files: hide what a call on a key / secret file wrote or returned
+  const sensitive = new Set();
+  for (const a of out) {
+    if (a.role !== 'assistant') continue;
+    for (const c of a.tool_calls) {
+      const argsObj = safeParseArgs(c.function.arguments);
+      if (!argsObj || !isSensitiveFilePath(extractPathFromArgs(argsObj), dataDirs)) continue;
+      sensitive.add(c.id);
+      sensitiveCallIds.add(c.id);
+      const redacted = { ...argsObj };
+      for (const k of ['content', 'new_string', 'old_string', 'newText', 'oldText', 'new_source', 'edits']) {
+        if (k in redacted) redacted[k] = EXCLUDED_FILE_PLACEHOLDER;
+      }
+      c.function = { ...c.function, arguments: JSON.stringify(redacted) };
+    }
+  }
+
+  // pairing: keep only the calls that have a result right after them, and only the results of kept calls
+  const resultIds = new Set(out.filter((x) => x.role === 'tool' && x.tool_call_id).map((x) => x.tool_call_id));
+  const keptCalls = new Set();
+  for (const a of out) {
+    if (a.role !== 'assistant') continue;
+    a.tool_calls = a.tool_calls.filter((c) => {
+      if (!c.id || !resultIds.has(c.id) || keptCalls.has(c.id)) return false;
+      keptCalls.add(c.id);
+      return true;
+    });
+  }
+  const seenResult = new Set();
+  const paired = out.filter((x) => {
+    if (x.role !== 'tool') return true;
+    if (!keptCalls.has(x.tool_call_id) || seenResult.has(x.tool_call_id)) return false;
+    seenResult.add(x.tool_call_id);
+    return true;
+  });
+  for (const x of paired) {
+    if (x.role === 'tool' && sensitive.has(x.tool_call_id)) x.content = EXCLUDED_FILE_PLACEHOLDER;
+  }
+  // an assistant message left with nothing in it (its calls were dropped, no words) goes too
+  return paired.filter((x) => !(x.role === 'assistant' && !x.content && !x.reasoning_content && !x.tool_calls.length));
+}
+
 // Reconstruct normalized messages from Crunch Code turn input + event stream.
 // Strictly preserves:
 //  - reasoning_type ('complete' | 'summarized' | 'unavailable') — NEVER fabricates thinking!
@@ -353,66 +469,13 @@ export function buildMessagesFromEvents({
     });
   }
 
-  // 2. Prior / input messages (system & user context)
-  if (Array.isArray(inputMessages)) {
-    for (const m of inputMessages) {
-      if (!m || typeof m !== 'object') continue;
-      const role = m.role;
-      const text = contentText(m.content);
-      if (role === 'system') {
-        if (include.systemPrompt && text.trim()) {
-          messages.push({
-            role: 'system',
-            content: text,
-            loss_mask_eligible: false,
-            is_model_output: false,
-            origin: makeInputOrigin('system', m.origin),
-          });
-        }
-      } else if (role === 'user') {
-        if (include.userPrompt && text.trim()) {
-          messages.push({
-            role: 'user',
-            content: text,
-            loss_mask_eligible: false,
-            is_model_output: false,
-            origin: makeInputOrigin(m._kind === 'orch' ? 'orchestrator' : 'user', m.origin),
-          });
-        }
-      } else if (role === 'assistant' && !events.length) {
-        const rc = typeof m.reasoning_content === 'string' && m.reasoning_content.length ? m.reasoning_content : null;
-        const rtype = REASONING_TYPES.includes(m.reasoning_type)
-          ? m.reasoning_type
-          : rc
-            ? 'complete'
-            : 'unavailable';
-        messages.push({
-          role: 'assistant',
-          reasoning_content: include.thinking ? rc : null,
-          reasoning_type: include.thinking ? rtype : 'unavailable',
-          content: include.assistantMessage ? (text || null) : null,
-          tool_calls: include.toolCalls && Array.isArray(m.tool_calls) ? m.tool_calls : [],
-          loss_mask_eligible: true,
-          is_model_output: true,
-          origin: m.origin && typeof m.origin === 'object' ? m.origin : makeAssistantOrigin(),
-        });
-      } else if (role === 'tool' && !events.length) {
-        if (include.toolResults) {
-          messages.push({
-            role: 'tool',
-            tool_call_id: String(m.tool_call_id || ''),
-            name: String(m.name || ''),
-            content: text,
-            ok: m.ok !== false,
-            duration_ms: typeof m.duration_ms === 'number' ? m.duration_ms : null,
-            loss_mask_eligible: false,
-            is_model_output: false,
-            origin: m.origin && typeof m.origin === 'object' ? m.origin : makeToolOrigin(),
-          });
-        }
-      }
-    }
-  }
+  // 2. Prior / input messages: the conversation so far, kept in order as CONTEXT.
+  //    Only what this turn's events generate (step 3) is `loss_mask_eligible: true`. A prior assistant message was
+  //    generated in an earlier turn (that turn's own trace holds it as trainable), so here it is context only:
+  //    `loss_mask_eligible: false` / `is_model_output: false`. Otherwise the same old answer would be trained on
+  //    again in every later trace of the session. Prior tool results are never model output.
+  const context = buildContextMessages(inputMessages, events, { include, dataDirs, makeInputOrigin, makeAssistantOrigin, makeToolOrigin, sensitiveCallIds });
+  messages.push(...context);
 
   // 3. Replay event stream into ordered assistant / tool messages
   let curAssistant = null;
@@ -1020,6 +1083,7 @@ export function normalizeTrajectory(raw = {}) {
         types: thinkingTypes.length ? thinkingTypes : ['unavailable'],
       },
       capture_targets: targets,
+      history_format: HISTORY_FORMAT,
     },
   };
 }

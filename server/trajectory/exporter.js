@@ -60,6 +60,46 @@ export function resolveExportMode(options = {}) {
   return { exportMode: 'training', format: safeFmt };
 }
 
+// Traces saved before `metadata.history_format` 2 kept only the earlier user messages of the session (the earlier
+// assistant / tool messages were dropped), so the context is a long run of user → user. The lost messages cannot be
+// rebuilt. A run of LEGACY_USER_RUN_MIN or more user messages in a row is cut to its last user message (a run before
+// the first reply ends with this turn's prompt). Assistant and tool messages are not touched.
+// Returns the same object when nothing needs cutting; never mutates the input.
+export const LEGACY_USER_RUN_MIN = 6;
+export function repairLegacyHistory(traj) {
+  if (!traj || typeof traj !== 'object' || !Array.isArray(traj.messages)) return traj;
+  const hf = traj.metadata && traj.metadata.history_format;
+  if (typeof hf === 'number' && hf >= 2) return traj;
+  const msgs = traj.messages;
+  const out = [];
+  let dropped = 0;
+  let i = 0;
+  while (i < msgs.length) {
+    const m = msgs[i];
+    if (!m || m.role !== 'user') {
+      out.push(m);
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < msgs.length && msgs[j] && msgs[j].role === 'user') j++;
+    const run = j - i;
+    if (run >= LEGACY_USER_RUN_MIN) {
+      out.push(msgs[j - 1]);
+      dropped += run - 1;
+    } else {
+      out.push(...msgs.slice(i, j));
+    }
+    i = j;
+  }
+  if (!dropped) return traj;
+  return {
+    ...traj,
+    messages: out,
+    metadata: { ...(traj.metadata || {}), history_repaired: { dropped_user_messages: dropped, reason: 'legacy_user_only_context' } },
+  };
+}
+
 // Mandatory Training Policy Gate — independent of user filters (`licenseFilter: "all"` CANNOT bypass this!)
 export function passesTrainingPolicyGate(traj, evalCtx = {}) {
   const evaluation = evalCtx.evaluation || evaluateTrajectoryPolicy(traj, {
@@ -480,9 +520,12 @@ function prepareExport(trajectories, options = {}) {
 
     // Gate 2.5: Safe, idempotent in-memory path re-masking for previously saved traces (e.g. legacy /c/Users/...).
     // Deliberately paths-only: never hides leaked secrets, and original JSONL files on disk are never mutated.
-    const candidate = options.remaskPaths === false
+    // Gate 2.6: a trace saved before history_format 2 can hold a long run of user-only context (its earlier
+    // assistant / tool messages were lost). That run is cut in memory; the file on disk is never changed.
+    const remasked = options.remaskPaths === false
       ? t
       : remaskTrajectoryPaths(t, { mode: options.pathMaskMode || 'randomized' });
+    const candidate = repairLegacyHistory(remasked);
 
     // Gate 3: Mandatory auditTrajectory() check (NO bypass flag exists!)
     const audit = auditTrajectory(candidate, { beforeRemask: t, checkControlBoundaries });
