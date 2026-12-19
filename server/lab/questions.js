@@ -95,9 +95,19 @@ export class ProblemSwarm {
     return this.questions.find((q) => q.id === id) || null;
   }
 
-  // generation 1 seed population from the goal and any Target Registry open problems
-  seed({ width = 3, openProblems = [] } = {}) {
+  // generation 1 seed population from the goal, Target Registry open problems, and optional prior-run pitfalls
+  seed({ width = 3, openProblems = [], priorPitfalls = [] } = {}) {
     const n = Math.max(1, Number(width) || 3);
+    const pitfallConstraints = (Array.isArray(priorPitfalls) ? priorPitfalls : [])
+      .slice(0, 5)
+      .map((p) => {
+        if (!p || typeof p !== 'object') return '';
+        const target = clip(maskText(p.approachTag || p.targetSurface || p.reason || ''), 80);
+        const why = String(p.reason || 'failed');
+        const cnt = Number(p.count) || 1;
+        return `Avoid prior-run dead end: ${target} (${why}, ${cnt}x)`;
+      })
+      .filter(Boolean);
     const out = [];
     for (let i = 0; i < n; i++) {
       const prob = openProblems[i] || null;
@@ -109,7 +119,7 @@ export class ProblemSwarm {
       const prompt = this.track === 'optimize'
         ? `Investigate ${surface || 'the main hot path'} using a ${cls} optimization angle.`
         : `Probe ${surface || 'the target code'} for ${cls} defects with a minimal harness reproduction.`;
-      out.push(this.add({ gen: 1, parentIds: [], operator: 'seed', title, targetSurface: surface, hypothesisClass: cls, constraints: [], prompt }));
+      out.push(this.add({ gen: 1, parentIds: [], operator: 'seed', title, targetSurface: surface, hypothesisClass: cls, constraints: pitfallConstraints, prompt }));
     }
     return out;
   }

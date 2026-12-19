@@ -796,8 +796,20 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
       if (destroyed) return;
       data = r && r.lab ? r.lab : null;
       if (data && !runId) runId = data.id;
+      if (data && data.over && !data.meta) {
+        try {
+          const mqs = data.id ? `?run=${encodeURIComponent(data.id)}` : '';
+          const mr = await api('GET', `/api/sessions/${encodeURIComponent(sessionId)}/lab/meta${mqs}`);
+          if (!destroyed && mr && mr.meta) data.meta = mr.meta;
+        } catch {
+          /* meta is optional */
+        }
+      }
       if (!activeTab && data) {
         activeTab = data.track === 'optimize' ? 'scores' : 'findings';
+      }
+      if (activeTab === 'meta' && (!data || !data.meta)) {
+        activeTab = data && data.track === 'optimize' ? 'scores' : 'findings';
       }
       render();
     } catch (err) {
@@ -959,11 +971,20 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
       { id: 'scores', label: t('party.lab.tab.scores'), count: (d.generations || []).length },
       { id: 'doors', label: t('party.lab.tab.doors'), count: (d.closedDoors || []).length },
     ];
+    if (d.meta && typeof d.meta === 'object') {
+      defs.push({
+        id: 'meta',
+        label: t('party.lab.tab.meta'),
+        count: Array.isArray(d.meta.suggestedActions) ? d.meta.suggestedActions.length : 0,
+        icon: 'chart',
+      });
+    }
     for (const def of defs) {
       const b = el('button', `lab-tab${activeTab === def.id ? ' on' : ''}`);
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(activeTab === def.id));
+      if (def.icon) b.append(icEl(def.icon));
       b.append(el('span', '', def.label), el('em', 'lab-tab-n', String(def.count)));
       b.addEventListener('click', () => {
         activeTab = def.id;
@@ -1230,6 +1251,181 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
     }
   };
 
+  // Tab 5: Meta Layer reflection (available when completed / meta exists)
+  const ACTION_ICONS = {
+    review: 'eye',
+    commit: 'merge',
+    note: 'note',
+    rule: 'shield',
+    skill: 'spark',
+  };
+
+  const renderMeta = (d) => {
+    const m = d.meta;
+    if (!m || typeof m !== 'object') {
+      content.append(el('div', 'lab-empty', t('party.lab.meta.empty')));
+      return;
+    }
+
+    if (m.reviewSuggested) {
+      const ban = el('div', 'lab-meta-banner');
+      const bh = el('div', 'lab-meta-banner-head');
+      bh.append(icEl('warn'), el('span', '', t('party.lab.meta.reviewSuggested')));
+      ban.append(bh);
+      if (m.reviewReason) ban.append(el('div', 'lab-meta-banner-reason', m.reviewReason));
+      if (m.reviewPromptDraft) {
+        const det = document.createElement('details');
+        det.className = 'lab-branch-det';
+        det.append(el('summary', '', t('party.lab.meta.reviewDraft')), el('pre', 'lab-pre', m.reviewPromptDraft));
+        ban.append(det);
+      }
+      content.append(ban);
+    }
+
+    // Suggested next actions (proposals only)
+    const actions = Array.isArray(m.suggestedActions) ? m.suggestedActions : [];
+    const actSec = el('div', 'lab-meta-sec');
+    const actHead = el('div', 'lab-meta-sec-head');
+    actHead.append(icEl('spark'), el('span', '', t('party.lab.meta.actions')));
+    actSec.append(actHead, el('small', 'lab-hint', t('party.lab.meta.proposalNote')));
+    if (actions.length) {
+      const list = el('div', 'lab-meta-actions');
+      for (const a of actions) {
+        const kind = ACTION_ICONS[a.kind] ? a.kind : 'note';
+        const prio = ['high', 'medium', 'low'].includes(a.priority) ? a.priority : 'low';
+        const card = el('div', `lab-meta-action prio-${prio}`);
+        const top = el('div', 'lab-meta-action-top');
+        top.append(
+          icEl(ACTION_ICONS[kind]),
+          el('span', `lab-badge kind-${kind}`, t(`party.lab.meta.kind.${kind}`)),
+          el('span', `lab-badge prio-${prio}`, t(`party.lab.meta.prio.${prio}`)),
+          el('b', '', a.title || '-'),
+        );
+        card.append(top);
+        if (a.detail) card.append(el('div', 'lab-meta-action-detail', a.detail));
+        list.append(card);
+      }
+      actSec.append(list);
+    } else {
+      actSec.append(el('div', 'lab-empty', t('party.lab.meta.noActions')));
+    }
+    content.append(actSec);
+
+    // Evaluator & safety KPI strip
+    const evSt = m.evaluatorStats || {};
+    const kpi = el('div', 'lab-kpi');
+    kpi.append(
+      el('div', 'lab-kpi-cell', `${t('party.lab.meta.evalRuns')}: ${Number(evSt.runs) || 0}`),
+      el('div', `lab-kpi-cell${evSt.tamperDetected ? ' door' : ''}`, `${t('party.lab.meta.evalTamper')}: ${Number(evSt.tamperDetected) || 0}`),
+      el('div', `lab-kpi-cell${evSt.scopeDenied ? ' door' : ''}`, `${t('party.lab.meta.evalScope')}: ${Number(evSt.scopeDenied) || 0}`),
+      el('div', 'lab-kpi-cell', `${t('party.lab.meta.evalTimeout')}: ${Number(evSt.timeouts) || 0}`),
+    );
+    content.append(kpi);
+
+    // Lens performance table
+    const lensEntries = Object.entries(m.lensStats || {});
+    if (lensEntries.length) {
+      const sec = el('div', 'lab-meta-sec');
+      const sh = el('div', 'lab-meta-sec-head');
+      sh.append(icEl('chart'), el('span', '', t('party.lab.meta.lensStats')));
+      sec.append(sh);
+      const wrap = el('div', 'lab-table-wrap');
+      const tbl = document.createElement('table');
+      tbl.className = 'lab-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      const cols = [
+        t('party.lab.meta.colLens'),
+        t('party.lab.meta.colBranches'),
+        'Verified',
+        t('party.lab.cascade.doors'),
+        ...(d.track === 'optimize' ? [t('party.lab.meta.colAvgDelta')] : []),
+      ];
+      for (const c of cols) hr.append(el('th', '', c));
+      thead.append(hr);
+      const tb = document.createElement('tbody');
+      for (const [lens, st] of lensEntries) {
+        const tr = document.createElement('tr');
+        const cells = [
+          lens,
+          String(st.branches || 0),
+          String(st.verified || 0),
+          String(st.doors || 0),
+          ...(d.track === 'optimize' ? [fmtScore(st.avgDelta)] : []),
+        ];
+        for (const v of cells) tr.append(el('td', '', v));
+        tb.append(tr);
+      }
+      tbl.append(thead, tb);
+      wrap.append(tbl);
+      sec.append(wrap);
+      content.append(sec);
+    }
+
+    // Model / provider table
+    const modelEntries = Object.entries(m.modelStats || {});
+    if (modelEntries.length) {
+      const sec = el('div', 'lab-meta-sec');
+      const sh = el('div', 'lab-meta-sec-head');
+      sh.append(icEl('chip'), el('span', '', t('party.lab.meta.modelStats')));
+      sec.append(sh);
+      const wrap = el('div', 'lab-table-wrap');
+      const tbl = document.createElement('table');
+      tbl.className = 'lab-table';
+      const thead = document.createElement('thead');
+      const hr = document.createElement('tr');
+      for (const c of [
+        t('party.lab.meta.colModel'),
+        t('party.lab.meta.colProvider'),
+        t('party.lab.meta.colBranches'),
+        'Verified',
+        t('party.lab.cascade.doors'),
+        t('party.lab.meta.colFailed'),
+      ]) {
+        hr.append(el('th', '', c));
+      }
+      thead.append(hr);
+      const tb = document.createElement('tbody');
+      for (const [model, st] of modelEntries) {
+        const tr = document.createElement('tr');
+        for (const v of [model, st.provider || '-', String(st.branches || 0), String(st.verified || 0), String(st.doors || 0), String(st.failed || 0)]) {
+          tr.append(el('td', '', v));
+        }
+        tb.append(tr);
+      }
+      tbl.append(thead, tb);
+      wrap.append(tbl);
+      sec.append(wrap);
+      content.append(sec);
+    }
+
+    // Recurring failures
+    const fails = Array.isArray(m.recurringFailures) ? m.recurringFailures : [];
+    const fSec = el('div', 'lab-meta-sec');
+    const fh = el('div', 'lab-meta-sec-head');
+    fh.append(icEl('hazard'), el('span', '', t('party.lab.meta.recurringFailures')));
+    fSec.append(fh);
+    if (fails.length) {
+      for (const f of fails) {
+        const row = el('div', 'lab-door-row');
+        const top = el('div', 'lab-door-top');
+        top.append(
+          el('b', '', `x${Number(f.count) || 1}`),
+          el('span', 'lab-badge door', f.reason || 'error'),
+          el('span', 'lab-badge', stageName(f.failedAtStage)),
+        );
+        if (f.approachTag) top.append(el('span', 'lab-badge', f.approachTag));
+        if (f.targetSurface) top.append(el('small', '', f.targetSurface));
+        row.append(top);
+        if (f.sampleSummary) row.append(el('div', 'lab-door-sum', f.sampleSummary));
+        fSec.append(row);
+      }
+    } else {
+      fSec.append(el('div', 'lab-empty', t('party.lab.meta.noFailures')));
+    }
+    content.append(fSec);
+  };
+
   const render = () => {
     if (!data) {
       content.innerHTML = '';
@@ -1243,6 +1439,7 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
     if (activeTab === 'tree') renderTree(data);
     else if (activeTab === 'findings') renderFindings(data);
     else if (activeTab === 'scores') renderScores(data);
+    else if (activeTab === 'meta') renderMeta(data);
     else renderDoors(data);
   };
 

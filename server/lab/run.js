@@ -26,6 +26,7 @@ import { runChefTaster, formatTastingRecord } from './taster.js';
 import { startAllowlistProxy } from './proxy.js';
 import { saveGuiScreenshotEvidence, summarizeUiTreeDiff } from './mouse.js';
 import { maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
+import { buildMetaReflection, saveMetaReflection, loadRepoMetaHistory, summarizePriorMeta, metaSummary } from './meta.js';
 import { msg } from '../i18n.js';
 
 export const LAB_RUNS_DIR = path.join(DATA_DIR, 'lab', 'runs');
@@ -113,6 +114,10 @@ export class LabRun {
     this.tasterConfig = host && typeof host.getTasterConfig === 'function' ? host.getTasterConfig() : null;
     this.tastings = [];
     this.latestTasterFeedback = '';
+    this.metaFeedback = spec.metaFeedback !== undefined ? spec.metaFeedback !== false : (this.raw && this.raw.metaFeedback !== undefined ? this.raw.metaFeedback !== false : true);
+    this.priorHistory = [];
+    this.priorMeta = { runCount: 0, priorPitfalls: [], lensWeights: {} };
+    this.meta = null;
     this.prompts = new Map(); // branch id → the prompt it got (kept for the record and the tests)
     this.counts = { candidates: 0, verifyPass: 0, refutePass: 0, confirmPass: 0, verified: 0 };
     this.status = 'starting';
@@ -385,6 +390,16 @@ export class LabRun {
       const b0 = await this.place.open('g0-b0');
       this.contract = freezeContract(this.raw, hashFiles(b0.root, this.raw.immutablePaths));
       await this.gate.init(this.contract);
+      if (this.metaFeedback) {
+        try {
+          const metaDir = this.host && this.host.metaDir ? this.host.metaDir : null;
+          this.priorHistory = loadRepoMetaHistory(this.contract.workspace, { limit: 5, ...(metaDir ? { metaDir } : {}) });
+          this.priorMeta = summarizePriorMeta(this.priorHistory, { track: this.track });
+        } catch {
+          this.priorHistory = [];
+          this.priorMeta = { runCount: 0, priorPitfalls: [], lensWeights: {} };
+        }
+      }
       this.proxyEnabled = Array.isArray(this.contract.allowedOrigins) && this.contract.allowedOrigins.length > 0 && (this.track === 'audit' || this.contract.targetKind === 'authorized_external');
       writeJson(path.join(this.dir, 'scope.json'), this.contract);
       this.saveRun();
@@ -421,7 +436,7 @@ export class LabRun {
         const genNotes = this.pendingNotes.splice(0, this.pendingNotes.length);
         const stagnant = this.stagnation >= this.contract.budgets.stagnationLimit;
         const genQuestions = gen === 1
-          ? this.swarm.seed({ width: this.contract.budgets.branchWidth, openProblems: this.vault.registry.nextOpen(this.contract.budgets.branchWidth) })
+          ? this.swarm.seed({ width: this.contract.budgets.branchWidth, openProblems: this.vault.registry.nextOpen(this.contract.budgets.branchWidth), priorPitfalls: this.metaFeedback ? this.priorMeta.priorPitfalls : [] })
           : this.swarm.evolve({ gen, width: this.contract.budgets.branchWidth, closedDoors: this.doors.list(), findings: this.findings, notes: genNotes, targetRegistry: this.vault.registry, stagnant, tasterFeedback: this.latestTasterFeedback });
         const plan = this.allocate(gen, genQuestions, genNotes);
         const before = this.bestScore;
@@ -532,8 +547,25 @@ export class LabRun {
       this.over = true;
       this.status = ['genLimit', 'converged', 'timeLimit', 'branchLimit', 'budgetExceeded', 'stopped'].includes(this.endReason) ? 'done' : this.endReason ? 'failed' : 'done';
       if (!this.endReason) this.endReason = 'done';
+      try {
+        const ws = this.contract ? this.contract.workspace : this.raw ? this.raw.workspace : '';
+        const evCfg = this.contract ? this.contract.evaluator : this.raw ? this.raw.evaluator : null;
+        this.meta = buildMetaReflection(this.state(), {
+          workspace: ws,
+          evaluator: evCfg,
+          better: evCfg ? evCfg.better : undefined,
+          priorHistory: this.priorHistory,
+          now: this.now,
+        });
+        if (this.made) {
+          const metaDir = this.host && this.host.metaDir ? this.host.metaDir : null;
+          saveMetaReflection(this.dir, ws, this.meta, metaDir ? { metaDir } : {});
+        }
+      } catch {
+        /* meta reflection must never break LAB run completion */
+      }
       this.saveRun();
-      this.emit({ type: 'lab.end', status: this.status, reason: this.endReason, verified: this.counts.verified, doors: this.doors.size, best: this.bestScore, baseline: this.baselineScore, bestBranch: this.bestBranchId, gens: this.generations.length, placesLeft: this.placesLeft, ...(this.error ? { error: this.error } : {}), c: this.cascade() });
+      this.emit({ type: 'lab.end', status: this.status, reason: this.endReason, verified: this.counts.verified, doors: this.doors.size, best: this.bestScore, baseline: this.baselineScore, bestBranch: this.bestBranchId, gens: this.generations.length, placesLeft: this.placesLeft, ...(this.meta ? { meta: metaSummary(this.meta) } : {}), ...(this.error ? { error: this.error } : {}), c: this.cascade() });
       turnText = this.reportText();
     }
     return turnText;
@@ -545,8 +577,16 @@ export class LabRun {
   lensesFor(gen, width) {
     const hasVerified = this.findings.some((f) => f.state === 'verified');
     if (gen === 1) {
-      if (width <= 3) return DIVERGE_LENSES.slice(0, width);
-      return (this.track === 'optimize' ? ['leap', 'deep', 'test', 'check', 'invent'] : ['leap', 'deep', 'test', 'lit', 'check']).slice(0, width);
+      const weights = this.metaFeedback && this.priorMeta && this.priorMeta.lensWeights ? this.priorMeta.lensWeights : null;
+      const hasWeights = !!(weights && Object.keys(weights).length > 0);
+      if (width <= 3) {
+        const rest = DIVERGE_LENSES.slice(1);
+        if (hasWeights) rest.sort((a, b) => (weights[b] ?? 1) - (weights[a] ?? 1));
+        return [DIVERGE_LENSES[0], ...rest].slice(0, width);
+      }
+      const rest = this.track === 'optimize' ? ['deep', 'test', 'check', 'invent'] : ['deep', 'test', 'lit', 'check'];
+      if (hasWeights) rest.sort((a, b) => (weights[b] ?? 1) - (weights[a] ?? 1));
+      return ['leap', ...rest].slice(0, width);
     }
     if (width === 1) return ['leap'];
     if (width === 2) return hasVerified ? ['leap', 'invent'] : ['leap', 'deep'];
@@ -686,6 +726,7 @@ export class LabRun {
         vaultBlock: this.vault.promptBlock(),
         findings: verifiedList,
         tasterFeedback: this.latestTasterFeedback,
+        priorPitfalls: gen === 1 && this.metaFeedback ? this.priorMeta.priorPitfalls : [],
         allowedOrigins: this.contract.allowedOrigins || [],
         allowedHttpMethods: this.contract.allowedHttpMethods || [],
         allowedWindows: this.contract.allowedWindows || [],
@@ -1101,6 +1142,7 @@ export class LabRun {
       questions: this.swarm.questions.length,
       vaultEntries: this.vault.entries.length,
       tastings: this.tastings.length,
+      ...(this.meta ? { meta: metaSummary(this.meta) } : {}),
       placesLeft: this.over ? this.placesLeft : null,
       repo: this.place && this.place.mode === 'git' ? this.place.repo : null,
       places: this.place ? this.place.record : null,
@@ -1208,6 +1250,7 @@ export class LabRun {
       questions: this.swarm.top(8),
       vault: this.vault.view(),
       tasting: this.tastings.slice(-10).map((t) => formatTastingRecord(t)),
+      meta: this.meta || null,
       placesLeft: this.over ? this.placesLeft : null,
       pendingApprovals: this.branches.reduce((n, b) => n + (b.pendingApprovals || 0), 0),
       over: this.over,
@@ -1234,6 +1277,8 @@ export class LabRun {
       questions: this.swarm.list(),
       vault: this.vault.entries.slice(),
       proxy: this.proxySummary(),
+      evaluator: this.contract ? this.contract.evaluator : (this.raw ? this.raw.evaluator : null),
+      meta: this.meta || null,
       baselineScore: this.baselineScore,
       bestScore: this.bestScore,
       bestBranchId: this.bestBranchId,
