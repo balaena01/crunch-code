@@ -22,6 +22,7 @@ import { mockLabDriver } from './mocklab.js';
 import { auditReport, vdpBundle, optimizeSummary, readPatch, applyPatch, maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
 import { readGuiEvidenceImage } from './mouse.js';
 import { formatTastingRecord } from './taster.js';
+import { buildMetaReflection, LAB_META_DIR } from './meta.js';
 
 const GOAL_MAX = 4000;
 const MODELS_MAX = 6;
@@ -49,6 +50,7 @@ export class LabHost {
     this.runner = runner;
     this.harnesses = harnesses;
     this.runsDir = runsDir;
+    this.metaDir = path.basename(this.runsDir) === 'runs' ? path.join(path.dirname(this.runsDir), 'meta') : LAB_META_DIR;
     this.driverFor = driverFor;
     this.searchProvider = typeof searchProvider === 'function' ? searchProvider : null;
     this.tasterConfig = tasterConfig;
@@ -152,11 +154,13 @@ export class LabHost {
     const refuters = [];
     for (const p of pool) if (!refuters.some((q) => q.ref === p.ref)) refuters.push(p);
     // Security: body.taster is NEVER accepted from HTTP/request input; LabRun reads taster config exclusively from host.getTasterConfig().
+    const metaFeedback = rawScope.metaFeedback !== false && body.metaFeedback !== false;
     return {
       goal,
       contract,
       slots: cappedSlots,
       refuters,
+      metaFeedback,
       ...(typeof body.searchProvider === 'function' ? { searchProvider: body.searchProvider } : {}),
       mock: cappedSlots.every((x) => x.mock) && refuters.every((x) => x.mock),
     };
@@ -307,6 +311,7 @@ export class LabHost {
       questions: [],
       vault: { searchAllowed: false, count: 0, entries: [] },
       tasting: (st.tasting || []).slice(-10).map((t) => formatTastingRecord(t)),
+      meta: st.meta || (r.status !== 'running' ? buildMetaReflection(st, { workspace: st.workspace, evaluator: st.evaluator }) : null),
       placesLeft: r.placesLeft,
       pendingApprovals: 0,
       over: r.status !== 'running',
@@ -390,11 +395,32 @@ export class LabHost {
     }
     const fmt = format === 'json' ? 'json' : 'md';
     if (fmt === 'json') {
-      const body = auditReport(state, 'json');
+      const withMeta = state.meta
+        ? state
+        : { ...state, meta: buildMetaReflection(state, { workspace: state.workspace, evaluator: state.evaluator }) };
+      const body = auditReport(withMeta, 'json');
       if (state.track === 'optimize') body.optimize = optimizeSummary(state);
       return { format: 'json', runId: state.id, body };
     }
     return { format: 'md', runId: state.id, body: auditReport(state, 'md') };
+  }
+
+  // GET /api/sessions/:id/lab/meta → meta.json (or built on demand when missing)
+  meta(sessionId, runId = null) {
+    const hit = this.find(sessionId, runId);
+    if (!hit) throw new LabError('runGone', {}, 404);
+    if (hit.lab) {
+      if (hit.lab.meta) return hit.lab.meta;
+      const st = hit.lab.state();
+      return buildMetaReflection(st, {
+        workspace: hit.lab.contract ? hit.lab.contract.workspace : hit.lab.raw ? hit.lab.raw.workspace : st.workspace,
+        evaluator: st.evaluator,
+      });
+    }
+    const stored = readJson(path.join(hit.dir, 'meta.json'));
+    if (stored && typeof stored === 'object') return stored;
+    const st = this.stateFromDisk(hit.rec, hit.dir);
+    return buildMetaReflection(st, { workspace: st.workspace, evaluator: st.evaluator });
   }
 
   // Safe GUI screenshot evidence image lookup for GET /api/sessions/:id/lab/evidence/:evId/image
@@ -446,6 +472,8 @@ export class LabHost {
       tasting: readJsonl(path.join(dir, 'tasting.jsonl')),
       branches,
       proxy: rec.proxy || null,
+      evaluator: (scope && scope.evaluator) || null,
+      meta: readJson(path.join(dir, 'meta.json')),
       baselineScore: rec.baselineScore,
       bestScore: rec.bestScore,
       bestBranchId: rec.bestBranchId,

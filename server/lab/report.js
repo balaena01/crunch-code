@@ -193,6 +193,7 @@ export function auditReport(state, format = 'md') {
       ...(proxyInfo ? { proxy: proxyInfo } : {}),
       ...(httpTraces.length ? { httpTraces: httpTraces.map((e) => evidenceSummaryItem(e)) } : {}),
       ...(guiShots.length ? { guiEvidence: guiShots.map((e) => evidenceSummaryItem(e)) } : {}),
+      ...(state.meta && typeof state.meta === 'object' ? { meta: state.meta } : {}),
       masked: true,
     };
   }

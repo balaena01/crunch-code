@@ -292,7 +292,7 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
       throw err instanceof HttpError ? err : new HttpError(err.status || 400, err.message, err.key || null, err.vars || null);
     }
   }
-  const lb = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab(?:\/(stop|adopt|report))?$/);
+  const lb = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab(?:\/(stop|adopt|report|meta))?$/);
   if (lb && store.lab) {
     const [, id, sub] = lb;
     const labCall = (fn) => {
@@ -314,6 +314,9 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     if (sub === 'adopt' && m === 'POST') {
       const body = await readJson(req, 4096);
       return sendJson(res, 200, labCall(() => store.lab.adopt(s.id, typeof body.run === 'string' ? body.run : null, typeof body.branch === 'string' ? body.branch : null)));
+    }
+    if (sub === 'meta' && m === 'GET') {
+      return sendJson(res, 200, { meta: labCall(() => store.lab.meta(s.id, url.searchParams.get('run') || null)) });
     }
     if (sub === 'report' && m === 'GET') {
       const r = labCall(() => store.lab.report(s.id, url.searchParams.get('run') || null, url.searchParams.get('format') || 'md'));

@@ -14,6 +14,7 @@ import { detect, Worktrees, cleanupRecorded, removeWorktree } from '../orchestra
 import { extractJson, askJson, WRITE_TOOLS as STRUCTURED_WRITE_TOOLS } from '../orchestrator/structured.js';
 import { runCompletion } from '../agent.js';
 import { maskText } from './report.js';
+import { formatPriorPitfallsBlock } from './meta.js';
 import { LabError, relInside } from './scope.js';
 import { commandRefusal, normalizeExpectExit } from './evaluator.js';
 import { REFUTE_SCHEMA } from './refuter.js';
@@ -288,7 +289,7 @@ export async function cleanupLabPlaces(record) {
 }
 
 // the prompt of one diverge branch
-export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [], tasterFeedback = '', allowedOrigins = [], allowedHttpMethods = [], allowedWindows = [], platform = process.platform }) {
+export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [], tasterFeedback = '', priorPitfalls = [], allowedOrigins = [], allowedHttpMethods = [], allowedWindows = [], platform = process.platform }) {
   const L = [
     `You are one branch of a LAB run (generation ${gen}, ${kind}). Several branches with different lenses work on the same goal in separate copies of the project; each result is checked by the harness itself.`,
     LENSES[lens] || LENSES.leap,
@@ -347,6 +348,10 @@ export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', f
   }
   if (vaultBlock) L.push(vaultBlock);
   if (kind === 'escape' && forbidden.length) L.push('## Forbidden (ESCAPE branch: these approaches and surfaces were tried and failed — choose something else)', ...forbidden.map((f) => `- ${f}`));
+  if (gen === 1 && Array.isArray(priorPitfalls) && priorPitfalls.length) {
+    const pitBlock = formatPriorPitfallsBlock(priorPitfalls);
+    if (pitBlock) L.push(pitBlock);
+  }
   if (closedDoors) L.push(closedDoors);
   if (notes.length) L.push('## Notes from the user for this generation', ...notes.map((n) => `- ${n}`));
   L.push(

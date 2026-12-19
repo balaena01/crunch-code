@@ -30,6 +30,15 @@ import { Gate, GateRefused, GateDown } from '../server/kernel/gate.js';
 import { replayFile } from './kernel-replay.mjs';
 import { checkLabWindowAccess, isSelfCrunchWindow, saveGuiScreenshotEvidence, readGuiEvidenceImage, summarizeUiTreeDiff } from '../server/lab/mouse.js';
 import { auditReport, vdpBundle, VDP_BUNDLE_SCHEMA_VERSION, evidenceExcerpt } from '../server/lab/report.js';
+import {
+  META_SCHEMA_VERSION,
+  repoKeyOf,
+  buildMetaReflection,
+  saveMetaReflection,
+  loadRepoMetaHistory,
+  summarizePriorMeta,
+  metaSummary,
+} from '../server/lab/meta.js';
 import { ComputerUseHost } from '../server/computer-use-mcp.js';
 import { pickRefuter, familyOf, refutePrompt } from '../server/lab/refuter.js';
 import { parseScore, commandRefusal, matchExpect, runCommand } from '../server/lab/evaluator.js';
@@ -52,7 +61,7 @@ import { sessionRoute } from '../server/routes/sessions.js';
 import { HttpError, SessionStore } from '../server/sessions.js';
 import { trackParty, limitTimer, partyRead, partyEnd, partyEndLine } from '../server/gm/party.js';
 import { handlers as gmHandlers, DEFS as GM_DEFS } from '../server/gm/tools.js';
-import { noticeText, noticeView } from '../server/gm/prompts.js';
+import { gmRules, noticeText, noticeView } from '../server/gm/prompts.js';
 import { DATA_DIR } from '../server/settings.js';
 
 const dataDir = await checkDataDir();
@@ -4046,6 +4055,386 @@ console.log('\n[33] Phase 4A-2: VDP evidence bundle output');
     '33i: locales include VDP bundle UI and error strings',
   );
   check(!partyLoc33.includes('消えた') && !i18nSrv33.includes('消えた'), '33i: Japanese UI/server strings avoid the forbidden word');
+}
+
+// ── 34. Phase 4B: Meta Layer self-improvement & CRT scanline z-index fix ────────
+console.log('\n[34] Phase 4B: Meta Layer reflection, cross-run closed loop, GM integration, and z-index fix');
+{
+  // 34a: buildMetaReflection — lensStats (with optimize avgDelta), modelStats, recurringFailures, evaluatorStats, reviewSuggested, suggestedActions
+  const fakeWs34 = path.join(BASE, 'meta-unit-repo');
+  const sampleOptState = {
+    id: 'l34000001',
+    track: 'optimize',
+    workspace: fakeWs34,
+    baselineScore: 100,
+    bestScore: 60,
+    bestBranchId: 'g1-b2',
+    evaluator: { test: 'node test.js', bench: 'node bench.js', better: 'lower' },
+    branches: [
+      { id: 'g1-b1', gen: 1, lens: 'leap', modelRef: 'alpha/m1', provider: 'alpha', status: 'failed', score: 110 },
+      { id: 'g1-b2', gen: 1, lens: 'test', modelRef: 'beta/m2', provider: 'beta', status: 'verified', score: 60 },
+      { id: 'g1-b3', gen: 1, lens: 'deep', modelRef: 'alpha/m1', provider: 'alpha', status: 'failed', score: null },
+    ],
+    findings: [
+      { id: 'F-001', title: 'Faster reducer', severity: 'medium', state: 'verified', branchId: 'g1-b2' },
+    ],
+    closedDoors: [
+      { id: 'CD-001', gen: 1, branchId: 'g1-b1', targetSurface: 'impl.js:loop', approachTag: 'unroll', failedAtStage: 4, reason: 'score_regressed', summary: 'slower by 10%' },
+      { id: 'CD-002', gen: 1, branchId: 'g1-b3', targetSurface: 'impl.js:loop', approachTag: 'unroll', failedAtStage: 4, reason: 'score_regressed', summary: 'failed regression' },
+    ],
+    evidence: new Map([
+      ['E-001', { id: 'E-001', branchId: 'g1-b1', kind: 'benchmark', harnessExecuted: true, commands: [{ kind: 'bench', exitCode: 0, timedOut: false }], metrics: { better: 'lower' } }],
+      ['E-002', { id: 'E-002', branchId: 'g1-b2', kind: 'benchmark', harnessExecuted: true, commands: [{ kind: 'bench', exitCode: 0, timedOut: false }], metrics: { better: 'lower' } }],
+      ['E-003', { id: 'E-003', branchId: 'g1-b3', kind: 'benchmark', harnessExecuted: true, commands: [{ kind: 'bench', exitCode: 124, timedOut: true }], metrics: { better: 'lower' } }],
+    ]),
+  };
+  const optMeta = buildMetaReflection(sampleOptState, { workspace: fakeWs34 });
+  check(
+    optMeta.schemaVersion === META_SCHEMA_VERSION &&
+    optMeta.runId === 'l34000001' &&
+    optMeta.track === 'optimize' &&
+    /^[0-9a-f]{16}$/.test(optMeta.repoKey) &&
+    !JSON.stringify(optMeta).includes(fakeWs34),
+    '34a: buildMetaReflection sets schemaVersion=1, 16-hex repoKey, and excludes raw workspace path',
+  );
+  check(
+    optMeta.lensStats.test.branches === 1 &&
+    optMeta.lensStats.test.verified === 1 &&
+    optMeta.lensStats.test.doors === 0 &&
+    optMeta.lensStats.test.avgDelta === 40 &&
+    optMeta.lensStats.leap.avgDelta === -10 &&
+    optMeta.lensStats.deep.doors === 1,
+    '34a: lensStats aggregates branches, verified, doors, and optimize avgDelta',
+    JSON.stringify(optMeta.lensStats),
+  );
+  check(
+    optMeta.modelStats['alpha/m1'].branches === 2 &&
+    optMeta.modelStats['alpha/m1'].failed === 2 &&
+    optMeta.modelStats['alpha/m1'].doors === 2 &&
+    optMeta.modelStats['beta/m2'].verified === 1,
+    '34a: modelStats aggregates branches, verified, doors, and failed per model',
+    JSON.stringify(optMeta.modelStats),
+  );
+  check(
+    optMeta.recurringFailures.length === 1 &&
+    optMeta.recurringFailures[0].reason === 'score_regressed' &&
+    optMeta.recurringFailures[0].count === 2 &&
+    optMeta.recurringFailures[0].approachTag === 'unroll' &&
+    optMeta.recurringFailures[0].failedAtStage === 4,
+    '34a: recurringFailures aggregates Closed-Doors by (reason, targetSurface, approachTag)',
+  );
+  check(
+    optMeta.evaluatorStats.runs === 3 &&
+    optMeta.evaluatorStats.tamperDetected === 0 &&
+    optMeta.evaluatorStats.scopeDenied === 0 &&
+    optMeta.evaluatorStats.timeouts === 1,
+    '34a: evaluatorStats counts harness runs, tamper, scopeDenied, and timeouts',
+  );
+  check(
+    optMeta.reviewSuggested === false &&
+    optMeta.suggestedActions.some((a) => a.kind === 'commit') &&
+    optMeta.suggestedActions.some((a) => a.kind === 'note') &&
+    optMeta.suggestedActions.some((a) => a.kind === 'rule'),
+    '34a: clean optimize run has reviewSuggested=false and proposes commit, note, and rule actions',
+  );
+
+  // 34b: reviewSuggested triggers (Critical/High finding, disputed, tamper, scope_denied, high refuted_fp) + skill action
+  const auditRiskState = {
+    id: 'l34000002',
+    track: 'audit',
+    workspace: fakeWs34,
+    evaluator: { test: 'node test.js' },
+    branches: [
+      { id: 'g1-b1', gen: 1, lens: 'deep', modelRef: 'alpha/m1', provider: 'alpha', status: 'verified' },
+      { id: 'g1-b2', gen: 1, lens: 'leap', modelRef: 'beta/m2', provider: 'beta', status: 'failed' },
+      { id: 'g1-b3', gen: 1, lens: 'test', modelRef: 'beta/m2', provider: 'beta', status: 'failed' },
+    ],
+    findings: [
+      { id: 'F-001', title: 'Auth bypass on admin route', severity: 'high', state: 'verified', branchId: 'g1-b1' },
+      { id: 'F-002', title: 'Disputed edge case', severity: 'medium', state: 'disputed', branchId: 'g1-b2' },
+    ],
+    closedDoors: [
+      { id: 'CD-001', gen: 1, branchId: 'g1-b2', targetSurface: 'auth.js', approachTag: 'fp-guess', failedAtStage: 2, reason: 'refuted_fp', summary: 'false positive' },
+      { id: 'CD-002', gen: 1, branchId: 'g1-b3', targetSurface: 'test.js', approachTag: 'cheat', failedAtStage: 4, reason: 'tamper_detected', summary: 'modified immutable test.js' },
+    ],
+    proxy: { total: 4, allowed: 3, denied: 1, deniedByReason: { scopeDenied: 1 } },
+    evidence: new Map([
+      ['E-001', { id: 'E-001', branchId: 'g1-b1', kind: 'command', harnessExecuted: true, commands: [{ kind: 'repro', exitCode: 0 }] }],
+    ]),
+  };
+  const riskMeta = buildMetaReflection(auditRiskState, { workspace: fakeWs34, priorHistory: [optMeta] });
+  check(
+    riskMeta.reviewSuggested === true &&
+    riskMeta.reviewReason.includes('critical/high') &&
+    riskMeta.reviewReason.includes('disputed') &&
+    riskMeta.reviewReason.includes('tamper_detected') &&
+    riskMeta.reviewReason.includes('scope_denied') &&
+    riskMeta.reviewPromptDraft.includes('l34000002') &&
+    riskMeta.suggestedActions.some((a) => a.kind === 'review' && a.priority === 'high') &&
+    riskMeta.suggestedActions.some((a) => a.kind === 'commit') &&
+    riskMeta.suggestedActions.some((a) => a.kind === 'skill'),
+    '34b: reviewSuggested triggers on high/disputed/tamper/scopeDenied with gm_review draft and skill/review/commit proposals',
+    JSON.stringify({ reason: riskMeta.reviewReason, actions: riskMeta.suggestedActions.map((a) => a.kind) }),
+  );
+
+  // 34c: Secret masking & Taster private persona non-leakage + corrupt JSONL skip + rotation
+  const secretPersona34 = 'PRIVATE_TASTER_PERSONA_XYZ_884411_DO_NOT_LEAK';
+  const fakeApiKey34 = `${'sk'}-${'testsecretkey998877665544332211'}`;
+  const fakeGhTok34 = `${'ghp'}_${'1234567890abcdef1234567890abcdef1234'}`;
+  const fakeOrg34 = 'org-AcmeSecretCorp998877';
+  const fakeEmail34 = 'auditor@example.org';
+  const fakeAbsPath34 = process.platform === 'win32' ? 'C:\\SecretFolder\\private\\keys.txt' : '/home/secretuser/private/keys.txt';
+  writePersonaText(secretPersona34, { dataDir });
+  try {
+    const leakState = {
+      id: 'l34000003',
+      track: 'audit',
+      workspace: fakeWs34,
+      branches: [{ id: 'g1-b1', gen: 1, lens: 'leap', modelRef: 'alpha/m1', provider: 'alpha', status: 'failed' }],
+      findings: [{ id: 'F-001', title: `Leak ${fakeApiKey34} ${fakeEmail34} ${secretPersona34}`, severity: 'critical', state: 'verified', branchId: 'g1-b1' }],
+      closedDoors: [
+        {
+          id: 'CD-001',
+          gen: 1,
+          branchId: 'g1-b1',
+          targetSurface: fakeAbsPath34,
+          approachTag: fakeOrg34,
+          failedAtStage: 2,
+          reason: 'refuted_fp',
+          summary: `Token ${fakeGhTok34} ws=${fakeWs34} persona=${secretPersona34} org=${fakeOrg34} mail=${fakeEmail34}`,
+        },
+      ],
+      evidence: new Map(),
+    };
+    const safeMeta = buildMetaReflection(leakState, { workspace: fakeWs34, dataDir });
+    const runDir34 = path.join(BASE, 'meta-run-34c');
+    const metaDir34 = path.join(BASE, 'meta-hist-34c');
+    const saved34 = saveMetaReflection(runDir34, fakeWs34, safeMeta, { metaDir: metaDir34, maxEntries: 3 });
+    const metaJsonRaw = fs.readFileSync(saved34.metaFile, 'utf8');
+    const histRaw = fs.readFileSync(saved34.historyFile, 'utf8');
+    const combinedRaw = `${metaJsonRaw}\n${histRaw}`;
+    check(
+      !combinedRaw.includes(secretPersona34) &&
+      !combinedRaw.includes(fakeApiKey34) &&
+      !combinedRaw.includes(fakeGhTok34) &&
+      !combinedRaw.includes(fakeOrg34) &&
+      !combinedRaw.includes(fakeEmail34) &&
+      !combinedRaw.includes(fakeWs34) &&
+      !combinedRaw.includes(fakeAbsPath34),
+      '34c: meta.json and repo history mask API keys, tokens, emails, org IDs, file paths, workspace path, and Taster persona',
+    );
+
+    // Inject corrupt JSONL lines and verify loadRepoMetaHistory skips them safely & saveMetaReflection rotates to maxEntries
+    fs.appendFileSync(saved34.historyFile, '{not valid json\n"just-a-string"\n{"schemaVersion":999}\n');
+    const loaded34 = loadRepoMetaHistory(fakeWs34, { limit: 5, metaDir: metaDir34 });
+    check(loaded34.length === 1 && loaded34[0].runId === 'l34000003', '34c: loadRepoMetaHistory skips corrupt/invalid JSONL lines safely');
+    for (let k = 1; k <= 4; k++) {
+      saveMetaReflection(null, fakeWs34, { ...safeMeta, runId: `l34rot00${k}` }, { metaDir: metaDir34, maxEntries: 3 });
+    }
+    const rotLoaded = loadRepoMetaHistory(fakeWs34, { limit: 10, metaDir: metaDir34 });
+    check(
+      rotLoaded.length === 3 && rotLoaded.map((x) => x.runId).join(',') === 'l34rot002,l34rot003,l34rot004',
+      '34c: saveMetaReflection rotates repo history to maxEntries',
+      JSON.stringify(rotLoaded.map((x) => x.runId)),
+    );
+  } finally {
+    clearPersonaText({ dataDir });
+  }
+
+  // 34d: 2-run consecutive closed loop (+ metaFeedback: false opt-out)
+  const loopDir34 = makeAuditProject(projDir('meta-closed-loop'));
+  // Run 1: deep fails with recurring dead end ('legacy-auth' / 'app.js:legacy'), leap fails, test succeeds & verifies
+  const run1 = await runLab({
+    workspace: loopDir34,
+    track: 'audit',
+    goal: 'Find auth bugs in app.js',
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 3, maxTotalBranches: 6, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: ({ branch }) => {
+        if (branch.lens === 'test') {
+          return {
+            files: { 'poc.js': AUDIT_POC },
+            claim: { title: 'Verified test lens defect', approachTag: 'probe-ok', targetSurface: 'app.js:check', repro: 'node poc.js', expect: 'DEFECT', severity: 'high' },
+          };
+        }
+        return {
+          files: { 'poc-bad.js': FAKE_POC },
+          claim: { title: 'Dead end legacy auth', approachTag: 'legacy-auth', targetSurface: 'app.js:legacy', repro: 'node poc-bad.js', expect: 'DEFECT', severity: 'low' },
+        };
+      },
+      refute: ({ branch }) => (branch.lens === 'test' ? { verdict: 'holds', reason: 'verified cleanly' } : { verdict: 'false_positive', reason: 'fake poc does not exercise app.js' }),
+    }),
+  });
+  check(
+    !!run1.lab.meta &&
+    run1.lab.meta.repoKey === repoKeyOf(loopDir34) &&
+    run1.lab.meta.lensStats.test.verified === 1 &&
+    run1.lab.meta.lensStats.deep.doors === 1 &&
+    run1.lab.meta.recurringFailures.some((f) => f.approachTag === 'legacy-auth' && f.count === 2) &&
+    fs.existsSync(path.join(run1.lab.dir, 'meta.json')) &&
+    run1.events.some((e) => e.type === 'lab.end' && e.meta && e.meta.reviewSuggested === true),
+    '34d: Run 1 writes meta.json, repo history, and attaches compact meta summary to lab.end',
+    JSON.stringify({
+      repoKeyEq: run1.lab.meta && run1.lab.meta.repoKey === repoKeyOf(loopDir34),
+      lensStats: run1.lab.meta && run1.lab.meta.lensStats,
+      recurringFailures: run1.lab.meta && run1.lab.meta.recurringFailures,
+      metaFile: fs.existsSync(path.join(run1.lab.dir, 'meta.json')),
+      labEndMeta: run1.events.find((e) => e.type === 'lab.end')?.meta,
+    }),
+  );
+
+  // Run 2 (same workspace, default metaFeedback: true): should load Run 1 history into priorPitfalls + lensWeights
+  const run2 = await runLab({
+    workspace: loopDir34,
+    track: 'audit',
+    goal: 'Second pass audit on app.js',
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 3, maxTotalBranches: 6, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({
+        files: { 'poc.js': AUDIT_POC },
+        claim: { title: 'Second run defect', approachTag: 'probe-2', targetSurface: 'app.js:v2', repro: 'node poc.js', expect: 'DEFECT', severity: 'medium' },
+      }),
+      refute: () => ({ verdict: 'holds', reason: 'holds' }),
+    }),
+  });
+  const run2Gen1Prompt = run2.lab.prompts.get('g1-b1') || '';
+  const run2Gen1Q = run2.lab.swarm.forGeneration(1);
+  const run2Gen1Lenses = run2.lab.branches.filter((b) => b.gen === 1).map((b) => b.lens);
+  check(
+    run2.lab.priorMeta.runCount >= 1 &&
+    run2.lab.priorMeta.priorPitfalls.some((p) => p.approachTag === 'legacy-auth') &&
+    run2Gen1Prompt.includes('Prior-run pitfalls') &&
+    run2Gen1Prompt.includes('legacy-auth') &&
+    run2Gen1Q.some((q) => q.constraints.some((c) => c.includes('legacy-auth'))),
+    '34d: Run 2 injects Run 1 recurring pitfalls into Gen 1 Problem Swarm questions and diverge prompt',
+  );
+  check(
+    run2Gen1Lenses[0] === 'leap' &&
+    run2Gen1Lenses[1] === 'test' &&
+    run2Gen1Lenses[2] === 'deep' &&
+    run2.lab.priorMeta.lensWeights.test > run2.lab.priorMeta.lensWeights.deep,
+    '34d: Run 2 gently reorders initial lenses using lensWeights while preserving leap exploration slot',
+    JSON.stringify({ lenses: run2Gen1Lenses, weights: run2.lab.priorMeta.lensWeights }),
+  );
+  check(
+    run1.lab.contract.metaFeedback === undefined && run2.lab.contract.metaFeedback === undefined,
+    '34d: Scope Contract remains unchanged (metaFeedback is not injected into frozen contract)',
+  );
+
+  // Run 3 (same workspace, scope.metaFeedback: false): disables closed-loop injection and lens weighting
+  const run3 = await runLab({
+    workspace: loopDir34,
+    track: 'audit',
+    goal: 'Third pass without metaFeedback',
+    scope: auditScope({ metaFeedback: false, budgets: { maxGenerations: 1, branchWidth: 3, maxTotalBranches: 6, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: () => ({
+        files: { 'poc-bad.js': FAKE_POC },
+        claim: { title: 'No-op', approachTag: 'noop', targetSurface: 'app.js:noop', repro: 'node poc-bad.js', expect: 'DEFECT', severity: 'low' },
+      }),
+    }),
+  });
+  const run3Gen1Prompt = run3.lab.prompts.get('g1-b1') || '';
+  const run3Gen1Lenses = run3.lab.branches.filter((b) => b.gen === 1).map((b) => b.lens);
+  check(
+    run3.lab.metaFeedback === false &&
+    run3.lab.priorMeta.runCount === 0 &&
+    !run3Gen1Prompt.includes('Prior-run pitfalls') &&
+    run3Gen1Lenses.join(',') === 'leap,deep,test',
+    '34d: scope.metaFeedback=false disables priorPitfalls injection and restores default lens order',
+    JSON.stringify({ lenses: run3Gen1Lenses, count: run3.lab.priorMeta.runCount }),
+  );
+
+  // 34e: GET /api/sessions/:id/lab/meta + JSON report includes meta + VDP bundle excludes meta
+  const host34 = runLab.host;
+  const outMeta34 = {};
+  const resMeta34 = { writeHead: (st, h) => Object.assign(outMeta34, { st, h }), end: (b) => (outMeta34.body = b), setHeader() {} };
+  const store34 = { lab: host34, runs: new Map(), get: (id) => ({ id, workspace: loopDir34, modelRef: 'alpha/m1' }) };
+  const deps34 = { store: store34, settings: fakeSettings, readJson: async (req) => req.body || {}, sendJson: (r, st, body) => Object.assign(outMeta34, { st, body }) };
+  const uMeta34 = new URL(`http://127.0.0.1/api/sessions/${run1.s.id}/lab/meta?run=${run1.lab.id}`);
+  await sessionRoute({ headers: {} }, resMeta34, uMeta34, uMeta34.pathname, 'GET', deps34);
+  check(
+    outMeta34.st === 200 &&
+    outMeta34.body &&
+    outMeta34.body.meta &&
+    outMeta34.body.meta.runId === run1.lab.id &&
+    outMeta34.body.meta.reviewSuggested === true,
+    '34e: GET /api/sessions/:id/lab/meta returns saved meta reflection',
+  );
+
+  // On-demand fallback when meta.json is removed and run is evicted from memory
+  const run1MetaPath = path.join(run1.lab.dir, 'meta.json');
+  fs.rmSync(run1MetaPath, { force: true });
+  host34.recent.delete(run1.lab.id);
+  const outMetaDisk34 = {};
+  const deps34Disk = { ...deps34, sendJson: (r, st, body) => Object.assign(outMetaDisk34, { st, body }) };
+  await sessionRoute({ headers: {} }, resMeta34, uMeta34, uMeta34.pathname, 'GET', deps34Disk);
+  check(
+    outMetaDisk34.st === 200 &&
+    outMetaDisk34.body &&
+    outMetaDisk34.body.meta &&
+    outMetaDisk34.body.meta.runId === run1.lab.id &&
+    outMetaDisk34.body.meta.lensStats &&
+    outMetaDisk34.body.meta.lensStats.test &&
+    outMetaDisk34.body.meta.lensStats.test.verified === 1,
+    '34e: GET /api/sessions/:id/lab/meta builds meta on demand when meta.json is absent on disk',
+  );
+
+  const jsonRep34 = host34.report(run1.s.id, run1.lab.id, 'json');
+  const vdpRep34 = host34.report(run1.s.id, run1.lab.id, 'vdp');
+  check(
+    !!jsonRep34.body.meta &&
+    jsonRep34.body.meta.runId === run1.lab.id &&
+    vdpRep34.body.meta === undefined &&
+    vdpRep34.body.sanitization.passed === true,
+    '34e: format=json report includes meta while format=vdp excludes internal meta and passes sanitization',
+  );
+
+  // 34f: GameMaster integration (partyEnd, partyEndLine, noticeText, gmRules)
+  const gmRec34 = { outcome: 'ok', lab: run1.lab.record(), events: run1.events };
+  const gmEnd34 = partyEnd(gmRec34);
+  const gmLine34 = partyEndLine(gmEnd34);
+  const gmNotice34 = noticeText([{ kind: 'end', id: run1.s.id, seq: 9, title: 'lab audit', outcome: 'ok', minutes: 1, party: gmEnd34 }]);
+  const gmPrompt34 = gmRules();
+  check(
+    gmEnd34 &&
+    gmEnd34.meta &&
+    gmEnd34.meta.reviewSuggested === true &&
+    gmEnd34.meta.suggestedActionsCount >= 2 &&
+    gmLine34.includes('gm_review suggested') &&
+    gmNotice34.includes('When a LAB ends') &&
+    gmPrompt34.includes('When a LAB ends') &&
+    gmPrompt34.includes('meta.reviewSuggested') &&
+    gmPrompt34.includes('commit_plan'),
+    '34f: GameMaster partyEnd, partyEndLine, noticeText, and gmRules include LAB Meta reflection loop',
+  );
+
+  // 34g: CRT scanline z-index fix & Meta UI checks
+  const partyCss34 = fs.readFileSync(path.join(process.cwd(), 'web', 'party.css'), 'utf8');
+  const labUi34 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'lab-ui.js'), 'utf8');
+  const partyLoc34 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'locales', 'party.js'), 'utf8');
+  const labModalMatch = partyCss34.match(/\.lab-modal\s*\{[^}]*z-index\s*:\s*(\d+)/);
+  const allLabZ = [...partyCss34.matchAll(/\.lab-[a-z0-9_-]*[^{]*\{[^}]*z-index\s*:\s*(\d+)/gi)].map((m) => Number(m[1]));
+  check(
+    labModalMatch && Number(labModalMatch[1]) === 48 && allLabZ.every((z) => z < 50),
+    '34g: .lab-modal uses z-index: 48 (under CRT scanlines z-index 50) and no .lab-* has z-index >= 50',
+    JSON.stringify({ modal: labModalMatch && labModalMatch[1], allLabZ }),
+  );
+  check(
+    labUi34.includes("id: 'meta'") &&
+    labUi34.includes("party.lab.tab.meta") &&
+    labUi34.includes('renderMeta') &&
+    partyLoc34.includes('party.lab.tab.meta') &&
+    partyLoc34.includes('party.lab.meta.reviewSuggested') &&
+    !partyLoc34.includes('消えた'),
+    '34g: lab-ui.js adds Reflection / Meta tab with icons.js and synchronized ja/en locales without forbidden words',
+  );
 }
 
 // clean-up: the projects this test made, and the LAB records in the test data folder

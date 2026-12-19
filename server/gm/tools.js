@@ -25,6 +25,7 @@ import { STUDIO_DEFS, studioHandlers } from './studio.js';
 import { COMPUTER_USE_DEFS, computerUseHandlers } from './computer-use.js';
 import { partyRead, partyEnd, partyProgress } from './party.js';
 import { formatTastingRecord } from '../lab/taster.js';
+import { metaSummary } from '../lab/meta.js';
 import { pickReviewModel, buildReviewPrompt, REVIEW_DEFAULT_MAX_ROUNDS, REVIEW_MIN_ROUNDS, REVIEW_MAX_ROUNDS, REVIEW_EXTEND_STEP, REVIEW_EXTEND_CAP, REVIEW_VERDICTS } from './review-session.js';
 
 const PERMS = ['read', 'ask', 'edit', 'full'];
@@ -643,7 +644,18 @@ export function handlers(deps) {
       const run = store.runs.get(s.id);
       // (a PARTY turn: its result in numbers; a running one: its progress, as party_read counts it)
       // (the whole turns: a stored turn's events are read when asked for, server/session-disk.js)
-      const done = s.turns.slice(-n).map((row) => store.turnOf(s, row)).map((t) => ({ ...turnSummary(t), ...(partyEnd(t) ? { party: partyEnd(t) } : {}) }));
+      const done = s.turns.slice(-n).map((row) => store.turnOf(s, row)).map((t) => {
+        const pe = partyEnd(t);
+        if (pe && pe.kind === 'lab' && !pe.meta && store.lab && typeof store.lab.meta === 'function') {
+          try {
+            const m = store.lab.meta(s.id, pe.id || null);
+            if (m) pe.meta = metaSummary(m);
+          } catch {
+            /* meta is optional on older runs */
+          }
+        }
+        return { ...turnSummary(t), ...(pe ? { party: pe } : {}) };
+      });
       if (run) {
         const p = partyProgress(store, s, run);
         done.push({ ...turnSummary({ ...run, display: run.display, events: run.events }, true), ...(p ? { party: { running: true, ...p } } : {}) });
@@ -818,6 +830,14 @@ export function handlers(deps) {
         }
         end.tastings = totalTastings;
         end.tasting = rows.slice(-5).map((x) => formatTastingRecord(x, { modelLabel: modelName, dishMax: 400, feedbackMax: 400, includeCreatedAt: false }));
+        if (!end.meta && store.lab && typeof store.lab.meta === 'function') {
+          try {
+            const m = store.lab.meta(s.id, end.id || null);
+            if (m) end.meta = metaSummary(m);
+          } catch {
+            /* meta is optional */
+          }
+        }
       }
       return ok(data({ n: s.seq, running: false, last: { ...end, endedAt: last.endedAt || null } }, s.seq), `#${s.seq} last PARTY`);
     },

@@ -12,6 +12,7 @@
 // The words for the model are English; the page words the numbers in its own language.
 
 import { formatTastingRecord } from '../lab/taster.js';
+import { metaSummary } from '../lab/meta.js';
 
 const TERMINAL = new Set(['completed', 'failed', 'blocked', 'cancelled']);
 const MERGE_BAD = new Set(['failed', 'conflict', 'blocked-dirty', 'blocked-kernel']);
@@ -156,6 +157,7 @@ export function trackParty(run, ev, ctx = {}) {
         lp.over = true;
         lp.status = ev.status || 'done';
         lp.endReason = ev.reason || '';
+        if (ev.meta && typeof ev.meta === 'object') lp.meta = ev.meta;
         break;
       default:
         break;
@@ -343,6 +345,8 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
     const maxBranches = Number(budgets.maxTotalBranches) || 0;
     const rawTasting = (snap && Array.isArray(snap.tasting) ? snap.tasting : Array.isArray(lp.tasting) ? lp.tasting : []);
     const tasting = rawTasting.slice(-5).map((x) => formatTastingRecord(x, { modelLabel, dishMax: 400, feedbackMax: 400, includeCreatedAt: false }));
+    const rawMeta = (snap && snap.meta) || lp.meta || null;
+    const meta = rawMeta ? metaSummary(rawMeta) : null;
     return {
       ...base,
       run: (snap && snap.id) || lp.id || '',
@@ -389,6 +393,7 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
       topQuestions: (snap && snap.questions) || lp.topQuestions || [],
       tastings: rawTasting.length,
       tasting,
+      ...(meta ? { meta } : {}),
       ...(snap && snap.vault ? { vault: snap.vault } : {}),
     };
   }
@@ -431,6 +436,9 @@ export function partyEnd(rec) {
       .filter((e) => e && e.type === 'lab.tasting')
       .map((x) => formatTastingRecord(x, { dishMax: 400, feedbackMax: 400, includeCreatedAt: false }));
     const tasting = evTasting.slice(-5);
+    const endMetaEv = Array.isArray(rec.events) ? [...rec.events].reverse().find((e) => e && e.type === 'lab.end' && e.meta) : null;
+    const rawMeta = l.meta || (endMetaEv && endMetaEv.meta) || null;
+    const meta = rawMeta ? metaSummary(rawMeta) : null;
     return {
       kind: 'lab',
       id: l.id || '',
@@ -449,6 +457,7 @@ export function partyEnd(rec) {
       bestBranchId: l.bestBranchId || null,
       tastings: Math.max(Number(l.tastings) || 0, evTasting.length),
       tasting,
+      ...(meta ? { meta } : {}),
       bossAnswered: answered(rec.events),
     };
   }
@@ -459,7 +468,9 @@ export function partyEnd(rec) {
 export function partyEndLine(e) {
   if (!e) return '';
   if (e.kind === 'lab') {
-    return `LAB (${e.track || 'audit'}) ${e.status}${e.reason ? ` (${e.reason})` : ''}: ${e.gens || 0} gen · ${e.verified || 0} verified · ${e.doors || 0} closed doors${e.bestScore != null ? ` · best ${e.bestScore} (baseline ${e.baselineScore})` : ''}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
+    const rev = e.meta && e.meta.reviewSuggested ? ' · gm_review suggested' : '';
+    const acts = e.meta && e.meta.suggestedActionsCount ? ` · ${e.meta.suggestedActionsCount} meta action${e.meta.suggestedActionsCount === 1 ? '' : 's'}` : '';
+    return `LAB (${e.track || 'audit'}) ${e.status}${e.reason ? ` (${e.reason})` : ''}: ${e.gens || 0} gen · ${e.verified || 0} verified · ${e.doors || 0} closed doors${e.bestScore != null ? ` · best ${e.bestScore} (baseline ${e.baselineScore})` : ''}${rev}${acts}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
   }
   const ck = e.verification && e.verification.check;
   const check = ck ? ` · check \`${short(ck.command, 60)}\` ${ck.ok ? 'passed' : ck.denied ? 'denied' : ck.refused ? 'not run' : ck.aborted ? 'stopped' : `FAILED (exit ${ck.code == null ? '?' : ck.code})`}` : '';
