@@ -16,7 +16,6 @@ import { DATA_DIR, gitRoot } from '../settings.js';
 import { keyed } from '../i18n.js';
 import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
 import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js';
-import { expandWorkflow, normalizePlan } from './planner.js';
 import { SWARM_LIMIT_DEFAULTS } from '../swarm/limits.js';
 import { isPipelineWorkflow, cleanPipelineWorkflow } from '../workflow/schema.js';
 import { DEFAULT_TASTER_CONFIG, PERSONA_MODES, stripWrappingQuotes, checkPersonaFilePath, writePersonaText, clearPersonaText, publicTasterConfig } from '../lab/taster.js';
@@ -534,9 +533,7 @@ export class OrchStore {
     return true;
   }
 
-  // what a RAID makes of a workflow for this objective (the same expandWorkflow + normalizePlan as orchestrator
-  // index.js plan()): the tasks t1… with their titles, specs ({{objective}} filled in; empty = the session's AI
-  // writes it), dependencies and levels. Throws the same keyed errors as a PUT
+  // Preview a pipeline workflow or a legacy read-only phases[] workflow without running RAID.
   previewWorkflow(body, objective, maxTasks = (this.config && this.config.maxTasks) || 6) {
     const wf = this.cleanWorkflow(body, WORKFLOW_ID.test(String(body && body.id)) ? body.id : 'preview');
     if (wf.kind === 'pipeline') {
@@ -547,9 +544,9 @@ export class OrchStore {
         total: wf.steps.length,
       };
     }
-    const raw = expandWorkflow(wf, String(objective == null ? '' : objective).slice(0, 2000));
-    const tasks = normalizePlan(raw, { catalog: this.catalog, maxTasks, readOnly: false });
-    return { tasks: tasks.map((t) => ({ id: t.id, type: t.type, title: t.title, spec: t.spec, dependsOn: t.dependsOn, level: t.level, writes: t.writes, ...(t.profile ? { profile: t.profile } : {}) })), total: raw.length, maxTasks };
+    const obj = String(objective == null ? '' : objective).slice(0, 2000);
+    const { tasks, total } = previewLegacyPhases(wf, obj, this.catalog, maxTasks);
+    return { tasks, total, maxTasks };
   }
 
   // phases → tasks (legacy RAID) OR kind:'pipeline' steps[] (persistent pipeline runbook)
@@ -591,6 +588,60 @@ export class OrchStore {
     if (total > 12) throw keyed('err.orch.workflowBad', { reason: 'at most 12 tasks' });
     return { v: 1, id, title, description: text(wf.description, 300), phases };
   }
+}
+
+function previewLegacyPhases(wf, objective, catalog, maxTasks) {
+  const known = new Map((catalog || []).map((t) => [t.id, t]));
+  const keyIds = new Map();
+  let prev = [];
+  const raw = [];
+  for (const ph of wf.phases || []) {
+    const phaseIds = [];
+    for (const t of ph.tasks || []) {
+      const ids = [];
+      const count = t.count || 1;
+      for (let c = 0; c < count; c++) {
+        const id = `w${raw.length + 1}`;
+        ids.push(id);
+        const deps = t.dependsOn ? t.dependsOn.flatMap((k) => keyIds.get(k) || []) : prev;
+        raw.push({
+          id,
+          type: t.type,
+          title: t.title ? `${t.title}${count > 1 ? ` ${c + 1}` : ''}` : `${ph.title} · ${t.type}${count > 1 ? ` ${c + 1}` : ''}`,
+          spec: t.spec ? String(t.spec).replace(/\{\{\s*objective\s*\}\}/g, objective) : '',
+          dependsOn: [...deps],
+          ...(t.profile ? { profile: t.profile } : {}),
+        });
+      }
+      keyIds.set(t.key, ids);
+      phaseIds.push(...ids);
+    }
+    prev = phaseIds;
+  }
+  const cap = Math.max(1, Number(maxTasks) || 6);
+  const sliced = raw.slice(0, cap);
+  const idMap = new Map(sliced.map((t, i) => [t.id, `t${i + 1}`]));
+  const tasks = sliced.map((t, i) => ({
+    id: `t${i + 1}`,
+    type: t.type,
+    title: t.title,
+    spec: t.spec,
+    dependsOn: [...new Set(t.dependsOn.map((d) => idMap.get(d)).filter((d) => d && d !== `t${i + 1}`))],
+    level: 0,
+    writes: !!(known.get(t.type) && known.get(t.type).writes),
+    ...(t.profile ? { profile: t.profile } : {}),
+  }));
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const memo = new Map();
+  const lv = (t, depth = 0) => {
+    if (memo.has(t.id)) return memo.get(t.id);
+    if (depth > tasks.length) return 0;
+    const v = t.dependsOn.length ? 1 + Math.max(...t.dependsOn.map((d) => (byId.get(d) ? lv(byId.get(d), depth + 1) : 0))) : 0;
+    memo.set(t.id, v);
+    return v;
+  };
+  for (const t of tasks) t.level = lv(t);
+  return { tasks, total: raw.length };
 }
 
 function safeList(dir) {

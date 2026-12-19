@@ -2949,13 +2949,13 @@ if (failures.length) {
 }
 console.log('✓ server checks passed');
 
-// ── 8. orchestrator (PARTY / RAID) ──────────────────────────────────────
-// Real git repositories in the temp folder, the mock provider for workers, planner and reviewer
-// (steered by directives in the objective, see server/orchestrator/mockplay.js), and the fake
-// Claude Code / Codex CLIs for structured output. `node scripts/server-test.js --orch` runs only this.
+// ── 8. orchestrator (settings, retired RAID log compat, Swarm) ──────────
+// Real git repositories in the temp folder, GUILD settings/workflows/policy/roster checks,
+// retired RAID rejection + past RAID log read-only compatibility, and the Swarm turn checks.
+// `node scripts/server-test.js --orch` runs only this.
 async function orchestratorChecks() {
   const unit = await orchUnitChecks();
-  // the fake Claude Code / Codex must be checked (ready) before a party can pick them
+  // the fake Claude Code / Codex must be checked (ready) before Swarm can pick them
   for (let i = 0; i < 80; i++) {
     const hs = (await request('GET', '/api/harnesses')).json.harnesses;
     if (hs.every((h) => h.checkedAt && !h.checking)) break;
@@ -2967,10 +2967,6 @@ async function orchestratorChecks() {
   } catch {
     hasGit = false;
   }
-  const evOf = (t, type) => t.evs.filter((e) => e.type === type);
-  const one = (t, type) => t.evs.find((e) => e.type === type);
-  const said = (t) => t.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');
-  const statusOfTask = (t, id) => (evOf(t, 'orch.task').filter((e) => e.taskId === id).pop() || {}).status;
   const putJson = (p, body, headers) => request('PUT', p, body, headers);
   function makeRepo(name, files = { 'README.md': '# demo\n', 'app.txt': 'app v1\n' }) {
     const dir = path.join(tmp, name);
@@ -2986,24 +2982,6 @@ async function orchestratorChecks() {
     g('commit', '-q', '-m', 'init');
     return { dir, g };
   }
-  async function newSession(workspace, permission, authority) {
-    return (await request('POST', '/api/sessions', { workspace, permission, orch: { enabled: true, authority } })).json;
-  }
-  // start a RAID turn and follow its stream; answer(ev) answers BOSSes, gate(gate) the party gate
-  async function raid(id, text, { answer = () => 'allow', gate = null, onEvent = null } = {}) {
-    const start = await request('POST', `/api/sessions/${id}/turn`, { content: text, display: { text } });
-    const t = { start, evs: [] };
-    t.st = sse('GET', `/api/sessions/${id}/stream?from=0`, undefined, (ev) => {
-      t.evs.push(ev);
-      if (ev.type === 'approval.request') {
-        const d = answer(ev, t);
-        if (d) setTimeout(() => request('POST', '/api/approval', { id: ev.id, decision: typeof d === 'object' ? d.decision : d }), typeof d === 'object' ? d.after : 60);
-      }
-      if (ev.type === 'orch.party.request' && gate) gate(ev.gate, t);
-      if (onEvent) onEvent(ev, t);
-    });
-    return t;
-  }
   const until = async (fn, ms = 15000) => {
     for (let i = 0; i < ms / 50; i++) {
       if (await fn()) return true;
@@ -3011,13 +2989,9 @@ async function orchestratorChecks() {
     }
     return false;
   };
-  const runOf = (t) => (one(t, 'orch.start') || { run: {} }).run.id;
-  const endOf = (t) => t.evs[t.evs.length - 1];
   const wtDir = (runId) => path.join(dataDir, 'worktrees', runId);
   const runJson = (runId) => JSON.parse(fs.readFileSync(path.join(dataDir, 'orchestrator', 'runs', runId, 'run.json'), 'utf8'));
-  const statsJson = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'stats.json'), 'utf8'));
   const done = [];
-  let workerScratchF = null; // the fake Claude Code worker's scratch folder (checked again after its session is deleted)
 
   // ── toggle + settings API ──
   const S0 = (await request('POST', '/api/sessions', {})).json;
@@ -3127,494 +3101,133 @@ async function orchestratorChecks() {
   check(mockHero && mockHero.ready && mockHero.stats && mockHero.stats.total && roster.profiles.some((p) => p.id === 'default' && p.stats) && roster.types.length === 10 && roster.defaultWorker === 'default', `the roster lists models and profiles with stats: ${JSON.stringify(mockHero).slice(0, 200)}`);
   await request('DELETE', `/api/sessions/${S0.id}`);
 
-  if (!hasGit) {
-    console.log('  (git not found: the worktree parts of the orchestrator checks are skipped)');
-  } else {
-    // ── authority Ⅱ: plan → PARTY SELECT gate (400 / 409 / 200) → RAID → merge → cleanup → stats ──
-    const r1 = makeRepo('raid-two');
-    const S2 = await newSession(r1.dir, 'edit', 2);
-    let gateSeen = null;
-    const gateChecks = {};
-    const t2 = await raid(S2.id, 'Build the login [tasks: research, implement*2, review]', {
-      gate: async (gate) => {
-        gateSeen = gate;
-        const meta = (await request('GET', `/api/sessions/${S2.id}`)).json.session;
-        gateChecks.blocked = meta.state === 'blocked' && meta.pending && meta.pending.kind === 'party' && meta.pending.tool === 'party' && meta.pending.target === '4 slots' && meta.activity === '⚑ PARTY SELECT';
-        const snap = (await request('GET', `/api/sessions/${S2.id}/orch`)).json;
-        gateChecks.snap = !!(snap.gate && snap.gate.gateId === gate.gateId && snap.run && snap.run.id === gate.runId);
-        const slots = gate.tasks.map((t) => ({ taskId: t.id, profileId: 'default', modelRef: 'mock/mock-agent', effort: null }));
-        gateChecks.missing = await request('POST', `/api/sessions/${S2.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots: slots.slice(1) });
-        gateChecks.stale = await request('POST', `/api/sessions/${S2.id}/orch/party`, { gateId: 'g999', action: 'start', slots });
-        gateChecks.stillOpen = !!(await request('GET', `/api/sessions/${S2.id}/orch`)).json.gate;
-        gateChecks.ok = await request('POST', `/api/sessions/${S2.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots });
-      },
-    });
-    await t2.st.done;
-    const run2 = runOf(t2);
-    check(gateSeen && gateSeen.tasks.length === 4 && gateSeen.slots.length === 0 && Object.keys(gateSeen.suggestions).length === 4 && gateSeen.suggestions.t2[0].modelRef === 'mock/mock-agent' && gateSeen.isolation === 'worktree' && gateSeen.plannerSource === 'model' && gateSeen.catalog.length === 10 && gateSeen.roster.models.length > 0 && gateSeen.roster.defaultWorker === 'default' && gateSeen.workflows.some((w) => w.id === 'feature-basic' && w.phases.length === 3), `the party gate carries tasks, empty slots, suggestions, roster, catalog, workflows: ${JSON.stringify(gateSeen && { n: gateSeen.tasks.length, slots: gateSeen.slots.length, src: gateSeen.plannerSource, iso: gateSeen.isolation })}`);
-    check(gateChecks.blocked && gateChecks.snap, `while the gate is open the session is blocked on "party" and GET …/orch returns the gate (${JSON.stringify(gateChecks)})`);
-    check(gateChecks.missing && gateChecks.missing.status === 400 && gateChecks.stale.status === 409 && gateChecks.stillOpen && gateChecks.ok.status === 200, `gate answers: a missing slot → 400 (gate stays open), a stale gate → 409, a full party → 200 (got ${gateChecks.missing && gateChecks.missing.status}, ${gateChecks.stale && gateChecks.stale.status}, ${gateChecks.ok && gateChecks.ok.status})`);
-    const end2 = one(t2, 'orch.end');
-    const merge2 = evOf(t2, 'orch.merge').pop();
-    check(end2 && end2.status === 'done' && merge2.status === 'merged' && /^[0-9a-f]{40}$/.test(merge2.commit) && merge2.tasks.join() === 't2,t3', `the RAID merges both writers: ${JSON.stringify(merge2)}`);
-    const log2 = r1.g('log', '--format=%s', '-n', '1');
-    check(/^Crunch Code: Build the login/.test(log2) && fs.existsSync(path.join(r1.dir, 't2.txt')) && fs.existsSync(path.join(r1.dir, 't3.txt')), `one --no-ff merge commit lands in the folder: ${log2.trim()}`);
-    check(!r1.g('branch', '--list', 'crunch-code/*').trim() && r1.g('worktree', 'list').trim().split('\n').length === 1 && !fs.existsSync(wtDir(run2)), 'after the merge every worktree and RAID branch is gone');
-    check(evOf(t2, 'turn.end').length === 1 && evOf(t2, 'turn.start').length === 1 && !t2.evs.some((e) => ['tool.call', 'step.start', 'prefill.start', 'thinking.delta'].includes(e.type)) && !t2.evs.some((e) => e.type === 'error'), 'worker events never leak into the session stream (one turn.start, one turn.end, no tool calls)');
-    const wf2 = one(t2, 'workflow.start');
-    check(wf2 && wf2.workflow.id === run2 && wf2.workflow.phases.map((p) => p.id).join() === 'L0,L1,L2,REVIEW,MERGE' && wf2.workflow.phases[1].members.map((m) => m.id).join() === 't2,t3' && /🔨 t2 · MOCK AGENT/.test(wf2.workflow.phases[1].members[0].label), `RAID visuals: DAG levels + REVIEW + MERGE, members are task ids: ${JSON.stringify(wf2 && wf2.workflow.phases.map((p) => [p.id, p.members.map((m) => m.label)]))}`);
-    check(evOf(t2, 'orch.verdict').length === 4 && evOf(t2, 'orch.dispatch.end').every((e) => e.outcome === 'completed' && e.tokens.in > 0) && evOf(t2, 'usage').every((e) => e.worker && e.worker.dispatchId), 'verdicts for every task; dispatch ends with tokens; usage carries the worker');
-    const st2 = statsJson().models['mock/mock-agent'].byType;
-    check(st2.implement.n >= 2 && st2.implement.ok >= 2 && st2.research.n >= 1 && end2.summary.statsDelta.some((x) => x.type === 'implement' && x.after.n === x.before.n + 2), `ability stats count each task once: ${JSON.stringify(end2.summary.statsDelta)}`);
-    const det2 = (await request('GET', `/api/sessions/${S2.id}`)).json;
-    const turn2 = det2.turns[det2.turns.length - 1];
-    check(turn2.kind === 'orch' && turn2.orch.runId === run2 && turn2.orch.merge.status === 'merged' && turn2.outcome === 'ok' && said(t2).includes('main'), `the stored turn is kind:'orch' with the RAID summary: ${JSON.stringify(turn2.orch).slice(0, 160)}`);
-    const runApi = (await request('GET', `/api/orchestrator/runs/${run2}`)).json;
-    const dApi = (await request('GET', `/api/orchestrator/runs/${run2}/dispatches/d2`)).json;
-    check(runApi.status === 'done' && runApi.tasks.length === 4 && dApi.events.some((e) => e.type === 'turn.start') && dApi.events.some((e) => e.type === 'tool.call') && dApi.events.some((e) => e.type === 'turn.end'), 'run.json and the stored worker transcript are served');
-    done.push(S2.id);
-
-    // ── authority Ⅰ, edit mode: no gate, everything automatic ──
-    const S1 = await newSession(r1.dir, 'edit', 1);
-    const t1 = await raid(S1.id, 'Add a footer [tasks: implement]');
-    await t1.st.done;
-    check(one(t1, 'orch.party') && one(t1, 'orch.party').auto === true && one(t1, 'orch.party').slots.length === 1 && !one(t1, 'orch.party.request') && !one(t1, 'approval.request') && evOf(t1, 'orch.merge').pop().status === 'merged', `authority Ⅰ in edit mode forms the party by itself and merges without a BOSS`);
-    done.push(S1.id);
-
-    // ── the planner's English commit titles: the RAID's merge, each task's merge and commit (a Japanese instruction) ──
-    {
-      const re = makeRepo('raid-english');
-      const SE = await newSession(re.dir, 'edit', 1);
-      const tE = await raid(SE.id, 'ログイン画面を作る [tasks: implement*2] [commit:Add the login form]');
-      await tE.st.done;
-      const runE = runOf(tE);
-      const subjects = re.g('log', '--format=%s').trim().split('\n');
-      const want = [`Crunch Code: Add the login form (${runE})`, 'Crunch Code: merge t1 (Add the login form: implement 1)', 'Crunch Code: merge t2 (Add the login form: implement 2)', 't1: Add the login form: implement 1', 't2: Add the login form: implement 2'];
-      check(evOf(tE, 'orch.merge').pop().status === 'merged' && subjects[0] === want[0] && want.every((s) => subjects.includes(s)) && !subjects.some((s) => /[぀-ヿ一-鿿]/.test(s)) && runJson(runE).plan.commitTitle === 'Add the login form',
-        `the merge commits use the planner's English titles, not the instruction's first line: ${JSON.stringify(subjects)}`);
-      done.push(SE.id);
-    }
-
-    // ── authority Ⅰ, ask mode: the worker BOSS shows the worker; the MERGE TITAN is denied ──
-    const SA = await newSession(r1.dir, 'ask', 1);
-    let pendingWorker = null;
-    const tA = await raid(SA.id, 'Add a header [tasks: implement] [file:t1=header.txt]', {
-      answer: (ev) => {
-        if (ev.tool === 'merge_worktree') return 'deny';
-        request('GET', `/api/sessions/${SA.id}`).then((r) => (pendingWorker = r.json.session.pending));
-        return { decision: 'allow', after: 250 };
-      },
-    });
-    await tA.st.done;
-    const wReq = evOf(tA, 'approval.request').find((e) => e.tool === 'write_file');
-    const mReq = evOf(tA, 'approval.request').find((e) => e.tool === 'merge_worktree');
-    check(wReq && wReq.worker && wReq.worker.taskId === 't1' && wReq.worker.label === '🔨 t1 · MOCK AGENT' && wReq.id === `${SA.id}:d1.w1` && /🔨 t1/.test(wReq.note) && evOf(tA, 'approval.resolved').some((e) => e.id === wReq.id && e.worker), `a worker BOSS is scoped to the session and names the worker: ${JSON.stringify(wReq && { id: wReq.id, worker: wReq.worker, note: wReq.note })}`);
-    check(pendingWorker && pendingWorker.worker && pendingWorker.worker.taskId === 't1', `meta.pending carries the worker for the activity line: ${JSON.stringify(pendingWorker)}`);
-    const runA = runOf(tA);
-    check(mReq && mReq.noAlways === true && !mReq.worker && mReq.id === `${SA.id}:merge-${runA}` && /t1/.test(mReq.preview) && /1 file/.test(mReq.preview) && ['medium', 'high'].includes(mReq.risk), `the merge is one merge_worktree BOSS with a diff stat, no "always": ${JSON.stringify(mReq && { id: mReq.id, target: mReq.target, risk: mReq.risk })}`);
-    const mergeA = evOf(tA, 'orch.merge').pop();
-    const endA = one(tA, 'orch.end');
-    check(mergeA.status === 'denied' && endA.summary.branchesKept.some((b) => b === `crunch-code/${runA}/int`) && r1.g('branch', '--list', `crunch-code/${runA}/*`).includes('int') && !fs.existsSync(path.join(r1.dir, 'header.txt')), `a denied merge keeps the work on the int branch: ${JSON.stringify(endA.summary.branchesKept)}`);
-    done.push(SA.id);
-
-    // ── conflicts: with and without the integrator ──
-    const rc = makeRepo('raid-conflict');
-    const SC = await newSession(rc.dir, 'edit', 1);
-    const tC = await raid(SC.id, 'Two writers, one file [tasks: implement*2] [conflict]');
-    await tC.st.done;
-    const mC = evOf(tC, 'orch.merge').pop();
-    const confText = fs.readFileSync(path.join(rc.dir, 'conflict.txt'), 'utf8');
-    check(mC.status === 'merged' && mC.resolved === true && mC.conflicts[0].taskId === 't2' && /line from t1/.test(confText) && /line from t2/.test(confText) && !/<<<<<<<|>>>>>>>/.test(confText) && evOf(tC, 'orch.task').some((e) => e.note === 'integrate'), `the integrator resolves a conflict in the int worktree: ${JSON.stringify(mC)} ${JSON.stringify(confText)}`);
-    await putJson('/api/orchestrator/config', { resolveConflicts: false });
-    const rc2 = makeRepo('raid-conflict-2');
-    const SC2 = await newSession(rc2.dir, 'edit', 1);
-    const tC2 = await raid(SC2.id, 'Two writers, one file [tasks: implement*2] [conflict]');
-    await tC2.st.done;
-    const mC2 = evOf(tC2, 'orch.merge').pop();
-    const runC2 = runOf(tC2);
-    check(mC2.status === 'merged' && mC2.tasks.join() === 't1' && mC2.resolved === false && mC2.conflicts[0].taskId === 't2' && fs.readFileSync(path.join(rc2.dir, 'conflict.txt'), 'utf8').replace(/\r\n/g, '\n') === 'line from t1\n' && one(tC2, 'orch.end').summary.branchesKept.includes(`crunch-code/${runC2}/t2`), `without the integrator the conflicting task is left out and its branch kept: ${JSON.stringify(mC2)}`);
-    await putJson('/api/orchestrator/config', { resolveConflicts: true });
-    done.push(SC.id, SC2.id);
-
-    // ── retry on a failed attempt ──
-    const SR = await newSession(r1.dir, 'edit', 1);
-    const tR = await raid(SR.id, 'Flaky change [tasks: implement] [fail:t1@1] [file:t1=retry.txt]');
-    await tR.st.done;
-    const dR = evOf(tR, 'orch.dispatch.end');
-    check(dR.map((e) => e.outcome).join() === 'failed,completed' && evOf(tR, 'orch.task').some((e) => e.status === 'dispatched' && e.attempt === 2) && one(tR, 'orch.end').status === 'done' && evOf(tR, 'orch.merge').pop().status === 'merged', `a failed attempt is retried: ${dR.map((e) => e.outcome)}`);
-    done.push(SR.id);
-
-    // ── blocked dependents; every task failing → run-level error, the report is still committed ──
-    const SB = await newSession(r1.dir, 'edit', 1);
-    const tB = await raid(SB.id, 'Doomed change [tasks: implement, review] [fail:t1]');
-    await tB.st.done;
-    const statusOf = (t, id) => evOf(t, 'orch.task').filter((e) => e.taskId === id).pop();
-    const storedB = storedSession(SB.id);
-    check(statusOf(tB, 't1').status === 'failed' && statusOf(tB, 't2').status === 'blocked' && evOf(tB, 'orch.dispatch.end').length === 2 && one(tB, 'error') && one(tB, 'orch.end').status === 'failed' && endOf(tB).outcome === 'error', `a failed task blocks its dependents; all failing is a run-level error (end: ${endOf(tB).outcome})`);
-    check(storedB.messages[storedB.messages.length - 1].role === 'assistant' && /t1/.test(storedB.messages[storedB.messages.length - 1].content), 'the RAID report is committed to the conversation even when every task failed');
-    done.push(SB.id);
-
-    // ── the timeout pauses while a BOSS waits ──
-    await putJson('/api/orchestrator/config', { taskTimeoutMs: 1500, maxAttempts: 1 });
-    const ST = await newSession(r1.dir, 'ask', 1);
-    const tT = await raid(ST.id, 'Slow change [tasks: implement] [hang:t1]', { answer: (ev) => (ev.tool === 'write_file' ? { decision: 'allow', after: 2600 } : 'deny') });
-    await tT.st.done;
-    const dT = one(tT, 'orch.dispatch.end');
-    const wT = evOf(tT, 'approval.resolved').find((e) => e.tool === 'write_file');
-    check(wT && wT.decision === 'allow' && dT.outcome === 'timeout' && dT.ms >= 3800, `the timeout counts active time only: the BOSS was answered after the limit, then the hang timed out (decision ${wT && wT.decision}, ${dT && dT.outcome} after ${dT && dT.ms} ms)`);
-    await putJson('/api/orchestrator/config', { taskTimeoutMs: null, maxAttempts: 2 });
-    done.push(ST.id);
-
-    // ── the live worker transcript (dispatch SSE) and cancelling one task ──
-    const SK = await newSession(r1.dir, 'ask', 1);
-    const live = [];
-    let unknownCancel = null;
-    let cancelled = null;
-    const tK = await raid(SK.id, 'Cancel me [tasks: implement, review] [file:t1=cancel.txt]', {
-      answer: (ev) => {
-        if (ev.worker && ev.worker.taskId === 't1' && !live.length) {
-          const ds = sse('GET', `/api/sessions/${SK.id}/orch/dispatches/${ev.worker.dispatchId}/stream?from=0`, undefined, (x) => live.push(x));
-          live.push({ type: 'opened', ds });
-          setTimeout(async () => {
-            unknownCancel = await request('POST', `/api/sessions/${SK.id}/orch/tasks/t9/cancel`, {});
-            cancelled = await request('POST', `/api/sessions/${SK.id}/orch/tasks/t1/cancel`, {});
-          }, 300);
-        }
-        return null;
-      },
-    });
-    await tK.st.done;
-    const kinds = live.map((x) => x.type);
-    check(kinds.includes('turn.start') && kinds.includes('tool.call') && kinds.includes('approval.request') && kinds.includes('stream.live') && kinds[kinds.length - 1] === 'stream.end', `the dispatch stream replays the worker transcript, goes live and ends: ${kinds.join(' ')}`);
-    check(unknownCancel && unknownCancel.status === 404 && cancelled && cancelled.status === 200 && statusOfTask(tK, 't1') === 'cancelled' && statusOfTask(tK, 't2') === 'blocked' && one(tK, 'orch.dispatch.end').outcome === 'cancelled', `one task can be cancelled; its dependents are blocked (t1 ${statusOfTask(tK, 't1')}, t2 ${statusOfTask(tK, 't2')}, cancel ${unknownCancel && unknownCancel.status}/${cancelled && cancelled.status})`);
-    check((await request('GET', `/api/sessions/${SK.id}/orch`)).json.run === null, 'GET …/orch is empty once the RAID is over');
-    done.push(SK.id);
-
-    // ── STOP during a worker BOSS: WIP commit, worktrees removed, branch kept ──
-    const SS = await newSession(r1.dir, 'edit', 1);
-    const tS = await raid(SS.id, 'Tests please [tasks: test] [file:t1=stop.txt]', {
-      answer: (ev) => {
-        if (ev.tool === 'run_command') setTimeout(() => request('POST', `/api/sessions/${SS.id}/abort`, {}), 100);
-        return null;
-      },
-    });
-    await tS.st.done;
-    const runS = runOf(tS);
-    const branchS = `crunch-code/${runS}/t1`;
-    check(endOf(tS).outcome === 'aborted' && evOf(tS, 'approval.resolved').some((e) => e.tool === 'run_command' && e.decision === 'deny') && !fs.existsSync(wtDir(runS)) && runJson(runS).status === 'aborted' && one(tS, 'orch.end').status === 'aborted' && !one(tS, 'turn.end'), `STOP during a worker BOSS denies it and ends the RAID (end ${endOf(tS).outcome}, run ${runS && runJson(runS).status})`);
-    check(/^WIP \(stopped\) t1/.test(r1.g('log', '-1', '--format=%s', branchS).trim()), `the stopped worker's changes are kept as a WIP commit on its branch: ${r1.g('branch', '--list', 'crunch-code/*')}`);
-    done.push(SS.id);
-
-    // ── uncommitted changes in the folder: the merge stops (no auto-stash) ──
-    const rd = makeRepo('raid-dirty');
-    fs.writeFileSync(path.join(rd.dir, 'app.txt'), 'my unsaved work\n');
-    const SD = await newSession(rd.dir, 'edit', 1);
-    const tD = await raid(SD.id, 'Touch the app [tasks: implement] [file:t1=app.txt]');
-    await tD.st.done;
-    const mD = evOf(tD, 'orch.merge').pop();
-    check(one(tD, 'orch.start').run.dirty === 1 && mD.status === 'blocked-dirty' && mD.files.includes('app.txt') && fs.readFileSync(path.join(rd.dir, 'app.txt'), 'utf8') === 'my unsaved work\n' && !rd.g('stash', 'list').trim() && one(tD, 'orch.end').summary.branchesKept.length === 1, `a RAID that touched an uncommitted file does not merge, and nothing is stashed: ${JSON.stringify(mD)}`);
-    done.push(SD.id);
-
-    // ── fake Claude Code plans (structured): it is the session's own model, the session's agent writes the plan;
-    // a Claude worker asks a BOSS, fake Codex reviews ──
-    await putJson('/api/orchestrator/config', { reviewerProfile: 'codex-judge' });
-    const rf = makeRepo('raid-fake');
-    const SF = (await request('POST', '/api/sessions', { workspace: rf.dir, permission: 'ask', modelRef: 'claude-code/sonnet', orch: { enabled: true, authority: 2 } })).json;
-    let gateF = null;
-    const tF = await raid(SF.id, 'Plan with Claude', {
-      gate: async (gate) => {
-        gateF = gate;
-        await request('POST', `/api/sessions/${SF.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots: [{ taskId: 't1', profileId: 'default', modelRef: 'mock/mock-agent' }, { taskId: 't2', profileId: 'default', modelRef: 'claude-code/sonnet' }] });
-      },
-    });
-    await tF.st.done;
-    const dodge = evOf(tF, 'approval.auto').find((e) => e.worker && e.worker.taskId === 'plan');
-    const bossF = evOf(tF, 'approval.request').find((e) => e.worker && e.worker.taskId === 't2');
-    check(gateF && gateF.plannerSource === 'model' && gateF.tasks.map((t) => `${t.id}:${t.type}`).join() === 't1:research,t2:implement' && gateF.tasks[1].dependsOn.join() === 't1' && /denied=true/.test(gateF.summary) && /disallowed=Write,Edit,MultiEdit,NotebookEdit,Bash/.test(gateF.summary), `fake Claude Code plans through --json-schema with the write tools disallowed: ${JSON.stringify(gateF && { src: gateF.plannerSource, summary: gateF.summary })}`);
-    check(dodge && dodge.decision === 'deny' && dodge.tool === 'write_file' && /📋 PLAN · Claude Code/.test(dodge.worker.label), `a planner's write request is an AUTO DODGE (mode read): ${JSON.stringify(dodge && { tool: dodge.tool, decision: dodge.decision, worker: dodge.worker })}`);
-    check(gateF && gateF.tasks.map((t) => t.commitTitle).join() === 'Scout the code,Build the fake change' && runJson(runOf(tF)).plan.commitTitle === 'Make the fake change', `the planner's English commit titles come through --json-schema too: ${JSON.stringify(gateF && gateF.tasks.map((t) => t.commitTitle))}`);
-    check(bossF && bossF.tool === 'run_command' && bossF.target === 'echo hi' && bossF.worker.label === '🔨 t2 · Claude Code · Sonnet' && bossF.worker.modelRef === 'claude-code/sonnet', `a Claude Code worker's BOSS carries the worker label: ${JSON.stringify(bossF && bossF.worker)}`);
-    const vF = evOf(tF, 'orch.verdict');
-    check(vF.length === 2 && vF.every((v) => v.judgedBy === 'model' && v.reason === 'fake codex says ok') && said(tF).includes('Fake Codex report'), `fake Codex judges through outputSchema: ${JSON.stringify(vF)}`);
-    // the Claude Code worker gets its own scratch folder the way a session turn gets one: --add-dir and the
-    // "# Scratch folder" rules (the fake CLI's answer names both)
-    {
-      const runF = runOf(tF);
-      const dF = (evOf(tF, 'orch.task').find((e) => e.taskId === 't2' && e.status === 'dispatched') || {}).dispatchId;
-      const wF = dF ? (await request('GET', `/api/orchestrator/runs/${runF}/dispatches/${dF}`)).json : null;
-      const textF = wF ? wF.events.filter((e) => e.type === 'text.delta').map((e) => e.text).join('') : '';
-      workerScratchF = path.join(dataDir, 'scratch', SF.id, `${runF}-t2`);
-      const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-      const addDirs = ((/adddirs=([^|]*)/.exec(textF) || [])[1] || '').trim().split(',').filter(Boolean);
-      check(addDirs.some((d) => same(d, workerScratchF)) && /scratch=yes/.test(textF) && fs.existsSync(workerScratchF), `a RAID worker gets its own scratch folder (scratch/<session>/<run>-<task>) by --add-dir and in its rules: ${JSON.stringify({ addDirs, scratch: /scratch=(\w+)/.exec(textF)?.[1] || '?', want: workerScratchF })}`);
-      // the WORKER LOG's 📂: the list (newest first), a picture, a text with keys and e-mail addresses taken out; nothing
-      // outside the folder, nothing for another session, nothing for a worker without a scratch folder (the planner)
-      fs.mkdirSync(path.join(workerScratchF, 'logs'), { recursive: true });
-      fs.writeFileSync(path.join(workerScratchF, 'logs', 'out.log'), 'ok\ntoken=abcdef1234567890 mail me@example.com\n');
-      fs.writeFileSync(path.join(workerScratchF, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-      fs.writeFileSync(path.join(workerScratchF, 'blob.bin'), Buffer.from([1, 0, 2, 0]));
-      const q = `run=${runF}&dispatch=${dF}`;
-      const list = (await request('GET', `/api/sessions/${SF.id}/orch/scratch?${q}`)).json;
-      const txt = (await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=logs%2Fout.log`)).json;
-      const img = await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=shot.png`);
-      const bin = (await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=blob.bin`)).json;
-      const up = await request('GET', `/api/sessions/${SF.id}/orch/scratch/file?${q}&path=${encodeURIComponent('../../../settings.json')}`);
-      const other = (await request('POST', '/api/sessions', {})).json;
-      const notMine = await request('GET', `/api/sessions/${other.id}/orch/scratch?${q}`);
-      await request('DELETE', `/api/sessions/${other.id}`);
-      const planner = await request('GET', `/api/sessions/${SF.id}/orch/scratch?run=${runF}&dispatch=p1`);
-      const paths = list ? list.files.map((f) => f.path).sort().join() : '';
-      check(paths === 'blob.bin,logs/out.log,shot.png' && list.files.find((f) => f.path === 'shot.png').image === true && txt && /token=\[secret\]/.test(txt.text) && /\[email\]/.test(txt.text) && !/abcdef1234567890|me@example\.com/.test(txt.text) && img.status === 200 && img.json === null && bin && bin.binary === true && !('text' in bin) && up.status !== 200 && notMine.status === 404 && planner.status === 404,
-        `the WORKER LOG lists the worker's scratch files and shows them (secrets taken out), nothing outside it or for others: ${JSON.stringify({ paths, txt: txt && txt.text, img: img.status, bin, up: up.status, notMine: notMine.status, planner: planner.status })}`);
-    }
-    await putJson('/api/orchestrator/config', { plannerProfile: null, reviewerProfile: null });
-    done.push(SF.id);
+  // ── retired RAID rejection + past RAID LOG read-only compatibility ──
+  const plain = path.join(tmp, 'plain-raid-compat');
+  fs.mkdirSync(plain, { recursive: true });
+  {
+    const SR = (await request('POST', '/api/sessions', { workspace: plain, permission: 'edit', orch: { enabled: true, kind: 'raid', authority: 1 } })).json;
+    const retDefault = await request('POST', `/api/sessions/${SR.id}/turn`, { content: 'legacy raid' }, { 'X-Crunch-Lang': 'en' });
+    const retMode = await request('POST', `/api/sessions/${SR.id}/turn`, { content: 'legacy raid', mode: 'orchestrate' }, { 'X-Crunch-Lang': 'en' });
+    const retCancel = await request('POST', `/api/sessions/${SR.id}/orch/tasks/t1/cancel`, {}, { 'X-Crunch-Lang': 'en' });
+    const snap = (await request('GET', `/api/sessions/${SR.id}/orch`)).json;
+    check(retDefault.status === 410 && /retired/i.test(retDefault.body) && retMode.status === 410 && /retired/i.test(retMode.body) && retCancel.status === 410 && snap && snap.run === null && snap.gate === null,
+      `retired RAID start and task cancel return 410 and GET …/orch stays empty (${retDefault.status}, ${retMode.status}, ${retCancel.status}, ${JSON.stringify(snap)})`);
+    await request('DELETE', `/api/sessions/${SR.id}`);
   }
+  {
+    // synthetic past RAID run + dispatch log + worker scratch + stored kind:'orch' turn + interrupted legacy run
+    const SLog = (await request('POST', '/api/sessions', { workspace: plain, permission: 'edit', orch: { enabled: true, kind: 'raid', authority: 2 } })).json;
+    const runId = 'r123abc';
+    const runDir = path.join(dataDir, 'orchestrator', 'runs', runId);
+    fs.mkdirSync(path.join(runDir, 'workers'), { recursive: true });
+    fs.writeFileSync(path.join(runDir, 'run.json'), JSON.stringify({
+      id: runId,
+      sessionId: SLog.id,
+      status: 'done',
+      objective: 'Legacy RAID objective',
+      startedAt: Date.now() - 5000,
+      endedAt: Date.now() - 1000,
+      tasks: [
+        { id: 't1', type: 'research', title: 'Scout', status: 'completed', verdict: { success: true, score: 0.9, reason: 'ok' } },
+        { id: 't2', type: 'implement', title: 'Build', status: 'completed', verdict: { success: true, score: 0.9, reason: 'ok' } },
+      ],
+      dispatches: [
+        { id: 'd1', taskId: 't1', attempt: 1, modelRef: 'mock/mock-agent', label: '🔍 t1 · MOCK AGENT', outcome: 'completed', scratch: `${runId}-t1` },
+        { id: 'p1', taskId: 'plan', attempt: 1, modelRef: 'mock/mock-agent', label: '📋 PLAN · MOCK AGENT', outcome: 'completed' },
+      ],
+      merge: { status: 'merged', n: 1, tasks: ['t2'] },
+      branchesKept: [],
+    }, null, 2));
+    fs.writeFileSync(path.join(runDir, 'workers', 'd1.json'), JSON.stringify({
+      id: 'd1',
+      taskId: 't1',
+      attempt: 1,
+      modelRef: 'mock/mock-agent',
+      label: '🔍 t1 · MOCK AGENT',
+      outcome: 'completed',
+      events: [
+        { type: 'turn.start' },
+        { type: 'tool.call', id: 'c1', name: 'read_file', args: '{"path":"README.md"}' },
+        { type: 'turn.end', messages: [{ role: 'assistant', content: 'Finished t1.' }] },
+      ],
+    }, null, 2));
+    const workerScratch = path.join(dataDir, 'scratch', SLog.id, `${runId}-t1`);
+    fs.mkdirSync(path.join(workerScratch, 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(workerScratch, 'logs', 'out.log'), 'ok\ntoken=abcdef1234567890 mail me@example.com\n');
+    fs.writeFileSync(path.join(workerScratch, 'shot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    fs.writeFileSync(path.join(workerScratch, 'blob.bin'), Buffer.from([1, 0, 2, 0]));
 
-  // ── a plain folder (not a git repository): the RAID records it in a SAVE POINT (E-7) and its writers work in
-  // parallel worktrees of that record; at the end the files they changed are written back, only those the user did not
-  // change while it ran; "undo" puts them back. Without git: the writers take turns in the folder ──
-  const plain = path.join(tmp, 'plain-raid');
-  fs.mkdirSync(path.join(plain, 'node_modules', 'x'), { recursive: true });
-  fs.writeFileSync(path.join(plain, 'notes.txt'), 'notes\n');
-  fs.writeFileSync(path.join(plain, 'user.txt'), 'user\n');
-  fs.writeFileSync(path.join(plain, 'node_modules', 'x', 'index.js'), 'x');
-  const readPlain = (rel) => (fs.existsSync(path.join(plain, rel)) ? fs.readFileSync(path.join(plain, rel), 'utf8') : null);
-  const SP = await newSession(plain, 'edit', 1);
-  // the user changes user.txt while the RAID runs (t3 changes it too: it stays the user's)
-  const tP = await raid(SP.id, 'Plain folder [tasks: research, implement*2, review] [file:t2=notes.txt] [file:t3=user.txt]', { onEvent: (ev) => ev.type === 'savepoint.made' && fs.writeFileSync(path.join(plain, 'user.txt'), 'the user changed it\n') });
-  await tP.st.done;
-  const order = tP.evs.filter((e) => (e.type === 'orch.task' && e.status === 'dispatched') || e.type === 'orch.dispatch.end').map((e) => `${e.type === 'orch.task' ? '+' : '-'}${e.taskId}`);
-  const i2 = order.indexOf('+t2');
-  const i3 = order.indexOf('+t3');
-  const firstEnd = order.indexOf(`-${i2 < i3 ? 't2' : 't3'}`);
-  const runP = runOf(tP);
-  if (!hasGit) {
-    check(one(tP, 'orch.start').run.isolation === 'serial' && one(tP, 'orch.start').run.isolationReason === 'noGit' && firstEnd < Math.max(i2, i3) && evOf(tP, 'orch.merge').pop().status === 'none' && readPlain('notes.txt') === 'notes\n', `without git the writers run one at a time and the mock writes nothing outside a worktree: ${order.join(' ')}`);
-  } else {
-    const made = one(tP, 'savepoint.made') || {};
-    // "edit" mode: the MERGE TITAN passes by itself (approval.auto), with the same card
-    const titanP = [...evOf(tP, 'approval.request'), ...evOf(tP, 'approval.auto')].find((e) => e.tool === 'merge_worktree') || {};
-    const mergeP = evOf(tP, 'orch.merge').pop() || {};
-    const spEndP = one(tP, 'savepoint.end') || {};
-    const endP = one(tP, 'orch.end') || {};
-    check(one(tP, 'orch.start').run.isolation === 'savepoint' && made.kind === 'raid' && made.id === runP && (made.linked || []).join() === 'node_modules' && firstEnd > Math.max(i2, i3) && !fs.existsSync(path.join(plain, '.git')),
-      `a RAID in a plain folder records it in a SAVE POINT (no .git in the folder, node_modules linked) and its writers run in parallel: ${JSON.stringify({ iso: one(tP, 'orch.start').run.isolation, made: { kind: made.kind, id: made.id, linked: made.linked }, order })}`);
-    check(/^RAID → SAVE POINT → plain-raid/.test(titanP.target || '') && /notes\.txt/.test(titanP.preview || '') && mergeP.status === 'written' && mergeP.n === 1 && (mergeP.files || []).join() === 'notes.txt' && (mergeP.skipped || []).join() === 'user.txt'
-      && readPlain('notes.txt') === 't2 was here (implement)\n' && readPlain('user.txt') === 'the user changed it\n' && readPlain('node_modules/x/index.js') === 'x' && !fs.existsSync(wtDir(runP))
-      && spEndP.id === runP && spEndP.kind === 'raid' && spEndP.status === 'written' && endP.summary && endP.summary.merge.status === 'written' && endP.summary.merge.savepoint === runP && !endP.summary.branchesKept.length && /SAVE POINT/.test(said(tP)),
-      `the RAID's write-back: the MERGE TITAN lists the files; only the file the user did not change goes into the folder; the worktrees are gone and no branch is reported (${JSON.stringify({ target: titanP.target || null, preview: (titanP.preview || '').slice(-120), merge: mergeP, end: spEndP, notes: readPlain('notes.txt'), user: readPlain('user.txt'), wt: fs.existsSync(wtDir(runP)), kept: endP.summary && endP.summary.branchesKept })})`);
-    const metaP = ((await request('GET', `/api/savepoints/${runP}`)).json || {}).savepoint || {};
-    const undoP = (await request('POST', `/api/savepoints/${runP}/restore`, {})).json || {};
-    check(metaP.kind === 'raid' && metaP.status === 'written' && (undoP.restored || []).join() === 'notes.txt' && readPlain('notes.txt') === 'notes\n' && readPlain('user.txt') === 'the user changed it\n',
-      `a RAID's SAVE POINT is listed and its write-back can be undone (${JSON.stringify({ kind: metaP.kind, status: metaP.status, undo: undoP })})`);
-    // the SAVE POINT check (over the limits) stops a RAID too: nothing recorded, the folder untouched
-    await putJson('/api/orchestrator/config', { swarm: { savepointFiles: 1 } });
-    const SC = await newSession(plain, 'edit', 1);
-    const tC = await raid(SC.id, 'Plain folder again [tasks: implement]', { onEvent: (ev) => ev.type === 'savepoint.gate' && request('POST', `/api/sessions/${SC.id}/savepoint/gate`, { gateId: ev.gateId, action: 'cancel' }) });
-    await tC.st.done;
-    const runC = runOf(tC);
-    check(one(tC, 'savepoint.gate') && one(tC, 'savepoint.gate.done').action === 'cancel' && (one(tC, 'orch.end') || {}).status === 'cancelled' && /SAVE POINT/.test(said(tC)) && !fs.existsSync(path.join(dataDir, 'savepoints', runC)) && !evOf(tC, 'orch.dispatch.end').length && readPlain('notes.txt') === 'notes\n',
-      `stopping at the SAVE POINT check ends the RAID with nothing recorded and nothing run (${JSON.stringify({ end: (one(tC, 'orch.end') || {}).status, said: said(tC).slice(0, 80) })})`);
-    await putJson('/api/orchestrator/config', { swarm: { savepointFiles: 20000 } });
-    done.push(SC.id);
-  }
-  done.push(SP.id);
+    const runApi = (await request('GET', `/api/orchestrator/runs/${runId}`)).json;
+    const dApi = (await request('GET', `/api/orchestrator/runs/${runId}/dispatches/d1`)).json;
+    check(runApi && runApi.status === 'done' && runApi.tasks.length === 2 && dApi && dApi.outcome === 'completed' && dApi.events.some((e) => e.type === 'turn.start') && dApi.events.some((e) => e.type === 'tool.call') && dApi.events.some((e) => e.type === 'turn.end'),
+      `past RAID run.json and stored worker transcript are served (${JSON.stringify({ status: runApi && runApi.status, dOutcome: dApi && dApi.outcome })})`);
 
-  // ── the planner: one repair round, then a fallback plan ──
-  const SJ = await newSession(plain, 'edit', 1);
-  const tJ = await raid(SJ.id, 'Broken JSON once [badjson] [tasks: research]');
-  await tJ.st.done;
-  const tJ2 = await raid(SJ.id, 'Fix the login page [badjson*2]');
-  await tJ2.st.done;
-  check(one(tJ, 'orch.plan').source === 'repair' && one(tJ, 'orch.plan').tasks.length === 1, `bad planner JSON gets one repair round (source ${one(tJ, 'orch.plan').source})`);
-  check(one(tJ2, 'orch.plan').source === 'fallback' && one(tJ2, 'orch.plan').tasks.map((t) => t.type).join() === 'implement,review', `twice-bad JSON falls back to implement → review (got ${one(tJ2, 'orch.plan').tasks.map((t) => t.type)})`);
-  done.push(SJ.id);
+    const replayEvs = [];
+    const replaySt = sse('GET', `/api/sessions/${SLog.id}/orch/dispatches/d1/stream?run=${runId}&from=0`, undefined, (ev) => replayEvs.push(ev));
+    await replaySt.done;
+    const idleEvs = [];
+    const idleSt = sse('GET', `/api/sessions/${SLog.id}/orch/dispatches/d1/stream?from=0`, undefined, (ev) => idleEvs.push(ev));
+    await idleSt.done;
+    check(replayEvs.map((e) => e.type).join() === 'turn.start,tool.call,turn.end,stream.end' && idleEvs.map((e) => e.type).join() === 'stream.idle',
+      `past RAID dispatch stream replays stored events when ?run= is given and returns stream.idle otherwise (${replayEvs.map((e) => e.type).join()} / ${idleEvs.map((e) => e.type).join()})`);
 
-  // ── a session workflow: the seeded feature-basic replaces the planner (same-phase dependsOn) ──
-  const SW = (await request('POST', '/api/sessions', { workspace: plain, permission: 'edit', orch: { enabled: true, authority: 1, workflowId: 'feature-basic' } })).json;
-  const tW = await raid(SW.id, 'Add a settings page');
-  await tW.st.done;
-  const planW = one(tW, 'orch.plan');
-  const tasksW = planW ? planW.tasks : [];
-  check(planW && planW.source === 'workflow' && tasksW.map((t) => `${t.id}:${t.type}:L${t.level}`).join() === 't1:research:L0,t2:implement:L1,t3:test:L2,t4:review:L3' && tasksW[3].dependsOn.sort().join() === 't2,t3' && tasksW.every((t) => t.spec) && /Add a settings page/.test(tasksW[0].spec) && one(tW, 'orch.end').status === 'done', `the session's workflow is expanded; v (review) waits for t (test) in its own phase; null specs are filled: ${JSON.stringify(tasksW.map((t) => [t.id, t.type, t.level, t.dependsOn]))}`);
-  done.push(SW.id);
+    const q = `run=${runId}&dispatch=d1`;
+    const list = (await request('GET', `/api/sessions/${SLog.id}/orch/scratch?${q}`)).json;
+    const txt = (await request('GET', `/api/sessions/${SLog.id}/orch/scratch/file?${q}&path=logs%2Fout.log`)).json;
+    const img = await request('GET', `/api/sessions/${SLog.id}/orch/scratch/file?${q}&path=shot.png`);
+    const bin = (await request('GET', `/api/sessions/${SLog.id}/orch/scratch/file?${q}&path=blob.bin`)).json;
+    const up = await request('GET', `/api/sessions/${SLog.id}/orch/scratch/file?${q}&path=${encodeURIComponent('../../../settings.json')}`);
+    const other = (await request('POST', '/api/sessions', {})).json;
+    const notMine = await request('GET', `/api/sessions/${other.id}/orch/scratch?${q}`);
+    await request('DELETE', `/api/sessions/${other.id}`);
+    const planner = await request('GET', `/api/sessions/${SLog.id}/orch/scratch?run=${runId}&dispatch=p1`);
+    const paths = list ? list.files.map((f) => f.path).sort().join() : '';
+    check(paths === 'blob.bin,logs/out.log,shot.png' && list.files.find((f) => f.path === 'shot.png').image === true && txt && /token=\[secret\]/.test(txt.text) && /\[email\]/.test(txt.text) && !/abcdef1234567890|me@example\.com/.test(txt.text) && img.status === 200 && img.json === null && bin && bin.binary === true && !('text' in bin) && up.status !== 200 && notMine.status === 404 && planner.status === 404,
+      `past RAID WORKER LOG lists scratch files with secrets masked and enforces session/path boundaries (${JSON.stringify({ paths, img: img.status, bin, up: up.status, notMine: notMine.status, planner: planner.status })})`);
 
-  // ── authority Ⅲ: the player builds the board; client ids are renumbered, empty specs filled ──
-  const SM = await newSession(plain, 'edit', 3);
-  let gateM = null;
-  let badM = null;
-  const tM = await raid(SM.id, 'Manual party', {
-    gate: async (gate) => {
-      gateM = gate;
-      badM = await request('POST', `/api/sessions/${SM.id}/orch/party`, { gateId: gate.gateId, action: 'start', tasks: [{ id: 'n1', type: 'warp', title: 'x' }], slots: [] });
-      await request('POST', `/api/sessions/${SM.id}/orch/party`, {
-        gateId: gate.gateId,
-        action: 'start',
-        tasks: [
-          { id: 'n1', type: 'research', title: 'Look around', spec: '' },
-          { id: 'n2', type: 'implement', title: 'Do it', spec: 'Change it.', count: 2, dependsOn: ['n1'] },
-        ],
-        slots: [{ taskId: 'n1', profileId: 'default', modelRef: 'mock/mock-agent' }, { taskId: 'n2', profileId: 'default', modelRef: 'mock/mock-agent' }],
-      });
-    },
-  });
-  await tM.st.done;
-  const wfM = one(tM, 'workflow.start');
-  check(gateM && gateM.authority === 3 && gateM.tasks.length === 0 && gateM.slots.length === 0 && badM.status === 400 && wfM && wfM.workflow.phases[1].members.map((m) => m.id).join() === 't2,t3' && one(tM, 'orch.end').status === 'done', `authority Ⅲ: an empty board, unknown types refused, n1/n2×2 become t1…t3 (got ${badM && badM.status}, ${wfM && JSON.stringify(wfM.workflow.phases.map((p) => p.members.map((m) => m.id)))})`);
-  done.push(SM.id);
+    // store a historical kind:'orch' turn on SLog + an unfinished legacy run r999def, then restart to test safe load & recover()
+    const sf = await import('../server/session-files.js');
+    const sessDir = path.join(dataDir, 'sessions');
+    const legacyTurn = {
+      id: `${SLog.id}-1-legacy`,
+      kind: 'orch',
+      model: { ref: 'mock/mock-agent', label: 'MOCK AGENT' },
+      display: { text: 'Legacy RAID objective' },
+      outcome: 'ok',
+      orch: { runId, status: 'done', tasks: [{ id: 't1', type: 'research', status: 'completed' }], merge: { status: 'merged', n: 1 } },
+      events: [{ type: 'orch.start', run: { id: runId, objective: 'Legacy RAID objective', authority: 2 } }, { type: 'orch.end', status: 'done' }],
+    };
+    sf.writeTurnFile(sessDir, SLog.id, legacyTurn);
+    sf.writeIndex(sf.pathsOf(sessDir, SLog.id).index, [sf.rowOf(legacyTurn)]);
+    const staleRunId = 'r999def';
+    fs.mkdirSync(path.join(dataDir, 'orchestrator', 'runs', staleRunId), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'orchestrator', 'runs', staleRunId, 'run.json'), JSON.stringify({
+      id: staleRunId,
+      sessionId: SLog.id,
+      status: 'running',
+      repo: null,
+      git: { worktrees: [] },
+      branchesKept: [],
+    }, null, 2));
+    fs.mkdirSync(path.join(wtDir(staleRunId), 't1'), { recursive: true });
 
-  // ── the bench: Ⅱ suggests nobody benched but takes a benched model by hand; Ⅰ fails a task nobody may take ──
-  await putJson('/api/orchestrator/policy', { bench: ['mock/*'] });
-  const SB = await newSession(plain, 'edit', 2);
-  let gateB = null;
-  let okB = null;
-  const tB = await raid(SB.id, 'Benched by hand [tasks: research]', {
-    gate: async (gate) => {
-      gateB = gate;
-      okB = await request('POST', `/api/sessions/${SB.id}/orch/party`, { gateId: gate.gateId, action: 'start', slots: [{ taskId: 't1', profileId: 'default', modelRef: 'mock/mock-agent', effort: null }] });
-    },
-  });
-  await tB.st.done;
-  const mockB = gateB && gateB.roster.models.find((m) => m.modelRef === 'mock/mock-agent');
-  const sentB = evOf(tB, 'orch.task').find((e) => e.taskId === 't1' && e.status === 'dispatched');
-  check(gateB && Array.isArray(gateB.suggestions.t1) && gateB.suggestions.t1.length === 0 && mockB && mockB.benched === true && gateB.roster.profiles.find((p) => p.id === 'default').benched === true && okB && okB.status === 200 && sentB && sentB.modelRef === 'mock/mock-agent' && one(tB, 'orch.end').status === 'done', `a benched model gets no ghost, but a player who drags it in is obeyed (got ${okB && okB.status}, suggestions ${JSON.stringify(gateB && gateB.suggestions)}, end ${(one(tB, 'orch.end') || {}).status})`);
-  done.push(SB.id);
-  const SB1 = await newSession(plain, 'edit', 1);
-  const tB1 = await raid(SB1.id, 'Nobody may take it [tasks: implement]');
-  await tB1.st.done;
-  const failB = evOf(tB1, 'orch.task').find((e) => e.taskId === 't1' && e.status === 'failed');
-  const endB = one(tB1, 'orch.end');
-  check(failB && /🪑/.test(failB.note) && one(tB1, 'orch.party').slots.length === 0 && !evOf(tB1, 'orch.dispatch.end').length && endB && endB.status === 'failed' && /🪑/.test(endB.summary.tasks[0].verdict.reason), `authority Ⅰ: when every candidate is benched the task fails with a clear note and nothing runs (note ${failB && failB.note}, end ${endB && endB.status})`);
-  done.push(SB1.id);
-  await putJson('/api/orchestrator/policy', { bench: [] });
-
-  // ── a server restart mid-RAID: interrupted, worktrees cleaned up by recover() ──
-  if (hasGit) {
-    const rr = makeRepo('raid-restart');
-    const SX = await newSession(rr.dir, 'ask', 1);
-    const tX = await raid(SX.id, 'Cut off [tasks: implement]', { answer: () => null });
-    await until(() => tX.evs.some((e) => e.type === 'approval.request'));
-    const runX = runOf(tX);
-    const hadWt = fs.existsSync(wtDir(runX));
-    await sleep(1700); // the debounced session save
-    tX.st.close();
     await stopServer();
     await startServer({ CRUNCH_TEST_HARNESSES: ORCH_HARNESSES, CRUNCH_USAGE_AUTO: 'off' });
     const recovered = await until(() => {
       try {
-        return runJson(runX).status === 'interrupted' && !fs.existsSync(wtDir(runX));
+        return runJson(staleRunId).status === 'interrupted' && !fs.existsSync(wtDir(staleRunId));
       } catch {
         return false;
       }
     });
-    const sx = (await request('GET', `/api/sessions/${SX.id}`)).json;
-    check(hadWt && recovered && rr.g('worktree', 'list').trim().split('\n').length === 1 && sx.session.state === 'error' && sx.session.summaryKey === 'interrupted', `after a restart the RAID is interrupted and its worktree removed (had worktree: ${hadWt}, recovered: ${recovered}, state ${sx.session.state})`);
-    done.push(SX.id);
+    const reloaded = (await request('GET', `/api/sessions/${SLog.id}`)).json;
+    const legacyLoaded = reloaded && reloaded.turns && reloaded.turns[0];
+    check(recovered && reloaded && reloaded.session.orch && reloaded.session.orch.enabled === false && legacyLoaded && legacyLoaded.kind === 'orch' && legacyLoaded.orch && legacyLoaded.orch.runId === runId,
+      `restart safely converts saved kind:'raid' to disabled, preserves historical kind:'orch' turns, and recovers unfinished legacy runs (${JSON.stringify({ recovered, orch: reloaded && reloaded.session && reloaded.session.orch, turn: legacyLoaded && { kind: legacyLoaded.kind, runId: legacyLoaded.orch && legacyLoaded.orch.runId } })})`);
+
+    await request('DELETE', `/api/sessions/${SLog.id}`);
+    check(!fs.existsSync(workerScratch) && !fs.existsSync(path.dirname(workerScratch)), `a past RAID worker's scratch folder goes with its session (${workerScratch})`);
   }
-  // ── the kernel gate, enforced: a worker starts only on the kernel's yes, each write is checked, the merge
-  // is recorded; no kernel or a dead kernel stops the RAID; a silent worker is taken back and stopped ──
-  const { kernelPath } = await import(new URL('../server/kernel/index.js', import.meta.url));
-  if (kernelPath() && hasGit) {
-    const fault = path.join(dataDir, 'test-kernel-fault');
-    const klog = (runId) => fs.readFileSync(path.join(dataDir, 'orchestrator', 'runs', runId, 'kernel.jsonl'), 'utf8');
-    await putJson('/api/orchestrator/config', { kernelMode: 'enforced', maxAttempts: 1 });
-    const re = makeRepo('raid-enforced');
-    const SE = await newSession(re.dir, 'edit', 1);
-    const tE = await raid(SE.id, 'Enforced change [tasks: implement] [file:t1=app.txt]');
-    await tE.st.done;
-    const runE = runOf(tE);
-    const recE = runJson(runE);
-    const logE = klog(runE);
-    check(recE.kernel && recE.kernel.mode === 'enforced' && recE.kernel.rejected === 0 && !recE.kernel.mismatches.length &&
-      recE.merge.status === 'merged' && /"line":"covers\\t/.test(logE) && /"line":"merge\\t/.test(logE),
-      `enforced: the worker ran on the kernel's yes, its write was checked (covers), the merge recorded (${JSON.stringify(recE.kernel && { mode: recE.kernel.mode, rejected: recE.kernel.rejected, mm: recE.kernel.mismatches })}, merge ${recE.merge.status})`);
-    done.push(SE.id);
-
-    fs.writeFileSync(fault, 'open');
-    const SD = await newSession(re.dir, 'edit', 1);
-    const tD = await raid(SD.id, 'No kernel [tasks: implement] [file:t1=app.txt]');
-    await tD.st.done;
-    const recD = runJson(runOf(tD));
-    const errD = one(tD, 'error');
-    check(recD.dispatches.length === 0 && recD.status === 'failed' && errD && /カーネル|kernel/i.test(errD.message),
-      `enforced without a kernel: the RAID stops before any worker runs (${recD.dispatches.length} dispatches, ${recD.status}, ${errD && errD.message})`);
-    done.push(SD.id);
-
-    fs.writeFileSync(fault, 'after:6');
-    const SK = await newSession(re.dir, 'edit', 1);
-    const tK = await raid(SK.id, 'Kernel dies [tasks: implement*3] [file:t1=app.txt]');
-    await tK.st.done;
-    const recK = runJson(runOf(tK));
-    const errK = one(tK, 'error');
-    check(recK.status === 'failed' && recK.kernel && recK.kernel.broken && errK && /カーネル|kernel/i.test(errK.message) && recK.merge.status !== 'merged',
-      `enforced, the kernel dies mid-run: the RAID stops and nothing is merged (${recK.status}, broken: ${recK.kernel && recK.kernel.broken}, merge ${recK.merge.status})`);
-    done.push(SK.id);
-    fs.rmSync(fault, { force: true });
-
-    await putJson('/api/orchestrator/config', { kernelLeaseMs: 1500 });
-    const SL = await newSession(re.dir, 'edit', 1);
-    const tL = await raid(SL.id, 'Silent worker [tasks: implement] [hang:t1]');
-    await tL.st.done;
-    const dL = one(tL, 'orch.dispatch.end');
-    const logL = klog(runOf(tL));
-    check(dL && dL.outcome === 'timeout' && /"line":"expire\\t/.test(logL),
-      `enforced: a worker silent past its lease is taken back (expire) and stopped (${dL && dL.outcome})`);
-    done.push(SL.id);
-    await putJson('/api/orchestrator/config', { kernelMode: 'shadow', kernelLeaseMs: 600000, maxAttempts: 2 });
-  }
-  // ── the session's own agent plans the RAID (it talked with the user; the workers never see that conversation),
-  // answers at the desk while the party works, and hears the RAID's result in its next turn ──
-  {
-    const wsD = makeRepoOrPlain('desk-repo');
-    // Claude Code: a normal turn first (its conversation id), then a RAID whose plan continues that conversation
-    const SD = (await request('POST', '/api/sessions', { workspace: wsD, permission: 'edit', modelRef: 'claude-code/default' })).json;
-    const d1 = await sessionTurn(SD.id, 'look at web.mjs, list what to fix', () => 'allow');
-    await d1.st.done;
-    await request('PATCH', `/api/sessions/${SD.id}`, { orch: { enabled: true, authority: 1 } });
-    const d2 = await raid(SD.id, 'じゃあ直すところ全部なおそう');
-    await d2.st.done;
-    const planD = one(d2, 'orch.plan');
-    const recD = runJson(runOf(d2));
-    check(planD && /resumed=fake-session-1/.test(planD.summary) && /unseen=true/.test(planD.summary) && planD.brief === 'fake claude brief: fix web.mjs:574 first' && recD.plan.brief === planD.brief && !/disallowed=none/.test(planD.summary),
-      `the plan is written by the session's own agent, continuing its conversation (--resume), told the workers do not see it; its brief is kept (${planD && planD.summary} · ${planD && planD.brief})`);
-    // the next normal turn hears the RAID's result once (Claude Code: a <system-reminder> before the prompt)
-    await request('PATCH', `/api/sessions/${SD.id}`, { orch: { enabled: false } });
-    const d3 = await sessionTurn(SD.id, 'how did it go?', () => 'allow');
-    await d3.st.done;
-    const d4 = await sessionTurn(SD.id, 'and now?', () => 'allow');
-    await d4.st.done;
-    check(/a party of other agents ran a RAID/.test(said(d3)) && /fake claude brief/.test(said(d3)) && !/a party of other agents ran a RAID/.test(said(d4)),
-      `after the RAID the next turn hears its result (once): the harness's own conversation never saw it (${said(d3).slice(0, 160)})`);
-    done.push(SD.id);
-
-    // the mock (our own loop): the plan gets the earlier conversation (its brief starts from the last answer); the
-    // desk answers while a worker hangs, with the status in front; the party goes on; STOP ends both
-    const SM = (await request('POST', '/api/sessions', { workspace: wsD, permission: 'edit', modelRef: 'mock/mock-agent' })).json;
-    const m1 = await sessionTurn(SM.id, 'skill:none-such', () => 'allow');
-    await m1.st.done;
-    await request('PATCH', `/api/sessions/${SM.id}`, { orch: { enabled: true, authority: 1 } });
-    const m2 = await raid(SM.id, 'Fix them [tasks: implement*2] [hang:t1]');
-    const working = await until(() => statusOfTask(m2, 't1') === 'dispatched', 20000);
-    const metaM = (await request('GET', `/api/sessions/${SM.id}`)).json.session;
-    const ask = await request('POST', `/api/sessions/${SM.id}/steer`, { content: '今どういう状態？', display: { text: '今どういう状態？' } });
-    const answered = await until(() => m2.evs.some((e) => e.type === 'desk.end'), 20000);
-    const endM = one(m2, 'desk.end');
-    const planM = one(m2, 'orch.plan');
-    check(working && metaM.canSteer === true && metaM.steerKind === 'desk' && ask.status === 200 && ask.json.mode === 'desk' && answered && endM.outcome === 'ok' && /モックの窓口/.test(endM.text) && /t1: dispatched/.test(endM.text) && one(m2, 'desk.ask').text === '今どういう状態？' && m2.evs.some((e) => e.type === 'desk.delta') && !m2.evs.some((e) => e.type === 'orch.end'),
-      `the desk: during a RAID "ASK" goes to the session's own agent with the status in front; it answers and the party goes on (${ask.json && ask.json.mode} · ${endM && endM.outcome} · ${endM && String(endM.text).slice(0, 120)})`);
-    check(planM && /From the conversation: スキル/.test(planM.brief || ''), `our own loop's plan gets the earlier conversation: its brief starts from the last answer (${planM && planM.brief})`);
-    await request('POST', `/api/sessions/${SM.id}/abort`, {});
-    await m2.st.done;
-    const recM = (await request('GET', `/api/sessions/${SM.id}`)).json;
-    const lastM = recM.turns[recM.turns.length - 1];
-    const deskEvs = (lastM.events || []).filter((e) => /^desk\./.test(e.type));
-    check(deskEvs.filter((e) => e.type === 'desk.delta').length === 1 && deskEvs.some((e) => e.type === 'desk.ask') && deskEvs.some((e) => e.type === 'desk.end'),
-      `the desk's question and answer are kept in the RAID turn's record (the answer's pieces joined: ${deskEvs.map((e) => e.type).join(', ')})`);
-    done.push(SM.id);
-  }
-  for (const id of done) await request('DELETE', `/api/sessions/${id}`);
-  if (workerScratchF) check(!fs.existsSync(workerScratchF) && !fs.existsSync(path.dirname(workerScratchF)), `a RAID worker's scratch folder goes with its session (${workerScratchF})`);
   await kernelWitnessChecks({ hasGit, makeRepo });
   return unit;
 
@@ -3628,38 +3241,14 @@ async function orchestratorChecks() {
   }
 }
 
-// the kernel (kernel/, Lean) watched every RAID above: no move refused, and its view of every task the same
-// as RAID's at the end. Skipped when the kernel is not built (npm run kernel needs Lean).
+// Kernel replay compatibility and Swarm checks (skipped when the kernel is not built).
 async function kernelWitnessChecks({ hasGit, makeRepo }) {
   const { kernelPath } = await import(new URL('../server/kernel/index.js', import.meta.url));
   if (!kernelPath()) {
-    console.log('  kernel: not built, witness checks skipped (npm run kernel)');
+    console.log('  kernel: not built, swarm/kernel checks skipped (npm run kernel)');
     return;
   }
-  const runsDir = path.join(dataDir, 'orchestrator', 'runs');
-  const recs = fs.readdirSync(runsDir).map((id) => {
-    try {
-      return JSON.parse(fs.readFileSync(path.join(runsDir, id, 'run.json'), 'utf8'));
-    } catch {
-      return null;
-    }
-  }).filter((r) => r && r.kernel);
-  const moves = recs.reduce((n, r) => n + r.kernel.checked, 0);
-  const bad = recs.filter((r) => r.kernel.mode !== 'enforced' && (r.kernel.rejected || r.kernel.mismatches.length || r.kernel.broken));
-  check(recs.length >= 8 && moves >= 50, `the kernel watched the RAIDs (${recs.length} runs, ${moves} moves)`);
-  check(!bad.length, `the kernel accepted every RAID move and agrees on every task: ${JSON.stringify(bad.slice(0, 2).map((r) => ({ objective: String(r.objective || '').slice(0, 40), rejects: r.kernel.rejects.slice(0, 3), mismatches: r.kernel.mismatches.slice(0, 3), broken: r.kernel.broken })))}`);
-  console.log(`  kernel: ${recs.length} RAIDs, ${moves} moves checked, ${bad.length} with problems`);
-  // every recorded run replays into a fresh kernel with the same answers
-  const { replayFile, recordedRuns } = await import(new URL('./kernel-replay.mjs', import.meta.url));
-  const files = recordedRuns(dataDir);
-  let replayed = 0;
-  const diff = [];
-  for (const f of files) {
-    const r = await replayFile(f);
-    replayed += r.moves;
-    if (r.skipped || r.diffs.length) diff.push({ f: path.basename(path.dirname(f)), d: r.skipped || r.diffs[0] });
-  }
-  check(files.length >= 8 && !diff.length, `every recorded run replays with the same answers (${files.length} runs, ${replayed} moves, different: ${JSON.stringify(diff.slice(0, 2))})`);
+  const { replayFile } = await import(new URL('./kernel-replay.mjs', import.meta.url));
   const oldLog = path.join(dataDir, 'old-kernel.jsonl');
   const unversionedLog = path.join(dataDir, 'unversioned-kernel.jsonl');
   const oldMove = JSON.stringify({ line: 'covers\t0\t1\tfs:src/a.js', res: { ok: true, covers: true } });
@@ -4952,11 +4541,10 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
   for (const id of done) await request('DELETE', `/api/sessions/${id}`);
 }
 
-// pure functions: extractJson, ranks, normalizePlan, the policy
+// pure functions: extractJson, validate, ranks, policy, workflow store
 async function orchUnitChecks() {
   const { extractJson, validate } = await import('../server/orchestrator/structured.js');
   const { rankOf } = await import('../server/orchestrator/stats.js');
-  const { normalizePlan, PLAN_SCHEMA, commitTitle } = await import('../server/orchestrator/planner.js');
   const { rankCandidates, assign, nextCandidate, olderVersions, newestVersions, reasonOf } = await import('../server/orchestrator/policy.js');
   const { BUILTIN_TYPES } = await import('../server/orchestrator/catalog.js');
   {
@@ -5059,31 +4647,11 @@ async function orchUnitChecks() {
   check(extractJson('{"a":1}').a === 1 && extractJson('Here:\n```json\n{"b":2}\n```\nok').b === 2, 'extractJson reads plain JSON and fenced JSON');
   const tricky = extractJson('Sure! {"a":"}{ \\" ]","b":[1,{"c":2}]} and more {"d":3}');
   check(tricky && tricky.a === '}{ " ]' && tricky.b[1].c === 2 && extractJson('no json here') === undefined && extractJson('{broken') === undefined, `extractJson finds the first object in prose and respects strings: ${JSON.stringify(tricky)}`);
-  check(validate(PLAN_SCHEMA, { tasks: [] }).length === 1 && validate(PLAN_SCHEMA, { tasks: [{ type: 'implement' }] }).some((e) => /title/.test(e)) && !validate(PLAN_SCHEMA, { tasks: [{ type: 'x', title: 'y' }] }).length, 'the schema check finds missing fields');
+  const taskSchema = { type: 'object', required: ['tasks'], properties: { tasks: { type: 'array', minItems: 1, items: { type: 'object', required: ['type', 'title'], properties: { type: { type: 'string' }, title: { type: 'string' } } } } } };
+  check(validate(taskSchema, { tasks: [] }).length === 1 && validate(taskSchema, { tasks: [{ type: 'implement' }] }).some((e) => /title/.test(e)) && !validate(taskSchema, { tasks: [{ type: 'x', title: 'y' }] }).length, 'the schema check finds missing fields');
   const r = (n, ok) => rankOf(n, ok).rank;
   check(r(0, 0) === '?' && r(5, 5) === 'S' && r(4, 4) === 'A' && r(10, 6) === 'B' && r(2, 1) === 'C' && r(3, 0) === 'D', `ranks: ? S A B C D (got ${[r(0, 0), r(5, 5), r(4, 4), r(10, 6), r(2, 1), r(3, 0)]})`);
-  const catalog = BUILTIN_TYPES.map((t) => ({ ...t, builtin: true }));
-  const plan = normalizePlan(
-    [
-      { id: 'x', type: 'implementation', title: 'A', files: ['a.js'], dependsOn: ['w'] },
-      { id: 'y', type: 'weird', title: 'B', files: ['./a.js'] },
-      { id: 'z', type: 'review', title: 'C', dependsOn: ['x', 'y', 'z', 'nope'] },
-      { id: 'w', type: 'test', title: 'D', dependsOn: ['z'] },
-      { id: 'v', type: 'docs', title: 'E' },
-    ],
-    { catalog, maxTasks: 4 },
-  );
-  const byId = Object.fromEntries(plan.map((t) => [t.id, t]));
-  check(plan.map((t) => t.id).join() === 't1,t2,t3,t4' && plan.map((t) => t.type).join() === 'implement,implement,review,test', `normalizePlan renumbers, maps unknown types and caps at maxTasks: ${plan.map((t) => `${t.id}:${t.type}`)}`);
-  check(byId.t1.dependsOn.length === 0 && byId.t3.dependsOn.sort().join() === 't1,t2' && byId.t4.dependsOn.join() === 't3' && byId.t2.dependsOn.includes('t1') && byId.t4.level > byId.t3.level, `normalizePlan breaks the cycle, drops bad deps and orders same-level writers on the same file: ${JSON.stringify(plan.map((t) => [t.id, t.dependsOn, t.level]))}`);
-  check(normalizePlan([{ type: 'implement', title: 'x' }], { catalog, readOnly: true })[0].writes === false, 'in READ mode a writing type becomes read-only');
-  {
-    // the planner's English commit title: one line, at most 70 characters, no Japanese; kept on the task by normalizePlan
-    const ct = [commitTitle('Add the login form\nand more'), commitTitle('Crunch Code: Fix the merge'), commitTitle('ログイン画面を作る'), commitTitle('Add ログイン'), commitTitle(null), commitTitle('   '), commitTitle('x'.repeat(90))];
-    const kept = normalizePlan([{ type: 'implement', title: 'ログイン画面', commitTitle: 'Add the login screen' }, { type: 'review', title: 'レビュー', commitTitle: 'レビュー' }], { catalog });
-    check(ct[0] === 'Add the login form' && ct[1] === 'Fix the merge' && ct[2] === null && ct[3] === null && ct[4] === null && ct[5] === null && Array.from(ct[6]).length === 70 && kept[0].commitTitle === 'Add the login screen' && !('commitTitle' in kept[1]) && PLAN_SCHEMA.properties.commitTitle && PLAN_SCHEMA.properties.tasks.items.properties.commitTitle,
-      `an English commit title is one line of up to 70 characters; one with Japanese is dropped (${JSON.stringify([...ct.slice(0, 6), kept.map((t) => t.commitTitle)])})`);
-  }
+  check(BUILTIN_TYPES.length >= 9, `built-in catalog types present (${BUILTIN_TYPES.length})`);
   const models = [
     { ref: 'p/a', label: 'A', ready: true, vision: true },
     { ref: 'p/b', label: 'B', ready: true, vision: true },
@@ -5140,24 +4708,12 @@ async function orchUnitChecks() {
   const retryB = nextCandidate(task, benchedCtx(['p/b']), [{ profileId: 'default', modelRef: 'p/a' }]);
   check(noA.length > 0 && !noA.some((c) => c.modelRef === 'p/a') && noP.slots.length === 0 && noP.suggestions.t1.length === 0, `a benched ref and a benched provider are skipped: ${noA.map((c) => c.modelRef)} / ${JSON.stringify(noP)}`);
   check(fixedB.modelRef === 'p/a' && pinB.assignedBy === 'policy' && pinB.modelRef === 'p/a' && retryB === null, `a benched favourite, workflow pin or retry candidate is skipped: ${JSON.stringify({ fixedB, pinB, retryB })}`);
-  // a read-only task refuses file writes (task:read) but its commands follow the session mode
-  const { approveFor, dispatchPermission } = await import('../server/orchestrator/worker.js');
-  for (const [mode, cmdWant] of [['full', 'allow'], ['read', 'deny']]) {
-    const evs = [];
-    const raid = { sessionId: `unit-${mode}`, mode: () => mode, emit: (e) => evs.push(e) };
-    const d = { id: 'd9', task: { id: 't1', type: 'research', writes: false }, profile: { permission: 'inherit' }, worker: { taskId: 't1', label: '🔍 t1' }, label: '🔍 t1', ac: new AbortController(), denied: [], events: [], listeners: new Set(), blocked: 0 };
-    const ap = approveFor(raid, d);
-    const cmd = await ap({ id: 'c1', tool: 'run_command', details: { target: 'dir' } });
-    const wr = await ap({ id: 'w1', tool: 'write_file', details: { target: 'x.txt' } });
-    const wrEv = evs.find((e) => e.tool === 'write_file');
-    check(cmd === cmdWant && wr === 'deny' && wrEv && wrEv.reason === 'task:read' && dispatchPermission(raid, d) === (mode === 'read' ? 'read' : 'inspect'), `read-only task in ${mode}: command ${cmd} (want ${cmdWant}), write ${wr} (${wrEv && wrEv.reason}), permission ${dispatchPermission(raid, d)}`);
-  }
-  // the seeded workflow validates (review depends on test in the same phase) and expands in order
+  // the seeded legacy workflow validates (review depends on test in the same phase) and previews in order
   const { OrchStore, SEED_WORKFLOWS } = await import('../server/orchestrator/store.js');
-  const { expandWorkflow } = await import('../server/orchestrator/planner.js');
-  const seed = new OrchStore().cleanWorkflow(SEED_WORKFLOWS[0], 'feature-basic');
-  const exp = normalizePlan(expandWorkflow(seed, 'OBJ'), { catalog, maxTasks: 6 });
-  check(exp.map((t) => `${t.type}:${t.level}`).join() === 'research:0,implement:1,test:2,review:3' && exp[3].dependsOn.sort().join() === 't2,t3' && exp[0].spec.includes('OBJ') && exp[1].spec === '', `feature-basic expands with a same-phase dependency: ${JSON.stringify(exp.map((t) => [t.id, t.type, t.level, t.dependsOn]))}`);
+  const st = new OrchStore();
+  const seed = st.cleanWorkflow(SEED_WORKFLOWS[0], 'feature-basic');
+  const exp = st.previewWorkflow(seed, 'OBJ', 6).tasks;
+  check(exp.map((t) => `${t.type}:${t.level}`).join() === 'research:0,implement:1,test:2,review:3' && exp[3].dependsOn.sort().join() === 't2,t3' && exp[0].spec.includes('OBJ') && exp[1].spec === '', `feature-basic previews with a same-phase dependency: ${JSON.stringify(exp.map((t) => [t.id, t.type, t.level, t.dependsOn]))}`);
   let loop = null;
   try {
     new OrchStore().cleanWorkflow({ title: 'loop', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research', dependsOn: ['y'] }, { key: 'y', type: 'research' }] }] }, 'loop');

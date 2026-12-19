@@ -25,7 +25,6 @@ import { Settings, retiredModel, DATA_DIR, CONFIG_NOTE, DEFAULT_WORKSPACE, PRESE
 import { envOf } from './env.js';
 import { replyRules, scratchRules, editRules, prohibitionRules, crunchShRules, computerUseMcpRules, GLOBAL_INSTRUCTIONS } from './prompt.js';
 import { Orchestrator } from './orchestrator/index.js';
-import { runMockWorker } from './orchestrator/mockplay.js';
 import { resolveMedia, sendMedia, MEDIA_TYPES } from './media.js';
 import { listFiles, readTextFile } from './scratch-files.js';
 import { CharacterStudio } from './characters/studio.js';
@@ -560,7 +559,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       if (ownOutcome) await ownOutcome.end({ signal }).catch(() => {});
     }
   }
-  if (m.provider === 'mock') return worker ? runMockWorker({ messages, emit: trajEmit, signal, approve, workspace, worker, replyLang, guardWrite }) : runMockTurn({ messages, emit: trajEmit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
+  if (m.provider === 'mock') return runMockTurn({ messages, emit: trajEmit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
   const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, sessionId, shClient: shHost.client, crunchSh: useSh, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
   return runAgentTurn({ config, messages, emit: trajEmit, signal, approve, inbox });
   };
@@ -1118,7 +1117,7 @@ async function route(req, res, url) {
     }
     if (did && m === 'GET') {
       store.get(id);
-      return orchestrator.streamDispatch(id, did, Number(url.searchParams.get('from')) || 0, res);
+      return orchestrator.streamDispatch(id, did, Number(url.searchParams.get('from')) || 0, res, url.searchParams.get('run'));
     }
   }
   // ── a RAID worker's scratch folder, for the WORKER LOG (server/scratch-files.js) ──

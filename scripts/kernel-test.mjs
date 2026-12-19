@@ -8,7 +8,6 @@ import './lib/test-env.mjs';
 import { checkDataDir } from './lib/test-paths.mjs';
 import fs from 'node:fs';
 import { Kernel, kernelPath } from '../server/kernel/index.js';
-import { Witness } from '../server/kernel/witness.js';
 
 await checkDataDir(); // a test folder, or the run stops here
 
@@ -135,31 +134,6 @@ await expect(['claim', 'A', 'x', 1], 'parse', 'garbage is refused');
 await expect(['fly', 'A'], 'parse', 'unknown moves are refused');
 d = await dump();
 check(d.tasks[2].merged && d.tasks[0].status === 'running' && d.tasks[4].status === 'done', `the story ends as told: ${d.tasks.map((t) => t.status).join()}`);
-
-// An enforced RAID must also advance the clock on a write or heartbeat between periodic ticks.
-const expiries = [];
-const w = await Witness.open({ mode: 'enforced', leaseMs: 100, onExpire: (...args) => expiries.push(args) });
-try {
-  clearInterval(w.timer);
-  let now = 10;
-  w.now = () => now;
-  await w.post([{ id: 't0', level: 0, dependsOn: [] }]);
-  const task = await w.dispatched('t0', 'worker', '/work');
-  check(task.ok, 'RAID dispatch obtains its lease and folder lock');
-  w.heartbeat('t0', 'worker');
-  await w.gate.locks.get(0);
-  w.renewed.clear();
-  now = 111;
-  const write = await w.guardFor('t0', 'worker')('/work/late.txt', () => 'wrote');
-  check(write.refused && !write.result, 'RAID write guard refuses a late write before periodic expiry');
-  w.heartbeat('t0', 'worker');
-  await w.gate.locks.get(0);
-  const result = await w.dispatchEnd('t0', 'worker', 'completed');
-  check(w.gate.rejects.some((r) => r.error === 'expired') && expiries.length === 1 && expiries[0].join() === 't0,worker' && result.error === 'stale',
-    'a refused RAID renewal expires the dispatch once and fences its late result');
-} finally {
-  await w.finish([]);
-}
 
 // ── 2. random moves: every rule still holds, checked here without Lean ──
 const k2 = await Kernel.open();

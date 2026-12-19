@@ -761,7 +761,7 @@ export function handlers(deps) {
         }
       } else {
         // (mode: the form it is sent with; a task that waits in the queue starts in it, whatever the lever says by then)
-        const body = { content: lever ? text : `${text}${TASK_FOOTER}`, display: { text, from: 'gm', info: { power: 0, mult: 1, lines: 0 } }, mode: !lever ? 'normal' : lever.mode === 'swarm' ? 'swarm' : 'orchestrate' };
+        const body = { content: lever ? text : `${text}${TASK_FOOTER}`, display: { text, from: 'gm', info: { power: 0, mult: 1, lines: 0 } }, mode: !lever ? 'normal' : 'swarm' };
         r = store.runs.has(s.id) ? store.enqueue(s.id, body, { uiLang: deps.uiLang || 'ja' }) : { mode: 'started', ...store.startTurn(s.id, body, { uiLang: deps.uiLang || 'ja' }) };
       }
       const notes = lever
@@ -822,8 +822,7 @@ export function handlers(deps) {
       return ok(data({ n: s.seq, running: false, last: { ...end, endedAt: last.endedAt || null } }, s.seq), `#${s.seq} last PARTY`);
     },
 
-    // one task of a running RAID (sessions' POST /api/sessions/:id/orch/tasks/:t/cancel does the same). Stopping work
-    // can throw away what a worker did: asked every time (level danger), never ALWAYS
+    // Retired RAID task cancel tool (kept registered for tool-list compatibility; points callers to SWARM / LAB)
     party_cancel_task: async (a = {}) => {
       const f = find(a.id, { forWork: true });
       if (f.err) return fail(f.err);
@@ -832,20 +831,7 @@ export function handlers(deps) {
       const run = store.runs.get(s.id);
       if (run && run.kind === 'swarm') return fail(`#${s.seq} runs a SWARM: its tasks are its AIs'. Tell them with session_tell (it goes on their board), or stop the turn with session_stop.`, 'a SWARM');
       if (run && run.kind === 'lab') return fail(`#${s.seq} runs a LAB: stop a single branch with party_stop_branch (branch: "${short(task, 20)}"), or stop the run with session_stop.`, 'a LAB');
-      const raid = run && run.kind === 'orch' && store.orchestrator ? store.orchestrator.raidOf(s.id) : null;
-      if (!raid) return fail(`#${s.seq} runs no RAID now.`, 'no RAID');
-      const t = (raid.tasks || []).find((x) => x.id === task);
-      if (!t) return fail(`#${s.seq}'s RAID has no task "${short(task, 20)}"${raid.tasks && raid.tasks.length ? ` (its tasks: ${raid.tasks.map((x) => x.id).join(', ')})` : ' yet (PARTY SELECT waits: the user forms the party first)'}. Read party_read.`, 'no such task');
-      if (['completed', 'failed', 'blocked', 'cancelled'].includes(t.status)) return fail(`Task ${t.id} is over already (${t.status}).`, 'over');
-      const d = await ask('danger', 'party_cancel_task', { target: `#${s.seq} ${s.title} · ${t.id} ${short(t.title, 60)} (${t.status})`, note: say('gmAsk.cancelTask') });
-      if (d === 'deny') return fail('The user refused to stop this task.', 'refused');
-      let stopped = false;
-      try {
-        stopped = store.orchestrator.cancelTask(s.id, t.id);
-      } catch (err) {
-        return fail(`It could not be stopped: ${short(err && err.message, 200)}`, 'failed');
-      }
-      return ok({ n: s.seq, task: t.id, stopped, note: stopped ? 'It stops now; tasks that wait for it stop too. Its worker\'s changes are not merged.' : 'It was over already.' }, `#${s.seq} ${t.id} ${stopped ? 'stopped' : 'over'}`);
+      return fail(`#${s.seq} runs no RAID now (RAID mode is retired; use SWARM or LAB with party_stop_branch).`, 'raidRetired');
     },
 
     // stop a single running branch of a LAB run (danger: always asks the user, deferred)

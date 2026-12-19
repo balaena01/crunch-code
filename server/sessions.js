@@ -1248,6 +1248,13 @@ export class SessionStore {
     }
     if (!model.ready && model.provider === 'harness') throw httpError(400, model.reason === 'notInstalled' ? 'err.harnessNotInstalled' : model.reason === 'checking' ? 'err.harnessChecking' : 'err.harnessNotLoggedIn', { harness: model.providerLabel });
     if (!model.ready) throw httpError(400, 'err.noKey', { provider: model.providerLabel });
+    const manual = compactAsk && model.provider !== 'harness' ? compactAsk : null;
+    const reviewAsk = !swarmResume && !lab && s.kind !== 'skill' && !isGm ? reviewCommand(content) : null;
+    const harnessSlash = model.provider === 'harness' && ((compactAsk && ['claude-code', 'codex', 'antigravity'].includes(model.harness)) || (reviewAsk && (model.harness === 'claude-code' || model.harness === 'codex')));
+    const labTurn = !!lab && !manual && !harnessSlash && !!this.lab && s.kind !== 'skill' && !isGm;
+    const swarmTurn = !labTurn && !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
+    const orchestrate = !labTurn && !manual && !harnessSlash && !swarmTurn && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled && (!orchOf(s).kind || orchOf(s).kind === 'raid')));
+    if (orchestrate) throw httpError(410, 'err.orch.raidRetired');
     s.branch = gitBranch(s.workspace);
     const effort = model.efforts && model.efforts.includes(s.effort) ? s.effort : null;
     const now = Date.now();
@@ -1266,9 +1273,6 @@ export class SessionStore {
     // Codex also gets it as an input item of its own: run.skillCall). The LOG keeps what was typed (display)
     const typed = content;
     const hCaps = model.provider === 'harness' && this.settings.harness && this.settings.harness.caps ? this.settings.harness.caps(model.harness) : null;
-    const manual = compactAsk && model.provider !== 'harness' ? compactAsk : null;
-    const reviewAsk = !swarmResume && !lab && s.kind !== 'skill' && !isGm ? reviewCommand(content) : null;
-    const harnessSlash = model.provider === 'harness' && ((compactAsk && ['claude-code', 'codex', 'antigravity'].includes(model.harness)) || (reviewAsk && (model.harness === 'claude-code' || model.harness === 'codex')));
     const asked = s.kind === 'skill' || isGm || manual || harnessSlash || lab ? { content, call: null } : skillPrompt(content, { workspace: s.workspace, caps: model.provider === 'harness' ? (hCaps && hCaps.skills) || 'text' : 'tool' });
     content = asked.content;
     const mark = s.messages.length;
@@ -1330,27 +1334,20 @@ export class SessionStore {
       inbox: null, // B: steers for this turn, when it can read them (set below, before the first broadcast)
     };
     // a Swarm (🐝): mode 'swarm', or the session's PARTY setting on SWARM (server/swarm/host.js)
-    // (GameMaster's turns are never a RAID or a Swarm: it starts those in other sessions)
+    // (GameMaster's turns are never a Swarm or LAB: it starts those in other sessions)
     // a LAB run (server/lab/host.js): only from startLab, which hands its checked spec in (never from the PARTY setting)
-    const labTurn = !!lab && !manual && !harnessSlash && !!this.lab && s.kind !== 'skill' && !isGm;
-    const swarmTurn = !labTurn && !manual && !harnessSlash && !!this.swarm && s.kind !== 'skill' && !isGm && (mode === 'swarm' || (mode !== 'normal' && mode !== 'orchestrate' && orchOf(s).enabled && orchOf(s).kind === 'swarm'));
-    const orchestrate = !labTurn && !manual && !harnessSlash && !swarmTurn && !!this.orchestrator && s.kind !== 'skill' && !isGm && (mode === 'orchestrate' || (mode !== 'normal' && orchOf(s).enabled && orchOf(s).kind === 'raid'));
     if (manual) run.activity = '🔨 CRUNCH…';
     if (labTurn) {
       run.kind = 'lab';
       run.activity = 'LAB…';
     }
-    if (orchestrate) {
-      run.kind = 'orch';
-      run.activity = '⚑ RAID…';
-    }
     if (swarmTurn) {
       run.kind = 'swarm';
       run.activity = '🐝 SWARM…';
     }
-    // B: a RAID or a Swarm has no inbox (their agents are turns of their own); a steer for a RAID asks the desk, for a
-    // Swarm it is a message on the board. Set before the first broadcast, which carries canSteer
-    if (!manual && !orchestrate && !swarmTurn && !labTurn && this.steerable(model)) run.inbox = makeInbox();
+    // B: a Swarm or LAB has no inbox (their agents are turns of their own); a steer for a Swarm is a message on the
+    // board, for a LAB it is a next-generation note. Set before the first broadcast, which carries canSteer
+    if (!manual && !swarmTurn && !labTurn && this.steerable(model)) run.inbox = makeInbox();
     // the skills used in this turn (server/skills/turn.js): each counted once, their card on the tool.call events.
     // A prompt that starts with /<name> is a use for Claude Code, which runs the skill itself
     run.skills = turnSkills({ workspace: s.workspace, harness: model.provider === 'harness' ? model.harness : null, sessionId: s.id });
@@ -1471,9 +1468,6 @@ export class SessionStore {
           // a LAB: branches diverge in their own folders, the harness verifies, another provider refutes; it emits
           // lab.* events and turn.end with its report (server/lab/run.js)
           await this.lab.run({ s, run, spec: lab, emit, uiLang, approve, mode: () => turnPerm() });
-        } else if (orchestrate) {
-          // a RAID: the orchestrator plans, runs worker dispatches, and emits turn.end with its report
-          await this.orchestrator.run({ s, run, content, display: disp, model, effort, replyLang, uiLang, emit, signal: run.ac.signal, openGate: (gate) => this.openGate(s, run, gate), mode: () => turnPerm(), equipFor: (ws, ids) => (this.equipments ? this.equipments.kit(ids && ids.length ? ids : this.equippedOf(s), { workspace: ws }) : null) });
         } else {
           // ask: the AI's choice cards wait for the user in this turn (a RAID, a Swarm and the desk get none)
           // GameMaster: its tools (MCP for a harness, direct for our loop and the mock), its rules, its approvals
