@@ -2619,7 +2619,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
     await turn(gmId, `then [gm-send:${qk ? qk.seq : 0}] task="[img:README.md] look" rename="queue kid"`);
     const [t4] = (await gmTurnsAfter(n, 20000)) || [];
     const queued = qk ? ((await meta(qk.id)).queue || []).length : 0;
-    if (qk) await request('PATCH', `/api/sessions/${qk.id}`, { orch: { enabled: true, kind: 'raid', authority: 2 } });
+    if (qk) await request('PATCH', `/api/sessions/${qk.id}`, { orch: { enabled: true, kind: 'swarm', swarm: { agents: 2, models: ['mock/mock-agent', 'mock/mock-agent'] } } });
     if (boss) await denyAll(qk.id);
     const next = qk ? await until(async () => { const r = await record(qk.id); return r.turns.find((x) => x.display && x.display.text === '[img:README.md] look') || null; }, 30000) : null;
     if (qk) {
@@ -2627,7 +2627,7 @@ export async function gmServerChecks({ check, request, sleep, tmp, dataDir }) {
       await until(async () => !(await meta(qk.id)).running, 20000);
       await request('PATCH', `/api/sessions/${qk.id}`, { orch: { enabled: false } });
     }
-    c(t4 && /session_send: ok \| [^\n]*"mode":"queued"/.test(said(t4)) && queued === 1 && next && next.kind !== 'orch', `a task queued behind a running turn starts in the form it was sent with (a normal turn), though the lever was turned on meanwhile (${next && next.kind})`);
+    c(t4 && /session_send: ok \| [^\n]*"mode":"queued"/.test(said(t4)) && queued === 1 && next && next.kind !== 'swarm' && next.kind !== 'orch', `a task queued behind a running turn starts in the form it was sent with (a normal turn), though the lever was turned on meanwhile (${next && next.kind})`);
   });
 
   await part(c, 'its TODO: written with its tools (no question), sent with its session, ticked and removed on the page', async () => {
