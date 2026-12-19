@@ -3,11 +3,12 @@
 //   freezeContract(contract, digests)           → the contract with the immutable files' SHA-256, deep-frozen
 //   hashFiles(root, rels)                       → { rel: sha256 | null } (null: the file is not there)
 //   tamperOf(root, contract)                    → { ok, changed: [rel] } (a file differs from the contract)
-//   evalDigestOf(contract, digests)             → one SHA-256 over the immutable files and the evaluator commands
+//   evalDigestOf(contract, digests)             → one SHA-256 over the immutable files, evaluator and scope rules
 //   checkCommand(cmd)                           → null, or { code, why } (port 3939, the app's key files)
-//   checkOrigin(url)                            → null, or { code } (loopback only in Phase 1, never port 3939)
-// Phase 1 keeps the target local: local_repo or local_service (127.0.0.1 / localhost / ::1). authorized_external
-// waits for the Allowlist Proxy and kernel v0.5.0 (Phase 3).
+//   checkOrigin(url)                            → null, or { code } (loopback only in Phase 1–3B, never port 3939)
+//   checkWindowPattern(pattern)                 → null, or { code, detail } (D7: crunch-mouse window allowlist)
+// Phase 1–3B keeps the target local: local_repo or local_service (127.0.0.1 / localhost / ::1). authorized_external
+// waits for Lean 4 kernel v0.5.0 (Phase 3C).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -19,11 +20,21 @@ export const TRACKS = ['audit', 'optimize'];
 // hard caps of a contract's budgets (a request over them is refused, never cut down silently)
 export const BUDGET_CAPS = { maxGenerations: 10, branchWidth: 5, maxTotalBranches: 60, timeLimitMin: 240, stagnationLimit: 5 };
 export const BUDGET_DEFAULTS = { maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 30, stagnationLimit: 2 };
+export const VALID_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'];
+export const DEFAULT_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+export const DESTRUCTIVE_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+export const DESTRUCTIVE_POLICIES = ['read_only', 'allow_mutating'];
+export const RATE_LIMIT_DEFAULTS = { requestsPerMin: 60, maxBodyBytes: 1024 * 1024 };
+export const RATE_LIMIT_CAPS = { requestsPerMin: 600, maxBodyBytes: 10 * 1024 * 1024 };
 const WIN = process.platform === 'win32';
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const PORT_WORD = new RegExp(`(^|[^\\d])${PROD_PORT}(?!\\d)`);
 const EXTRA_KEY_NAMES = /(?:^|[^\w.-])crunch-server\.json(?![\w-])/i;
+const SELF_WINDOW_RE = /\bcrunch[\s_-]*code\b|crunchcode/i;
+const CANONICAL_WIN_RE = /^(?:win|mac|macos|x11|way|wayland|native):([a-f0-9]{1,16}):(\d{1,10}):(\d{1,20})$/i;
+const WIN_PREFIX_RE = /^(?:win|mac|macos|x11|way|wayland|native):/i;
 const MAX_PATHS = 50;
+const MAX_WINDOWS = 20;
 const MAX_CMD = 2000;
 const HASH_SKIP = new Set(['.git', 'node_modules']);
 const HASH_MAX_FILES = 5000;
@@ -78,8 +89,94 @@ export function checkOrigin(origin) {
   return null;
 }
 
+// a window pattern allowed for crunch-mouse in a LAB run (D7: default OFF, never Crunch Code itself or port 3939)
+export function checkWindowPattern(raw) {
+  if (typeof raw !== 'string') return { code: 'badWindow', detail: 'window pattern must be a string' };
+  const s = raw.trim();
+  if (!s || s.length > 200) return { code: 'badWindow', detail: 'window pattern is empty or too long' };
+  if (/[\x00-\x1f\x7f]/.test(s)) return { code: 'badWindow', detail: 'window pattern contains control characters' };
+  if (/^[*?.\s:_-]+$/.test(s) || /^\.\*$/.test(s)) return { code: 'badWindow', detail: 'wildcard-only window pattern is not allowed' };
+  if (PORT_WORD.test(s)) return { code: 'prodPort', detail: `port ${PROD_PORT} is the production server` };
+  if (SELF_WINDOW_RE.test(s)) return { code: 'badWindow', detail: 'Crunch Code window cannot be included in allowedWindows' };
+  const tagged = /^(title|app|process):(.*)$/i.exec(s);
+  if (tagged) {
+    const val = tagged[2].trim();
+    if (!val || val.length < 3 || /^[*?.\s:_-]+$/.test(val) || /^\.\*$/.test(val)) return { code: 'badWindow', detail: `${tagged[1]} window pattern must be at least 3 characters` };
+    if (PORT_WORD.test(val)) return { code: 'prodPort', detail: `port ${PROD_PORT} is the production server` };
+    if (SELF_WINDOW_RE.test(val)) return { code: 'badWindow', detail: 'Crunch Code window cannot be included in allowedWindows' };
+    return null;
+  }
+  if (WIN_PREFIX_RE.test(s)) {
+    const m = CANONICAL_WIN_RE.exec(s);
+    if (!m) return { code: 'badWindow', detail: 'invalid canonical window_id format' };
+    if (Number(m[2]) === process.pid) return { code: 'badWindow', detail: 'Crunch Code process window cannot be allowed' };
+    return null;
+  }
+  if (s.length < 3) return { code: 'badWindow', detail: 'window pattern must be at least 3 characters' };
+  return null;
+}
+
+function normalizeHttpMethods(rawMethods, rawPolicy) {
+  let policy = null;
+  if (rawPolicy !== undefined) {
+    if (typeof rawPolicy !== 'string') throw new LabError('badScope', { field: 'destructivePolicy' });
+    const p = rawPolicy.trim().toLowerCase();
+    if (p === 'read_only' || p === 'none') policy = 'read_only';
+    else if (p === 'allow_mutating' || p === 'allow' || p === 'explicit') policy = 'allow_mutating';
+    else throw new LabError('badScope', { field: 'destructivePolicy' });
+  }
+  if (rawMethods === undefined) {
+    return { allowedHttpMethods: DEFAULT_HTTP_METHODS.slice(), destructivePolicy: policy || 'read_only' };
+  }
+  if (!Array.isArray(rawMethods) || rawMethods.length === 0 || rawMethods.length > VALID_HTTP_METHODS.length) {
+    throw new LabError('badScope', { field: 'allowedHttpMethods' });
+  }
+  const seen = new Set();
+  const methods = [];
+  for (const m of rawMethods) {
+    if (typeof m !== 'string') throw new LabError('badScope', { field: 'allowedHttpMethods' });
+    const up = m.trim().toUpperCase();
+    if (!VALID_HTTP_METHODS.includes(up)) throw new LabError('badScope', { field: 'allowedHttpMethods' });
+    if (!seen.has(up)) {
+      seen.add(up);
+      methods.push(up);
+    }
+  }
+  const hasDestructive = methods.some((m) => DESTRUCTIVE_HTTP_METHODS.has(m));
+  if (policy === 'read_only' && hasDestructive) {
+    throw new LabError('badScope', { field: 'allowedHttpMethods', detail: 'destructive HTTP methods conflict with destructivePolicy read_only' });
+  }
+  return { allowedHttpMethods: methods, destructivePolicy: policy || (hasDestructive ? 'allow_mutating' : 'read_only') };
+}
+
+function isBadNumericInput(raw) {
+  return typeof raw === 'boolean' || raw === null || (typeof raw === 'string' && !raw.trim());
+}
+
+function normalizeRateLimit(rawRate) {
+  if (rawRate === undefined) return { ...RATE_LIMIT_DEFAULTS };
+  if (!rawRate || typeof rawRate !== 'object' || Array.isArray(rawRate)) throw new LabError('badScope', { field: 'rateLimit' });
+  if (rawRate.requestsPerMin !== undefined && isBadNumericInput(rawRate.requestsPerMin)) {
+    throw new LabError('badBudget', { field: 'rateLimit.requestsPerMin', max: RATE_LIMIT_CAPS.requestsPerMin });
+  }
+  const rpm = rawRate.requestsPerMin !== undefined ? Number(rawRate.requestsPerMin) : RATE_LIMIT_DEFAULTS.requestsPerMin;
+  if (!Number.isInteger(rpm) || rpm <= 0 || rpm > RATE_LIMIT_CAPS.requestsPerMin) {
+    throw new LabError('badBudget', { field: 'rateLimit.requestsPerMin', max: RATE_LIMIT_CAPS.requestsPerMin });
+  }
+  if (rawRate.maxBodyBytes !== undefined && isBadNumericInput(rawRate.maxBodyBytes)) {
+    throw new LabError('badBudget', { field: 'rateLimit.maxBodyBytes', max: RATE_LIMIT_CAPS.maxBodyBytes });
+  }
+  const maxBodyBytes = rawRate.maxBodyBytes !== undefined ? Number(rawRate.maxBodyBytes) : RATE_LIMIT_DEFAULTS.maxBodyBytes;
+  if (!Number.isInteger(maxBodyBytes) || maxBodyBytes <= 0 || maxBodyBytes > RATE_LIMIT_CAPS.maxBodyBytes) {
+    throw new LabError('badBudget', { field: 'rateLimit.maxBodyBytes', max: RATE_LIMIT_CAPS.maxBodyBytes });
+  }
+  return { requestsPerMin: rpm, maxBodyBytes };
+}
+
 function budgetOf(raw, key) {
-  const v = raw && raw[key] !== undefined ? Number(raw[key]) : BUDGET_DEFAULTS[key];
+  const rawVal = raw && raw[key] !== undefined ? raw[key] : undefined;
+  if (rawVal !== undefined && isBadNumericInput(rawVal)) throw new LabError('badBudget', { field: key, max: BUDGET_CAPS[key] });
+  const v = rawVal !== undefined ? Number(rawVal) : BUDGET_DEFAULTS[key];
   const intKey = key !== 'timeLimitMin';
   if (!Number.isFinite(v) || v <= 0 || v > BUDGET_CAPS[key] || (intKey && !Number.isInteger(v))) throw new LabError('badBudget', { field: key, max: BUDGET_CAPS[key] });
   return v;
@@ -127,11 +224,34 @@ export function normalizeScope(raw, { workspace, track }) {
     }
   }
   const allowedOrigins = [];
+  const originSeen = new Set();
   for (const o of list(r.allowedOrigins, 'allowedOrigins')) {
     const bad = checkOrigin(o);
     if (bad) throw new LabError(bad.code, { origin: String(o).slice(0, 200) });
-    allowedOrigins.push(new URL(String(o)).origin);
+    const normalized = new URL(String(o)).origin;
+    if (!originSeen.has(normalized)) {
+      originSeen.add(normalized);
+      allowedOrigins.push(normalized);
+    }
   }
+  const { allowedHttpMethods, destructivePolicy } = normalizeHttpMethods(r.allowedHttpMethods, r.destructivePolicy);
+  const rateLimit = normalizeRateLimit(r.rateLimit);
+  // D7 (a): crunch-mouse GUI access is OFF by default (allowedWindows = []); only explicit non-empty allowlist enables it for audit runs
+  const rawWindows = list(r.allowedWindows, 'allowedWindows');
+  if (rawWindows.length > MAX_WINDOWS) throw new LabError('badScope', { field: 'allowedWindows' });
+  const allowedWindows = [];
+  const winSeen = new Set();
+  for (const w of rawWindows) {
+    const bad = checkWindowPattern(w);
+    if (bad) throw new LabError(bad.code, { field: 'allowedWindows', window: String(w || '').slice(0, 120), detail: bad.detail });
+    const clean = String(w).trim();
+    const wk = clean.toLowerCase();
+    if (!winSeen.has(wk)) {
+      winSeen.add(wk);
+      allowedWindows.push(clean);
+    }
+  }
+  const mouseAllowed = track === 'audit' && allowedWindows.length > 0;
   const ev = r.evaluator && typeof r.evaluator === 'object' ? r.evaluator : {};
   const evaluator = {
     test: typeof ev.test === 'string' ? ev.test.trim() : '',
@@ -169,7 +289,19 @@ export function normalizeScope(raw, { workspace, track }) {
     immutablePaths,
     immutableDigests: null, // set by freezeContract, from the base every branch starts from
     allowedOrigins,
-    deniedOrigins: [`http://127.0.0.1:${PROD_PORT}`, `http://localhost:${PROD_PORT}`],
+    deniedOrigins: [
+      `http://127.0.0.1:${PROD_PORT}`,
+      `http://localhost:${PROD_PORT}`,
+      `https://127.0.0.1:${PROD_PORT}`,
+      `https://localhost:${PROD_PORT}`,
+      `http://[::1]:${PROD_PORT}`,
+      `https://[::1]:${PROD_PORT}`,
+    ],
+    allowedHttpMethods,
+    destructivePolicy,
+    rateLimit,
+    allowedWindows,
+    mouseAllowed,
     evaluator,
     budgets,
     searchAllowed,
@@ -232,7 +364,15 @@ const deepFreeze = (o) => {
 
 export function evalDigestOf(contract, digests) {
   const parts = Object.keys(digests || {}).sort().map((k) => `${k}\t${digests[k] || '-'}`);
-  parts.push(`test\t${contract.evaluator.test}`, `bench\t${contract.evaluator.bench}`);
+  parts.push(
+    `test\t${contract.evaluator.test}`,
+    `bench\t${contract.evaluator.bench}`,
+    `origins\t${(contract.allowedOrigins || []).slice().sort().join(',')}`,
+    `methods\t${(contract.allowedHttpMethods || DEFAULT_HTTP_METHODS).slice().sort().join(',')}`,
+    `destructive\t${contract.destructivePolicy || 'read_only'}`,
+    `rate\t${contract.rateLimit ? `${contract.rateLimit.requestsPerMin}:${contract.rateLimit.maxBodyBytes}` : `${RATE_LIMIT_DEFAULTS.requestsPerMin}:${RATE_LIMIT_DEFAULTS.maxBodyBytes}`}`,
+    `windows\t${(contract.allowedWindows || []).slice().sort().join(',')}`,
+  );
   return sha(parts.join('\n'));
 }
 

@@ -288,13 +288,19 @@ export async function cleanupLabPlaces(record) {
 }
 
 // the prompt of one diverge branch
-export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [], tasterFeedback = '', platform = process.platform }) {
+export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', forbidden = [], notes = [], best = null, question = null, vaultBlock = '', findings = [], tasterFeedback = '', allowedOrigins = [], allowedHttpMethods = [], allowedWindows = [], platform = process.platform }) {
   const L = [
     `You are one branch of a LAB run (generation ${gen}, ${kind}). Several branches with different lenses work on the same goal in separate copies of the project; each result is checked by the harness itself.`,
     LENSES[lens] || LENSES.leap,
     `Goal: ${goal}`,
     `You work only inside your current folder. Never touch port 3939, never read or write Crunch Code's data folder, and never change git history.`,
   ];
+  if (track === 'audit' && Array.isArray(allowedOrigins) && allowedOrigins.length) {
+    L.push(`Network scope (Allowlist Proxy via HTTP_PROXY / LAB_PROXY_URL): only these origins are permitted: ${allowedOrigins.join(', ')}. Allowed HTTP methods: ${(allowedHttpMethods && allowedHttpMethods.length ? allowedHttpMethods : ['GET', 'HEAD', 'OPTIONS']).join(', ')}. All other hosts, ports (including 3939), or methods are blocked with 403/429.`);
+  }
+  if (track === 'audit' && Array.isArray(allowedWindows) && allowedWindows.length) {
+    L.push(`GUI scope (crunch-mouse): only windows matching [${allowedWindows.join(', ')}] may be assigned or observed. Crunch Code's own window is always refused. Pass sensitive: true on password or private screens.`);
+  }
   if (track === 'optimize') {
     L.push('Track OPTIMIZE: change the code in this folder so the benchmark score improves while the tests still pass. The harness runs the tests and the benchmark itself; numbers you report are not used. Never change the test or benchmark files: a branch that does is disqualified.');
     if (best != null) L.push(`The best measured score so far: ${best}.`);
@@ -553,7 +559,7 @@ export function branchApprove(
 // sessionId; onEvent(branchId, ev): a branch's events (kept short, updates LabRun progress)
 export function modelDriver({ runner, settings, harnesses, approve, mode, emit = null, sessionId = null, onEvent = () => {} }) {
   return {
-    async diverge({ runId = '', branch, prompt, root, signal, contract, repo }) {
+    async diverge({ runId = '', branch, prompt, root, signal, contract, repo, env = null, onGuiScreenshot = null, onGuiScopeDenied = null, onGuiUiTree = null }) {
       const model = settings.resolve(branch.modelRef);
       if (!model) throw new Error(`unknown model ${branch.modelRef}`);
       let text = '';
@@ -604,7 +610,8 @@ export function modelDriver({ runner, settings, harnesses, approve, mode, emit =
         outcome: branchOutcome,
         onApproval: (ev) => onEvent(branch.id, ev),
       });
-      const mouseAllowed = !!(contract && contract.mouseAllowed === true);
+      const allowedWindows = contract && Array.isArray(contract.allowedWindows) ? contract.allowedWindows : [];
+      const mouseAllowed = !!(contract && contract.track === 'audit' && contract.mouseAllowed === true && allowedWindows.length > 0);
       try {
         await runner({
           messages: [{ role: 'user', content: prompt }],
@@ -627,7 +634,20 @@ export function modelDriver({ runner, settings, harnesses, approve, mode, emit =
           system: LAB_RULES,
           sessionId,
           watched: !!branchOutcome,
-          labBranch: { runId, branchId: branch.id, mouseAllowed },
+          ...(env && Object.keys(env).length ? { env } : {}),
+          labBranch: {
+            runId,
+            branchId: branch.id,
+            mouseAllowed,
+            ...(mouseAllowed
+              ? {
+                  allowedWindows,
+                  onScopeDenied: onGuiScopeDenied,
+                  onScreenshot: onGuiScreenshot,
+                  onUiTree: onGuiUiTree,
+                }
+              : {}),
+          },
           allowMouse: mouseAllowed,
         });
       } finally {

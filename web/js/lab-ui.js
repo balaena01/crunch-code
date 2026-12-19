@@ -25,6 +25,14 @@ const isLocalModel = (m) => {
 
 const DEFAULT_IMMUTABLE = ['AGENTS.md', 'CLAUDE.md', '.crunch-code/prohibitions.json', 'eval/'];
 
+// Newline-only window pattern splitter so window titles containing commas (e.g. "My App, Dev Build") stay intact.
+export function parseAllowedWindows(raw) {
+  return String(raw || '')
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
 const STAGE_KEYS = ['', 'lit', 'verify', 'refute', 'confirm', 'ledger', 'ledger'];
 
 function stageName(stage) {
@@ -115,6 +123,11 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     better: (saved.evaluator && saved.evaluator.better) === 'lower' ? 'lower' : 'higher',
     runs: Number((saved.evaluator && saved.evaluator.runs) || 3),
     origins: Array.isArray(saved.scope && saved.scope.allowedOrigins) ? saved.scope.allowedOrigins.join(', ') : '',
+    httpMethods: Array.isArray(saved.scope && saved.scope.allowedHttpMethods) && saved.scope.allowedHttpMethods.length ? saved.scope.allowedHttpMethods.slice() : ['GET', 'HEAD', 'OPTIONS'],
+    rateRequestsPerMin: Number((saved.scope && saved.scope.rateLimit && saved.scope.rateLimit.requestsPerMin) || 60),
+    rateMaxBodyKb: saved.scope && saved.scope.rateLimit && saved.scope.rateLimit.maxBodyBytes ? Math.max(1, Math.round(Number(saved.scope.rateLimit.maxBodyBytes) / 1024)) : 1024,
+    allowedWindows: Array.isArray(saved.scope && saved.scope.allowedWindows) ? saved.scope.allowedWindows.join('\n') : '',
+    immutablePaths: Array.isArray(saved.scope && saved.scope.immutablePaths) && saved.scope.immutablePaths.length ? saved.scope.immutablePaths.slice() : DEFAULT_IMMUTABLE.slice(),
     searchAllowed: !!(saved.scope && saved.scope.searchAllowed === true),
     localAutoMix: saved.localAutoMix !== false,
     models: Array.isArray(saved.models) ? saved.models.slice() : [],
@@ -180,6 +193,11 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
       .map((x) => x.trim())
       .filter(Boolean);
 
+  const parseWindows = () => parseAllowedWindows(state.allowedWindows);
+
+  const HTTP_METHOD_OPTIONS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'];
+  const DESTRUCTIVE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
   const resolvedLocalModels = () => {
     if (!state.localAutoMix) return [];
     if (state.localModels.length) return state.localModels;
@@ -210,7 +228,21 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     addRow(t('party.lab.contract.track'), t(`orch.lab.track.${state.track}`));
     const origins = parseOrigins();
     addRow(t('party.lab.contract.origins'), origins.length ? origins.join(', ') : t('party.lab.contract.originsNone'));
-    addRow(t('party.lab.contract.immutable'), DEFAULT_IMMUTABLE.join(', '));
+    if (state.track === 'audit') {
+      const methods = state.httpMethods.length ? state.httpMethods : ['GET', 'HEAD', 'OPTIONS'];
+      const hasMutating = methods.some((m) => DESTRUCTIVE_METHODS.has(m));
+      addRow(
+        t('party.lab.contract.methods'),
+        `${methods.join(', ')}${hasMutating ? ` (${t('party.lab.contract.methodsMutating')})` : ''}`,
+        hasMutating ? 'warn' : '',
+      );
+      const rpm = Math.max(1, Math.min(600, Math.round(Number(state.rateRequestsPerMin) || 60)));
+      const kb = Math.max(1, Math.min(10240, Math.round(Number(state.rateMaxBodyKb) || 1024)));
+      addRow(t('party.lab.contract.rateLimit'), t('party.lab.contract.rateLimitVal', { rpm, kb }));
+      const wins = parseWindows();
+      addRow(t('party.lab.contract.windows'), wins.length ? wins.join(', ') : t('party.lab.contract.windowsOff'));
+    }
+    addRow(t('party.lab.contract.immutable'), state.immutablePaths.join(', '));
     addRow(
       t('party.lab.contract.budgets'),
       t('orch.lab.limits', {
@@ -357,6 +389,85 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     row2.append(tField);
     formBox.append(row2);
 
+    // 3b. Audit-only Allowlist Proxy (HTTP methods, rate limit) & crunch-mouse allowedWindows (default OFF)
+    if (state.track === 'audit') {
+      const rowNet = el('div', 'lab-row');
+      const methField = el('div', 'lab-field');
+      methField.append(el('span', 'lab-label', t('party.lab.setup.methods')));
+      const methSeg = el('div', 'lab-seg');
+      for (const m of HTTP_METHOD_OPTIONS) {
+        const on = state.httpMethods.includes(m);
+        const isDest = DESTRUCTIVE_METHODS.has(m);
+        const b = el('button', `chip mini${on ? ' on' : ''}${isDest ? ' lab-meth-mut' : ''}`, m);
+        b.type = 'button';
+        b.setAttribute('aria-pressed', String(on));
+        b.addEventListener('click', () => {
+          const cur = new Set(state.httpMethods);
+          if (cur.has(m)) {
+            if (cur.size > 1) cur.delete(m);
+          } else {
+            cur.add(m);
+          }
+          state.httpMethods = HTTP_METHOD_OPTIONS.filter((x) => cur.has(x));
+          sfx?.tick?.();
+          renderForm();
+          renderContract();
+        });
+        methSeg.append(b);
+      }
+      methField.append(methSeg, el('small', 'lab-hint', t('party.lab.setup.methodsHint')));
+      rowNet.append(methField);
+
+      const rateField = el('div', 'lab-field lab-field-narrow');
+      rateField.append(el('span', 'lab-label', t('party.lab.setup.rateLimit')));
+      const rateRow = el('div', 'lab-rate-inputs');
+      const rpmIn = document.createElement('input');
+      rpmIn.type = 'number';
+      rpmIn.min = '1';
+      rpmIn.max = '600';
+      rpmIn.className = 'lab-input lab-num';
+      rpmIn.value = String(state.rateRequestsPerMin);
+      rpmIn.title = t('party.lab.setup.rpmLabel');
+      rpmIn.addEventListener('input', () => {
+        state.rateRequestsPerMin = Number(rpmIn.value) || 60;
+        renderContract();
+      });
+      const bodyIn = document.createElement('input');
+      bodyIn.type = 'number';
+      bodyIn.min = '1';
+      bodyIn.max = '10240';
+      bodyIn.className = 'lab-input lab-num';
+      bodyIn.value = String(state.rateMaxBodyKb);
+      bodyIn.title = t('party.lab.setup.bodyKbLabel');
+      bodyIn.addEventListener('input', () => {
+        state.rateMaxBodyKb = Number(bodyIn.value) || 1024;
+        renderContract();
+      });
+      rateRow.append(
+        el('small', 'lab-hint', t('party.lab.setup.rpmLabel')),
+        rpmIn,
+        el('small', 'lab-hint', t('party.lab.setup.bodyKbLabel')),
+        bodyIn,
+      );
+      rateField.append(rateRow);
+      rowNet.append(rateField);
+      formBox.append(rowNet);
+
+      const winField = el('label', 'lab-field');
+      winField.append(el('span', 'lab-label', t('party.lab.setup.windows')));
+      const winIn = document.createElement('textarea');
+      winIn.rows = 2;
+      winIn.className = 'lab-textarea';
+      winIn.placeholder = t('party.lab.setup.windowsPh');
+      winIn.value = state.allowedWindows;
+      winIn.addEventListener('input', () => {
+        state.allowedWindows = winIn.value;
+        renderContract();
+      });
+      winField.append(winIn, el('small', 'lab-hint', t('party.lab.setup.windowsHint')));
+      formBox.append(winField);
+    }
+
     // 4. Models (Frontier + D6 Local auto-mix)
     const mBox = el('div', 'lab-field');
     mBox.append(el('span', 'lab-label', t('party.lab.setup.models')));
@@ -456,16 +567,27 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
       ...(state.bench.trim() ? { bench: state.bench.trim(), better: state.better, runs: state.runs } : {}),
       ...(state.test.trim() ? { test: state.test.trim() } : {}),
     };
-    const scope = {
-      approved: true,
-      allowedOrigins: parseOrigins(),
-      searchAllowed: state.searchAllowed,
-    };
     const budgets = {
       maxGenerations: state.maxGenerations,
       branchWidth: state.branchWidth,
       maxTotalBranches: state.maxTotalBranches,
       timeLimitMin: state.timeLimitMin,
+    };
+    const rateLimit = {
+      requestsPerMin: Math.max(1, Math.min(600, Math.round(Number(state.rateRequestsPerMin) || 60))),
+      maxBodyBytes: Math.max(1024, Math.min(10 * 1024 * 1024, Math.round(Number(state.rateMaxBodyKb) || 1024) * 1024)),
+    };
+    const allowedWindows = state.track === 'audit' ? parseWindows() : [];
+    const allowedHttpMethods = state.track === 'audit' && state.httpMethods.length ? state.httpMethods.slice() : ['GET', 'HEAD', 'OPTIONS'];
+    const immutablePaths = state.immutablePaths.slice();
+    const scope = {
+      approved: true,
+      immutablePaths,
+      allowedOrigins: parseOrigins(),
+      ...(state.track === 'audit' ? { allowedHttpMethods, rateLimit, allowedWindows } : {}),
+      searchAllowed: state.searchAllowed,
+      evaluator,
+      budgets,
     };
 
     try {
@@ -478,7 +600,12 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
             models,
             localModels,
             evaluator,
-            scope: { allowedOrigins: scope.allowedOrigins, searchAllowed: scope.searchAllowed },
+            scope: {
+              immutablePaths,
+              allowedOrigins: scope.allowedOrigins,
+              ...(state.track === 'audit' ? { allowedHttpMethods, rateLimit, allowedWindows } : {}),
+              searchAllowed: scope.searchAllowed,
+            },
             maxGenerations: budgets.maxGenerations,
             branchWidth: budgets.branchWidth,
             timeLimitMin: budgets.timeLimitMin,
@@ -606,6 +733,57 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
       pill.append(el('small', '', t(`party.lab.cascade.${s.k}`)), el('b', '', String(s.n)));
       cascadeBar.append(pill);
     }
+    if (d.proxy && typeof d.proxy === 'object') {
+      const pPill = el('span', 'lab-cpill proxy');
+      pPill.append(
+        el('small', '', t('party.lab.evidence.proxy')),
+        el('b', '', t('party.lab.evidence.proxyCounts', { ok: Number(d.proxy.allowed) || 0, blocked: Number(d.proxy.denied) || 0 })),
+      );
+      cascadeBar.append(pPill);
+    }
+  };
+
+  const renderEvidenceItems = (items, currentRunId) => {
+    if (!Array.isArray(items) || !items.length) return null;
+    const wrap = el('div', 'lab-ev-list');
+    for (const ev of items) {
+      if (!ev || typeof ev !== 'object') continue;
+      const box = el('div', `lab-ev-item kind-${ev.kind || 'command'}`);
+      const head = el('div', 'lab-ev-head');
+      head.append(
+        el('span', 'lab-badge', ev.kind === 'http_trace' ? t('party.lab.evidence.httpTrace') : ev.kind === 'gui_screenshot' ? t('party.lab.evidence.guiShot') : String(ev.kind || 'evidence')),
+        el('small', '', ev.id || ''),
+      );
+      if (ev.kind === 'http_trace') {
+        head.append(el('span', 'lab-badge', t('party.lab.evidence.proxyCounts', { ok: Number(ev.allowed) || 0, blocked: Number(ev.denied) || 0 })));
+      } else if (ev.kind === 'gui_screenshot') {
+        if (ev.windowTitle || ev.windowId) head.append(el('small', '', ev.windowTitle || ev.windowId));
+        if (ev.imageSuppressed) head.append(el('span', 'lab-badge warn', t('party.lab.evidence.sensitiveSuppressed')));
+        if (ev.uiTreeDiff) {
+          head.append(el('span', 'lab-badge', `UI +${ev.uiTreeDiff.added || 0}/~${ev.uiTreeDiff.changed || 0}/-${ev.uiTreeDiff.removed || 0}`));
+        }
+      }
+      box.append(head);
+      if (ev.excerpt) box.append(el('pre', 'lab-pre', ev.excerpt));
+      if (ev.kind === 'gui_screenshot' && ev.hasImage && ev.id) {
+        const qs = currentRunId ? `?run=${encodeURIComponent(currentRunId)}` : '';
+        const imgUrl = `/api/sessions/${encodeURIComponent(sessionId)}/lab/evidence/${encodeURIComponent(ev.id)}/image${qs}`;
+        const link = document.createElement('a');
+        link.href = imgUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'lab-ev-img-link';
+        const img = document.createElement('img');
+        img.src = imgUrl;
+        img.loading = 'lazy';
+        img.className = 'lab-ev-img';
+        img.alt = ev.windowTitle || ev.id || 'GUI evidence';
+        link.append(img);
+        box.append(link);
+      }
+      wrap.append(box);
+    }
+    return wrap.childNodes.length ? wrap : null;
   };
 
   const renderHead = (d) => {
@@ -752,13 +930,15 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
         meta.textContent = [b.model || '-', `${t('party.lab.tree.gate')}: ${stageName(b.stage)}`, b.score != null ? `score ${fmtScore(b.score)}` : ''].filter(Boolean).join(' · ');
         card.append(meta);
         if (b.title) card.append(el('div', 'lab-branch-title', b.title));
-        if (b.summary || b.evidenceExcerpt || (b.files && b.files.length)) {
+        if (b.summary || b.evidenceExcerpt || (b.files && b.files.length) || (b.evidenceItems && b.evidenceItems.length)) {
           const det = document.createElement('details');
           det.className = 'lab-branch-det';
           det.append(el('summary', '', t('party.lab.tree.log')));
           if (b.summary) det.append(el('p', '', b.summary));
           if (b.files && b.files.length) det.append(el('div', 'lab-files', b.files.join(', ')));
           if (b.evidenceExcerpt) det.append(el('pre', 'lab-pre', b.evidenceExcerpt));
+          const evNode = renderEvidenceItems(b.evidenceItems, d.id);
+          if (evNode) det.append(evNode);
           card.append(det);
         }
         grid.append(card);
@@ -827,6 +1007,8 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
         const pre = el('pre', 'lab-pre', [f.reproPath ? `repro: ${f.reproPath}` : '', f.evidenceExcerpt].filter(Boolean).join('\n'));
         card.append(pre);
       }
+      const evNode = renderEvidenceItems(f.evidenceItems, d.id);
+      if (evNode) card.append(evNode);
 
       if (onFixFinding && d.track === 'audit' && f.state === 'verified') {
         const act = el('div', 'lab-finding-act');
@@ -858,8 +1040,14 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
       const wrap = el('div', 'lab-table-wrap');
       const tbl = document.createElement('table');
       tbl.className = 'lab-table';
-      tbl.innerHTML = `<thead><tr><th>Gen</th><th>${t('party.lab.scores.baseline')}</th><th>${t('party.lab.scores.genBest')}</th><th>Verified</th><th>${t('party.lab.cascade.doors')}</th><th>Escape</th></tr></thead><tbody></tbody>`;
-      const tb = tbl.querySelector('tbody');
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      for (const h of ['Gen', t('party.lab.scores.baseline'), t('party.lab.scores.genBest'), 'Verified', t('party.lab.cascade.doors'), 'Escape']) {
+        headRow.append(el('th', '', h));
+      }
+      thead.append(headRow);
+      const tb = document.createElement('tbody');
+      tbl.append(thead, tb);
       for (const g of gens) {
         const tr = document.createElement('tr');
         for (const cell of [

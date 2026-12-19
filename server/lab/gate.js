@@ -6,9 +6,13 @@
 //   L3  recordRefute(...)    refuter provider ≠ origin provider, unless the contract allows one provider (tagged)
 //   L4  recordEvidence(...)  a tampered branch (immutable files changed) is disqualified for good
 //   L5  openGeneration / openBranch: generations, branches and time stay within the budgets; STOP closes the gate
-//   L6  checkTarget(origin)  only allowed origins, never the denied ones (port 3939)
-//   +   adopt(branchId)      only a verified, untampered branch; worktrees: trackPlace / releasePlace / assertClean
-import { contractDigest, checkOrigin } from './scope.js';
+//   L6  checkTarget(origin, opts)  only allowed origins, methods, body size, rate window, never port 3939
+//   L6+ checkWindow(winInfo)       only allowedWindows (D7: default OFF), never Crunch Code self window
+//   +   adopt(branchId)            only a verified, untampered branch; worktrees: trackPlace / releasePlace / assertClean
+import { contractDigest, checkOrigin, DEFAULT_HTTP_METHODS, DESTRUCTIVE_HTTP_METHODS, RATE_LIMIT_DEFAULTS } from './scope.js';
+import { checkLabWindowAccess } from './mouse.js';
+
+const MAX_REFUSALS = 500;
 
 export class LabRefused extends Error {
   constructor(code, detail = '') {
@@ -31,12 +35,14 @@ export class LabGate {
     this.findings = new Map(); // id → { id, branchId, evidenceId, refuteId, sameProvider }
     this.adopted = new Set();
     this.places = new Set(); // worktrees / copies open now
+    this.rateTimestamps = []; // sliding 60-second request timestamps for L5/L6 rate limiting
     this.stopped = '';
     this.refusals = [];
   }
 
   refuse(code, detail = '') {
     this.refusals.push({ code, detail, at: this.now() });
+    if (this.refusals.length > MAX_REFUSALS) this.refusals.shift();
     throw new LabRefused(code, detail);
   }
 
@@ -125,6 +131,7 @@ export class LabGate {
   // refutation of that very evidence
   promote({ findingId, branchId, evidenceId, refuteId }) {
     this.live();
+    if (this.findings.has(findingId)) this.refuse('findingExists', findingId);
     const b = this.branches.get(branchId);
     const e = evidenceId ? this.evidence.get(evidenceId) : null;
     const r = refuteId ? this.refutes.get(refuteId) : null;
@@ -148,19 +155,52 @@ export class LabGate {
     this.adopted.add(branchId);
   }
 
-  // L6
-  checkTarget(origin) {
+  // L6 (+ L5 rate / method / body size enforcement)
+  checkTarget(origin, { method = null, bodyBytes = 0, now = null, checkRate = undefined } = {}) {
     this.live();
     const bad = checkOrigin(origin);
     if (bad) this.refuse(bad.code, String(origin));
-    let o;
+    let u;
     try {
-      o = new URL(String(origin)).origin;
+      u = new URL(String(origin));
     } catch {
       this.refuse('badOrigin', String(origin));
     }
+    const o = u.origin;
     if (this.contract.deniedOrigins.includes(o)) this.refuse('prodPort', o);
     if (!this.contract.allowedOrigins.includes(o)) this.refuse('scopeDenied', o);
+    if (method != null) {
+      const m = String(method).trim().toUpperCase();
+      const allowedMethods = Array.isArray(this.contract.allowedHttpMethods) ? this.contract.allowedHttpMethods : DEFAULT_HTTP_METHODS;
+      if (m === 'CONNECT') {
+        if (u.protocol !== 'https:') this.refuse('scopeDenied', 'CONNECT requires an allowed https origin');
+        const readOnly = this.contract.destructivePolicy === 'read_only' || !allowedMethods.some((x) => DESTRUCTIVE_HTTP_METHODS.has(x));
+        if (readOnly) this.refuse('methodDenied', 'CONNECT is refused under read_only HTTP policy');
+      } else if (!allowedMethods.includes(m)) {
+        this.refuse('methodDenied', m);
+      }
+    }
+    const rl = this.contract.rateLimit || RATE_LIMIT_DEFAULTS;
+    if (typeof bodyBytes === 'boolean' || !Number.isFinite(bodyBytes) || bodyBytes < 0 || bodyBytes > rl.maxBodyBytes) {
+      this.refuse('bodyTooLarge', `${bodyBytes} > ${rl.maxBodyBytes}`);
+    }
+    const doRate = checkRate !== undefined ? checkRate === true : method != null;
+    if (doRate) {
+      const ts = Number.isFinite(now) ? now : this.now();
+      const cutoff = ts - 60000;
+      while (this.rateTimestamps.length && this.rateTimestamps[0] <= cutoff) this.rateTimestamps.shift();
+      if (this.rateTimestamps.length >= rl.requestsPerMin) {
+        this.refuse('rateLimit', `${rl.requestsPerMin}/min`);
+      }
+      this.rateTimestamps.push(ts);
+    }
+  }
+
+  // L6 GUI window scope check (D7: default OFF unless allowedWindows is non-empty)
+  checkWindow(winInfo) {
+    this.live();
+    const res = checkLabWindowAccess(winInfo, this.contract.allowedWindows || []);
+    if (!res.allowed) this.refuse('scopeDenied', res.reason || 'window denied');
   }
 
   // the cleanup guarantee: every place opened is released before the run ends

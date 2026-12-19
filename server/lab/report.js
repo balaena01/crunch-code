@@ -17,12 +17,63 @@ export const maskText = (s) => cleanText(String(s == null ? '' : s)).replace(EMA
 // Shared masked excerpt for branch/finding evidence (used by both run.js snapshot() and host.js view())
 export function evidenceExcerpt(e) {
   if (!e || typeof e !== 'object') return '';
+  if (e.kind === 'http_trace') {
+    const m = e.metrics || {};
+    const head = `HTTP proxy trace: ${Number(m.allowed) || 0} allowed, ${Number(m.denied) || 0} blocked`;
+    const tailText = e.outputTail || (Array.isArray(e.traces) ? e.traces.slice(-3).map((t) => `${t.method} ${t.url} -> ${t.status}${t.allowed ? '' : ` [${t.reason || 'blocked'}]`}`).join('\n') : '');
+    return maskText([head, String(tailText).trim().slice(0, 240)].filter(Boolean).join('\n')).slice(0, 320);
+  }
+  if (e.kind === 'gui_screenshot') {
+    const m = e.metrics || {};
+    const status = m.imageSuppressed ? 'suppressed (sensitive: true)' : e.artifactPath ? `${Number(e.bytes) || 0} B` : 'no image';
+    const win = m.windowTitle || m.windowId || '-';
+    const diff = m.uiTreeDiff && typeof m.uiTreeDiff === 'object'
+      ? ` · UI diff +${(m.uiTreeDiff.added || []).length}/~${(m.uiTreeDiff.changed || []).length}/-${(m.uiTreeDiff.removed || []).length}`
+      : '';
+    return maskText(`GUI screenshot [${status}] · window: ${win}${diff}`).slice(0, 320);
+  }
   const bits = [];
   const lastCmd = Array.isArray(e.commands) && e.commands.length ? e.commands[e.commands.length - 1]?.command : e.cmd || '';
   if (lastCmd) bits.push(`$ ${lastCmd}`);
   const tailText = e.outputTail || e.stdout || e.stderr || e.summary || '';
   if (tailText) bits.push(String(tailText).trim().slice(0, 260));
   return maskText(bits.join('\n')).slice(0, 320);
+}
+
+// Safe view summary of one evidence item for UI / API snapshots (supports command, benchmark, http_trace, gui_screenshot)
+export function evidenceSummaryItem(e) {
+  if (!e || typeof e !== 'object') return null;
+  const kind = String(e.kind || 'command');
+  const m = e.metrics && typeof e.metrics === 'object' ? e.metrics : {};
+  const item = {
+    id: e.id || '',
+    kind,
+    harnessExecuted: e.harnessExecuted === true,
+    redacted: e.redacted !== false,
+    excerpt: evidenceExcerpt(e),
+  };
+  if (kind === 'http_trace') {
+    item.allowed = Number(m.allowed) || 0;
+    item.denied = Number(m.denied) || 0;
+    item.total = Number(m.total) || (item.allowed + item.denied);
+    item.deniedByReason = m.deniedByReason && typeof m.deniedByReason === 'object' ? { ...m.deniedByReason } : {};
+  } else if (kind === 'gui_screenshot') {
+    item.artifactPath = typeof e.artifactPath === 'string' && !m.imageSuppressed ? e.artifactPath : null;
+    item.hasImage = !!(item.artifactPath && !m.imageSuppressed);
+    item.imageSuppressed = m.imageSuppressed === true;
+    item.sensitive = m.sensitive === true;
+    item.bytes = Number(e.bytes) || 0;
+    item.windowTitle = maskText(m.windowTitle || '').slice(0, 120);
+    item.windowId = maskText(m.windowId || '').slice(0, 120);
+    if (m.uiTreeDiff && typeof m.uiTreeDiff === 'object') {
+      item.uiTreeDiff = {
+        added: Array.isArray(m.uiTreeDiff.added) ? m.uiTreeDiff.added.length : 0,
+        changed: Array.isArray(m.uiTreeDiff.changed) ? m.uiTreeDiff.changed.length : 0,
+        removed: Array.isArray(m.uiTreeDiff.removed) ? m.uiTreeDiff.removed.length : 0,
+      };
+    }
+  }
+  return item;
 }
 
 // Shared generation summary matching persisted generations.jsonl keys (escaped, branchIds, newFindingIds, newClosedDoorIds, bestScoreAfter)
@@ -47,8 +98,39 @@ const sevRank = (s) => {
   return i < 0 ? SEVERITY.length : i;
 };
 
+function extraEvidenceList(f, evidence) {
+  const out = [];
+  const seen = new Set([f.evidenceId].filter(Boolean));
+  const push = (e) => {
+    if (!e || !e.id || seen.has(e.id)) return;
+    seen.add(e.id);
+    out.push({
+      id: e.id,
+      kind: e.kind || 'command',
+      harnessExecuted: e.harnessExecuted === true,
+      redacted: e.redacted !== false,
+      ...(e.artifactPath ? { artifactPath: maskText(e.artifactPath) } : {}),
+      ...(e.mimeType ? { mimeType: e.mimeType } : {}),
+      ...(Number.isFinite(e.bytes) ? { bytes: e.bytes } : {}),
+      metrics: e.metrics || {},
+      ...(Array.isArray(e.traces) ? { traces: e.traces.slice(-20).map((t) => ({ method: t.method, url: maskText(t.url), status: t.status, allowed: !!t.allowed, ...(t.reason ? { reason: t.reason } : {}) })) } : {}),
+      outputTail: maskText(e.outputTail || ''),
+    });
+  };
+  if (Array.isArray(f.extraEvidenceIds)) {
+    for (const id of f.extraEvidenceIds) push(evidence.get(id));
+  }
+  if (f.branchId) {
+    for (const e of evidence.values()) {
+      if (e && e.branchId === f.branchId && (e.kind === 'http_trace' || e.kind === 'gui_screenshot')) push(e);
+    }
+  }
+  return out;
+}
+
 function findingJson(f, evidence) {
   const e = evidence.get(f.evidenceId) || {};
+  const extra = extraEvidenceList(f, evidence);
   return {
     id: f.id,
     title: maskText(f.title),
@@ -65,15 +147,36 @@ function findingJson(f, evidence) {
     ...(Array.isArray(f.chainedFrom) && f.chainedFrom.length ? { chainedFrom: f.chainedFrom } : {}),
     reproPath: f.reproPath ? maskText(f.reproPath) : '',
     expect: f.expect ? maskText(f.expect) : '',
-    evidence: { id: e.id || f.evidenceId, commands: e.commands || [], exitCode: e.exitCode, metrics: e.metrics || {}, harnessExecuted: e.harnessExecuted === true, outputTail: maskText(e.outputTail || '') },
+    evidence: {
+      id: e.id || f.evidenceId,
+      kind: e.kind || 'command',
+      commands: e.commands || [],
+      exitCode: e.exitCode,
+      metrics: e.metrics || {},
+      ...(e.artifactPath ? { artifactPath: maskText(e.artifactPath) } : {}),
+      harnessExecuted: e.harnessExecuted === true,
+      redacted: e.redacted !== false,
+      outputTail: maskText(e.outputTail || ''),
+    },
+    ...(extra.length ? { attachments: extra } : {}),
   };
 }
 
-// state: { id, goal, track, findings: [...], evidence: Map | {id→e}, closedDoors: [...], generations: [...] }
+// state: { id, goal, track, findings: [...], evidence: Map | {id→e}, closedDoors: [...], generations: [...], proxy? }
 export function auditReport(state, format = 'md') {
   const evidence = state.evidence instanceof Map ? state.evidence : new Map(Object.entries(state.evidence || {}));
   const verified = (state.findings || []).filter((f) => f.state === 'verified').sort((a, b) => sevRank(a.severity) - sevRank(b.severity));
   const disputed = (state.findings || []).filter((f) => f.state === 'disputed');
+  const httpTraces = [...evidence.values()].filter((e) => e && e.kind === 'http_trace');
+  const guiShots = [...evidence.values()].filter((e) => e && e.kind === 'gui_screenshot');
+  const proxyInfo = state.proxy && typeof state.proxy === 'object'
+    ? {
+        total: Number(state.proxy.total) || 0,
+        allowed: Number(state.proxy.allowed) || 0,
+        denied: Number(state.proxy.denied) || 0,
+        deniedByReason: state.proxy.deniedByReason && typeof state.proxy.deniedByReason === 'object' ? { ...state.proxy.deniedByReason } : {},
+      }
+    : null;
   if (format === 'json') {
     return {
       kind: 'crunch-code-lab-report',
@@ -85,10 +188,20 @@ export function auditReport(state, format = 'md') {
       verified: verified.map((f) => findingJson(f, evidence)),
       disputed: disputed.map((f) => ({ id: f.id, title: maskText(f.title), reason: maskText(f.checks?.refutation?.reason || '') })),
       closedDoors: (state.closedDoors || []).map((d) => ({ id: d.id, gen: d.gen, reason: d.reason, approachTag: maskText(d.approachTag), summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
+      ...(proxyInfo ? { proxy: proxyInfo } : {}),
+      ...(httpTraces.length ? { httpTraces: httpTraces.map((e) => evidenceSummaryItem(e)) } : {}),
+      ...(guiShots.length ? { guiEvidence: guiShots.map((e) => evidenceSummaryItem(e)) } : {}),
       masked: true,
     };
   }
-  const L = [`# LAB report — ${mdCell(state.goal)}`, '', `- Run: \`${state.id}\` · track: ${state.track} · generations: ${(state.generations || []).length}`, `- Verified: ${verified.length} · disputed: ${disputed.length} · closed doors: ${(state.closedDoors || []).length}`, '- Every finding below was reproduced by the harness itself and passed a refuter. Secrets, e-mail addresses and the home folder are masked.', ''];
+  const L = [`# LAB report — ${mdCell(state.goal)}`, '', `- Run: \`${state.id}\` · track: ${state.track} · generations: ${(state.generations || []).length}`, `- Verified: ${verified.length} · disputed: ${disputed.length} · closed doors: ${(state.closedDoors || []).length}`];
+  if (proxyInfo) {
+    L.push(`- Allowlist Proxy: ${proxyInfo.allowed} allowed · ${proxyInfo.denied} blocked (${proxyInfo.total} total)`);
+  }
+  if (guiShots.length) {
+    L.push(`- GUI evidence: ${guiShots.length} record(s) (redacted / sensitive-protected)`);
+  }
+  L.push('- Every finding below was reproduced by the harness itself and passed a refuter. Secrets, e-mail addresses and the home folder are masked.', '');
   if (!verified.length) L.push('No finding was verified.', '');
   for (const f of verified) {
     const j = findingJson(f, evidence);
@@ -100,6 +213,22 @@ export function auditReport(state, format = 'md') {
     if (j.reproPath) L.push('', '### Reproduce', '', '```', fence(j.reproPath), '```');
     if (j.expect) L.push('', `Expected in the output: \`${mdCell(j.expect)}\``);
     if (j.evidence.outputTail) L.push('', '### Evidence (harness run, end of output)', '', '```', fence(j.evidence.outputTail).slice(-1500), '```');
+    if (Array.isArray(j.attachments) && j.attachments.length) {
+      L.push('', '### Additional harness evidence');
+      for (const att of j.attachments) {
+        if (att.kind === 'http_trace') {
+          L.push(`- \`${att.id}\` (http_trace): ${Number(att.metrics?.allowed) || 0} allowed, ${Number(att.metrics?.denied) || 0} blocked`);
+          if (att.outputTail) L.push('', '```', fence(att.outputTail).slice(-1000), '```');
+        } else if (att.kind === 'gui_screenshot') {
+          const note = att.metrics?.imageSuppressed
+            ? 'image suppressed (sensitive: true)'
+            : att.artifactPath
+              ? `artifact: \`${mdCell(att.artifactPath)}\` (${Number(att.bytes) || 0} B)`
+              : 'no image';
+          L.push(`- \`${att.id}\` (gui_screenshot): ${note} · window: ${mdCell(att.metrics?.windowTitle || att.metrics?.windowId || '-')}`);
+        }
+      }
+    }
     L.push('');
   }
   if ((state.closedDoors || []).length) {

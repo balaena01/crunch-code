@@ -266,6 +266,22 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
   //   POST /api/sessions/:id/lab/branches/:branchId/stop → { stopped, run, branch } stop one running branch
   //   POST /api/sessions/:id/lab/adopt {run?, branch?} → { status, branch, files } (optimize; the best branch by default)
   //   GET  /api/sessions/:id/lab/report?run=&format=md|json → Markdown text, or the JSON report (masked)
+  //   GET  /api/sessions/:id/lab/evidence/:evId/image?run=  → PNG/JPEG image for gui_screenshot evidence (non-sensitive)
+  const lbImg = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab\/evidence\/([A-Za-z0-9_-]{1,64})\/image$/);
+  if (lbImg && m === 'GET' && store.lab) {
+    const [, id, evId] = lbImg;
+    const s = store.get(id);
+    const img = store.lab.evidenceImage(s.id, url.searchParams.get('run') || null, evId);
+    if (!img) return sendJson(res, 404, { error: 'evidence image not found' });
+    res.writeHead(200, {
+      'Content-Type': img.mimeType,
+      'Content-Length': String(img.bytes.length),
+      'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    });
+    return res.end(img.bytes);
+  }
   const lbStop = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab\/branches\/([\w-]{1,40})\/stop$/);
   if (lbStop && m === 'POST' && store.lab) {
     const [, id, branchId] = lbStop;

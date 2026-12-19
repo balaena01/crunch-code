@@ -3085,6 +3085,9 @@ class AssistantView {
       case 'lab.tamper':
         this.swLine(t('orch.lab.tamper', { branch: ev.branch || '', files: (ev.changed || []).join(', ') || '-' }), 'k-check s-failed', ev);
         return;
+      case 'lab.scope_denied':
+        this.swLine(t('orch.lab.scopeDenied', { kind: ev.kind || 'scope', target: ev.target || '-', reason: ev.reason || 'scope_denied' }), 'k-check s-failed', ev);
+        return;
       case 'lab.tasting':
         this.swLine(t('orch.lab.tasting', { gen: ev.gen || 0, summary: String(ev.feedback || '').replace(/\s+/g, ' ').slice(0, 120) }), 'k-criteria-item', ev);
         return;

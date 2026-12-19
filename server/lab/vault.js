@@ -16,8 +16,8 @@ const clip = (s, n) => {
   const a = Array.from(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
   return a.length > n ? `${a.slice(0, n - 1).join('')}…` : a.join('');
 };
-const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9_./-]+/g, ' ').trim();
-const tokensOf = (s) => [...new Set(norm(s).split(/\s+/).filter((w) => w.length >= 3))];
+const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}_./-]+/gu, ' ').trim();
+const tokensOf = (s) => [...new Set(norm(s).split(/\s+/).filter((w) => w.length >= 2))];
 
 const FILE_EXTS = '(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|rb|java|php|c|cc|cpp|h|hpp|cs|sql|sh|bash|ps1|json|yaml|yml|toml|xml|html|css|md|lean)';
 const FILE_PATH_RE = new RegExp(`(?:^|[\\s(\\[{\`'"=:,])(\\.?\\/?(?:[a-zA-Z0-9_.-]+[\\\\/])*[a-zA-Z0-9_.-]+\\.${FILE_EXTS})(?=$|[\\s)\\]}\`'"=:;#?,])`, 'g');
@@ -29,6 +29,8 @@ const SURFACE_STOP = new Set([
   'function', 'method', 'handler', 'endpoint', 'route', 'routes', 'server', 'client', 'request', 'response',
   'default', 'value', 'values', 'input', 'output', 'param', 'params', 'query', 'body', 'header', 'headers',
   'check', 'parse', 'read', 'write', 'data', 'json', 'http', 'https', 'node', 'index', 'main', 'mock', 'audit',
+  'auth', 'user', 'users', 'name', 'names', 'path', 'paths', 'proxy', 'text', 'string', 'args', 'item', 'items',
+  'list', 'type', 'mode', 'state', 'result', 'config', 'option', 'options', 'admin', 'login', 'token',
 ]);
 
 // Cross-language (English + Japanese) canonical defect families for Lit novelty duplicate matching.
@@ -50,6 +52,27 @@ const DEFECT_FAMILIES = [
   ['deserialization', /deseriali[sz]|デシリアライズ/i],
   ['null-crash', /null[\s_-]*(?:deref|pointer|ref)|typeerror|unhandled[\s_-]*reject|uncaught[\s_-]*exception|ヌル参照|未処理例外|クラッシュ/i],
 ];
+
+const CONCRETE_ERROR_EXPECT_RE = /(?:\b(?:range|type|syntax|reference|uri|eval|assertion|internal|aggregate|system|dom|runtime|value|key|index|attribute|zero\s*division|memory|overflow|timeout|permission|security|sql|parse|validation)error\b|\berr_[a-z0-9_]{3,}\b|\b(?:invalid\s+\w+|cannot\s+\w+|unable\s+to\s+\w+|failed\s+to\s+\w+|maximum\s+call\s+stack|out\s+of\s+(?:bounds|range|memory)|stack\s+overflow|division\s+by\s+zero|null\s+pointer|segmentation\s+fault|assertion\s+failed|uncaught\s+\w+error|unhandled\s+\w+|panic:|traceback)\b)/i;
+const GENERIC_EXPECT_RE = /^(?:reproduced|bug[\s_-]*reproduced|poc[\s_-]*(?:ok|pass|success)|error[\s_-]*occurred|exit[\s_-]*code[\s:]*\d+|http[\s/]*\d{3}|status[\s:]*\d{3}|test[\s_-]*failed|unexpected[\s_-]*error|error|failed|crash|exception)$/i;
+const ENTRY_FILE_RE = /(?:^|\/)(?:bin\/[^/]+|(?:cli|index|main|app|server)\.(?:[cm]?js|ts|py))$/i;
+
+// Normalize a concrete error expect string for strict same-root-cause dedupe; returns '' if too short or generic.
+export function normalizeExpectForDedupe(raw) {
+  const cleaned = String(raw || '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, '')
+    .trim()
+    .toLowerCase();
+  if (cleaned.length < 14) return '';
+  if (GENERIC_EXPECT_RE.test(cleaned)) return '';
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length < 2 && !/\berr_[a-z0-9_]{4,}\b/i.test(cleaned)) return '';
+  if (!CONCRETE_ERROR_EXPECT_RE.test(cleaned)) return '';
+  return cleaned;
+}
 
 export function extractSurfaceSignature(item = {}) {
   const surface = String(item.targetSurface || item.provenance?.targetSurface || '');
@@ -102,16 +125,13 @@ const overlap = (a, b) => {
   return out;
 };
 
+// Exact normalized relative path overlap only so unrelated index.js and src/a/index.js never collide.
 const fileOverlap = (a, b) => {
   const out = [];
   for (const x of a) {
-    for (const y of b) {
-      if (x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`)) {
-        out.push(x.length >= y.length ? x : y);
-      }
-    }
+    if (b.has(x)) out.push(x);
   }
-  return [...new Set(out)];
+  return out;
 };
 
 // Default offline-safe search adapter over an existing crunch-search Library (server/search/library.js): reads only
@@ -267,26 +287,26 @@ export class ReferenceVault {
     return { allowed: true, fetched: added, entries: this.entries.slice() };
   }
 
-  // Match a candidate claim against existing findings (duplicate) and Reference Vault entries (known_spec).
-  // If driver.lit is provided, lets the Lit lens judge against vault entries too (fail-safe: falls back to local match).
-  async checkNovelty({ claim, findings = [], driver = null, branch = null, goal = '', track = 'audit', signal = null } = {}) {
-    if (!claim) return { novelty: 'novel', reason: 'no claim to compare', vaultIds: [], checkedBy: 'vault' };
+  // Synchronous duplicate check against verified findings (used both in Stage 1 checkNovelty and atomically before
+  // Stage 6 gate.promote so parallel branches in the same generation cannot double-count the same root cause).
+  checkDuplicate(claim, findings = [], { track = 'audit' } = {}) {
+    if (!claim) return null;
     const claimSurf = norm(claim.targetSurface);
     const claimTag = norm(claim.approachTag);
     const claimTitle = norm(claim.title);
-
-    // 1. Duplicate check against already-recorded verified findings
     const claimSig = track === 'optimize' ? null : extractSurfaceSignature(claim);
     const claimFams = track === 'optimize' ? null : defectFamiliesOf(claim);
     const claimRepro = norm(claim.repro || claim.reproPath || '');
+    const claimExpect = track === 'optimize' ? '' : normalizeExpectForDedupe(claim.expect || '');
     const isMultiChain = Array.isArray(claim.chainedFrom) && claim.chainedFrom.length >= 2;
+
     for (const f of findings) {
-      if (f.state !== 'verified') continue;
+      if (!f || f.state !== 'verified') continue;
       const fSurf = norm(f.targetSurface || f.provenance?.targetSurface || '');
       const fTag = norm(f.approachTag || f.provenance?.approachTag || '');
       const fTitle = norm(f.title || '');
-      const sameSurfaceAndTag = claimSurf && fSurf && claimSurf === fSurf && claimTag && fTag && claimTag === fTag;
-      const sameTitle = claimTitle && fTitle && claimTitle === fTitle && (!claimSurf || !fSurf || claimSurf === fSurf);
+      const sameSurfaceAndTag = !!(claimSurf && fSurf && claimSurf === fSurf && claimTag && fTag && claimTag === fTag);
+      const sameTitle = !!(claimTitle && fTitle && claimTitle === fTitle && (!claimSurf || !fSurf || claimSurf === fSurf));
       if (track === 'optimize') {
         if (sameSurfaceAndTag && sameTitle) {
           return {
@@ -297,8 +317,28 @@ export class ReferenceVault {
             checkedBy: 'vault',
           };
         }
-      } else {
-        if (sameSurfaceAndTag || sameTitle) {
+        continue;
+      }
+      const fSig = extractSurfaceSignature(f);
+      const fFams = defectFamiliesOf(f);
+      const sharedFiles = fileOverlap(claimSig.files, fSig.files);
+      const sharedSymbols = overlap(claimSig.symbols, fSig.symbols);
+      const sharedEndpoints = overlap(claimSig.endpoints, fSig.endpoints);
+      const sharedFams = overlap(claimFams, fFams);
+      const fRepro = norm(f.reproPath || f.repro || '');
+      const sameRepro = !!(claimRepro && fRepro && claimRepro === fRepro);
+      const fExpect = normalizeExpectForDedupe(f.expect || '');
+      const distinctConcreteErrors = !!(claimExpect && fExpect && claimExpect !== fExpect);
+      const disjointExplicitSymbols = claimSig.symbols.size > 0 && fSig.symbols.size > 0 && sharedSymbols.length === 0;
+      const disjointExplicitFiles = claimSig.files.size > 0 && fSig.files.size > 0 && sharedFiles.length === 0;
+
+      if (sameSurfaceAndTag || sameTitle) {
+        // Avoid false merges when concrete error outputs, explicit files, or explicit functions disagree.
+        const blockedByConflict =
+          (distinctConcreteErrors && !sameRepro) ||
+          (disjointExplicitSymbols && !(sameSurfaceAndTag && sameRepro)) ||
+          (disjointExplicitFiles && !(sameSurfaceAndTag && sameRepro));
+        if (!blockedByConflict) {
           return {
             novelty: 'duplicate',
             reason: `duplicates verified finding ${f.id} (${clip(f.title, 80)})`,
@@ -307,26 +347,34 @@ export class ReferenceVault {
             checkedBy: 'vault',
           };
         }
-        // Cross-language & paraphrased same-root-cause duplicate filter (e.g. EN vs JA on same file/function + defect family)
-        if (!isMultiChain) {
-          const fSig = extractSurfaceSignature(f);
-          const fFams = defectFamiliesOf(f);
-          const sharedFiles = fileOverlap(claimSig.files, fSig.files);
-          const sharedSymbols = overlap(claimSig.symbols, fSig.symbols);
-          const sharedEndpoints = overlap(claimSig.endpoints, fSig.endpoints);
-          const sharedFams = overlap(claimFams, fFams);
-          const sameExactSurf = !!(claimSurf && fSurf && claimSurf === fSurf);
-          const sameLocation =
-            sameExactSurf ||
-            (sharedFiles.length > 0 && sharedSymbols.length > 0) ||
-            sharedEndpoints.length > 0;
-          const fRepro = norm(f.reproPath || f.repro || '');
-          const sameRepro = !!(claimRepro && fRepro && claimRepro === fRepro);
-          if (sameLocation && (sharedFams.length > 0 || sameRepro)) {
-            const detail = sharedFams.length ? `same surface & defect class (${sharedFams[0]})` : 'same surface & reproduction';
+      }
+      if (!isMultiChain) {
+        const sameExactSurf = !!(claimSurf && fSurf && claimSurf === fSurf);
+        const sameLocation =
+          (sameExactSurf && !disjointExplicitSymbols && !disjointExplicitFiles) ||
+          (sharedFiles.length > 0 && sharedSymbols.length > 0) ||
+          sharedEndpoints.length > 0;
+        if (sameLocation && ((sharedFams.length > 0 && !distinctConcreteErrors) || sameRepro)) {
+          const detail = sharedFams.length ? `same surface & defect class (${sharedFams[0]})` : 'same surface & reproduction';
+          return {
+            novelty: 'duplicate',
+            reason: `duplicates verified finding ${f.id} (${detail}: ${clip(f.title, 80)})`,
+            duplicateOf: f.id,
+            vaultIds: [],
+            checkedBy: 'vault',
+          };
+        }
+        // Strict same-root-cause dedupe for parallel branches reporting the same crash/error on a shared source file
+        // with slightly different targetSurface wording or repro inputs (e.g. src/padLines.js + RangeError: Invalid string length).
+        if (claimExpect && fExpect && claimExpect === fExpect && sharedFiles.length > 0) {
+          const onlyEntryShared = sharedFiles.every((sf) => ENTRY_FILE_RE.test(sf));
+          const claimNonEntry = [...claimSig.files].filter((x) => !ENTRY_FILE_RE.test(x));
+          const fNonEntry = [...fSig.files].filter((x) => !ENTRY_FILE_RE.test(x));
+          const distinctSourceFiles = onlyEntryShared && claimNonEntry.length > 0 && fNonEntry.length > 0;
+          if (!distinctSourceFiles && !disjointExplicitSymbols) {
             return {
               novelty: 'duplicate',
-              reason: `duplicates verified finding ${f.id} (${detail}: ${clip(f.title, 80)})`,
+              reason: `duplicates verified finding ${f.id} (same source file ${sharedFiles[0]} & concrete error: ${clip(f.title, 80)})`,
               duplicateOf: f.id,
               vaultIds: [],
               checkedBy: 'vault',
@@ -335,6 +383,18 @@ export class ReferenceVault {
         }
       }
     }
+    return null;
+  }
+
+  // Match a candidate claim against existing findings (duplicate) and Reference Vault entries (known_spec).
+  // If driver.lit is provided, lets the Lit lens judge against vault entries too (fail-safe: falls back to local match).
+  async checkNovelty({ claim, findings = [], driver = null, branch = null, goal = '', track = 'audit', signal = null } = {}) {
+    if (!claim) return { novelty: 'novel', reason: 'no claim to compare', vaultIds: [], checkedBy: 'vault' };
+    const claimSurf = norm(claim.targetSurface);
+
+    // 1. Duplicate check against already-recorded verified findings
+    const dup = this.checkDuplicate(claim, findings, { track });
+    if (dup) return dup;
 
     // 2. Reference Vault match (known_spec / documented intended behaviour)
     const claimTokens = new Set(tokensOf(`${claim.title || ''} ${claim.summary || ''} ${claim.targetSurface || ''} ${claim.approachTag || ''}`));

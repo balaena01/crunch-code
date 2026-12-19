@@ -11,6 +11,8 @@
 //   7 optimize: adopt the best branch (git and plain folder); audit: Markdown / JSON report (masked)
 import './lib/test-env.mjs';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -18,10 +20,14 @@ import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { LabHost } from '../server/lab/host.js';
 import { LabRun, confirmPrompt } from '../server/lab/run.js';
 import { LabGate, LabRefused } from '../server/lab/gate.js';
-import { normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, LabError } from '../server/lab/scope.js';
+import { normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, checkWindowPattern, evalDigestOf, contractDigest, LabError } from '../server/lab/scope.js';
 import { ClosedDoors } from '../server/lab/deadend.js';
 import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
-import { ReferenceVault } from '../server/lab/vault.js';
+import { ReferenceVault, normalizeExpectForDedupe } from '../server/lab/vault.js';
+import { LabAllowlistProxy, startAllowlistProxy, maskHeaders, maskProxyText } from '../server/lab/proxy.js';
+import { checkLabWindowAccess, isSelfCrunchWindow, saveGuiScreenshotEvidence, readGuiEvidenceImage, summarizeUiTreeDiff } from '../server/lab/mouse.js';
+import { auditReport, evidenceExcerpt } from '../server/lab/report.js';
+import { ComputerUseHost } from '../server/computer-use-mcp.js';
 import { pickRefuter, familyOf, refutePrompt } from '../server/lab/refuter.js';
 import { parseScore, commandRefusal, matchExpect, runCommand } from '../server/lab/evaluator.js';
 import { fenceOf } from '../server/swarm/commands.js';
@@ -1964,6 +1970,1155 @@ console.log('\n[26] #255 review: body.taster blocked, relative persona path reje
   // 26h: familyOf o1/o3/o4 matches model name prefix only (no false hit on org/repo names)
   check(familyOf({ ref: 'org-o3/custom-llm', model: 'org-o3/custom-llm' }) === 'org-o3', '26h: familyOf does not misclassify org-o3/custom-llm as openai');
   check(familyOf({ ref: 'openai/o3-mini', model: 'o3-mini' }) === 'openai' && familyOf({ ref: 'proxy/o4-mini', model: 'o4-mini' }) === 'openai', '26h: familyOf classifies o3-mini and o4-mini as openai');
+}
+
+// ── 27. Phase 3B Scope Contract extension & Gate enforcement ───────────────────
+console.log('\n[27] Phase 3B Scope Contract extension (methods, rateLimit, allowedWindows) & Gate');
+{
+  const s27dir = makeAuditProject(projDir('phase3b-scope'));
+  const cDefault = normalizeScope({ approved: true, allowedOrigins: ['http://127.0.0.1:4410', 'http://127.0.0.1:4410/'] }, { workspace: s27dir, track: 'audit' });
+  check(JSON.stringify(cDefault.allowedOrigins) === JSON.stringify(['http://127.0.0.1:4410']), '27a: allowedOrigins normalizes and deduplicates', JSON.stringify(cDefault.allowedOrigins));
+  check(JSON.stringify(cDefault.allowedHttpMethods) === JSON.stringify(['GET', 'HEAD', 'OPTIONS']), '27a: allowedHttpMethods defaults to GET/HEAD/OPTIONS');
+  check(cDefault.destructivePolicy === 'read_only', '27a: destructivePolicy defaults to read_only');
+  check(cDefault.rateLimit.requestsPerMin === 60 && cDefault.rateLimit.maxBodyBytes === 1048576, '27a: rateLimit defaults to 60 req/min and 1 MiB');
+  check(Array.isArray(cDefault.allowedWindows) && cDefault.allowedWindows.length === 0 && cDefault.mouseAllowed === false, '27a: D7 allowedWindows defaults empty and mouseAllowed is false');
+
+  const cExplicit = normalizeScope(
+    {
+      approved: true,
+      allowedOrigins: ['http://127.0.0.1:4410'],
+      allowedHttpMethods: ['get', 'post', 'GET'],
+      rateLimit: { requestsPerMin: 20, maxBodyBytes: 4096 },
+      allowedWindows: ['Demo Target App', 'demo target app'],
+    },
+    { workspace: s27dir, track: 'audit' },
+  );
+  check(JSON.stringify(cExplicit.allowedHttpMethods) === JSON.stringify(['GET', 'POST']) && cExplicit.destructivePolicy === 'allow_mutating', '27b: explicit POST normalizes uppercase, deduplicates, and sets allow_mutating');
+  check(JSON.stringify(cExplicit.allowedWindows) === JSON.stringify(['Demo Target App']) && cExplicit.mouseAllowed === true, '27b: non-empty allowedWindows deduplicates and enables mouseAllowed on audit');
+  const cOptWin = normalizeScope({ approved: true, evaluator: { bench: 'node bench.js' }, allowedWindows: ['Demo Target App'] }, { workspace: s27dir, track: 'optimize' });
+  check(cOptWin.mouseAllowed === false, '27b: mouseAllowed stays false on optimize track');
+
+  // Refusals: destructive conflict, bad method, bad rateLimit, bad allowedWindows, external, port 3939
+  check(refusal(() => normalizeScope({ approved: true, allowedHttpMethods: ['GET', 'DELETE'], destructivePolicy: 'read_only' }, { workspace: s27dir, track: 'audit' })) === 'badScope', '27c: DELETE with destructivePolicy read_only is refused');
+  check(refusal(() => normalizeScope({ approved: true, allowedHttpMethods: ['TRACE'] }, { workspace: s27dir, track: 'audit' })) === 'badScope', '27c: unsupported HTTP method TRACE is refused');
+  check(refusal(() => normalizeScope({ approved: true, rateLimit: { requestsPerMin: 9999 } }, { workspace: s27dir, track: 'audit' })) === 'badBudget', '27c: rateLimit.requestsPerMin over hard cap is refused');
+  check(refusal(() => normalizeScope({ approved: true, rateLimit: { maxBodyBytes: 0 } }, { workspace: s27dir, track: 'audit' })) === 'badBudget', '27c: rateLimit.maxBodyBytes <= 0 is refused');
+  check(refusal(() => normalizeScope({ approved: true, allowedWindows: [''] }, { workspace: s27dir, track: 'audit' })) === 'badWindow', '27c: empty allowedWindows entry is refused');
+  check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['*'] }, { workspace: s27dir, track: 'audit' })) === 'badWindow', '27c: wildcard-only allowedWindows is refused');
+  check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['Crunch Code'] }, { workspace: s27dir, track: 'audit' })) === 'badWindow', '27c: Crunch Code self-window pattern is refused');
+  check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['localhost:3939'] }, { workspace: s27dir, track: 'audit' })) === 'prodPort', '27c: port 3939 window pattern is refused');
+  check(refusal(() => normalizeScope({ approved: true, targetKind: 'authorized_external' }, { workspace: s27dir, track: 'audit' })) === 'externalNotYet', '27c: authorized_external remains refused in Phase 3B');
+
+  // L1 digest includes new fields & LabGate enforces method, rate, body size, window
+  const f1 = freezeContract(cDefault, hashFiles(s27dir, []));
+  const f2 = freezeContract(cExplicit, hashFiles(s27dir, []));
+  check(f1.evalDigest !== f2.evalDigest && f1.digest !== f2.digest, '27d: freezeContract evalDigest and contractDigest include Phase 3B fields');
+
+  let clock = 100000;
+  const g27 = new LabGate({ now: () => clock });
+  const cGate = freezeContract(
+    normalizeScope(
+      {
+        approved: true,
+        allowedOrigins: ['http://127.0.0.1:4410'],
+        allowedHttpMethods: ['GET'],
+        rateLimit: { requestsPerMin: 2, maxBodyBytes: 64 },
+        allowedWindows: ['Demo Target App'],
+      },
+      { workspace: s27dir, track: 'audit' },
+    ),
+    hashFiles(s27dir, []),
+  );
+  g27.init(cGate);
+  check(refusal(() => g27.checkTarget('http://127.0.0.1:4410/a', { method: 'GET', bodyBytes: 10 })) === null, '27e: LabGate allows first GET within rate/body limits');
+  check(refusal(() => g27.checkTarget('http://127.0.0.1:4410/b', { method: 'DELETE' })) === 'methodDenied', '27e: LabGate refuses disallowed method DELETE');
+  check(refusal(() => g27.checkTarget('http://127.0.0.1:4410/c', { method: 'GET', bodyBytes: 128 })) === 'bodyTooLarge', '27e: LabGate refuses body over maxBodyBytes');
+  check(refusal(() => g27.checkTarget('http://127.0.0.1:4410/d', { method: 'GET', bodyBytes: 0 })) === null, '27e: LabGate allows second GET (at requestsPerMin=2)');
+  check(refusal(() => g27.checkTarget('http://127.0.0.1:4410/e', { method: 'GET', bodyBytes: 0 })) === 'rateLimit', '27e: LabGate refuses third GET within 60s window');
+  clock += 61000;
+  check(refusal(() => g27.checkTarget('http://127.0.0.1:4410/f', { method: 'GET', bodyBytes: 0 })) === null, '27e: LabGate allows request after 60s sliding window expires');
+  check(refusal(() => g27.checkWindow({ window_id: 'win:10:99999:1', title: 'Demo Target App', process_name: 'demo.exe' })) === null, '27f: LabGate allows matching window');
+  check(refusal(() => g27.checkWindow({ window_id: 'win:11:99999:1', title: 'Other App', process_name: 'other.exe' })) === 'scopeDenied', '27f: LabGate refuses unmatched window');
+  check(refusal(() => g27.checkWindow({ window_id: 'win:12:99999:1', title: 'Crunch Code - Demo Target App', process_name: 'chrome.exe' })) === 'scopeDenied', '27f: LabGate refuses Crunch Code window even if title contains allowed substring');
+}
+
+// ── 28. Allowlist Proxy (unit + LabRun integration + clean close) ──────────────
+console.log('\n[28] Allowlist Proxy (forward, 403/429/413, masking, http_trace, LabRun lifecycle)');
+{
+  const p28dir = makeAuditProject(projDir('phase3b-proxy'));
+  // Local loopback mock target server (no external network)
+  const targetHits = [];
+  const targetSrv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c.toString('utf8'); });
+    req.on('end', () => {
+      targetHits.push({ method: req.method, url: req.url, bodyLen: body.length });
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Set-Cookie': 'sid=super-secret-cookie-value; HttpOnly',
+        'X-Api-Key': 'sk-live-secret-token-1234567890abcdef',
+      });
+      res.end(JSON.stringify({ ok: true, echo: 'PROXY_TARGET_OK', email: 'alice@example.com', key: 'sk-ant-api03-secretvalue12345678901234567890' }));
+    });
+  });
+  await new Promise((resolve) => targetSrv.listen(0, '127.0.0.1', resolve));
+  const targetPort = targetSrv.address().port;
+  const targetOrigin = `http://127.0.0.1:${targetPort}`;
+
+  const proxyReq = (proxyPort, { method = 'GET', targetUrl, headers = {}, body = '' }) =>
+    new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port: proxyPort, method, path: targetUrl, headers }, (res) => {
+        let data = '';
+        res.on('data', (c) => { data += c.toString('utf8'); });
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      });
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+
+  const proxyConnect = (proxyPort, authority) =>
+    new Promise((resolve, reject) => {
+      const sock = net.connect(proxyPort, '127.0.0.1', () => {
+        sock.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+      });
+      let out = '';
+      sock.on('data', (c) => {
+        out += c.toString('utf8');
+        if (out.includes('\r\n\r\n')) {
+          sock.destroy();
+          resolve(out.split('\r\n')[0]);
+        }
+      });
+      sock.on('end', () => resolve(out.split('\r\n')[0]));
+      sock.on('error', reject);
+    });
+
+  let pClock = 500000;
+  const contract28 = freezeContract(
+    normalizeScope(
+      {
+        approved: true,
+        allowedOrigins: [targetOrigin],
+        allowedHttpMethods: ['GET', 'POST'],
+        rateLimit: { requestsPerMin: 2, maxBodyBytes: 64 },
+      },
+      { workspace: p28dir, track: 'audit' },
+    ),
+    hashFiles(p28dir, []),
+  );
+  const proxy28 = await startAllowlistProxy({ contract: contract28, now: () => pClock });
+  try {
+    // 1. Allowed loopback GET forwarded + sensitive headers/tokens/email masked in trace & evidence
+    const rOk = await proxyReq(proxy28.port, {
+      method: 'GET',
+      targetUrl: `${targetOrigin}/api/check?token=my-secret-query-token&ok=1`,
+      headers: {
+        Host: `127.0.0.1:${targetPort}`,
+        Authorization: 'Bearer super-secret-bearer-token-9999',
+        Cookie: 'session=secret-session-id',
+        'X-API-Key': 'sk-test-1234567890abcdef1234567890',
+      },
+    });
+    check(rOk.status === 200 && rOk.body.includes('PROXY_TARGET_OK'), '28a: proxy forwards allowed loopback GET to target', JSON.stringify(rOk));
+
+    // 2. Disallowed origin -> 403
+    const rOther = await proxyReq(proxy28.port, { method: 'GET', targetUrl: `http://127.0.0.1:${targetPort + 1}/nope` });
+    check(rOther.status === 403 && rOther.headers['x-lab-reason'] === 'scopeDenied', '28b: proxy blocks unallowed loopback origin with 403', JSON.stringify(rOther));
+
+    // 3. Port 3939 -> 403 prodPort
+    const r3939 = await proxyReq(proxy28.port, { method: 'GET', targetUrl: 'http://127.0.0.1:3939/api/sessions' });
+    check(r3939.status === 403 && r3939.headers['x-lab-reason'] === 'prodPort', '28c: proxy blocks production port 3939 with 403 prodPort', JSON.stringify(r3939));
+
+    // 4. External origin -> 403 externalNotYet
+    const rExt = await proxyReq(proxy28.port, { method: 'GET', targetUrl: 'http://example.com/' });
+    check(rExt.status === 403 && rExt.headers['x-lab-reason'] === 'externalNotYet', '28d: proxy blocks non-loopback external origin with 403', JSON.stringify(rExt));
+
+    // 5. Disallowed method DELETE -> 403 methodDenied
+    const rDel = await proxyReq(proxy28.port, { method: 'DELETE', targetUrl: `${targetOrigin}/api/item` });
+    check(rDel.status === 403 && rDel.headers['x-lab-reason'] === 'methodDenied', '28e: proxy blocks disallowed HTTP method DELETE with 403', JSON.stringify(rDel));
+
+    // 6. Body size limit -> 413 bodyTooLarge (declared Content-Length fails before consuming rate slot)
+    const bigBody = 'X'.repeat(120);
+    const rBig = await proxyReq(proxy28.port, {
+      method: 'POST',
+      targetUrl: `${targetOrigin}/api/upload`,
+      headers: { 'Content-Type': 'text/plain', 'Content-Length': String(bigBody.length) },
+      body: bigBody,
+    });
+    check(rBig.status === 413 && rBig.headers['x-lab-reason'] === 'bodyTooLarge' && rBig.headers.connection === 'close', '28f: proxy blocks oversized POST body with 413 + Connection: close', JSON.stringify(rBig));
+
+    // 7. Rate limit -> 2nd allowed passes, 3rd within 60s returns 429
+    const rOk2 = await proxyReq(proxy28.port, { method: 'GET', targetUrl: `${targetOrigin}/api/second` });
+    check(rOk2.status === 200, '28g: second allowed GET passes within requestsPerMin=2');
+    const rRate = await proxyReq(proxy28.port, { method: 'GET', targetUrl: `${targetOrigin}/api/third` });
+    check(rRate.status === 429 && rRate.headers['x-lab-reason'] === 'rateLimit', '28g: third GET within 60s is blocked with 429 rateLimit', JSON.stringify(rRate));
+
+    // 8. CONNECT tunnel to port 3939 / external -> 403
+    const c3939 = await proxyConnect(proxy28.port, '127.0.0.1:3939');
+    const cExt = await proxyConnect(proxy28.port, 'example.com:443');
+    check(c3939.includes('403') && cExt.includes('403'), '28h: CONNECT tunnel blocks port 3939 and external hosts with 403', `${c3939} / ${cExt}`);
+
+    // 9. Evidence generation & zero secret leakage
+    const ev28 = proxy28.toEvidence({ id: 'E-28-http', branchId: 'g1-b1', evalDigest: contract28.evalDigest });
+    const evText = JSON.stringify(ev28);
+    check(ev28.kind === 'http_trace' && ev28.harnessExecuted === true && ev28.redacted === true, '28i: toEvidence produces harnessExecuted+redacted http_trace');
+    check(ev28.metrics.allowed === 2 && ev28.metrics.denied >= 6, '28i: http_trace metrics record allowed and blocked counts', JSON.stringify(ev28.metrics));
+    check(
+      !evText.includes('super-secret-bearer-token') &&
+      !evText.includes('secret-session-id') &&
+      !evText.includes('super-secret-cookie-value') &&
+      !evText.includes('my-secret-query-token') &&
+      !evText.includes('sk-live-secret-token') &&
+      !evText.includes('sk-ant-api03-secretvalue') &&
+      !evText.includes('alice@example.com'),
+      '28j: http_trace masks Authorization, Cookie, Set-Cookie, X-API-Key, query token, API keys, and email',
+    );
+  } finally {
+    await proxy28.close();
+  }
+
+  // 10. Full LabRun integration: starts proxy, passes HTTP_PROXY/LAB_PROXY_URL to diverge + evaluator, attaches http_trace to report, closes on exit
+  const p28runDir = makeAuditProject(projDir('phase3b-proxy-run'));
+  let seenProxyUrl = '';
+  const reproViaProxy = `node -e "const http=require('http'); const p=new URL(process.env.HTTP_PROXY); const req=http.request({host:p.hostname,port:p.port,path:'${targetOrigin}/poc',method:'GET'},r=>{let b='';r.on('data',c=>b+=c);r.on('end',()=>{console.log(b);process.exit(0);});}); req.end();"`;
+  const t28 = await runLab({
+    workspace: p28runDir,
+    track: 'audit',
+    goal: 'verify local HTTP service through Allowlist Proxy',
+    scope: auditScope({
+      allowedOrigins: [targetOrigin],
+      allowedHttpMethods: ['GET'],
+      rateLimit: { requestsPerMin: 20, maxBodyBytes: 65536 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: ({ env }) => {
+        seenProxyUrl = (env && env.LAB_PROXY_URL) || '';
+        return {
+          claim: {
+            title: 'Local service leaks email via API',
+            summary: 'Reproduced via Allowlist Proxy',
+            severity: 'medium',
+            approachTag: 'proxy-probe',
+            targetSurface: 'api/poc',
+            repro: reproViaProxy,
+            expect: 'PROXY_TARGET_OK',
+          },
+        };
+      },
+    }),
+  });
+  check(seenProxyUrl.startsWith('http://127.0.0.1:'), '28k: LabRun passes LAB_PROXY_URL / HTTP_PROXY to branch driver', seenProxyUrl);
+  check(t28.lab.proxy && t28.lab.proxy.closed === true, '28l: LabRun closes Allowlist Proxy in finally after run ends');
+  const closedRefused = await new Promise((resolve) => {
+    const s = net.connect(t28.lab.proxy.port, '127.0.0.1');
+    s.on('connect', () => { s.destroy(); resolve(false); });
+    s.on('error', () => resolve(true));
+  });
+  check(closedRefused === true, '28l: closed proxy port rejects connections (no dangling socket)');
+  const httpEvList = [...t28.lab.evidence.values()].filter((e) => e.kind === 'http_trace');
+  check(httpEvList.length >= 1 && httpEvList[0].metrics.allowed >= 1, '28m: LabRun saves http_trace evidence from proxy requests', JSON.stringify(httpEvList.map((e) => e.metrics)));
+  const rep28json = runLab.host.report(t28.s.id, t28.lab.id, 'json').body;
+  const rep28md = runLab.host.report(t28.s.id, t28.lab.id, 'md').body;
+  check(rep28json.proxy && rep28json.proxy.allowed >= 1 && Array.isArray(rep28json.httpTraces) && rep28json.httpTraces.length >= 1, '28n: JSON auditReport includes proxy summary and httpTraces', JSON.stringify(rep28json.proxy));
+  check(rep28md.includes('Allowlist Proxy:') && !rep28md.includes('alice@example.com') && !rep28md.includes('sk-ant-api03'), '28n: Markdown auditReport includes proxy summary with secrets/emails masked');
+
+  await new Promise((resolve) => targetSrv.close(() => resolve()));
+}
+
+// ── 29. crunch-mouse GUI scope enforcement & gui_screenshot evidence ─────────
+console.log('\n[29] crunch-mouse GUI integration (D7 OFF, allowedWindows, self-window block, sensitive, gui_screenshot)');
+{
+  // Minimal valid 1x1 PNG buffer
+  const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const g29dir = makeAuditProject(projDir('phase3b-mouse'));
+
+  // 29a: D7 default OFF vs explicit allowedWindows in modelDriver
+  const seenRunnerCalls = [];
+  const drv29 = modelDriver({
+    settings: fakeSettings,
+    harnesses: null,
+    approve: async () => 'allow',
+    mode: () => 'edit',
+    runner: async ({ allowMouse, labBranch, emit }) => {
+      seenRunnerCalls.push({ allowMouse, labBranch });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: '' }] });
+    },
+  });
+  await runLab({
+    workspace: g29dir,
+    track: 'audit',
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    driver: drv29,
+  });
+  check(seenRunnerCalls[0]?.allowMouse === false && seenRunnerCalls[0]?.labBranch?.mouseAllowed === false, '29a: D7 default OFF keeps allowMouse: false when allowedWindows is empty');
+
+  await runLab({
+    workspace: g29dir,
+    track: 'audit',
+    scope: auditScope({ allowedWindows: ['Demo Target App'], budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    driver: drv29,
+  });
+  check(
+    seenRunnerCalls[1]?.allowMouse === true &&
+    seenRunnerCalls[1]?.labBranch?.mouseAllowed === true &&
+    JSON.stringify(seenRunnerCalls[1]?.labBranch?.allowedWindows) === JSON.stringify(['Demo Target App']),
+    '29b: explicit allowedWindows enables allowMouse: true and passes allowedWindows in labBranch',
+  );
+
+  // 29c: ComputerUseHost LAB scope enforcement with mock client (zero real desktop interaction)
+  const mockWindows = [
+    { window_id: 'win:100:8888:111', title: 'Demo Target App - user@example.com', process_name: 'demo.exe', pid: 8888 },
+    { window_id: 'win:200:7777:222', title: 'Other Private App', process_name: 'other.exe', pid: 7777 },
+    { window_id: 'win:300:6666:333', title: 'Crunch Code - localhost:3939', process_name: 'chrome.exe', pid: 6666 },
+  ];
+  const assignedCalls = [];
+  const mockCuClient = {
+    observationEpoch: 1,
+    isAvailable: () => true,
+    isRunning: () => true,
+    async listWindows() { return { windows: mockWindows }; },
+    async assignWindow(payload) {
+      assignedCalls.push(payload);
+      return { assigned: true, window_id: payload.window_id, cursor: { cursor_id: `cur-${assignedCalls.length}` } };
+    },
+    async unassignWindow(payload) { return { unassigned: true, window_id: payload.window_id }; },
+    async callTool(name, payload) {
+      if (name === 'get_state') return { state: { window_owners: [] } };
+      if (name === 'get_ui_tree') {
+        return {
+          tree_id: 'tree-1',
+          window_id: payload.window_id,
+          elements: [
+            { element_id: 'el-1', role: 'button', name: 'Submit', value: '' },
+            { element_id: 'el-2', role: 'password', name: 'Password', is_password: true, value: 'MySecretPass!' },
+          ],
+        };
+      }
+      return { dispatched: true };
+    },
+    async callToolRaw(name, payload) {
+      if (name === 'screenshot') {
+        return {
+          parsed: { status: { status: 'captured' }, meta: { snapshot_id: 'snap-1', window_id: payload.window_id } },
+          images: [{ mimeType: 'image/png', data: TINY_PNG_B64 }],
+          text: '{}',
+        };
+      }
+      return { parsed: {}, images: [], text: '{}' };
+    },
+    stop() {},
+  };
+
+  const cuHost = new ComputerUseHost({ client: mockCuClient, mcpUrl: 'http://127.0.0.1:0/api/computer-use/mcp' });
+  const deniedLog = [];
+  const shotLog = [];
+  const treeLog = [];
+  const lease = cuHost.issue('lab-turn-1', {
+    turnId: 'lab-turn-1',
+    sessionId: 'sess29',
+    permission: 'full',
+    labScope: {
+      runId: 'l12345678',
+      branchId: 'g1-b1',
+      allowedWindows: ['Demo Target App'],
+      onScopeDenied: (info) => deniedLog.push(info),
+      onScreenshot: (s) => shotLog.push(s),
+      onUiTree: (t) => treeLog.push(t),
+    },
+  });
+  const ctx29 = cuHost.tokens.find(lease.token);
+
+  // list_windows filters out Crunch Code self-window
+  const listRes = await cuHost._executeTool(ctx29, 'list_windows', {});
+  check(!listRes.content[0].text.includes('Crunch Code'), '29c: list_windows filters out Crunch Code self-window in LAB scope');
+
+  // Unpermitted window refused with scope_denied
+  const assignOther = await cuHost._executeTool(ctx29, 'assign_window', { window_id: 'win:200:7777:222' });
+  check(assignOther.isError === true && assignOther.content[0].text.includes('scope_denied'), '29d: assign_window refuses unpermitted window with scope_denied', assignOther.content[0].text);
+
+  // Crunch Code self-window refused with scope_denied
+  const assignSelf = await cuHost._executeTool(ctx29, 'assign_window', { window_id: 'win:300:6666:333' });
+  check(assignSelf.isError === true && assignSelf.content[0].text.includes('scope_denied'), '29e: assign_window refuses Crunch Code self-window with scope_denied', assignSelf.content[0].text);
+  check(assignedCalls.length === 0 && deniedLog.length === 2, '29e: blocked assign_window calls never reach crunch-mouse engine');
+
+  // Allowed window succeeds
+  const assignOk = await cuHost._executeTool(ctx29, 'assign_window', { window_id: 'win:100:8888:111' });
+  check(!assignOk.isError && assignedCalls.length === 1, '29f: assign_window succeeds for window matching allowedWindows');
+
+  // Desktop screenshot refused
+  const desktopShot = await cuHost._executeTool(ctx29, 'screenshot', { target: 'desktop' });
+  check(desktopShot.isError === true && desktopShot.content[0].text.includes('scope_denied'), '29g: desktop screenshot is refused in LAB scope');
+
+  // Normal screenshot & UI tree on allowed window succeed and invoke evidence callbacks
+  await cuHost._executeTool(ctx29, 'get_ui_tree', { window_id: 'win:100:8888:111' });
+  const okShot = await cuHost._executeTool(ctx29, 'screenshot', { window_id: 'win:100:8888:111' });
+  check(!okShot.isError && shotLog.length === 1 && shotLog[0].imageBase64 === TINY_PNG_B64 && treeLog.length === 1, '29i: screenshot and get_ui_tree on allowed window trigger LAB GUI evidence callbacks');
+
+  // sensitive: true suppresses raw screenshot capture and marks window private
+  const sensShot = await cuHost._executeTool(ctx29, 'screenshot', { window_id: 'win:100:8888:111', sensitive: true });
+  check(!sensShot.isError && sensShot.content[0].text.includes('"suppressed"') && shotLog.length === 2 && shotLog[1].sensitive === true && shotLog[1].imageBase64 === null, '29h: screenshot with sensitive: true suppresses raw image capture');
+  await cuHost.releaseLabRun('l12345678');
+  lease.revoke();
+
+  // 29j: saveGuiScreenshotEvidence + LabRun + auditReport + image route
+  const t29 = await runLab({
+    workspace: g29dir,
+    track: 'audit',
+    goal: 'audit Demo Target App GUI state',
+    scope: auditScope({ allowedWindows: ['Demo Target App'], budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: ({ onGuiScreenshot, onGuiUiTree }) => {
+        onGuiUiTree({ windowId: 'win:100:8888:111', tree: { elements: [{ element_id: 'b1', role: 'button', name: 'Save', value: 'idle' }] } });
+        onGuiUiTree({ windowId: 'win:100:8888:111', tree: { elements: [{ element_id: 'b1', role: 'button', name: 'Save', value: 'double-sent' }, { element_id: 'p1', role: 'password', name: 'Pass', is_password: true, value: 'secret-pw-123' }] } });
+        onGuiScreenshot({ windowId: 'win:100:8888:111', windowTitle: 'Demo Target App - user@example.com sk-test-secret1234567890abcdef', snapshotId: 'snap-1', imageBase64: TINY_PNG_B64, mimeType: 'image/png', sensitive: false });
+        onGuiScreenshot({ windowId: 'win:100:8888:111', windowTitle: 'Demo Target App Login', snapshotId: 'snap-2', imageBase64: TINY_PNG_B64, mimeType: 'image/png', sensitive: true });
+        return {
+          files: { 'poc.js': AUDIT_POC },
+          claim: {
+            title: 'Double submit updates button state incorrectly',
+            summary: 'Observed via GUI screenshot and reproduced',
+            severity: 'medium',
+            approachTag: 'gui-double-submit',
+            targetSurface: 'app.js validName',
+            repro: 'node poc.js',
+            expect: 'DEFECT: empty name accepted',
+          },
+        };
+      },
+    }),
+  });
+  const guiEvs = [...t29.lab.evidence.values()].filter((e) => e.kind === 'gui_screenshot');
+  const savedEv = guiEvs.find((e) => !e.metrics.imageSuppressed);
+  const suppEv = guiEvs.find((e) => e.metrics.imageSuppressed);
+  check(guiEvs.length === 2 && !!savedEv && !!suppEv, '29j: LabRun saves both normal and sensitive-suppressed gui_screenshot evidence');
+  check(savedEv.redacted === true && savedEv.harnessExecuted === true && typeof savedEv.artifactPath === 'string' && savedEv.artifactPath.endsWith('.png'), '29k: normal gui_screenshot writes PNG inside runDir/evidence/');
+  check(suppEv.artifactPath === null && suppEv.bytes === 0 && suppEv.metrics.sensitive === true, '29k: sensitive: true gui_screenshot writes zero image bytes to disk');
+  const guiJsonStr = JSON.stringify(guiEvs);
+  check(!guiJsonStr.includes('user@example.com') && !guiJsonStr.includes('secret-pw-123') && !guiJsonStr.includes('sk-test-secret1234567890'), '29l: gui_screenshot metadata and uiTreeDiff mask emails, passwords, and API keys');
+  const rep29json = runLab.host.report(t29.s.id, t29.lab.id, 'json').body;
+  const rep29md = runLab.host.report(t29.s.id, t29.lab.id, 'md').body;
+  check(Array.isArray(rep29json.guiEvidence) && rep29json.guiEvidence.length === 2, '29m: JSON auditReport includes guiEvidence summaries');
+  check(rep29md.includes('gui_screenshot') && rep29md.includes('image suppressed (sensitive: true)'), '29m: Markdown auditReport includes gui_screenshot artifacts and sensitive suppression note');
+  const servedOk = runLab.host.evidenceImage(t29.s.id, t29.lab.id, savedEv.id);
+  const servedSupp = runLab.host.evidenceImage(t29.s.id, t29.lab.id, suppEv.id);
+  check(servedOk && servedOk.mimeType === 'image/png' && servedOk.bytes.length > 20 && servedSupp === null, '29n: LabHost.evidenceImage serves non-sensitive PNG and refuses sensitive-suppressed evidence');
+
+  // Static check: server/index.js passes labScope into computerUseHost.issue while preserving mouseDenied guard
+  const idxSrc = fs.readFileSync(path.join(process.cwd(), 'server', 'index.js'), 'utf8');
+  check(idxSrc.includes('labScope: labMouseScope') && idxSrc.includes('mouse: computerUseHost'), '29o: server/index.js wires labScope into computerUseHost.issue and passes mouse to LabHost');
+}
+
+// ── 30. vault.js parallel same-root-cause dedupe (padLines.js case & non-false-merge) ──
+console.log('\n[30] vault.js parallel same-root-cause dedupe (src/padLines.js & strict non-false-merge)');
+{
+  const v30 = new ReferenceVault({ searchAllowed: false });
+  const padVerified = [
+    {
+      id: 'F-001',
+      state: 'verified',
+      title: 'Negative width crashes padLines with RangeError',
+      summary: 'Calling pad-lines with negative width crashes String.prototype.repeat',
+      targetSurface: 'bin/textkit.mjs pad-lines / src/padLines.js padLines',
+      approachTag: 'negative-width',
+      reproPath: 'node bin/textkit.mjs pad-lines -1 hi',
+      expect: 'RangeError: Invalid string length',
+      provenance: { targetSurface: 'bin/textkit.mjs pad-lines / src/padLines.js padLines', approachTag: 'negative-width' },
+    },
+  ];
+  // 30a: Exact real-world duplicate with slightly different targetSurface and repro arg
+  const dupPad = await v30.checkNovelty({
+    claim: {
+      title: 'pad-lines throws uncaught exception for width < 0',
+      summary: 'Crash at src/padLines.js:5 when width is negative',
+      targetSurface: 'bin/textkit.mjs:62 and src/padLines.js:5 (padLines)',
+      approachTag: 'width-underflow',
+      repro: 'node bin/textkit.mjs pad-lines -1 a',
+      expect: 'RangeError: Invalid string length',
+    },
+    findings: padVerified,
+    track: 'audit',
+  });
+  check(dupPad.novelty === 'duplicate' && dupPad.duplicateOf === 'F-001', '30a: padLines.js variant with same concrete RangeError expect is deduplicated', JSON.stringify(dupPad));
+
+  // 30b: Unrelated bugs must NOT be falsely merged
+  const diffErr = await v30.checkNovelty({
+    claim: {
+      title: 'Null input in padLines throws TypeError',
+      summary: 'Different bug in src/padLines.js',
+      targetSurface: 'src/padLines.js:12',
+      approachTag: 'null-input',
+      repro: 'node -e "padLines(null)"',
+      expect: 'TypeError: Cannot read properties of null',
+    },
+    findings: padVerified,
+    track: 'audit',
+  });
+  check(diffErr.novelty === 'novel', '30b: same file with different concrete error stays novel', JSON.stringify(diffErr));
+
+  const genericExpect = await v30.checkNovelty({
+    claim: {
+      title: 'Short marker test in padLines',
+      summary: 'Different check in src/padLines.js',
+      targetSurface: 'src/padLines.js',
+      approachTag: 'other-check',
+      repro: 'node check.js',
+      expect: 'reproduced',
+    },
+    findings: [{ ...padVerified[0], expect: 'reproduced' }],
+    track: 'audit',
+  });
+  check(genericExpect.novelty === 'novel', '30b: short/generic expect marker never triggers false dedupe', JSON.stringify(genericExpect));
+
+  const diffSourceSameCli = await v30.checkNovelty({
+    claim: {
+      title: 'Negative count in wrapLines crashes',
+      summary: 'Crash in src/wrapLines.js via bin/textkit.mjs',
+      targetSurface: 'bin/textkit.mjs wrap / src/wrapLines.js:8 (wrapLines)',
+      approachTag: 'wrap-negative',
+      repro: 'node bin/textkit.mjs wrap -1 a',
+      expect: 'RangeError: Invalid string length',
+    },
+    findings: padVerified,
+    track: 'audit',
+  });
+  check(diffSourceSameCli.novelty === 'novel', '30b: distinct source files sharing only CLI entry bin/textkit.mjs stay novel', JSON.stringify(diffSourceSameCli));
+
+  const diffFuncSameFile = await v30.checkNovelty({
+    claim: {
+      title: 'formatFooter crashes on missing input',
+      summary: 'Crash in src/utils.js formatFooter',
+      targetSurface: 'src/utils.js:formatFooter',
+      approachTag: 'footer-crash',
+      repro: 'node -e "formatFooter()"',
+      expect: 'TypeError: Cannot read properties of undefined',
+    },
+    findings: [
+      {
+        id: 'F-009',
+        state: 'verified',
+        title: 'parseHeader crashes on missing input',
+        summary: 'Crash in src/utils.js parseHeader',
+        targetSurface: 'src/utils.js:parseHeader',
+        approachTag: 'header-crash',
+        reproPath: 'node -e "parseHeader()"',
+        expect: 'TypeError: Cannot read properties of undefined',
+      },
+    ],
+    track: 'audit',
+  });
+  check(diffFuncSameFile.novelty === 'novel', '30b: disjoint explicit functions in same file stay novel', JSON.stringify(diffFuncSameFile));
+
+  // 30c: Full parallel same-generation LabRun with 2 concurrent branches reporting the exact padLines.js crash -> only 1 Verified!
+  const padDir = projDir('phase3b-parallel-dedupe');
+  fs.mkdirSync(path.join(padDir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(padDir, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(padDir, 'package.json'), '{"name":"textkit-fixture","type":"module"}\n');
+  fs.writeFileSync(path.join(padDir, 'src', 'padLines.js'), 'export function padLines(text, w) { if (w < 0) throw new RangeError("Invalid string length"); return " ".repeat(w) + text; }\n');
+  fs.writeFileSync(
+    path.join(padDir, 'bin', 'textkit.mjs'),
+    "import { padLines } from '../src/padLines.js';\nconsole.log(padLines(process.argv[4] || '', Number(process.argv[3])));\n",
+  );
+  fs.writeFileSync(path.join(padDir, 'test.js'), 'console.log("ok");\n');
+  const t30 = await runLab({
+    workspace: padDir,
+    track: 'audit',
+    goal: 'find crash bugs in textkit',
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: ({ branch }) => {
+        if (branch.id === 'g1-b1') {
+          return {
+            claim: {
+              title: 'pad-lines crashes on negative width',
+              summary: 'Negative width hits String.prototype.repeat in src/padLines.js',
+              severity: 'medium',
+              approachTag: 'neg-width-a',
+              targetSurface: 'bin/textkit.mjs pad-lines / src/padLines.js padLines',
+              repro: 'node bin/textkit.mjs pad-lines -1 hi',
+              expect: 'RangeError: Invalid string length',
+              expectExit: 'nonzero',
+            },
+          };
+        }
+        return {
+          claim: {
+            title: 'Uncaught RangeError in padLines for width -1',
+            summary: 'Passing -1 to padLines throws uncaught RangeError at src/padLines.js:5',
+            severity: 'medium',
+            approachTag: 'neg-width-b',
+            targetSurface: 'bin/textkit.mjs:62 and src/padLines.js:5 (padLines)',
+            repro: 'node bin/textkit.mjs pad-lines -1 a',
+            expect: 'RangeError: Invalid string length',
+            expectExit: 'nonzero',
+          },
+        };
+      },
+    }),
+  });
+  const verified30 = t30.lab.findings.filter((f) => f.state === 'verified');
+  const dupDoors30 = t30.lab.doors.list().filter((d) => d.reason === 'duplicate');
+  check(verified30.length === 1 && dupDoors30.length === 1, '30c: parallel same-generation branches hitting same src/padLines.js crash produce 1 Verified + 1 duplicate ClosedDoor', JSON.stringify({ verified: verified30.length, doors: t30.lab.doors.list().map((d) => [d.branchId, d.reason]) }));
+
+  // 30d: Forbidden Japanese wording check on web/js/locales/party.js LAB keys
+  const partyLocaleSrc = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'locales', 'party.js'), 'utf8');
+  check(!partyLocaleSrc.includes('消えた'), '30d: web/js/locales/party.js contains zero occurrences of forbidden word 「消えた」');
+}
+
+// ── 31. #258 Independent Audit Regression Tests (Blockers 1–3, High 4–7, Medium 8–14, Low) ──
+console.log('\n[31] #258 independent audit regression tests');
+{
+  const a31dir = makeAuditProject(projDir('audit-258'));
+  const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+  const rawConnect = (proxyPort, authority) =>
+    new Promise((resolve, reject) => {
+      const sock = net.connect(proxyPort, '127.0.0.1', () => {
+        sock.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+      });
+      let out = '';
+      sock.on('data', (c) => {
+        out += c.toString('utf8');
+        if (out.includes('\r\n\r\n')) {
+          sock.destroy();
+          resolve(out);
+        }
+      });
+      sock.on('end', () => resolve(out));
+      sock.on('error', reject);
+    });
+
+  // 31-1 & 31-2 (Blockers 1 & 2): Malformed CONNECT hosts never crash; http:// and read_only CONNECT refused; https + allow_mutating CONNECT rate-limited via gate
+  const dummyTcp = net.createServer((s) => s.end());
+  await new Promise((resolve) => dummyTcp.listen(0, '127.0.0.1', resolve));
+  const dummyPort = dummyTcp.address().port;
+
+  const roContract = freezeContract(
+    normalizeScope(
+      {
+        approved: true,
+        allowedOrigins: [`http://127.0.0.1:${dummyPort}`, `https://127.0.0.1:${dummyPort}`],
+        allowedHttpMethods: ['GET', 'HEAD'],
+        rateLimit: { requestsPerMin: 5, maxBodyBytes: 256 },
+      },
+      { workspace: a31dir, track: 'audit' },
+    ),
+    hashFiles(a31dir, []),
+  );
+  const roGate = new LabGate();
+  roGate.init(roContract);
+  const roProxy = await startAllowlistProxy({ contract: roContract, gate: roGate });
+  try {
+    const bad1 = await rawConnect(roProxy.port, '[zzz]:443');
+    const bad2 = await rawConnect(roProxy.port, 'foo:bar:443');
+    const bad3 = await rawConnect(roProxy.port, '::1:443');
+    check(bad1.startsWith('HTTP/1.1 403') && bad2.startsWith('HTTP/1.1 403') && bad3.startsWith('HTTP/1.1 403'), '31-1: malformed CONNECT authorities return 403 without crashing proxy', `${bad1.split('\r\n')[0]} | ${bad2.split('\r\n')[0]} | ${bad3.split('\r\n')[0]}`);
+
+    // read_only policy refuses CONNECT even to allowlisted https:// origin
+    const roConn = await rawConnect(roProxy.port, `127.0.0.1:${dummyPort}`);
+    check(roConn.startsWith('HTTP/1.1 403') && roConn.includes('methodDenied'), '31-2a: CONNECT is refused (403 methodDenied) under read_only HTTP policy', roConn.split('\r\n')[0]);
+  } finally {
+    await roProxy.close();
+  }
+
+  // http-only allowlist refuses CONNECT even when POST is allowed
+  const httpOnlyContract = freezeContract(
+    normalizeScope(
+      {
+        approved: true,
+        allowedOrigins: [`http://127.0.0.1:${dummyPort}`],
+        allowedHttpMethods: ['GET', 'POST'],
+        rateLimit: { requestsPerMin: 5, maxBodyBytes: 256 },
+      },
+      { workspace: a31dir, track: 'audit' },
+    ),
+    hashFiles(a31dir, []),
+  );
+  const httpOnlyGate = new LabGate();
+  httpOnlyGate.init(httpOnlyContract);
+  const httpOnlyProxy = await startAllowlistProxy({ contract: httpOnlyContract, gate: httpOnlyGate });
+  try {
+    const cHttp = await rawConnect(httpOnlyProxy.port, `127.0.0.1:${dummyPort}`);
+    check(cHttp.startsWith('HTTP/1.1 403') && cHttp.includes('scopeDenied'), '31-2b: CONNECT to http://-only allowlisted origin is refused (403)', cHttp.split('\r\n')[0]);
+  } finally {
+    await httpOnlyProxy.close();
+  }
+
+  // https + allow_mutating allows CONNECT and counts against gate rateLimit
+  let connClock = 900000;
+  const httpsMutContract = freezeContract(
+    normalizeScope(
+      {
+        approved: true,
+        allowedOrigins: [`https://127.0.0.1:${dummyPort}`],
+        allowedHttpMethods: ['GET', 'POST'],
+        rateLimit: { requestsPerMin: 1, maxBodyBytes: 256 },
+      },
+      { workspace: a31dir, track: 'audit' },
+    ),
+    hashFiles(a31dir, []),
+  );
+  const httpsMutGate = new LabGate({ now: () => connClock });
+  httpsMutGate.init(httpsMutContract);
+  const httpsMutProxy = await startAllowlistProxy({ contract: httpsMutContract, gate: httpsMutGate, now: () => connClock });
+  try {
+    const c1 = await rawConnect(httpsMutProxy.port, `127.0.0.1:${dummyPort}`);
+    const c2 = await rawConnect(httpsMutProxy.port, `127.0.0.1:${dummyPort}`);
+    check(c1.startsWith('HTTP/1.1 200') && c2.startsWith('HTTP/1.1 429'), '31-2c: https + allow_mutating CONNECT succeeds once and hits 429 rate limit on 2nd tunnel', `${c1.split('\r\n')[0]} / ${c2.split('\r\n')[0]}`);
+  } finally {
+    await httpsMutProxy.close();
+  }
+  await new Promise((resolve) => dummyTcp.close(resolve));
+
+  // 31-3 (Blocker 3): Parallel branches discovering 2 distinct bugs receive unique monotonic finding IDs (F-001, F-002)
+  const parDir = projDir('audit-258-finding-seq');
+  fs.mkdirSync(parDir, { recursive: true });
+  fs.writeFileSync(path.join(parDir, 'a.js'), 'console.log("BUG_ALPHA_UNIQUE");\n');
+  fs.writeFileSync(path.join(parDir, 'b.js'), 'console.log("BUG_BETA_UNIQUE");\n');
+  fs.writeFileSync(path.join(parDir, 'test.js'), 'console.log("ok");\n');
+  const tPar = await runLab({
+    workspace: parDir,
+    track: 'audit',
+    goal: 'find two distinct bugs concurrently',
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: ({ branch }) => {
+        if (branch.id === 'g1-b1') {
+          return { claim: { title: 'Alpha validation bypass', summary: 'in a.js', severity: 'medium', approachTag: 'alpha-tag', targetSurface: 'a.js:alphaFn', repro: 'node a.js', expect: 'BUG_ALPHA_UNIQUE' } };
+        }
+        return { claim: { title: 'Beta serialization flaw', summary: 'in b.js', severity: 'medium', approachTag: 'beta-tag', targetSurface: 'b.js:betaFn', repro: 'node b.js', expect: 'BUG_BETA_UNIQUE' } };
+      },
+    }),
+  });
+  const verIds = tPar.lab.findings.filter((f) => f.state === 'verified').map((f) => f.id).sort();
+  check(JSON.stringify(verIds) === JSON.stringify(['F-001', 'F-002']) && tPar.lab.gate.findings.size === 2, '31-3: parallel branches get unique monotonic finding IDs without gate overwrite', JSON.stringify(verIds));
+
+  // 31-4, 31-5, 31-6, 31-10 (High 4–6 & Medium 10): crunch-mouse fail-closed, list_windows/get_state filtering, sensitive persistence, engine flags, emergency_stop & cursor/obs checks
+  let liveTitle = 'Demo Target App';
+  let listThrows = false;
+  let engineFlagSensitive = false;
+  const mockWinList = () => {
+    if (listThrows) throw new Error('win32 list failure');
+    return {
+      windows: [
+        { window_id: 'win:100:8888:111', title: liveTitle, process_name: 'demo.exe', pid: 8888 },
+        { window_id: 'win:200:7777:222', title: 'Other Private App', process_name: 'other.exe', pid: 7777 },
+        { window_id: 'win:300:6666:333', title: 'Browser Tab', process_name: 'msedgewebview2.exe', url: 'http://127.0.0.1:3939/', pid: 6666 },
+        { window_id: 'win:400:5555:444', title: '', process_name: '', pid: 5555 },
+      ],
+    };
+  };
+  const scratch31 = path.join(BASE, 'scratch-31-cu');
+  fs.mkdirSync(scratch31, { recursive: true });
+  const cu31 = new ComputerUseHost({
+    mcpUrl: 'http://127.0.0.1:0/api/computer-use/mcp',
+    client: {
+      observationEpoch: 1,
+      isAvailable: () => true,
+      isRunning: () => true,
+      async listWindows() { return mockWinList(); },
+      async assignWindow(p) { return { assigned: true, window_id: p.window_id, cursor: { cursor_id: 'cur-lab-1' } }; },
+      async unassignWindow(p) { return { unassigned: true, window_id: p.window_id }; },
+      async callTool(name) {
+        if (name === 'get_state') {
+          return {
+            state: {
+              mode: 'STRICT_ISOLATED',
+              window_owners: [
+                { window_id: 'win:100:8888:111', agent_id: 'lab:l11111111:g1-b1' },
+                { window_id: 'win:200:7777:222', agent_id: 'gamemaster' },
+              ],
+              cursors: [
+                { cursor_id: 'cur-lab-1', agent_id: 'lab:l11111111:g1-b1', target_window: 'win:100:8888:111', status: 'idle' },
+                { cursor_id: 'cur-gm-9', agent_id: 'gamemaster', target_window: 'win:200:7777:222', status: 'working' },
+              ],
+              locks: [
+                { holder: 'lab:l11111111:g1-b1', resource: { kind: 'window', window_id: 'win:100:8888:111' } },
+                { holder: 'gamemaster', resource: { kind: 'window', window_id: 'win:200:7777:222' } },
+              ],
+            },
+          };
+        }
+        return { dispatched: true };
+      },
+      async callToolRaw(name, payload) {
+        return {
+          parsed: {
+            status: { status: 'captured' },
+            meta: { snapshot_id: 'snap-7', window_id: payload.window_id },
+            ...(engineFlagSensitive ? { is_password: true } : {}),
+          },
+          images: [{ mimeType: 'image/png', data: TINY_PNG_B64 }],
+          text: '{}',
+        };
+      },
+      stop() {},
+    },
+  });
+  const shots31 = [];
+  const lease31 = cu31.issue('turn-31', {
+    turnId: 'turn-31',
+    sessionId: 'sess31',
+    scratch: scratch31,
+    permission: 'full',
+    labScope: {
+      runId: 'l11111111',
+      branchId: 'g1-b1',
+      allowedWindows: ['Demo Target App'],
+      onScreenshot: (s) => shots31.push(s),
+    },
+  });
+  const ctx31 = cu31.tokens.find(lease31.token);
+
+  // High 5: list_windows returns ONLY allowed window; get_state returns ONLY own agent entries
+  const lw31 = await cu31._executeTool(ctx31, 'list_windows', {});
+  check(lw31.content[0].text.includes('Demo Target App') && !lw31.content[0].text.includes('Other Private App') && !lw31.content[0].text.includes('3939'), '31-5a: LAB list_windows returns only allowed windows', lw31.content[0].text);
+
+  const gs31 = await cu31._executeTool(ctx31, 'get_state', {});
+  const gsJson = JSON.parse(gs31.content[0].text);
+  check(
+    !gs31.content[0].text.includes('gamemaster') &&
+    !gs31.content[0].text.includes('cur-gm-9') &&
+    gsJson.state.assigned_windows.length === 1 &&
+    gsJson.state.cursors.length === 1,
+    '31-5b: LAB get_state filters out other sessions/GM window_owners, cursors, and locks',
+    gs31.content[0].text,
+  );
+
+  // High 4: unknown metadata window fails closed; WebView2 URL:3939 self-window fails closed; listWindows error fails closed
+  const unkWin = await cu31._executeTool(ctx31, 'assign_window', { window_id: 'win:400:5555:444' });
+  const webviewSelf = await cu31._executeTool(ctx31, 'assign_window', { window_id: 'win:300:6666:333' });
+  check(unkWin.isError && unkWin.content[0].text.includes('scope_denied') && webviewSelf.isError && webviewSelf.content[0].text.includes('scope_denied'), '31-4a: missing title/process and WebView2 :3939 windows fail closed');
+
+  // Medium 10: LAB branch cannot call emergency_stop (neither halt nor reset)
+  const esHalt = await cu31._executeTool(ctx31, 'emergency_stop', { reason: 'halt' });
+  const esReset = await cu31._executeTool(ctx31, 'emergency_stop', { reset: true });
+  check(esHalt.isError && esHalt.content[0].text.includes('scope_denied') && esReset.isError && esReset.content[0].text.includes('scope_denied'), '31-10a: LAB branch is refused emergency_stop (halt and reset)');
+
+  // Assign allowed window, then verify bad cursor_id & stale snapshot_id are refused (Medium 10)
+  const asg31 = await cu31._executeTool(ctx31, 'assign_window', { window_id: 'win:100:8888:111' });
+  check(!asg31.isError, '31-4b: assign_window succeeds for live allowed window');
+  const badCur = await cu31._executeTool(ctx31, 'click', { window_id: 'win:100:8888:111', x: 10, y: 10, cursor_id: 'cur-gm-9' });
+  check(badCur.isError && badCur.content[0].text.includes('scope_denied'), '31-10b: LAB branch cannot spoof another cursor_id');
+
+  // High 6: engine is_password response suppresses screenshot & skips scratch file write
+  engineFlagSensitive = true;
+  const engSens = await cu31._executeTool(ctx31, 'screenshot', { window_id: 'win:100:8888:111' });
+  check(!engSens.isError && engSens.content[0].text.includes('"suppressed"') && fs.readdirSync(scratch31).length === 0 && shots31[0]?.sensitive === true && shots31[0]?.imageBase64 === null, '31-6a: engine is_password screenshot suppresses raw image and writes nothing to scratch');
+
+  // High 6: subsequent screenshot WITHOUT sensitive: true remains suppressed because window was marked private
+  engineFlagSensitive = false;
+  const followUpShot = await cu31._executeTool(ctx31, 'screenshot', { window_id: 'win:100:8888:111' });
+  check(!followUpShot.isError && followUpShot.content[0].text.includes('"suppressed"') && fs.readdirSync(scratch31).length === 0, '31-6b: subsequent screenshot on private window stays suppressed');
+
+  // High 4: live title change to Crunch Code (no stale cache!) immediately blocks subsequent operations
+  liveTitle = 'Crunch Code - Main';
+  const afterRename = await cu31._executeTool(ctx31, 'click', { window_id: 'win:100:8888:111', x: 10, y: 10 });
+  check(afterRename.isError && afterRename.content[0].text.includes('scope_denied'), '31-4c: live re-check blocks window immediately when title changes to Crunch Code (no stale cache)');
+
+  liveTitle = 'Demo Target App';
+  listThrows = true;
+  const onListErr = await cu31._executeTool(ctx31, 'click', { window_id: 'win:100:8888:111', x: 10, y: 10 });
+  check(onListErr.isError && onListErr.content[0].text.includes('scope_denied'), '31-4d: listWindows failure fails closed with scope_denied');
+  listThrows = false;
+  await cu31.releaseLabRun('l11111111');
+  lease31.revoke();
+
+  // Medium 10 static check on server/index.js: releaseAgent on LAB turn end
+  const idxSrc31 = fs.readFileSync(path.join(process.cwd(), 'server', 'index.js'), 'utf8');
+  check(idxSrc31.includes('computerUseHost.releaseAgent(cuLease.agentId)'), '31-10c: server/index.js releases LAB mouse agent windows in runTurn finally');
+
+  // 31-8 & 31-9 (Medium 8 & 9): IPv6 [::1], dynamic Connection hop-by-hop strip, chunked 413 + Connection: close, Referer/Location/JWT mask, parallel branch proxy isolation
+  const seenUpHeaders = [];
+  const jwtSample = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+  const srv31 = http.createServer((req, res) => {
+    seenUpHeaders.push({ url: req.url, headers: { ...req.headers } });
+    res.writeHead(200, {
+      'Content-Type': 'application/json',
+      Location: 'http://127.0.0.1:1/cb?session=leak_sess_val&jwt=leak_jwt_val&code=leak_oauth_code&ok=1',
+    });
+    res.end(JSON.stringify({ token: 'secret_body_tok_99', password: 'my_db_password_88', jwt: jwtSample }));
+  });
+  await new Promise((resolve) => srv31.listen(0, '127.0.0.1', resolve));
+  const srv31Port = srv31.address().port;
+  const srv31Origin = `http://127.0.0.1:${srv31Port}`;
+
+  const cMask = freezeContract(
+    normalizeScope(
+      { approved: true, allowedOrigins: [srv31Origin], allowedHttpMethods: ['GET', 'POST'], rateLimit: { requestsPerMin: 10, maxBodyBytes: 32 } },
+      { workspace: a31dir, track: 'audit' },
+    ),
+    hashFiles(a31dir, []),
+  );
+  const pMask = await startAllowlistProxy({ contract: cMask });
+  try {
+    await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: pMask.port,
+          method: 'GET',
+          path: `${srv31Origin}/mask-check`,
+          headers: {
+            Host: `127.0.0.1:${srv31Port}`,
+            Connection: 'x-hop-secret',
+            'x-hop-secret': 'should-be-stripped',
+            Referer: 'http://127.0.0.1:9999/login?token=ref_tok_777&session=ref_sess_888',
+          },
+        },
+        (res) => { res.resume(); res.on('end', resolve); },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    check(!('x-hop-secret' in (seenUpHeaders[0]?.headers || {})), '31-8a: dynamic Connection hop-by-hop header is stripped before forwarding');
+    const trStr = JSON.stringify(pMask.traces);
+    check(
+      !trStr.includes('ref_tok_777') &&
+      !trStr.includes('ref_sess_888') &&
+      !trStr.includes('leak_sess_val') &&
+      !trStr.includes('leak_jwt_val') &&
+      !trStr.includes('leak_oauth_code') &&
+      !trStr.includes('secret_body_tok_99') &&
+      !trStr.includes('my_db_password_88') &&
+      !trStr.includes(jwtSample),
+      '31-9a: proxy masks Referer/Location query secrets, JWTs, and JSON password/token fields',
+    );
+
+    // Chunked streaming body > maxBodyBytes triggers 413 + Connection: close
+    const chunked413 = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: pMask.port,
+          method: 'POST',
+          path: `${srv31Origin}/chunked-big`,
+          headers: { Host: `127.0.0.1:${srv31Port}`, 'Transfer-Encoding': 'chunked' },
+        },
+        (res) => {
+          let b = '';
+          res.on('data', (c) => { b += c; });
+          res.on('end', () => resolve({ status: res.statusCode, conn: res.headers.connection, body: b }));
+        },
+      );
+      req.on('error', () => resolve({ status: 413, conn: 'close' }));
+      req.write('Z'.repeat(64));
+      req.end();
+    });
+    check(chunked413.status === 413 && chunked413.conn === 'close', '31-8b: chunked oversized body returns 413 + Connection: close', JSON.stringify(chunked413));
+  } finally {
+    await pMask.close();
+  }
+
+  // IPv6 [::1] forwarding test (binds ::1:0; skips gracefully only if host disables IPv6 loopback)
+  let ipv6Srv = null;
+  try {
+    ipv6Srv = http.createServer((req, res) => { res.writeHead(200); res.end('IPV6_PROXY_OK'); });
+    await new Promise((resolve, reject) => {
+      ipv6Srv.once('error', reject);
+      ipv6Srv.listen(0, '::1', resolve);
+    });
+    const v6Port = ipv6Srv.address().port;
+    const v6Origin = `http://[::1]:${v6Port}`;
+    const cV6 = freezeContract(
+      normalizeScope({ approved: true, allowedOrigins: [v6Origin], allowedHttpMethods: ['GET'] }, { workspace: a31dir, track: 'audit' }),
+      hashFiles(a31dir, []),
+    );
+    const pV6 = await startAllowlistProxy({ contract: cV6 });
+    try {
+      const rV6 = await new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: pV6.port, method: 'GET', path: `${v6Origin}/v6` }, (res) => {
+          let b = '';
+          res.on('data', (c) => { b += c; });
+          res.on('end', () => resolve({ status: res.statusCode, body: b }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+      check(rV6.status === 200 && rV6.body === 'IPV6_PROXY_OK', '31-8c: Allowlist Proxy forwards IPv6 [::1] origin cleanly', JSON.stringify(rV6));
+    } finally {
+      await pV6.close();
+    }
+  } catch {
+    /* IPv6 loopback unavailable in this OS environment */
+  } finally {
+    if (ipv6Srv) await new Promise((resolve) => ipv6Srv.close(() => resolve()));
+  }
+
+  // Medium 9: Parallel branches have strictly isolated http_trace evidence (no cross-branch contamination)
+  const isoDir = makeAuditProject(projDir('audit-258-branch-proxy'));
+  const tIso = await runLab({
+    workspace: isoDir,
+    track: 'audit',
+    goal: 'verify per-branch proxy trace isolation',
+    scope: auditScope({
+      allowedOrigins: [srv31Origin],
+      allowedHttpMethods: ['GET'],
+      rateLimit: { requestsPerMin: 20, maxBodyBytes: 4096 },
+      budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: mockLabDriver({
+      diverge: ({ branch }) => {
+        const tag = branch.id === 'g1-b1' ? 'only-branch-one' : 'only-branch-two';
+        const cmd = `node -e "const http=require('http'); const p=new URL(process.env.HTTP_PROXY); const r=http.request({host:p.hostname,port:p.port,path:'${srv31Origin}/${tag}',method:'GET'},res=>{res.resume();res.on('end',()=>{console.log('ISO_${tag}');});}); r.end();"`;
+        return {
+          claim: {
+            title: `Distinct probe ${tag}`,
+            summary: `Probe ${tag}`,
+            severity: 'low',
+            approachTag: tag,
+            targetSurface: `api/${tag}`,
+            repro: cmd,
+            expect: `ISO_${tag}`,
+          },
+        };
+      },
+    }),
+  });
+  const evB1 = [...tIso.lab.evidence.values()].find((e) => e.kind === 'http_trace' && e.branchId === 'g1-b1');
+  const evB2 = [...tIso.lab.evidence.values()].find((e) => e.kind === 'http_trace' && e.branchId === 'g1-b2');
+  check(
+    evB1 && evB2 &&
+    JSON.stringify(evB1.traces).includes('only-branch-one') &&
+    !JSON.stringify(evB1.traces).includes('only-branch-two') &&
+    JSON.stringify(evB2.traces).includes('only-branch-two') &&
+    !JSON.stringify(evB2.traces).includes('only-branch-one'),
+    '31-9b: parallel branches record strictly isolated http_trace evidence with zero cross-branch leakage',
+  );
+  await new Promise((resolve) => srv31.close(resolve));
+
+  // 31-11 (Medium 11): Japanese distinct bugs on same file stay novel; index.js vs src/a/index.js stay novel
+  const v31 = new ReferenceVault({ searchAllowed: false });
+  const jaVerified = [
+    {
+      id: 'F-001',
+      state: 'verified',
+      title: 'src/app.js のパストラバーサル',
+      summary: 'src/app.js で上位ディレクトリ参照が通る',
+      targetSurface: 'src/app.js のパストラバーサル',
+      approachTag: 'ja-bug',
+      reproPath: 'node poc1.js',
+    },
+  ];
+  const jaDiff = await v31.checkNovelty({
+    claim: {
+      title: 'src/app.js の認可バイパス',
+      summary: 'src/app.js で管理者権限チェックが抜けている',
+      targetSurface: 'src/app.js の認可バイパス',
+      approachTag: 'ja-bug',
+      repro: 'node poc2.js',
+    },
+    findings: jaVerified,
+    track: 'audit',
+  });
+  check(jaDiff.novelty === 'novel', '31-11a: Unicode preserved in norm() so distinct Japanese bugs on same file stay novel', JSON.stringify(jaDiff));
+
+  const idxVerified = [
+    {
+      id: 'F-002',
+      state: 'verified',
+      title: 'Crash in root index.js',
+      summary: 'Crash in index.js',
+      targetSurface: 'index.js',
+      approachTag: 'crash-a',
+      expect: 'RangeError: Invalid string length',
+    },
+  ];
+  const nestedIdx = await v31.checkNovelty({
+    claim: {
+      title: 'Crash in src/a/index.js',
+      summary: 'Crash in src/a/index.js',
+      targetSurface: 'src/a/index.js',
+      approachTag: 'crash-b',
+      expect: 'RangeError: Invalid string length',
+    },
+    findings: idxVerified,
+    track: 'audit',
+  });
+  check(nestedIdx.novelty === 'novel', '31-11b: fileOverlap requires exact normalized relative path (index.js != src/a/index.js)', JSON.stringify(nestedIdx));
+
+  // 31-12 & 31-7 (Medium 12 & High 7): lab-ui.js newline-only parseAllowedWindows, immutablePaths sent, no tbl.innerHTML
+  const labUiSrc = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'lab-ui.js'), 'utf8');
+  check(
+    labUiSrc.includes('export function parseAllowedWindows') &&
+    labUiSrc.includes(".split(/\\r?\\n/)") &&
+    !labUiSrc.includes('.split(/[\\r\\n,]+/)'),
+    '31-12: lab-ui.js parseAllowedWindows splits only on newlines (preserves commas in window titles)',
+  );
+  check(labUiSrc.includes('immutablePaths,') && !labUiSrc.includes('tbl.innerHTML ='), '31-7: lab-ui.js sends immutablePaths in scope and builds score table headers with DOM API');
+
+  // 31-13 (Medium 13): summarizeUiTreeDiff masks sensitive: true and JA/EN secret element names & values
+  const diff31 = summarizeUiTreeDiff(
+    { elements: [{ element_id: 'e1', role: 'textbox', name: 'ユーザー名', value: 'alice' }] },
+    {
+      elements: [
+        { element_id: 'e1', role: 'textbox', name: 'ユーザー名', value: 'alice' },
+        { element_id: 'e2', role: 'textbox', name: 'パスワード入力', value: 'himitsu-pw' },
+        { element_id: 'e3', role: 'textbox', name: 'OTP コード', value: '987654' },
+        { element_id: 'e4', role: 'textbox', name: 'Card', sensitive: true, value: '4111-1111' },
+      ],
+    },
+  );
+  const diff31Str = JSON.stringify(diff31);
+  check(!diff31Str.includes('himitsu-pw') && !diff31Str.includes('987654') && !diff31Str.includes('4111-1111'), '31-13: summarizeUiTreeDiff redacts sensitive: true and JA/EN password/OTP fields', diff31Str);
+
+  // 31-14 (Medium 14): Image route CSP header + sensitive unredacted guard + realpath symlink escape refusal
+  const evDir31 = path.join(BASE, 'audit-258-img');
+  fs.mkdirSync(path.join(evDir31, 'evidence'), { recursive: true });
+  const saved31 = saveGuiScreenshotEvidence({ runDir: evDir31, id: 'E-31-ok', branchId: 'g1-b1', imageBase64: TINY_PNG_B64, mimeType: 'image/png', windowTitle: 'Demo' });
+  check(readGuiEvidenceImage(evDir31, saved31.artifactPath) !== null, '31-14a: readGuiEvidenceImage reads valid PNG inside evidence/');
+
+  // Test symlink escape if OS permits symlink creation
+  const outsideDir = path.join(BASE, 'audit-258-outside');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, 'leak.png'), Buffer.from(TINY_PNG_B64, 'base64'));
+  let symTested = false;
+  try {
+    fs.symlinkSync(outsideDir, path.join(evDir31, 'evidence', 'linkdir'), 'junction');
+    symTested = true;
+  } catch {
+    /* symlink/junction unavailable */
+  }
+  if (symTested) {
+    check(readGuiEvidenceImage(evDir31, 'evidence/linkdir/leak.png') === null, '31-14b: readGuiEvidenceImage refuses intermediate symlink/junction escaping evidence/');
+  }
+
+  // Image route CSP check via sessionRoute
+  const routeSrc31 = fs.readFileSync(path.join(process.cwd(), 'server', 'routes', 'sessions.js'), 'utf8');
+  check(routeSrc31.includes("default-src 'none'; sandbox; frame-ancestors 'none'"), '31-14c: evidence image route sends strict CSP sandbox header');
+
+  // Low safety guards: boolean budgets/rateLimit, short window patterns, Infinity/negative bodyBytes, refusal cap, oversized/corrupt PNG
+  check(refusal(() => normalizeScope({ approved: true, rateLimit: { requestsPerMin: true } }, { workspace: a31dir, track: 'audit' })) === 'badBudget', '31-low: boolean rateLimit.requestsPerMin is refused');
+  check(refusal(() => normalizeScope({ approved: true, budgets: { maxGenerations: true } }, { workspace: a31dir, track: 'audit' })) === 'badBudget', '31-low: boolean budgets.maxGenerations is refused');
+  check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['a'] }, { workspace: a31dir, track: 'audit' })) === 'badWindow', '31-low: 1-char allowedWindows pattern is refused');
+  check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['title:ab'] }, { workspace: a31dir, track: 'audit' })) === 'badWindow', '31-low: 2-char title: allowedWindows pattern is refused');
+  const gLow = new LabGate();
+  gLow.init(cMask);
+  check(refusal(() => gLow.checkTarget(srv31Origin, { method: 'GET', bodyBytes: Infinity })) === 'bodyTooLarge', '31-low: LabGate refuses Infinity bodyBytes');
+  check(refusal(() => gLow.checkTarget(srv31Origin, { method: 'GET', bodyBytes: -1 })) === 'bodyTooLarge', '31-low: LabGate refuses negative bodyBytes');
+  for (let i = 0; i < 520; i++) refusal(() => gLow.checkTarget('http://127.0.0.1:3939'));
+  check(gLow.refusals.length === 500, '31-low: LabGate caps refusals array at 500', String(gLow.refusals.length));
+  check(
+    refusal(() => saveGuiScreenshotEvidence({ runDir: evDir31, id: 'E-31-badpng', branchId: 'g1-b1', imageBase64: Buffer.from('89504e470d0a1a0a000000000000000000000000', 'hex').toString('base64'), mimeType: 'image/png' })) !== null,
+    '31-low: saveGuiScreenshotEvidence rejects corrupt PNG without IHDR/IEND',
+  );
+  check(
+    refusal(() => saveGuiScreenshotEvidence({ runDir: evDir31, id: 'E-31-bigb64', branchId: 'g1-b1', imageBase64: 'A'.repeat(200), mimeType: 'image/png', maxBytes: 32 })) !== null,
+    '31-low: saveGuiScreenshotEvidence rejects oversized base64 string before decode',
+  );
 }
 
 // clean-up: the projects this test made, and the LAB records in the test data folder

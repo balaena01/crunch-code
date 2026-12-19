@@ -204,7 +204,7 @@ export function matchExpect(result, rawExpect, { expectExit = 0 } = {}) {
   return { matched: false, mode: 'mismatch', invocationFailure: false };
 }
 
-export async function verify({ id, branchId, root, contract, track, claim = null, signal = null, base = false, repo = null }) {
+export async function verify({ id, branchId, root, contract, track, claim = null, signal = null, base = false, repo = null, env = null }) {
   const ev = contract.evaluator;
   const evidence = { id, branchId, kind: track === 'optimize' ? 'benchmark' : 'command', commands: [], exitCode: null, metrics: {}, harnessExecuted: true, redacted: true, evalDigest: null, createdAt: Date.now(), outputTail: '' };
   const fail = (reason, extra = {}) => ({ ok: false, reason, score: null, evidence: { ...evidence, ...extra } });
@@ -213,7 +213,7 @@ export async function verify({ id, branchId, root, contract, track, claim = null
   evidence.evalDigest = evalDigestOf(contract, pre.digests);
   if (!pre.ok) return fail('tamper_detected', { changed: pre.changed });
   const run = async (cmd, kind) => {
-    const r = await runCommand(cmd, { cwd: root, timeoutSec: ev.timeoutSec, signal });
+    const r = await runCommand(cmd, { cwd: root, timeoutSec: ev.timeoutSec, signal, env });
     evidence.commands.push({ kind, command: maskText(cmd), exitCode: r.code, ms: r.ms, ...(r.timedOut ? { timedOut: true } : {}) });
     evidence.exitCode = r.code;
     evidence.outputTail = tail(r.out);
