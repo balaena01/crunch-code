@@ -1,5 +1,17 @@
 [
   {
+    "date": "2026-12-19",
+    "tag": "kernel-v0.5.0",
+    "items": [
+      {
+        "type": "kernel",
+        "release": "kernel-v0.5.0",
+        "ja": "カーネル v0.5.0 を公開した。証明済みの定理は 37 個",
+        "en": "Kernel v0.5.0 is out, with 37 proved theorems"
+      }
+    ]
+  },
+  {
     "date": "2026-12-17",
     "tag": "v0.6.0",
     "items": [
