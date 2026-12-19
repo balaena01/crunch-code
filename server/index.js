@@ -503,14 +503,25 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       }
     }
     if (canCuMcp) {
-      const cuTurnId = `cu-${swarmMouse ? `${swarmMouse.runId}-${swarmMouse.agentId}` : (sessionId || 'anon')}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-      const cuAgentId = swarmMouse ? swarmMouseAgentId(swarmMouse) : (isGmTurn ? 'gamemaster' : (sessionId || cuTurnId));
+      const labMouseScope = labBranch && typeof labBranch === 'object' && labBranch.mouseAllowed === true
+        ? {
+            runId: labBranch.runId || '',
+            branchId: labBranch.branchId || '',
+            allowedWindows: Array.isArray(labBranch.allowedWindows) ? labBranch.allowedWindows : [],
+            onScopeDenied: typeof labBranch.onScopeDenied === 'function' ? labBranch.onScopeDenied : null,
+            onScreenshot: typeof labBranch.onScreenshot === 'function' ? labBranch.onScreenshot : null,
+            onUiTree: typeof labBranch.onUiTree === 'function' ? labBranch.onUiTree : null,
+          }
+        : null;
+      const cuTurnId = `cu-${swarmMouse ? `${swarmMouse.runId}-${swarmMouse.agentId}` : labMouseScope ? `${labMouseScope.runId}-${labMouseScope.branchId}` : (sessionId || 'anon')}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+      const cuAgentId = swarmMouse ? swarmMouseAgentId(swarmMouse) : labMouseScope ? `lab:${labMouseScope.runId}:${labMouseScope.branchId}` : (isGmTurn ? 'gamemaster' : (sessionId || cuTurnId));
       cuLease = computerUseHost.issue(cuTurnId, {
         turnId: cuTurnId,
         sessionId: sessionId || '',
         session: sess,
         agentId: cuAgentId,
         ...(swarmMouse ? { swarm: swarmMouse } : {}),
+        ...(labMouseScope ? { labScope: labMouseScope } : {}),
         scratch,
         permission,
         getPermission: liveMode,
@@ -538,7 +549,12 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
       return await harnesses.runTurn(m.harness, { messages, emit: emitH, signal, approve, workspace, model: m.model, effort, appendSystemPrompt: appended.join('\n'), resume: harnessSession, resumeSessionAt, forkSession, onSession: onHarnessSession, onCheckpoint, permission, maxTurns: maxSteps, equipKit: kit, scratch, notice, carryHistory, inbox, ...(turnEnv ? { env: turnEnv } : {}), ...(ask ? { ask } : {}), ...(skillCall ? { skillCall } : {}), ...(folders && folders.length ? { addDirs: folders } : {}) });
     } finally {
       if (signal && onCuAbort) signal.removeEventListener('abort', onCuAbort);
-      if (cuLease) cuLease.revoke();
+      if (cuLease) {
+        if (labBranch && typeof labBranch === 'object' && labBranch.mouseAllowed === true) {
+          await computerUseHost.releaseAgent(cuLease.agentId).catch(() => {});
+        }
+        cuLease.revoke();
+      }
       if (signal && onShAbort) signal.removeEventListener('abort', onShAbort);
       if (shLease) shLease.revoke();
       if (ownOutcome) await ownOutcome.end({ signal }).catch(() => {});
@@ -624,7 +640,7 @@ swarms.turnOf = (s, row) => store.turnOf(s, row); // (a stored turn whole: its e
 // a LAB run (server/lab/host.js): one session turn of diverging branches, the harness's own verification and a refuter
 // from another provider; started by POST /api/sessions/:id/lab (server/routes/sessions.js). A run cut off by a stop
 // of this server leaves no worktree: recover() removes them at the start
-const labs = new LabHost({ settings, harnesses, runner: runTurn, tasterConfig: () => orchestrator.store.labTasterRuntime() });
+const labs = new LabHost({ settings, harnesses, runner: runTurn, tasterConfig: () => orchestrator.store.labTasterRuntime(), mouse: computerUseHost });
 store.lab = labs;
 labs
   .recover()

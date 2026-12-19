@@ -25,9 +25,9 @@ export function mockLabDriver({ diverge = DEFAULT_DIVERGE, refute = DEFAULT_REFU
   const calls = { diverge: [], refute: [], confirm: [], lit: [], chef: [], taster: [] };
   const drv = {
     calls,
-    async diverge({ gen, branch, prompt, root, signal, question }) {
+    async diverge({ gen, branch, prompt, root, signal, question, env = null, onGuiScreenshot = null, onGuiScopeDenied = null, onGuiUiTree = null }) {
       calls.diverge.push({ id: branch.id, gen, lens: branch.lens, kind: branch.kind, model: branch.modelRef, tier: branch.tier, questionId: question ? question.id : null, prompt, forbidden: (branch.forbiddenPatterns || []).slice() });
-      const r = (await diverge({ gen, branch, prompt, root, question })) || {};
+      const r = (await diverge({ gen, branch, prompt, root, question, env, onGuiScreenshot, onGuiScopeDenied, onGuiUiTree })) || {};
       await wait(r.delayMs != null ? r.delayMs : delayMs, signal);
       if (signal && signal.aborted) return { text: '', claim: null };
       for (const [rel, text] of Object.entries(r.files || {})) {

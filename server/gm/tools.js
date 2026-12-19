@@ -69,7 +69,7 @@ const party = {
     swarm: { type: 'object', description: "mode swarm only: agents (2 to 5; default GUILD → SETTINGS's number) and models (one model ref from models_list per AI, A first; A leads: give it the strongest model; a missing one is the session's model). Only models with swarm: true in models_list.", properties: { agents: { type: 'integer', minimum: 2, maximum: 5 }, models: { type: 'array', items: { type: 'string' } } } },
     lab: {
       type: 'object',
-      description: 'mode lab only: track (audit|optimize), models, localModels, refuters, evaluator ({ test?, bench?, better?, runs?, timeoutSec?, minGain? }), scope ({ targetKind?, allowedPaths?, immutablePaths?, allowedOrigins?, searchAllowed?, openProblems?, searchQueries?, allowSameProvider? }), maxGenerations, branchWidth, timeLimitMin, maxTotalBranches, stagnationLimit.',
+      description: 'mode lab only: track (audit|optimize), models, localModels, refuters, evaluator ({ test?, bench?, better?, runs?, timeoutSec?, minGain? }), scope ({ targetKind?, allowedPaths?, immutablePaths?, allowedOrigins?, allowedHttpMethods?, destructivePolicy?, rateLimit?, allowedWindows?, searchAllowed?, openProblems?, searchQueries?, allowSameProvider? }), maxGenerations, branchWidth, timeLimitMin, maxTotalBranches, stagnationLimit.',
       properties: {
         track: { type: 'string', enum: ['audit', 'optimize'] },
         models: { type: 'array', items: { type: 'string' } },
@@ -477,6 +477,11 @@ export function handlers(deps) {
       ...(cfg.refuters !== undefined ? { refuters: cfg.refuters } : {}),
       scope: {
         ...rawScope,
+        ...(cfg.allowedOrigins !== undefined && rawScope.allowedOrigins === undefined ? { allowedOrigins: cfg.allowedOrigins } : {}),
+        ...(cfg.allowedHttpMethods !== undefined && rawScope.allowedHttpMethods === undefined ? { allowedHttpMethods: cfg.allowedHttpMethods } : {}),
+        ...(cfg.destructivePolicy !== undefined && rawScope.destructivePolicy === undefined ? { destructivePolicy: cfg.destructivePolicy } : {}),
+        ...(cfg.rateLimit !== undefined && rawScope.rateLimit === undefined ? { rateLimit: cfg.rateLimit } : {}),
+        ...(cfg.allowedWindows !== undefined && rawScope.allowedWindows === undefined ? { allowedWindows: cfg.allowedWindows } : {}),
         ...(Object.keys(evaluator).length ? { evaluator } : {}),
         ...(Object.keys(budgets).length ? { budgets } : {}),
       },
@@ -498,7 +503,14 @@ export function handlers(deps) {
       ...(c.evaluator.test ? [say('gmAsk.labDepart.test', { cmd: short(c.evaluator.test, 120) })] : []),
       ...(c.evaluator.bench ? [say('gmAsk.labDepart.bench', { cmd: short(c.evaluator.bench, 120) })] : []),
       say('gmAsk.labDepart.immutable', { list: c.immutablePaths.length ? c.immutablePaths.join(', ') : say('gmAsk.depart.none') }),
-      ...(c.allowedOrigins.length ? [say('gmAsk.labDepart.origins', { list: c.allowedOrigins.join(', ') })] : []),
+      ...(c.allowedOrigins.length
+        ? [
+            say('gmAsk.labDepart.origins', { list: c.allowedOrigins.join(', ') }),
+            say('gmAsk.labDepart.methods', { list: (c.allowedHttpMethods || []).join(', ') || '-', policy: c.destructivePolicy || 'read_only' }),
+            say('gmAsk.labDepart.rateLimit', { rpm: c.rateLimit?.requestsPerMin ?? 60, kb: Math.round((c.rateLimit?.maxBodyBytes ?? 1048576) / 1024) }),
+          ]
+        : []),
+      say('gmAsk.labDepart.windows', { list: c.allowedWindows && c.allowedWindows.length ? c.allowedWindows.join(', ') : 'OFF' }),
       say('gmAsk.labDepart.search', { state: c.searchAllowed ? 'ON' : 'OFF' }),
     ];
     return { preview: lines.join('\n'), list: lines.slice(2), wrap: true };

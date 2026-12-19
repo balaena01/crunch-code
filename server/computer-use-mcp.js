@@ -27,6 +27,7 @@ import {
   normalizeAssignedWindows,
   swarmMouseAgentId,
 } from './computer-use.js';
+import { checkLabWindowAccess } from './lab/mouse.js';
 
 export const CU_MCP_SERVER = 'crunch-mouse';
 export const CU_MCP_CODEX_SERVER = 'crunch_mouse';
@@ -120,6 +121,7 @@ export const CU_MCP_TOOLS = [
         include_image: { type: 'boolean', description: 'Include inline base64 image content (default true).' },
         grid: { type: 'boolean', description: 'Overlay a coordinate grid on the captured image (default false).' },
         grid_step: { type: 'integer', minimum: 25, maximum: 500, description: 'Grid spacing in pixels when grid is true (25..500, default 100).' },
+        sensitive: { type: 'boolean', description: 'Set true on private screens (passwords/secrets); suppresses raw image capture.' },
       },
     },
   },
@@ -1023,6 +1025,8 @@ export class ComputerUseHost {
     this.sessionState = new Map();
     // swarm runId -> Set<mouseAgentId>
     this.swarmAgents = new Map();
+    // lab runId -> Set<mouseAgentId>
+    this.labAgents = new Map();
     // turnId -> { agentId, windows: Set<windowId>, observation }
     this.turnAssignments = new Map();
     // Bounded audit map of issued snapshot/tree IDs -> { agentId, windowKey, invalidated }
@@ -1070,6 +1074,7 @@ export class ComputerUseHost {
   issue(owner, ctx = {}) {
     const turnId = ctx.turnId || String(owner || crypto.randomBytes(6).toString('hex'));
     let swarm = null;
+    let labScope = null;
     let agentId;
     if (ctx.swarm != null) {
       swarm = normalizeSwarmMouseIdentity({
@@ -1086,12 +1091,32 @@ export class ComputerUseHost {
       }
       group.add(agentId);
       this._ensureState(agentId, swarm);
+    } else if (ctx.labScope != null && typeof ctx.labScope === 'object') {
+      labScope = {
+        runId: String(ctx.labScope.runId || ''),
+        branchId: String(ctx.labScope.branchId || ''),
+        allowedWindows: Array.isArray(ctx.labScope.allowedWindows) ? ctx.labScope.allowedWindows.slice() : [],
+        onScopeDenied: typeof ctx.labScope.onScopeDenied === 'function' ? ctx.labScope.onScopeDenied : null,
+        onScreenshot: typeof ctx.labScope.onScreenshot === 'function' ? ctx.labScope.onScreenshot : null,
+        onUiTree: typeof ctx.labScope.onUiTree === 'function' ? ctx.labScope.onUiTree : null,
+      };
+      agentId = String(ctx.agentId || (labScope.runId && labScope.branchId ? `lab:${labScope.runId}:${labScope.branchId}` : `lab:${turnId}`));
+      if (labScope.runId) {
+        let group = this.labAgents.get(labScope.runId);
+        if (!group) {
+          group = new Set();
+          this.labAgents.set(labScope.runId, group);
+        }
+        group.add(agentId);
+      }
+      const st = this._ensureState(agentId, null);
+      st.isolated = true;
     } else {
       agentId = String(ctx.agentId || ctx.sessionId || turnId);
     }
     const observation = { revision: 0, privateWindows: new Set(), gridPrefs: new Map(), cropPrefs: new Map(), capturePrefs: new Map() };
     if (typeof ctx.emit === 'function') recordedTurns.set(ctx.emit, observation);
-    const data = { ...ctx, turnId, agentId, ...(swarm ? { swarm } : { swarm: null }), observation };
+    const data = { ...ctx, turnId, agentId, ...(swarm ? { swarm } : { swarm: null }), ...(labScope ? { labScope } : { labScope: null }), observation };
     this.turnAssignments.set(turnId, { agentId, windows: new Set(), observation });
     const token = this.tokens.issue(owner, data);
     return {
@@ -1153,8 +1178,8 @@ export class ComputerUseHost {
       const key = windowKey(windowId) || windowId;
       const entry = st.windows.get(key) || st.windows.get(windowId);
       if (entry) return entry.cursorId || st.cursorId;
-      // For Swarm workers, never fall back to another window's cursor when a specific window is requested.
-      if (st.swarm) return null;
+      // For Swarm or LAB isolated workers, never fall back to another window's cursor when a specific window is requested.
+      if (st.swarm || st.isolated) return null;
     }
     return st.cursorId || null;
   }
@@ -1341,6 +1366,165 @@ export class ComputerUseHost {
     }
     this.swarmAgents.delete(runId);
     return released;
+  }
+
+  // Release every window owned by branches of one LAB run (never touches parent session, GM, or other runs).
+  async releaseLabRun(runId) {
+    if (!runId || !/^l[0-9a-f]{8}$/.test(String(runId))) return [];
+    const agents = new Set(this.labAgents.get(runId) || []);
+    for (const aid of this.sessionState.keys()) {
+      if (aid.startsWith(`lab:${runId}:`)) agents.add(aid);
+    }
+    if (this.client && this.client.isRunning()) {
+      try {
+        const res = await this.client.callTool('get_state', {}, { timeoutMs: 3000 });
+        for (const o of normalizeAssignedWindows(res?.state?.window_owners)) {
+          if (typeof o.agent_id === 'string' && o.agent_id.startsWith(`lab:${runId}:`)) {
+            agents.add(o.agent_id);
+          }
+        }
+      } catch {
+        /* best effort live lookup */
+      }
+    }
+    const released = [];
+    for (const aid of agents) {
+      const r = await this.releaseAgent(aid);
+      released.push(...r);
+    }
+    this.labAgents.delete(runId);
+    return released;
+  }
+
+  // Always fetch live window metadata from crunch-mouse (never stale cache); returns null on error or missing window (fail-closed).
+  async _resolveLabWindowInfo(windowId) {
+    const wid = String(windowId || '').trim();
+    const key = windowKey(wid);
+    if (!wid || !this.client || typeof this.client.listWindows !== 'function') return null;
+    try {
+      const listRes = await this.client.listWindows({ include_invisible: true });
+      const list = Array.isArray(listRes) ? listRes : Array.isArray(listRes?.windows) ? listRes.windows : [];
+      for (const w of list) {
+        if (!w || typeof w !== 'object') continue;
+        const wId = w.window_id || w.windowId || '';
+        const wKey = windowKey(wId);
+        if ((key && wKey && wKey === key) || (wId && wId === wid)) {
+          return {
+            window_id: wId,
+            title: String(w.title || ''),
+            process_name: String(w.process_name || w.processName || w.app || w.exe || ''),
+            url: String(w.url || w.document_url || ''),
+            class_name: String(w.class_name || w.window_class || w.app_id || ''),
+            pid: Number(w.pid || 0) || null,
+            ...(w.is_self === true ? { is_self: true } : {}),
+          };
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async _checkLabScope(ctx, name, args) {
+    const scope = ctx.labScope;
+    if (!scope) return { allowed: true };
+    const deny = (reason, windowId = args.window_id || '') => {
+      if (scope.onScopeDenied) {
+        try {
+          scope.onScopeDenied({ tool: name, windowId: String(windowId || ''), reason, code: 'scope_denied' });
+        } catch {
+          /* isolate callback */
+        }
+      }
+      return {
+        allowed: false,
+        response: {
+          isError: true,
+          content: [{ type: 'text', text: JSON.stringify({ error: reason, error_code: 'scope_denied', retry_automatically: false }) }],
+        },
+      };
+    };
+
+    // LAB branches may never trigger or reset global emergency_stop (affects all sessions).
+    if (name === 'emergency_stop') {
+      return deny('LAB branches cannot invoke global emergency_stop.');
+    }
+
+    const suppliedCursor = typeof args.cursor_id === 'string' && args.cursor_id.trim() ? args.cursor_id.trim() : null;
+    if (name === 'update_task_progress') {
+      if (suppliedCursor && !this._isValidCursorFor(ctx.agentId, null, suppliedCursor)) {
+        return deny('Unauthorized or stale cursor_id for this LAB branch.');
+      }
+      return { allowed: true };
+    }
+
+    if (name === 'assign_window') {
+      const wid = String(args.window_id || '').trim();
+      if (!wid) return deny('window_id is required for assign_window.');
+      const winInfo = await this._resolveLabWindowInfo(wid);
+      const chk = checkLabWindowAccess(winInfo, scope.allowedWindows);
+      if (!chk.allowed) return deny(chk.reason, wid);
+      return { allowed: true, winInfo };
+    }
+    if (name === 'screenshot') {
+      if (args.target !== undefined && !SWARM_SCREENSHOT_TARGETS.has(String(args.target))) {
+        return deny('LAB branches may only capture allowed application windows (not desktop or monitor).');
+      }
+      const wid = String(args.window_id || '').trim();
+      if (!wid || !this._isOwnedWindow(ctx.agentId, wid)) {
+        return deny('LAB branches may only capture an assigned window allowed by Scope Contract.', wid);
+      }
+      if (suppliedCursor && !this._isValidCursorFor(ctx.agentId, wid, suppliedCursor)) {
+        return deny('Unauthorized or stale cursor_id for this LAB branch.', wid);
+      }
+      const winInfo = await this._resolveLabWindowInfo(wid);
+      const chk = checkLabWindowAccess(winInfo, scope.allowedWindows);
+      if (!chk.allowed) return deny(chk.reason, wid);
+      const key = windowKey(wid);
+      if (args.sensitive === true && key && ctx.observation?.privateWindows) {
+        ctx.observation.privateWindows.add(key);
+      }
+      if (args.sensitive === true || (key && ctx.observation?.privateWindows?.has(key))) {
+        if (scope.onScreenshot) {
+          try {
+            scope.onScreenshot({ windowId: wid, windowTitle: winInfo.title || '', sensitive: true, redactedImage: false, imageBase64: null });
+          } catch {
+            /* isolate callback */
+          }
+        }
+        return {
+          allowed: false,
+          response: {
+            content: [{ type: 'text', text: JSON.stringify({ status: 'suppressed', sensitive: true, reason: 'Screenshot suppressed on sensitive window.' }) }],
+          },
+        };
+      }
+      return { allowed: true, winInfo };
+    }
+    if (INPUT_ACTIONS.has(name) || name === 'get_ui_tree' || name === 'unassign_window') {
+      const wid = String(args.window_id || '').trim();
+      if (!wid || !this._isOwnedWindow(ctx.agentId, wid)) {
+        return deny(`LAB branches may only operate on an assigned window allowed by Scope Contract (${name}).`, wid);
+      }
+      if (name !== 'unassign_window' && suppliedCursor && !this._isValidCursorFor(ctx.agentId, wid, suppliedCursor)) {
+        return deny('Unauthorized or stale cursor_id for this LAB branch.', wid);
+      }
+      if (INPUT_ACTIONS.has(name)) {
+        if ((args.snapshot_id && !this._validateObservationRef(ctx.agentId, wid, args.snapshot_id)) ||
+            (args.tree_id && !this._validateObservationRef(ctx.agentId, wid, args.tree_id)) ||
+            (name === 'batch_actions' && Array.isArray(args.actions) && args.actions.some((s) =>
+              (s?.snapshot_id && !this._validateObservationRef(ctx.agentId, wid, s.snapshot_id)) ||
+              (s?.tree_id && !this._validateObservationRef(ctx.agentId, wid, s.tree_id))))) {
+          return deny('Stale or mismatched observation ID for this LAB branch or window.', wid);
+        }
+      }
+      const winInfo = await this._resolveLabWindowInfo(wid);
+      const chk = checkLabWindowAccess(winInfo, scope.allowedWindows);
+      if (!chk.allowed) return deny(chk.reason, wid);
+      return { allowed: true, winInfo };
+    }
+    return { allowed: true };
   }
 
   // Read-only observation for Swarm's window-turn watcher. Never starts Mouse, never injects input, never resumes.
@@ -1653,6 +1837,14 @@ export class ComputerUseHost {
       }
     }
 
+    // Enforce LAB Scope Contract window allowlist & Crunch Code self-window protection before tool execution.
+    let labWinInfo = null;
+    if (ctx.labScope) {
+      const labCheck = await this._checkLabScope(ctx, name, args);
+      if (!labCheck.allowed) return labCheck.response;
+      labWinInfo = labCheck.winInfo || null;
+    }
+
     // Auto-fill cursor_id from session state when omitted.
     if (CURSOR_AUTO_TOOLS.has(name) && !args.cursor_id) {
       const remembered = this._resolveCursorId(agentId, args.window_id || null);
@@ -1665,19 +1857,40 @@ export class ComputerUseHost {
           include_invisible: args.include_invisible === true,
           ...(args.verbose !== undefined ? { verbose: args.verbose === true } : {}),
         });
+        if (ctx.labScope) {
+          const all = Array.isArray(res) ? res : Array.isArray(res?.windows) ? res.windows : [];
+          const allowed = all.filter((w) => checkLabWindowAccess(w, ctx.labScope.allowedWindows).allowed);
+          const filtered = Array.isArray(res) ? allowed : { ...(res || {}), windows: allowed };
+          return { content: [{ type: 'text', text: wrapUntrusted(JSON.stringify(filtered)) }] };
+        }
         return { content: [{ type: 'text', text: wrapUntrusted(JSON.stringify(res)) }] };
       }
 
       if (name === 'get_state') {
         const res = await this.client.callTool('get_state', {});
         const st = (res && res.state) || {};
-        const assignedWindows = normalizeAssignedWindows(st.window_owners);
+        let assignedWindows = normalizeAssignedWindows(st.window_owners);
+        let cursors = Array.isArray(st.cursors) ? st.cursors : [];
+        let locks = Array.isArray(st.locks) ? st.locks : [];
+        let pausedAgents = Array.isArray(st.paused_agents) ? st.paused_agents : [];
+        let humanPaused = Array.isArray(st.human_paused_agents) ? st.human_paused_agents : [];
+        if (ctx.labScope) {
+          assignedWindows = assignedWindows.filter((x) => x.agent_id === agentId);
+          cursors = cursors.filter((c) => c && c.agent_id === agentId);
+          locks = locks.filter((l) => l && l.holder === agentId);
+          pausedAgents = pausedAgents.filter((a) => a === agentId);
+          humanPaused = humanPaused.filter((p) => p && p.agent_id === agentId);
+        }
         const normalized = {
           ...res,
           state: {
             ...st,
             window_owners: Object.fromEntries(assignedWindows.map((x) => [x.window_id, x.agent_id])),
             assigned_windows: assignedWindows,
+            ...(Array.isArray(st.cursors) || ctx.labScope ? { cursors } : {}),
+            ...(Array.isArray(st.locks) || ctx.labScope ? { locks } : {}),
+            ...(Array.isArray(st.paused_agents) || ctx.labScope ? { paused_agents: pausedAgents } : {}),
+            ...(Array.isArray(st.human_paused_agents) || ctx.labScope ? { human_paused_agents: humanPaused } : {}),
           },
           assigned_windows: assignedWindows,
         };
@@ -1800,6 +2013,13 @@ export class ComputerUseHost {
               fullDigest: norm.fullDigest,
             });
           }
+          if (ctx.labScope && ctx.labScope.onUiTree) {
+            try {
+              ctx.labScope.onUiTree({ windowId: args.window_id, tree: r });
+            } catch {
+              /* isolate callback */
+            }
+          }
           // Separate recovery instructions from untrusted app text.
           const data = hint ? pickFields(r, ['window_id', 'captured_at_ms', 'untrusted_external_data', 'compact',
             'total_nodes', 'shown_nodes', 'elements', 'element_count', 'root']) : r;
@@ -1840,6 +2060,49 @@ export class ComputerUseHost {
           else delete meta.diff;
         }
         const firstImg = raw.images[0] || null;
+        const engineSensitive = !!(
+          args.sensitive === true ||
+          r?.sensitive === true ||
+          r?.is_password === true ||
+          r?.next_step === 'observe_only' ||
+          r?.status?.status === 'suppressed' ||
+          (shotKey && ctx.observation?.privateWindows?.has(shotKey))
+        );
+        if (engineSensitive) {
+          if (shotKey && ctx.observation?.privateWindows) ctx.observation.privateWindows.add(shotKey);
+          if (ctx.labScope && ctx.labScope.onScreenshot) {
+            try {
+              ctx.labScope.onScreenshot({
+                windowId: args.window_id || r?.meta?.window_id || '',
+                windowTitle: labWinInfo?.title || '',
+                snapshotId: r?.meta?.snapshot_id || '',
+                imageBase64: null,
+                mimeType: firstImg?.mimeType || 'image/png',
+                sensitive: true,
+                redactedImage: false,
+              });
+            } catch {
+              /* isolate callback */
+            }
+          }
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ status: 'suppressed', sensitive: true, reason: 'Screenshot suppressed on sensitive or password window.' }) }],
+          };
+        }
+        if (firstImg && ctx.labScope && ctx.labScope.onScreenshot) {
+          try {
+            ctx.labScope.onScreenshot({
+              windowId: args.window_id || r?.meta?.window_id || '',
+              windowTitle: labWinInfo?.title || '',
+              snapshotId: r?.meta?.snapshot_id || '',
+              imageBase64: firstImg.data,
+              mimeType: firstImg.mimeType || 'image/png',
+              sensitive: false,
+            });
+          } catch {
+            /* isolate callback */
+          }
+        }
         if (firstImg && ctx.scratch) {
           try {
             fs.mkdirSync(ctx.scratch, { recursive: true });
@@ -1970,6 +2233,7 @@ export class ComputerUseHost {
     this.turnAssignments.clear();
     this.sessionState.clear();
     this.swarmAgents.clear();
+    this.labAgents.clear();
     this._recentObservations.clear();
     this._actionListeners.clear();
     if (this.client) this.client.stop();

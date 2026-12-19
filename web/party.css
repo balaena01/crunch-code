@@ -740,6 +740,15 @@ html.is-mobile .ps-progress { flex-wrap: wrap; justify-content: center; row-gap:
 .lab-branch-det summary { font-size: 11px; color: var(--cyan); cursor: pointer; }
 .lab-files { font-size: 11px; color: var(--mint); overflow-wrap: anywhere; }
 .lab-pre { margin: 4px 0 0; padding: 6px 8px; background: var(--bg2); border: 1px solid var(--line); font: 11px/1.35 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow-y: auto; }
+.lab-rate-inputs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.lab-num { width: 84px; flex: 0 0 auto; }
+.lab-meth-mut.on { border-color: var(--gold); color: var(--gold); }
+.lab-cpill.proxy { border-color: var(--cyan); }
+.lab-ev-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.lab-ev-item { border: 1px dashed var(--line); background: var(--bg2); padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lab-ev-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); }
+.lab-ev-img-link { display: inline-block; max-width: 100%; }
+.lab-ev-img { display: block; max-width: min(360px, 100%); max-height: 220px; width: auto; height: auto; border: 1px solid var(--line); background: var(--bg); }
 
 .lab-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; }
 .lab-finding-checks { display: flex; flex-wrap: wrap; gap: 5px; }

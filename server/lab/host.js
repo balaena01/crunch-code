@@ -17,7 +17,8 @@ import { LabRefused } from './gate.js';
 import { familyOf, tierOf } from './refuter.js';
 import { modelDriver, cleanupLabPlaces } from './branch.js';
 import { mockLabDriver } from './mocklab.js';
-import { auditReport, optimizeSummary, readPatch, applyPatch, maskText, evidenceExcerpt, generationSummary } from './report.js';
+import { auditReport, optimizeSummary, readPatch, applyPatch, maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
+import { readGuiEvidenceImage } from './mouse.js';
 import { formatTastingRecord } from './taster.js';
 
 const GOAL_MAX = 4000;
@@ -41,7 +42,7 @@ const readJson = (file) => {
 export class LabHost {
   // settings: the model registry; runner: index.js runTurn; harnesses: for the refuter's JSON (structured.js);
   // runsDir: where runs are kept (tests: a temp folder); driverFor(spec, ctx): a driver for a run (tests: the mock)
-  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null, tasterConfig = null } = {}) {
+  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null, tasterConfig = null, mouse = null } = {}) {
     this.settings = settings;
     this.runner = runner;
     this.harnesses = harnesses;
@@ -49,6 +50,7 @@ export class LabHost {
     this.driverFor = driverFor;
     this.searchProvider = typeof searchProvider === 'function' ? searchProvider : null;
     this.tasterConfig = tasterConfig;
+    this.mouse = mouse;
     this.bySession = new Map();
     this.recent = new Map(); // run id → LabRun (the last few: adoption and reports read them from memory)
   }
@@ -75,7 +77,15 @@ export class LabHost {
     const track = body.track === undefined ? 'audit' : body.track;
     if (!TRACKS.includes(track)) throw new LabError('badTrack');
     if (s.kind && s.kind !== 'chat') throw new LabError('badSession', {}, 409);
-    const contract = normalizeScope(body.scope, { workspace: s.workspace, track });
+    const rawScope = body.scope && typeof body.scope === 'object' && !Array.isArray(body.scope) ? { ...body.scope } : {};
+    if (body.evaluator !== undefined && rawScope.evaluator === undefined) rawScope.evaluator = body.evaluator;
+    if (body.budgets !== undefined && rawScope.budgets === undefined) rawScope.budgets = body.budgets;
+    if (body.allowedOrigins !== undefined && rawScope.allowedOrigins === undefined) rawScope.allowedOrigins = body.allowedOrigins;
+    if (body.allowedHttpMethods !== undefined && rawScope.allowedHttpMethods === undefined) rawScope.allowedHttpMethods = body.allowedHttpMethods;
+    if (body.destructivePolicy !== undefined && rawScope.destructivePolicy === undefined) rawScope.destructivePolicy = body.destructivePolicy;
+    if (body.rateLimit !== undefined && rawScope.rateLimit === undefined) rawScope.rateLimit = body.rateLimit;
+    if (body.allowedWindows !== undefined && rawScope.allowedWindows === undefined) rawScope.allowedWindows = body.allowedWindows;
+    const contract = normalizeScope(rawScope, { workspace: s.workspace, track });
     const refs = (list) => {
       if (list === undefined) return [];
       if (!Array.isArray(list) || list.length > MODELS_MAX || list.some((r) => typeof r !== 'string' || !r || r.length > 200)) throw new LabError('badModel', { model: '' });
@@ -189,6 +199,31 @@ export class LabHost {
     const r = hit.rec;
     const st = this.stateFromDisk(r, hit.dir);
     const evExcerpt = (evId) => evidenceExcerpt(evId ? st.evidence.get(evId) : null);
+    const branchEvidenceItems = (b) =>
+      (Array.isArray(b.evidenceIds) ? b.evidenceIds : [])
+        .map((eid) => st.evidence.get(eid))
+        .filter((e) => e && (e.kind === 'http_trace' || e.kind === 'gui_screenshot'))
+        .map((e) => evidenceSummaryItem(e))
+        .filter(Boolean);
+    const findingEvidenceItems = (f) => {
+      const seen = new Set();
+      const out = [];
+      const add = (e) => {
+        if (!e || !e.id || seen.has(e.id)) return;
+        seen.add(e.id);
+        const item = evidenceSummaryItem(e);
+        if (item) out.push(item);
+      };
+      if (Array.isArray(f.extraEvidenceIds)) {
+        for (const eid of f.extraEvidenceIds) add(st.evidence.get(eid));
+      }
+      if (f.branchId) {
+        for (const e of st.evidence.values()) {
+          if (e && e.branchId === f.branchId && (e.kind === 'http_trace' || e.kind === 'gui_screenshot')) add(e);
+        }
+      }
+      return out;
+    };
     return {
       id: r.id,
       goal: r.goal,
@@ -196,6 +231,9 @@ export class LabHost {
       status: r.status,
       reason: r.endReason,
       budgets: r.budgets || null,
+      proxy: r.proxy || null,
+      mouseAllowed: !!r.mouseAllowed,
+      allowedWindows: Array.isArray(r.allowedWindows) ? r.allowedWindows : [],
       gen: r.currentGen,
       maxGen: r.budgets ? r.budgets.maxGenerations : 0,
       cascade: { ...(r.counts || {}), doors: r.closedDoors || 0, gen: r.currentGen, maxGen: r.budgets ? r.budgets.maxGenerations : 0 },
@@ -218,6 +256,7 @@ export class LabHost {
         summary: maskText(b.summary || ''),
         files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
         evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
+        evidenceItems: branchEvidenceItems(b),
         forbidden: (b.forbiddenPatterns || []).length,
         steps: b.steps || 0,
         toolCalls: b.toolCalls || 0,
@@ -239,6 +278,7 @@ export class LabHost {
         expect: maskText(f.expect || ''),
         checks: f.checks ? { verify: !!(f.checks.verify && f.checks.verify.ok), refute: !!(f.checks.refutation && f.checks.refutation.passed), confirm: !!(f.checks.confirmation && f.checks.confirmation.ok), ledger: f.state === 'verified' } : null,
         evidenceExcerpt: evExcerpt(f.evidenceId),
+        evidenceItems: findingEvidenceItems(f),
         sameProvider: !!(f.tags && f.tags.includes('same_provider')),
       })),
       closedDoors: (st.closedDoors || []).map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
@@ -332,10 +372,23 @@ export class LabHost {
     return { format: 'md', body: auditReport(state, 'md') };
   }
 
+  // Safe GUI screenshot evidence image lookup for GET /api/sessions/:id/lab/evidence/:evId/image
+  evidenceImage(sessionId, runId, evId) {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(evId || ''))) return null;
+    const hit = this.find(sessionId, runId);
+    if (!hit) return null;
+    const dir = hit.lab ? hit.lab.dir : hit.dir;
+    const ev = hit.lab ? hit.lab.evidence.get(evId) : readJson(path.join(dir, 'evidence', `${evId}.json`));
+    if (!ev || ev.kind !== 'gui_screenshot' || ev.metrics?.imageSuppressed || !ev.artifactPath) return null;
+    if (ev.metrics?.sensitive && !ev.metrics?.sensitiveRedacted) return null;
+    return readGuiEvidenceImage(dir, ev.artifactPath);
+  }
+
   stateFromDisk(rec, dir) {
     const evidence = new Map();
     try {
       for (const f of fs.readdirSync(path.join(dir, 'evidence'))) {
+        if (!f.endsWith('.json')) continue;
         const e = readJson(path.join(dir, 'evidence', f));
         if (e && e.id) evidence.set(e.id, e);
       }
@@ -351,7 +404,7 @@ export class LabHost {
     } catch {
       /* none */
     }
-    return { id: rec.id, goal: rec.goal, track: rec.track, findings: readJsonl(path.join(dir, 'findings.jsonl')), evidence, closedDoors: readJsonl(path.join(dir, 'closed-doors.jsonl')), generations: readJsonl(path.join(dir, 'generations.jsonl')), tasting: readJsonl(path.join(dir, 'tasting.jsonl')), branches, baselineScore: rec.baselineScore, bestScore: rec.bestScore, bestBranchId: rec.bestBranchId };
+    return { id: rec.id, goal: rec.goal, track: rec.track, findings: readJsonl(path.join(dir, 'findings.jsonl')), evidence, closedDoors: readJsonl(path.join(dir, 'closed-doors.jsonl')), generations: readJsonl(path.join(dir, 'generations.jsonl')), tasting: readJsonl(path.join(dir, 'tasting.jsonl')), branches, proxy: rec.proxy || null, baselineScore: rec.baselineScore, bestScore: rec.bestScore, bestBranchId: rec.bestBranchId };
   }
 
   // after a restart: every run still marked running was cut off; its places go, and it is marked so

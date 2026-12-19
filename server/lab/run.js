@@ -22,7 +22,9 @@ import { BranchPlace, DIVERGE_LENSES, LOCAL_LENSES, branchPrompt } from './branc
 import { ProblemSwarm } from './questions.js';
 import { ReferenceVault } from './vault.js';
 import { runChefTaster, formatTastingRecord } from './taster.js';
-import { maskText, evidenceExcerpt, generationSummary } from './report.js';
+import { startAllowlistProxy } from './proxy.js';
+import { saveGuiScreenshotEvidence, summarizeUiTreeDiff } from './mouse.js';
+import { maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
 import { msg } from '../i18n.js';
 
 export const LAB_RUNS_DIR = path.join(DATA_DIR, 'lab', 'runs');
@@ -96,6 +98,7 @@ export class LabRun {
       openProblems: (this.raw && this.raw.openProblems) || [],
     });
     this.findings = [];
+    this.findingSeq = 0;
     this.evidence = new Map();
     this.evSeq = 0;
     this.branches = [];
@@ -116,6 +119,11 @@ export class LabRun {
     this.baselineScore = null;
     this.bestScore = null;
     this.bestBranchId = null;
+    this.proxy = null;
+    this.proxyEnabled = false;
+    this.branchProxies = new Map(); // branchId -> LabAllowlistProxy (per-branch isolation sharing this.gate)
+    this.proxyStats = { total: 0, allowed: 0, denied: 0, deniedByReason: {} };
+    this.guiTrees = new Map();
     this.over = false;
     this.ac = new AbortController();
     if (signal) {
@@ -221,6 +229,117 @@ export class LabRun {
     return `E-${String(++this.evSeq).padStart(3, '0')}-${branchId}`;
   }
 
+  nextFindingId() {
+    return `F-${String(++this.findingSeq).padStart(3, '0')}`;
+  }
+
+  proxySummary() {
+    if (!this.proxyEnabled || !this.contract) return null;
+    return {
+      active: !this.over && this.branchProxies.size > 0,
+      url: this.proxy ? this.proxy.url : null,
+      allowedOrigins: (this.contract.allowedOrigins || []).slice(),
+      allowedHttpMethods: (this.contract.allowedHttpMethods || []).slice(),
+      rateLimit: this.contract.rateLimit ? { ...this.contract.rateLimit } : null,
+      total: this.proxyStats.total,
+      allowed: this.proxyStats.allowed,
+      denied: this.proxyStats.denied,
+      deniedByReason: { ...this.proxyStats.deniedByReason },
+    };
+  }
+
+  async openBranchProxy(branchId) {
+    if (!this.proxyEnabled || !this.contract) return null;
+    const proxy = await startAllowlistProxy({
+      contract: this.contract,
+      gate: this.gate,
+      runId: this.id,
+      branchId,
+      now: this.now,
+      onTrace: (tr) => {
+        this.proxyStats.total++;
+        if (tr.allowed) {
+          this.proxyStats.allowed++;
+        } else {
+          this.proxyStats.denied++;
+          const r = tr.reason || 'scopeDenied';
+          this.proxyStats.deniedByReason[r] = (this.proxyStats.deniedByReason[r] || 0) + 1;
+        }
+      },
+      onDenied: (tr) => {
+        this.emit({
+          type: 'lab.scope_denied',
+          kind: 'http_proxy',
+          branch: branchId,
+          method: tr.method,
+          target: tr.url,
+          status: tr.status,
+          reason: tr.reason || 'scopeDenied',
+          c: this.cascade(),
+        });
+      },
+    });
+    this.branchProxies.set(branchId, proxy);
+    this.proxy = proxy;
+    return proxy;
+  }
+
+  recordGuiEvidence(branchId, payload = {}) {
+    if (!this.made || !this.contract) return null;
+    const b = this.branches.find((x) => x.id === branchId);
+    const evId = this.nextEvidenceId(`${branchId}-gui`);
+    try {
+      const ev = saveGuiScreenshotEvidence({
+        runDir: this.dir,
+        id: evId,
+        branchId,
+        evalDigest: this.contract.evalDigest,
+        ...payload,
+      });
+      this.evidence.set(evId, ev);
+      if (b && Array.isArray(b.evidenceIds)) b.evidenceIds.push(evId);
+      this.emit({
+        type: 'lab.evidence',
+        branch: branchId,
+        evidenceId: evId,
+        kind: 'gui_screenshot',
+        sensitive: !!ev.metrics?.sensitive,
+        suppressed: !!ev.metrics?.imageSuppressed,
+        c: this.cascade(),
+      });
+      return ev;
+    } catch {
+      return null;
+    }
+  }
+
+  recordGuiUiTree(branchId, { windowId = '', tree = null } = {}) {
+    if (!branchId || !windowId || !tree) return null;
+    const key = `${branchId}:${windowId}`;
+    const prev = this.guiTrees.get(key) || null;
+    this.guiTrees.set(key, tree);
+    return prev ? summarizeUiTreeDiff(prev, tree) : null;
+  }
+
+  captureProxyTrace(branchId, proxy = null, sinceSeq = 0) {
+    const p = proxy || this.branchProxies.get(branchId);
+    if (!p || !this.made || !this.contract) return null;
+    if (p.seq <= sinceSeq) return null;
+    const evId = this.nextEvidenceId(`${branchId}-http`);
+    const ev = p.toEvidence({
+      id: evId,
+      branchId,
+      evalDigest: this.contract.evalDigest,
+      sinceSeq,
+    });
+    if (!ev || !ev.metrics || ev.metrics.total === 0) return null;
+    this.evidence.set(evId, ev);
+    const b = this.branches.find((x) => x.id === branchId);
+    if (b && Array.isArray(b.evidenceIds)) b.evidenceIds.push(evId);
+    writeJson(path.join(this.dir, 'evidence', `${evId}.json`), ev);
+    return ev;
+  }
+
   async play() {
     let turnText = '';
     this.status = 'running';
@@ -240,9 +359,10 @@ export class LabRun {
       const b0 = await this.place.open('g0-b0');
       this.contract = freezeContract(this.raw, hashFiles(b0.root, this.raw.immutablePaths));
       this.gate.init(this.contract);
+      this.proxyEnabled = this.track === 'audit' && Array.isArray(this.contract.allowedOrigins) && this.contract.allowedOrigins.length > 0;
       writeJson(path.join(this.dir, 'scope.json'), this.contract);
       this.saveRun();
-      this.emit({ type: 'lab.start', id: this.id, goal: this.goal, track: this.track, budgets: this.contract.budgets, searchAllowed: this.contract.searchAllowed, place: this.place.mode, immutable: this.contract.immutablePaths.length, digest: this.contract.digest.slice(0, 12), models: this.slots.map((m) => ({ ref: m.modelRef, provider: m.provider, tier: m.tier })), refuters: this.refuters.map((r) => ({ ref: r.ref, provider: r.provider })), c: this.cascade() });
+      this.emit({ type: 'lab.start', id: this.id, goal: this.goal, track: this.track, budgets: this.contract.budgets, searchAllowed: this.contract.searchAllowed, mouseAllowed: !!this.contract.mouseAllowed, proxy: this.proxySummary(), place: this.place.mode, immutable: this.contract.immutablePaths.length, digest: this.contract.digest.slice(0, 12), models: this.slots.map((m) => ({ ref: m.modelRef, provider: m.provider, tier: m.tier })), refuters: this.refuters.map((r) => ({ ref: r.ref, provider: r.provider })), c: this.cascade() });
       // Knowledge Intake (D7(a): runs external searchProvider only when contract.searchAllowed === true)
       const intake = await this.vault.intake({ goal: this.goal, track: this.track, queries: this.contract.searchQueries || [], workspace: this.contract.workspace });
       if (intake.fetched > 0) this.emit({ type: 'lab.vault', fetched: intake.fetched, entries: this.vault.entries.length, c: this.cascade() });
@@ -337,6 +457,21 @@ export class LabRun {
       }
     } finally {
       clearTimeout(this.timer);
+      for (const [, p] of [...this.branchProxies]) {
+        try {
+          await p.close();
+        } catch {
+          /* best effort */
+        }
+      }
+      this.branchProxies.clear();
+      if (this.proxy && !this.proxy.closed) {
+        await this.proxy.close().catch(() => {});
+      }
+      if (this.host && this.host.mouse && typeof this.host.mouse.releaseLabRun === 'function') {
+        await this.host.mouse.releaseLabRun(this.id).catch(() => {});
+      }
+      this.guiTrees.clear();
       let left = [];
       if (this.place) {
         try {
@@ -456,6 +591,7 @@ export class LabRun {
     this.branches.push(branch);
     this.emit({ type: 'lab.branch', branch: id, gen, questionId: branch.questionId, lens: branch.lens, kind: branch.kind, model: branch.modelRef, tier: branch.tier, forbidden: branch.forbiddenPatterns.length, c: this.cascade() });
     let opened = false;
+    let branchProxy = null;
     const recordQ = (outcome) => {
       if (branch.questionId) this.swarm.recordOutcome(branch.questionId, { branchId: id, targetSurface: branch.targetSurface, approachTag: branch.approachTag, ...outcome });
     };
@@ -468,6 +604,29 @@ export class LabRun {
       }
       const notes = slot.notes && slot.notes.length ? slot.notes : this.notes.slice(-5);
       const verifiedList = this.findings.filter((f) => f.state === 'verified');
+      branchProxy = await this.openBranchProxy(id);
+      const proxyEnv = branchProxy ? branchProxy.env() : null;
+      const proxySeqStart = branchProxy ? branchProxy.seq : 0;
+      const lastUiDiffByWindow = new Map();
+      const onGuiUiTree = ({ windowId, tree } = {}) => {
+        const diff = this.recordGuiUiTree(id, { windowId, tree });
+        if (diff && windowId) lastUiDiffByWindow.set(windowId, diff);
+      };
+      const onGuiScreenshot = (shot = {}) => {
+        const uiTreeDiff = shot.uiTreeDiff || (shot.windowId ? lastUiDiffByWindow.get(shot.windowId) : null) || null;
+        return this.recordGuiEvidence(id, { ...shot, uiTreeDiff });
+      };
+      const onGuiScopeDenied = (info = {}) => {
+        this.emit({
+          type: 'lab.scope_denied',
+          kind: 'crunch_mouse',
+          branch: id,
+          tool: info.tool || '',
+          target: maskText(info.windowId || ''),
+          reason: maskText(info.reason || 'scope_denied'),
+          c: this.cascade(),
+        });
+      };
       const prompt = branchPrompt({
         goal: this.goal,
         track: this.track,
@@ -482,9 +641,12 @@ export class LabRun {
         vaultBlock: this.vault.promptBlock(),
         findings: verifiedList,
         tasterFeedback: this.latestTasterFeedback,
+        allowedOrigins: this.contract.allowedOrigins || [],
+        allowedHttpMethods: this.contract.allowedHttpMethods || [],
+        allowedWindows: this.contract.allowedWindows || [],
       });
       this.prompts.set(id, prompt);
-      const out = await this.driver.diverge({ runId: this.id, gen, branch, prompt, root: p.root, signal: bac.signal, track: this.track, goal: this.goal, contract: this.contract, repo: this.place.repo || null, question: slot.question || null });
+      const out = await this.driver.diverge({ runId: this.id, gen, branch, prompt, root: p.root, signal: bac.signal, track: this.track, goal: this.goal, contract: this.contract, repo: this.place.repo || null, question: slot.question || null, env: proxyEnv, onGuiScreenshot, onGuiScopeDenied, onGuiUiTree });
       if (isStopped()) {
         branch.status = 'stopped';
         return;
@@ -528,10 +690,11 @@ export class LabRun {
       // Cascade 4 first (fast-fail): the harness runs the tests, the benchmark or the PoC itself
       branch.cascadeStage = STAGE.verify;
       let evId = this.nextEvidenceId(id);
-      let vr = await verify({ id: evId, branchId: id, root: p.root, contract: this.contract, track: this.track, claim, signal: bac.signal, repo: this.place.repo || null });
+      let vr = await verify({ id: evId, branchId: id, root: p.root, contract: this.contract, track: this.track, claim, signal: bac.signal, repo: this.place.repo || null, env: proxyEnv });
       this.evidence.set(evId, vr.evidence);
       branch.evidenceIds.push(evId);
       writeJson(path.join(this.dir, 'evidence', `${evId}.json`), vr.evidence);
+      const httpEv = this.captureProxyTrace(id, branchProxy, proxySeqStart);
       let reason = vr.reason;
       try {
         this.gate.recordEvidence({ id: evId, branchId: id, ok: vr.ok, evalDigest: vr.evidence.evalDigest, harnessExecuted: vr.evidence.harnessExecuted });
@@ -577,7 +740,7 @@ export class LabRun {
       const refId = `R-${id}`;
       const rec = this.gate.recordRefute({ id: refId, evidenceId: evId, originProvider: branch.provider, refuterProvider: rr.refuterProvider, passed: rr.passed });
       const finding = {
-        id: `F-${String(this.findings.length + 1).padStart(3, '0')}`,
+        id: this.nextFindingId(),
         gen,
         questionId: branch.questionId,
         title: branch.title || `${branch.lens} ${id}`,
@@ -663,7 +826,7 @@ export class LabRun {
 
         const runConfirmVerify = async (targetClaim, suffix) => {
           const cid = this.nextEvidenceId(suffix);
-          const vrCheck = await verify({ id: cid, branchId: id, root: p.root, contract: this.contract, track: this.track, claim: targetClaim, signal: bac.signal, repo: this.place.repo || null });
+          const vrCheck = await verify({ id: cid, branchId: id, root: p.root, contract: this.contract, track: this.track, claim: targetClaim, signal: bac.signal, repo: this.place.repo || null, env: proxyEnv });
           this.evidence.set(cid, vrCheck.evidence);
           branch.evidenceIds.push(cid);
           writeJson(path.join(this.dir, 'evidence', `${cid}.json`), vrCheck.evidence);
@@ -748,7 +911,7 @@ export class LabRun {
       } else if (this.track === 'audit') {
         // default harness confirmation: repeat the reproduction command once to rule out non-deterministic one-offs
         const ev2Id = this.nextEvidenceId(`${id}-c`);
-        const vr2 = await verify({ id: ev2Id, branchId: id, root: p.root, contract: this.contract, track: this.track, claim, signal: bac.signal, repo: this.place.repo || null });
+        const vr2 = await verify({ id: ev2Id, branchId: id, root: p.root, contract: this.contract, track: this.track, claim, signal: bac.signal, repo: this.place.repo || null, env: proxyEnv });
         this.evidence.set(ev2Id, vr2.evidence);
         branch.evidenceIds.push(ev2Id);
         writeJson(path.join(this.dir, 'evidence', `${ev2Id}.json`), vr2.evidence);
@@ -778,12 +941,42 @@ export class LabRun {
       this.counts.confirmPass++;
       this.emit({ type: 'lab.gate', branch: id, stage: 'confirm', ok: true, narrowed, c: this.cascade() });
 
-      // Cascade 6: the ledger takes only what the gate promotes (L2)
+      // Cascade 6: the ledger takes only what the gate promotes (L2).
+      // First run an atomic synchronous duplicate check against verified findings so parallel branches in the same
+      // generation that discovered the same root cause cannot both be promoted.
       branch.cascadeStage = STAGE.ledger;
       if (isStopped()) {
         branch.status = 'stopped';
         return;
       }
+      const dupBeforePromote = this.vault.checkDuplicate(
+        {
+          title: finding.title,
+          summary: finding.summary,
+          targetSurface: finding.targetSurface,
+          approachTag: finding.approachTag,
+          repro: finding.reproPath,
+          expect: finding.expect,
+          chainedFrom: finding.chainedFrom,
+        },
+        this.findings,
+        { track: this.track },
+      );
+      if (dupBeforePromote) {
+        branch.novelty = 'duplicate';
+        branch.cascadeStage = STAGE.lit;
+        this.emit({ type: 'lab.gate', branch: id, stage: 'lit', ok: false, reason: 'duplicate', c: this.cascade() });
+        this.door(branch, 'duplicate', STAGE.lit, { evidenceId: evId, summary: dupBeforePromote.reason || branch.title });
+        recordQ({ stage: STAGE.lit, failureReason: 'duplicate', summary: dupBeforePromote.reason });
+        return;
+      }
+      const branchExtraIds = branch.evidenceIds.filter((eid) => {
+        if (eid === evId) return false;
+        const evObj = this.evidence.get(eid);
+        return !!(evObj && (evObj.kind === 'http_trace' || evObj.kind === 'gui_screenshot'));
+      });
+      if (httpEv && !branchExtraIds.includes(httpEv.id)) branchExtraIds.push(httpEv.id);
+      if (branchExtraIds.length) finding.extraEvidenceIds = branchExtraIds;
       this.gate.promote({ findingId: finding.id, branchId: id, evidenceId: evId, refuteId: refId });
       finding.state = 'verified';
       this.findings.push(finding);
@@ -813,6 +1006,10 @@ export class LabRun {
       this.lastProgressAt.delete(id);
       this.ac.signal.removeEventListener('abort', onRunAbort);
       this.branchAcs.delete(id);
+      if (branchProxy) {
+        this.branchProxies.delete(id);
+        await branchProxy.close().catch(() => {});
+      }
       if (opened) await this.place.close(id).catch(() => {});
       writeJson(path.join(this.dir, 'branches', `${id}.json`), { ...branch, prompt: (this.prompts.get(id) || '').slice(0, 20000) });
     }
@@ -841,6 +1038,9 @@ export class LabRun {
       workspace: this.raw ? this.raw.workspace : null,
       budgets: this.raw ? this.raw.budgets : null,
       searchAllowed: !!(this.raw && this.raw.searchAllowed),
+      mouseAllowed: !!(this.contract ? this.contract.mouseAllowed : this.raw && this.raw.mouseAllowed),
+      allowedWindows: this.contract ? this.contract.allowedWindows : (this.raw && this.raw.allowedWindows) || [],
+      proxy: this.proxySummary(),
       startedAt: this.startedAt || null,
       currentGen: this.gen,
       bestBranchId: this.bestBranchId,
@@ -862,6 +1062,31 @@ export class LabRun {
   // what the page and GameMaster read (GET /api/sessions/:id/lab)
   snapshot() {
     const evExcerpt = (evId) => evidenceExcerpt(evId ? this.evidence.get(evId) : null);
+    const branchEvidenceItems = (b) =>
+      (Array.isArray(b.evidenceIds) ? b.evidenceIds : [])
+        .map((eid) => this.evidence.get(eid))
+        .filter((e) => e && (e.kind === 'http_trace' || e.kind === 'gui_screenshot'))
+        .map((e) => evidenceSummaryItem(e))
+        .filter(Boolean);
+    const findingEvidenceItems = (f) => {
+      const seen = new Set();
+      const out = [];
+      const add = (e) => {
+        if (!e || !e.id || seen.has(e.id)) return;
+        seen.add(e.id);
+        const item = evidenceSummaryItem(e);
+        if (item) out.push(item);
+      };
+      if (Array.isArray(f.extraEvidenceIds)) {
+        for (const eid of f.extraEvidenceIds) add(this.evidence.get(eid));
+      }
+      if (f.branchId) {
+        for (const e of this.evidence.values()) {
+          if (e && e.branchId === f.branchId && (e.kind === 'http_trace' || e.kind === 'gui_screenshot')) add(e);
+        }
+      }
+      return out;
+    };
     return {
       id: this.id,
       goal: this.goal,
@@ -870,6 +1095,9 @@ export class LabRun {
       reason: this.endReason || null,
       startedAt: this.startedAt || null,
       budgets: this.contract ? this.contract.budgets : this.raw ? this.raw.budgets : null,
+      proxy: this.proxySummary(),
+      mouseAllowed: !!(this.contract ? this.contract.mouseAllowed : this.raw && this.raw.mouseAllowed),
+      allowedWindows: this.contract ? this.contract.allowedWindows : (this.raw && this.raw.allowedWindows) || [],
       gen: this.gen,
       maxGen: this.raw ? this.raw.budgets.maxGenerations : 0,
       cascade: this.cascade(),
@@ -892,6 +1120,7 @@ export class LabRun {
         summary: maskText(b.summary || ''),
         files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
         evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
+        evidenceItems: branchEvidenceItems(b),
         forbidden: (b.forbiddenPatterns || []).length,
         steps: b.steps || 0,
         toolCalls: b.toolCalls || 0,
@@ -920,6 +1149,7 @@ export class LabRun {
             }
           : null,
         evidenceExcerpt: evExcerpt(f.evidenceId),
+        evidenceItems: findingEvidenceItems(f),
         sameProvider: !!(f.tags && f.tags.includes('same_provider')),
       })),
       closedDoors: this.doors.list().map((d) => ({ id: d.id, gen: d.gen, branch: d.branchId, questionId: d.questionId || null, reason: d.reason, stage: d.failedAtStage, summary: maskText(d.summary), ...(d.sameProvider ? { sameProvider: true } : {}) })),
@@ -935,7 +1165,7 @@ export class LabRun {
 
   // the report state (report.js)
   state() {
-    return { id: this.id, goal: this.goal, track: this.track, findings: this.findings, evidence: this.evidence, closedDoors: this.doors.list(), generations: this.generations, branches: this.branches, questions: this.swarm.list(), vault: this.vault.entries.slice(), baselineScore: this.baselineScore, bestScore: this.bestScore, bestBranchId: this.bestBranchId };
+    return { id: this.id, goal: this.goal, track: this.track, findings: this.findings, evidence: this.evidence, closedDoors: this.doors.list(), generations: this.generations, branches: this.branches, questions: this.swarm.list(), vault: this.vault.entries.slice(), proxy: this.proxySummary(), baselineScore: this.baselineScore, bestScore: this.bestScore, bestBranchId: this.bestBranchId };
   }
 
   // the turn's answer: what happened, in the page's language
