@@ -26,7 +26,6 @@ export async function rulesUnitChecks({ check, sleep }) {
   const { matchOperation, sameAs } = await import('../../server/prohibit-match.js');
   const pr = await import('../../server/prohibitions.js');
   const { prohibitionRules } = await import('../../server/prompt.js');
-  const { approveFor } = await import('../../server/orchestrator/worker.js');
   const h = (c, d = 'posix') => JSON.stringify(((r) => (r.why ? { why: r.why } : { heads: r.heads }))(commandHeads(c, { dialect: d })));
   const wrong = (list, d) => list.filter(([c, want]) => h(c, d) !== JSON.stringify(want)).map(([c, want]) => `${c} → ${h(c, d)} (want ${JSON.stringify(want)})`);
 
@@ -485,18 +484,6 @@ export async function rulesUnitChecks({ check, sleep }) {
     check(none === null && evs.some((e) => e.type === 'approval.request' && e.id === 'unit-rules:c1' && e.prohibited && e.prohibited.kind === 'read'), 'check: a read of a path that is not stopped passes at once; .env waits on the warning');
     ap.answerApproval('unit-rules:c1', 'allow');
     check((await p) === 'allow', 'check: "this once" lets the read through');
-  }
-  {
-    // a RAID worker's approvals meet the same warning, marked with the worker
-    const raid = { sessionId: 'unit-rules-raid', mode: () => 'full', emit: (e) => evs.push(e) };
-    const d = { id: 'd1', task: { writes: true }, profile: { permission: 'inherit' }, worker: { id: 'w1', label: 'W1' }, label: 'W1', ac: new AbortController(), denied: [], events: [], listeners: new Set(), blocked: 0, left: null, timer: null, since: 0, endedAt: null };
-    const approve = approveFor(raid, d);
-    const p = approve({ id: 't1', tool: 'run_command', details: await cmdDetails('git add -A') });
-    await sleep(30);
-    const req = evs.find((e) => e.type === 'approval.request' && e.id === 'unit-rules-raid:d1.t1');
-    check(typeof approve.check === 'function' && req && req.prohibited && req.worker && req.worker.id === 'w1', 'a RAID worker in FULL meets the warning too (approveFor has check as well)');
-    ap.answerApproval('unit-rules-raid:d1.t1', 'deny');
-    check((await p) === 'deny' && d.denied.includes('run_command'), 'the worker is told no');
   }
   {
     // our own loop: request_prohibition_change (the warning with the diff; allowed once → saved as the AI's) and a read

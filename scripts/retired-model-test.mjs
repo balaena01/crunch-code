@@ -104,7 +104,7 @@ try {
   console.log('PASS history, explicit switch, queue persistence and mixed chat/GM queues');
   const orch = new Orchestrator({ settings, harnesses: {}, runner: () => assert.fail('unexpected RAID') });
   Object.defineProperty(orch.store, 'profiles', { value: { defaultWorker: 'base', profiles: [{ id: 'base', modelRef: old }] } });
-  await assert.rejects(orch.run({ s, run: { ac: new AbortController() }, content: 'test', model: settings.resolve(current) }), unknown);
+  await assert.rejects(orch.run({ s, run: { ac: new AbortController() }, content: 'test', model: settings.resolve(current) }), { key: 'err.orch.raidRetired' });
   const ctx = {
     models: [settings.resolve(current)], resolve: ref => settings.resolve(ref), sessionModelRef: current,
     profiles: { defaultWorker: 'base', profiles: [{ id: 'base', name: 'Base' }, { id: 'old', modelRef: old }] },

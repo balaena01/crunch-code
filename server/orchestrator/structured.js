@@ -1,15 +1,138 @@
-// Structured JSON from any model (planner, specify, reviewer, the backstage model):
+// Structured JSON from any model (backstage jobs, equipment forge/smith, Swarm verification, LAB refuter):
 //   openai       our chat loop without tools + response_format json_object (retried without it on 400/422)
 //   Claude Code  --json-schema with the write tools disallowed; any approval it still asks for is
 //                answered by mode 'read' (AUTO DODGE), so nothing is written
 //   Codex        outputSchema on turn/start
-//   mock         mockplay.js writes the JSON as text, so the tests go through the real parse path
+//   mock         in-process mockStructured writes the JSON as text, so the tests go through the real parse path
 // noTools (the backstage model, server/backstage.js): a harness gets no tools at all (Claude Code --tools "",
 // Codex without its shell tool), not only no write tools.
 // Then: extractJson → a small schema check → one repair round → null (the caller falls back).
 
 import { runCompletion } from '../agent.js';
-import { mockStructured } from './mockplay.js';
+import { envOf } from '../env.js';
+import { estimateTokens } from '../tokens.js';
+
+const MOCK_SPEED = Math.max(0.1, Number(envOf('MOCK_SPEED')) || 1);
+
+function mockSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) return reject(new Error('aborted'));
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms / MOCK_SPEED);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('aborted'));
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+// the backstage model's prohibition suggestions (server/rules-suggest.js): fixed ones whose quotes the tests write
+// into AGENTS.md. Marks in the files' text: [suggest:badjson] broken JSON both rounds, [suggest:slow] a long wait
+// (the "stop" button), [suggest:new] a fourth one, [suggest:none] none at all
+export const MOCK_SUGGESTIONS = [
+  { text: 'git add -A を使わない。ファイルを1つずつ指定する', commands: ['git add -A', 'git commit -a'], paths: [], reads: false, hits: ['$ git add --all'], misses: ['$ git add src/a.js'], source: { file: 'AGENTS.md', quote: 'git add -A を使わない。ファイルを1つずつ指定する。' } },
+  { text: '.env を書き換えない', commands: [], paths: ['.env'], reads: false, hits: ['.env', 'config/.env'], misses: ['.envrc'], source: { file: 'AGENTS.md', quote: '.env を書き換えない。' } },
+  { text: 'コミットとプッシュは、頼まれたときだけ', commands: [], paths: [], reads: false, hits: [], misses: [], source: { file: 'AGENTS.md', quote: 'コミットとプッシュは、頼まれたときだけ。' } },
+];
+export const MOCK_SUGGESTION_NEW = { text: 'dist を rm -rf で消さない', commands: ['rm -rf dist'], paths: [], reads: false, hits: ['$ rm -rf dist'], misses: ['$ rm dist/a.js'], source: { file: 'AGENTS.md', quote: 'dist を rm -rf で消さない。' } };
+
+// the mock structured answer as text, streamed like a small turn (for non-RAID features: Swarm goal check,
+// backstage jobs, equipment forge/find)
+async function mockStructured({ purpose, input = {}, round = 0, signal, emit = () => {} }) {
+  emit({ type: 'turn.start' });
+  emit({ type: 'thinking.delta', text: purpose === 'prohibit-suggest' ? 'Read the instruction files for things not to do.' : 'Answer with JSON.' });
+  await mockSleep(300, signal);
+  let value = {};
+  if (purpose === 'swarmGoal') {
+    const ja = input.lang === 'ja';
+    const partial = /\[goal-partial\]/.test(input.goal);
+    const evidence = ja
+      ? ['共有ブランチの差分に goal-result.txt がある。', 'goal-result.txt に complete の記録がある。', partial ? '検査結果を独立して確認できる出力がない。' : 'goal-result.txt に output checked の記録がある。']
+      : ['The shared diff adds goal-result.txt.', 'goal-result.txt contains “complete”.', partial ? 'There is no independent check output.' : 'goal-result.txt records “output checked”.'];
+    value = /\[goal-unchecked\]/.test(input.goal) ? {} : { results: input.criteria.map((_, i) => ({ verdict: partial ? ['met', 'unknown', 'unmet'][i] : 'met', evidence: evidence[i] })) };
+  } else if (purpose === 'prohibit-suggest') {
+    const files = String(input.text || '');
+    if (/\[suggest:slow\]/.test(files)) await mockSleep(8000, signal);
+    if (/\[suggest:badjson\]/.test(files)) {
+      const bad = round === 0 ? 'Here are the candidates: {"candidates": [ {"text": "git add -A", ' : 'Sorry, I could not finish.';
+      emit({ type: 'text.delta', text: bad });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: bad }] });
+      return bad;
+    }
+    value = { candidates: /\[suggest:none\]/.test(files) ? [] : [...MOCK_SUGGESTIONS, ...(/\[suggest:new\]/.test(files) ? [MOCK_SUGGESTION_NEW] : [])], notes: 'mock' };
+  } else if (purpose === 'skill-suggest') {
+    const text = String(input.text || '');
+    if (/\[skill-suggest:badjson\]/.test(text)) {
+      const bad = round === 0 ? '{"candidates": [ {"name": ' : 'no idea';
+      emit({ type: 'text.delta', text: bad });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: bad }] });
+      return bad;
+    }
+    const en = input.lang === 'en';
+    const out = [];
+    const script = /^script <scratch>\/([^\s]+) \(run by ([c\d, ]+);/m.exec(text);
+    const repeat = /^repeat: "([^"]+)" ×(\d+)/m.exec(text);
+    if (script) {
+      const base = script[1];
+      const w = new RegExp(`^(w\\d+) \\w+  <scratch>/${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm').exec(text);
+      const name = base.replace(/\.[^.]+$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'scratch-script';
+      out.push({ name, title: en ? `(mock) Run ${base} as a fixed tool` : `（モック）${base} を決まった道具にする`, why: en ? 'A script was written in the scratch folder and run.' : 'スクラッチにスクリプトを書いて動かしていた', steps: en ? ['Write the script once in the skill', 'Run it with the same options'] : ['スクリプトをスキルに1回だけ書く', '同じオプションで動かす'], script: `node ${base}`, evidence: [...(w ? [w[1]] : []), ...script[2].split(',').map((x) => x.trim())], place: 'repo', improves: '' });
+    } else if (repeat) {
+      const line = text.split('\n').find((l) => /^c\d+ /.test(l) && l.includes(`$ ${repeat[1]}`));
+      const id = line ? line.split(' ')[0] : 'c1';
+      const name = repeat[1].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'repeated-command';
+      out.push({ name, title: en ? `(mock) Run ${repeat[1]} the same way each time` : `（モック）${repeat[1]} を毎回同じ形で動かす`, why: en ? `It ran ${repeat[2]} times in this turn.` : `このターンで ${repeat[2]} 回動かしていた`, steps: en ? ['Run it', 'Read the result'] : ['動かす', '結果を読む'], script: '', evidence: [id], place: 'repo', improves: '' });
+    }
+    if (out.length && /\[skill-suggest:two\]/.test(text)) out.push({ ...out[0], name: `${out[0].name}-again` });
+    value = { candidates: /\[skill-suggest:none\]/.test(text) ? [] : out, notes: 'mock' };
+  } else if (purpose === 'boss-line') {
+    const cmd = String(input.command || '');
+    if (/\[bossline:slow\]/.test(cmd)) await mockSleep(8000, signal);
+    if (/\[bossline:bad\]/.test(cmd)) {
+      const bad = round === 0 ? '{"line": ' : 'no idea';
+      emit({ type: 'text.delta', text: bad });
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: bad }] });
+      return bad;
+    }
+    const head = cmd.trim().split(/\s+/)[0] || '?';
+    value = { line: input.lang === 'en' ? `(mock) Runs ${head}; it changes nothing outside the work folder.` : `（モック）${head} を動かします。作業フォルダの外は変えません。` };
+  } else if (purpose === 'equip-forge') {
+    const broken = /\[broken\]/.test(String(input.want || '')) && !input.fix;
+    value = {
+      id: 'dice',
+      name: 'Dice',
+      description: 'Roll dice (mock).',
+      env: ['DICE_TOKEN'],
+      tools: [
+        { name: 'roll', description: 'Roll a die with the given number of sides.', inputSchema: { type: 'object', properties: { sides: { type: 'integer' } } }, readOnly: true, code: broken ? 'return (;' : "const n = Math.max(2, Math.min(100, Number(args.sides) || 6));\nreturn 'rolled ' + (1 + Math.floor(Math.random() * n)) + ' of ' + n;" },
+        { name: 'token_state', description: 'Say whether DICE_TOKEN is set.', inputSchema: { type: 'object' }, readOnly: true, code: "return env.DICE_TOKEN ? 'token set' : 'no token';" },
+      ],
+      tests: [
+        { tool: 'roll', args: { sides: 6 }, expect: 'of 6' },
+        { tool: 'token_state', args: {} },
+      ],
+      notes: 'mock',
+    };
+  } else if (purpose === 'equip-find') {
+    value = {
+      servers: [
+        { name: 'Everything', description: 'The MCP test server with every kind of tool (mock).', config: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-everything'], env: { EXAMPLE_TOKEN: 'mock-value-that-must-go' } }, source: 'https://github.com/modelcontextprotocol/servers', notes: 'mock' },
+        { name: 'Hosted', description: 'A hosted server (mock).', config: { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer mock-token-that-must-go' } }, source: 'https://mcp.example.com/docs', notes: '' },
+        { name: 'Plain', description: 'A server over plain http on another machine (mock).', config: { type: 'http', url: 'http://mcp.example.com/mcp' }, source: 'javascript:alert(1)', notes: '' },
+      ],
+      notes: `mock answer for "${String(input.query || '').slice(0, 60)}"`,
+    };
+  }
+  // prose around a fenced block: extractJson has to find it
+  const text = `Here you go.\n\n\`\`\`json\n${JSON.stringify(value, null, 1)}\n\`\`\`\n`;
+  emit({ type: 'text.delta', text });
+  emit({ type: 'usage', prompt: 900, completion: estimateTokens(text), cacheHit: 0 });
+  emit({ type: 'turn.end', messages: [{ role: 'assistant', content: text }] });
+  return text;
+}
 
 // Claude Code tools that change files or run commands: a planner / reviewer never needs them
 export const WRITE_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Bash'];

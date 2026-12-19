@@ -347,6 +347,7 @@ const DICT = {
     // orchestrator (PARTY / RAID)
     'err.gateStale': 'このパーティ選択はもう終わっています。画面を開き直してください',
     'err.orch.noRun': 'このセッションは RAID を実行していません',
+    'err.orch.raidRetired': 'RAID モードは廃止されました。SWARM または LAB を使ってください',
     'err.orch.action': 'action は start / cancel / replan のどれかです',
     'err.orch.noTasks': 'タスクが1つもありません',
     'err.orch.tooManyTasks': 'タスクが多すぎます（最大 {max}）',
@@ -930,6 +931,7 @@ const DICT = {
     // orchestrator (PARTY / RAID)
     'err.gateStale': 'This party screen is already closed. Open it again.',
     'err.orch.noRun': 'This session is not running a RAID.',
+    'err.orch.raidRetired': 'RAID mode is retired. Use SWARM or LAB instead.',
     'err.orch.action': 'action must be start, cancel or replan.',
     'err.orch.noTasks': 'There are no tasks.',
     'err.orch.tooManyTasks': 'Too many tasks (max {max}).',

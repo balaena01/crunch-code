@@ -253,27 +253,6 @@ export function limitTimer(run, fire) {
 
 const minutes = (ms) => Math.max(0, Math.round(ms / 60000));
 
-// the counts of a running RAID (its own task list)
-function raidProgress(raid) {
-  const tasks = raid.tasks || [];
-  const n = (pred) => tasks.filter(pred).length;
-  const rec = raid.rec || {};
-  const merge = rec.merge && rec.merge.status ? rec.merge.status : 'none';
-  const waits = rec.status === 'forming' ? 'select' : merge === 'pending' ? 'merge' : null;
-  return {
-    kind: 'raid',
-    stage: rec.status || 'planning', // planning · forming (PARTY SELECT) · running · reviewing · merging
-    total: tasks.length,
-    done: n((t) => t.status === 'completed'),
-    failed: n((t) => t.status === 'failed' || t.status === 'blocked'),
-    cancelled: n((t) => t.status === 'cancelled'),
-    running: n((t) => t.status === 'dispatched'),
-    waiting: n((t) => !TERMINAL.has(t.status) && t.status !== 'dispatched'),
-    waits,
-    elapsedMin: minutes(Date.now() - (rec.startedAt || Date.now())),
-  };
-}
-
 // the counts of a running Swarm (its board as its events told it)
 function swarmProgress(p) {
   const tasks = [...p.tasks.values()];
@@ -329,13 +308,9 @@ function labProgress(snap, p) {
   };
 }
 
-// the running PARTY of a session: { kind: raid | swarm | lab, stage, total, done, failed, cancelled, running, waiting, … }
+// the running PARTY of a session: { kind: swarm | lab, stage, total, done, failed, cancelled, running, waiting, … }
 export function partyProgress(store, s, run) {
   if (!run || !s) return null;
-  if (run.kind === 'orch') {
-    const raid = store && store.orchestrator && typeof store.orchestrator.raidOf === 'function' ? store.orchestrator.raidOf(s.id) : null;
-    return raid ? raidProgress(raid) : null;
-  }
   if (run.kind === 'swarm' && run.party && run.party.kind === 'swarm') return swarmProgress(run.party);
   if (run.kind === 'lab') {
     const live = store && store.lab && typeof store.lab.labOf === 'function' ? store.lab.labOf(s.id) : null;
@@ -354,32 +329,6 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
   const progress = partyProgress(store, s, run);
   if (!progress) return null;
   const base = { kind: progress.kind, running: true, progress, bossAnswered: answered(run.events) };
-  if (progress.kind === 'raid') {
-    const raid = store.orchestrator.raidOf(s.id);
-    const rec = raid.rec || {};
-    return {
-      ...base,
-      run: raid.id,
-      objective: short(rec.objective, 300),
-      authority: ['', 'AUTO', 'DRAFT', 'MANUAL'][raid.authority] || String(raid.authority),
-      tasks: (raid.tasks || []).map((t) => {
-        const ref = (t.finalSlot || t.slot || {}).modelRef || null;
-        return {
-          id: t.id,
-          title: short(t.title, 120),
-          type: t.type,
-          status: t.status,
-          worker: ref ? modelLabel(ref) : null,
-          attempts: (t.attempts || []).length,
-          files: (t.files || []).slice(0, 12),
-          ...(t.dependsOn && t.dependsOn.length ? { waitsFor: t.dependsOn.slice() } : {}),
-          ...(t.verdict ? { review: t.verdict.success ? 'ok' : `not ok${t.verdict.reason ? `: ${short(t.verdict.reason, 160)}` : ''}` } : {}),
-          ...(t.status === 'failed' && (t.failNote || t.summary) ? { why: short(t.failNote || t.summary, 200) } : {}),
-        };
-      }),
-      merge: rec.merge && rec.merge.status ? rec.merge.status : 'none',
-    };
-  }
   if (progress.kind === 'lab') {
     const live = store && store.lab && typeof store.lab.labOf === 'function' ? store.lab.labOf(s.id) : null;
     const snap = live ? live.snapshot() : null;
