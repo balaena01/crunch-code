@@ -11,19 +11,19 @@ GameMaster は、ほかのセッションを作り、指示を送り、監視し
 - 許可モードは「自動編集」で始まる。あとで入力欄の下の 🛡 チップでフルアクセスにできる。読み取り専用・毎回確認にはできない。
 - GameMaster は1つだけ。閉じる（アーカイブ）と削除はできない。
 - 非表示にすることはできる（タブを右クリックか長押し →「タブを非表示」）。SESSION SELECT（`Ctrl`+`K`）の一番上の行を押すと、再表示できる。
-- GameMaster 自身には PARTY（RAID・Swarm）のレバーはない。ほかのセッションには PARTY で指示を送れる（下の「PARTY（RAID・Swarm）で送る」）。ARENA の演出は、ほかのセッションと同じ。
+- GameMaster 自身には PARTY（SWARM・LAB）のレバーはない。ほかのセッションには PARTY で指示を送れる（下の「PARTY（SWARM・LAB）で送る」）。ARENA の演出は、ほかのセッションと同じ。
 
 ## できること
 
-GameMaster の道具は、次の 48 個（キャラ工房の 6 個は、下の「キャラ工房」）。
+GameMaster の道具のうち、主なセッション・PARTY・ワークフロー管理の道具は次のとおり（キャラ工房の 6 個は下の「キャラ工房」、GUI 自動操作の `mouse_*` は [docs/computer-use.md](../computer-use.md)）。
 
 | 種類 | 道具 | 許可 |
 |---|---|---|
-| 読む | `sessions_list`（一覧。各セッションのグループと PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（PARTY とパイプラインのワークフローの一覧）、`workflow_read`（ワークフローの中身を全部）、`workflow_run_status`（パイプラインワークフローの実行状態・一覧を読む）、`party_read`（動いている RAID・Swarm の進み具合）、`ci_watch`（コミットの CI を監視する。下の「プッシュのあとの CI」）、`todo_list`・`todo_add`・`todo_update`（TODO を読む・追加・更新する。画面のメモなので聞かない）、`timer_add`・`timer_list`・`timer_remove`（時刻を設定・予定を読む・削除する。下の「予定（タイマー）」。画面のメモなので聞かない）、`deferred_list`・`deferred_cancel`（承認保留の一覧・取り下げ。下の「承認保留」。カードを下げるだけなので聞かない） | 聞かない |
-| 動かす | `session_create`（作成。グループも指定可）、`session_send`（指示を送る。PARTY の DRAFT・MANUAL も）、`session_tell`（実行中のターンに伝える）、`session_stop`（停止）、`session_rename`（名前変更）、`session_archive`（アーカイブ・復元）、`session_set`（モデル・思考の強さ・許可モード・グループ）、`session_watch`（監視の ON / OFF）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、所見を 1〜3 行書く）、`notify_user`（スマホに 1 件送る。下の「知らせ方と静かな時間」）、`workflow_save`（ワークフローを保存する。全リポジトリ共通・このリポジトリ用）、`workflow_run`（パイプラインワークフローを実行する。`dryRun: true` で事前プレビューのみ）、`gm_review`（独立した読み取り専用のレビューセッションを開始・返信・終了する） | 「自動編集」とフルアクセスでは確認しない（ファイルの編集と同じ扱い） |
-| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、`party_cancel_task`（RAID のタスクを 1 つ止める）、`workflow_delete`（ワークフローを削除する）、`gm_review` の延長（`action: "extend"` でラウンド上限を +4 延長する）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の AUTO と SWARM で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回確認する。確認するときは、答えを待たずに承認保留にする（下の「承認保留」）。GameMaster 自身がフルアクセスのとき、セッションを作る・フルアクセスにするのだけは確認しない（下の「フルアクセスの GameMaster」） |
+| 読む | `sessions_list`（一覧。各セッションのグループと PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（ワークフローの一覧）、`workflow_read`（ワークフローの中身を全部）、`workflow_run_status`（パイプラインワークフローの実行状態・一覧を読む）、`party_read`（動いている SWARM・LAB や直近 PARTY の進み具合・結果）、`ci_watch`（コミットの CI を監視する。下の「プッシュのあとの CI」）、`todo_list`・`todo_add`・`todo_update`（TODO を読む・追加・更新する。画面のメモなので聞かない）、`timer_add`・`timer_list`・`timer_remove`（時刻を設定・予定を読む・削除する。下の「予定（タイマー）」。画面のメモなので聞かない）、`deferred_list`・`deferred_cancel`（承認保留の一覧・取り下げ。下の「承認保留」。カードを下げるだけなので聞かない） | 聞かない |
+| 動かす | `session_create`（作成。グループも指定可）、`session_send`（指示を送る）、`session_tell`（実行中のターンに伝える。SWARM の盤面・LAB の次世代方針メモにも）、`session_stop`（停止）、`session_rename`（名前変更）、`session_archive`（アーカイブ・復元）、`session_set`（モデル・思考の強さ・許可モード・グループ）、`session_watch`（監視の ON / OFF）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、所見を 1〜3 行書く）、`notify_user`（スマホに 1 件送る。下の「知らせ方と静かな時間」）、`workflow_save`（ワークフローを保存する。全リポジトリ共通・このリポジトリ用）、`workflow_run`（パイプラインワークフローを実行する。`dryRun: true` で事前プレビューのみ）、`gm_review`（独立した読み取り専用のレビューセッションを開始・返信・終了する） | 「自動編集」とフルアクセスでは確認しない（ファイルの編集と同じ扱い） |
+| 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、`party_stop_branch`（実行中の LAB の枝を 1 つ止める）、`party_cancel_task`（旧 RAID のタスクを 1 つ止める）、`workflow_delete`（ワークフローを削除する）、`gm_review` の延長（`action: "extend"` でラウンド上限を +4 延長する）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の SWARM と LAB で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回確認する。確認するときは、答えを待たずに承認保留にする（下の「承認保留」）。GameMaster 自身がフルアクセスのとき、セッションを作る・フルアクセスにするのだけは確認しない（下の「フルアクセスの GameMaster」） |
 
-- **フルアクセスの GameMaster**: GameMaster 自身の許可がフルアクセスのときは、`session_create`（フルアクセスのセッションを作るときも）と `session_set`（今のセッションをフルアクセスに上げるときも）を確認なしで通す。GameMaster の LOG には、いつもどおり道具の行と「許可モードで自動許可」の行が残る。ほかの「毎回確認」のもの（`session_delete`・`server_restart`・`folder_add`・`party_cancel_task`・`workflow_delete`・`gm_review` の延長・AUTO と SWARM の出発・キャラ工房の `full`）は、フルアクセスでも今までどおり毎回確認する。GameMaster が「毎回確認」「自動編集」のときは、作る・フルアクセスに上げるときも今までどおり確認する。
+- **フルアクセスの GameMaster**: GameMaster 自身の許可がフルアクセスのときは、`session_create`（フルアクセスのセッションを作るときも）と `session_set`（今のセッションをフルアクセスに上げるときも）を確認なしで通す。GameMaster の LOG には、いつもどおり道具の行と「許可モードで自動許可」の行が残る。ほかの「毎回確認」のもの（`session_delete`・`server_restart`・`folder_add`・`party_stop_branch`・`party_cancel_task`・`workflow_delete`・`gm_review` の延長・SWARM と LAB の出発・キャラ工房の `full`）は、フルアクセスでも今までどおり毎回確認する。GameMaster が「毎回確認」「自動編集」のときは、作る・フルアクセスに上げるときも今までどおり確認する。
 
 ### 承認保留
 
@@ -50,7 +50,7 @@ GameMaster の「毎回確認」の道具（上の表の「危ない」）は、
   - `hunks: true` を付けると、ファイルごとに変更のかたまり（`git diff -U0 HEAD` の hunk。0 から番号）と、それぞれのセッションも出す（例: `· 3 blocks: #12 0,2 · ? 1`。`?` は分からない）。セッションは、そのセッションのファイルの道具が書いた行が、かたまりの行と同じかで決める。60 個より多いファイルは数だけ。
   - フォルダを指定しなければ、ユーザーのフォルダのうち git のものを全部。仕事を頼む前（同じファイルを別のセッションが触っていないか）と、コミットを作業ごとに分けるときに使う。git はシェルを通さずに動かす。
 - `commit_plan`: 1 つのフォルダの変更を、作業ごとのコミットに分けるパッチを作る（下の「コミットを作業ごとに分ける」）。
-- `workflows_list` と、`session_send`・`session_create` の `party`: 下の「PARTY（RAID・Swarm）で送る」。
+- `workflows_list` と、`session_send`・`session_create` の `party`: 下の「PARTY（SWARM・LAB）で送る」。
 - **セッションのグループ分け**（`session_create`・`session_set`・`sessions_list`）: `session_create` と `session_set` に `group`（グループ名。なければ作る）を渡すと、そのグループに入る。`session_set` に `""` を渡すとグループから外れる。`sessions_list` の各セッションに `group` が出る（`group` で絞り込みもできる）。
 - **`session_send` と `session_create` の `title` は必須**（ユーザーの決まり）: セッションの名前は、今の仕事を表す。TODO や SESSION SELECT で、名前から今の仕事が分かるようにするため。例: `{ id: "#3", text: "…", title: "リリースの確認" }`。
   - `title` がないと断る。何も送らない・作らない。断る文で、次にすることを GameMaster に返す（`session_send` なら、そのセッションの今の名前も入れる）。
@@ -70,77 +70,59 @@ GameMaster の「毎回確認」の道具（上の表の「危ない」）は、
   - そのセッションに新しい仕事を送るときは `title` が必須なので、印は新しい名前で消える。
   - GameMaster は自分で印を付けない（規則の文で伝えている）。印を正しいセッションに付けるため、仕事をセッションに回したら、項目をそのセッションに結び付ける。
 
-## PARTY（RAID・Swarm）で送る
+<a id="partyraidswarmで送る"></a>
 
-GameMaster は、ほかのセッションに PARTY のターン（RAID か Swarm）を送れる。PARTY のしくみは [party.md](party.md)。
+## PARTY（SWARM・LAB）で送る
 
-- **送り方**: `session_send` に `party: { mode, workflow }` を付ける。`mode` は次のどれか。
+GameMaster は、ほかのセッションに PARTY のターン（SWARM か LAB）を送れる。PARTY のしくみは [party.md](party.md)。
 
-| mode | PARTY のレベル | 動き | 許可 |
+- **送り方**: `session_send` に `party: { mode, swarm?, lab? }` を付ける。`mode` は次の 3 つ。旧 RAID の `draft`・`auto`・`manual` は終了しており、送ると `swarm`・`lab`・`workflow_run` を使うよう案内して断る。
+
+| mode | PARTY の種類 | 動き | 許可 |
 |---|---|---|---|
-| `draft`（既定に使う） | Ⅱ DRAFT | セッションの AI が計画を書き、PARTY SELECT でユーザーがチームを確かめてから始まる | 「動かす」と同じ |
-| `auto` | Ⅰ AUTO | 計画と割り当てのあと、確かめずにすぐ始まる | 毎回聞く |
-| `manual` | Ⅲ MANUAL | PARTY SELECT が空で始まり、ユーザーがタスクとモデルを選ぶ | 「動かす」と同じ |
-| `swarm` | SWARM | 計画役なしで、複数の AI が手分けする | 毎回聞く |
+| `swarm` | SWARM | 計画役なしで、複数の AI が盤面で 1 つのゴールを分担する | 毎回聞く |
+| `lab` | LAB | 複数レンズ・異プロバイダ反証・多段階検証カスケードで多世代探索する | 毎回聞く（Scope Contract 確認カード） |
 | `off` | なし | ふつうのターン（レバーを切る） | 「動かす」と同じ |
 
-- **ワークフロー**: `workflow` に `workflows_list` の id を書くと、AI の計画の代わりに、そのワークフローのフェーズとタスクが計画になる（PARTY のメニューの「📜 ワークフロー」と同じ）。`draft` と `auto` だけ。`manual` と `swarm` では断る（`manual` は、ユーザーが PARTY SELECT でワークフローを選べる）。
-  - `workflows_list`: 全リポジトリ共通（データフォルダの `orchestrator/workflows/`）と、そのフォルダのリポジトリ用（`.crunch-code/workflows/*.json`。id は `project:名前`）のワークフローを返す。それぞれ id・名前・説明・保存先・フェーズとタスクの数・タスクの種類とタイトル。フォルダを指定しなければ、ユーザーの既定のフォルダ。ファイルの中身は、ほかのセッションの文と同じく「データ」として渡す。
-  - リポジトリ用のワークフローは、そのリポジトリのフォルダで動くセッションにだけ使える。ないワークフローは、そのフォルダにあるワークフローの id を付けて断る。
-  - `workflow_read { id, folder? }`: ワークフローを 1 つ、全部の中身で返す（id・名前・説明・保存先とファイル、フェーズと、各タスクの `key`・`type`・`title`・`count`・`spec`・`profile`・`dependsOn`）。使えるタスクの種類（`types`）も返す。中身は「データ」として渡す。`project:名前` は `folder`（省略すると既定のフォルダ）のリポジトリから読む。確認しない。
-  - `workflow_save { id, scope, folder?, title?, description?, phases }`: ワークフローを保存する。GUILD → WORKFLOWS と同じ保存と同じ検査。
-    - `scope`: `global`（データフォルダ。全リポジトリ共通）か `project`（`folder` のリポジトリの `.crunch-code/workflows/<id>.json`。`folder` を省略すると既定のフォルダ。登録していないフォルダは断る）。`id` を `project:名前` で書くと `project` になる。
-    - `id` は小文字の英数字とハイフン（40 文字まで）。同じ id があれば上書きする（答えに `replaced`）。
-    - `phases` は 1〜8 個、それぞれ `{ title, tasks }`（タスクは 1〜8 個、全部で 12 個まで）。タスクは `{ key, type, title, count（1〜4）, spec, profile, dependsOn }`。`spec` の `{{objective}}` は、セッションに送った指示に置き換わる。
-    - 正しくないもの（存在しない種類、あとのタスクを待つ `dependsOn`、id の形など）は、理由を付けて断る。そのときは確認せず、何も書かない。
-    - 許可は「動かす」と同じ（「自動編集」とフルアクセスでは確認しない）。
-  - `workflow_delete { id, folder? }`: ワークフローを削除する。毎回確認する（承認保留）。カードには、保存先と「元に戻せない」こと、そのワークフローを PARTY のレバーで使っているセッションが出る。存在しない id は、確認する前に断る。許可したときだけ、サーバーが 1 回削除する。
-  - GameMaster には「ユーザーに頼まれたときだけ、ワークフローを編集・削除する」と伝えている（規則の文）。
-- **PARTY SELECT はユーザーが答える**: GameMaster は答えない（答える道具がない）。待つと GameMaster に報告が来て、チャットに PARTY SELECT のカード（「開く」だけ）が出る。
-- **AUTO と SWARM を毎回確認する理由**: どちらも、ユーザーの確認（PARTY SELECT）なしに、いくつものモデルを同時に動かし、それぞれのプランの使用量を使う。GameMaster が「自動編集」やフルアクセスでも、ユーザーが知らないうちに始まらないようにする。確認には、セッション・モード・ワークフロー（タスクの数）・指示の文と、「確認なしですぐ始まり、いくつものモデルが使用量を使う」ことを出す。ALWAYS は出ない。
-- **レバーが残る**: `party` は、PARTY のメニューと同じく、そのセッションの PARTY のレバーを変える。そのセッションの次のターン（ユーザーが送ったものも）も PARTY になる。`sessions_list` に各セッションのレバー（`party`）が出る（Swarm なら人数と AI も: `{ mode: "swarm", agents: 3, models: [...] }`）。
-- **レバーが ON なら、毎回 `party` を書く**: レバーが ON のセッションに `party` なしで送ると、道具が断る。断る文に今のレバーを書く（例: 「#5's PARTY lever is on: PARTY DRAFT. Say this turn's form: party { mode: "draft" } … or party { mode: "off" } for a normal turn.」）。GameMaster は送るたびに形を書くので、読んだあとにユーザーがレバーを動かしていても、思っていない RAID にならない。レバーを戻すかを聞くカードは作らない。レバーが OFF なら、`party` なしでふつうのターンとして送れる。
-- **キューの指示は、送った形で動く**: ターンが動いているセッションに送った指示（`party` なし = ふつうのターン）はキューに入り、始まるときにユーザーがレバーを ON にしていても、ふつうのターンで動く（キューの項目が、送ったときの形を持つ）。`party` 付きの指示は、今までどおり、ターンが動いている間は断る。
-- `session_create` にも `party` を付けられる。作るときにレバーを決めるだけで、何も始めない（AUTO・SWARM でも、聞くのは指示を送るとき）。
-- PARTY のターンの指示には、ふつうのターンに付ける「報告を書いて」の文を付けない（RAID は自分で報告を書く）。ワークフローのタスクの `{{objective}}` には、送った指示の文がそのまま入る。
-- **Swarm の人数と AI**（`party.swarm`）: `{ agents: 2〜5, models: [A のモデル, B のモデル, …] }`。A がリーダー（先に 1 人で動き、タスクを作る）。足りない分はセッションのモデル。人数を書かなければ GUILD → SETTINGS の人数。Swarm の AI になれるのは Claude Code・Codex・Grok Build・API のモデル（自前のループ）・モックだけで、Gemini CLI と試用の ACP エージェントは、まだ Swarm の AI に対応していないので断る（聞く前に、理由を返す）。
-- **SWARM 出発カード**: Swarm を始める前に毎回聞く。ALWAYS と ALL はない。
-  - 目的、AI の人数とモデル、使用量、リーダー、時間・タスク数・ターン合計の上限、場所（git ブランチまたは SAVE POINT）が出る。
-  - GameMaster のターンを始めた画面の言葉で出る。別のセッションのカードと BOSS QUEUE にも、AI・3つの上限・場所が出る。
-- **`models_list` の使用量**: モデルごとに `usedMax`（そのプランのいちばん使った枠の %。まだ読んでいなければ `null`）、`near`（90% 以上か、枠を使い切った）、`swarm`（Swarm の AI になれるか）。USAGE ですでに読んだ値から出す（ここでは読みにいかない）。
+- **LAB の指定（`party.lab`）**: `{ track, models, localModels, evaluator, scope, maxGenerations, branchWidth, timeLimitMin }`。
+  - `track` は `audit`（監査・発見）か `optimize`（最適化・設計、`evaluator.bench` が必須）。
+  - Reference Vault（`scope.searchAllowed`）と `crunch-mouse`（`scope.allowedWindows`）は既定 OFF。使うときだけ明示的に指定する。
+  - `scope.targetKind: "authorized_external"` は、公開オリジン `allowedOrigins`、レート上限 `rateLimit`、毎回の Scope Contract 明示承認、Lean 4 カーネル v0.5.0 以上が揃わないと開始できない。
+  - LAB の出発は、フルアクセスでも毎回 Scope Contract 確認カードで承認を求める（ALWAYS なし）。
+- **ワークフロー**: 手順が決まった定型処理は Pipeline ワークフロー（`steps[]`）を使い、`workflow_run`（`dryRun: true` で下見のみ）で実行する。`workflows_list`・`workflow_read`・`workflow_save`・`workflow_delete` で管理できる（`workflow_delete` は毎回確認・承認保留）。保存済みの旧 RAID 形式（`phases[]`）は読み取り専用。
+- **SWARM と LAB を毎回確認する理由**: どちらも複数のモデルを同時に動かし、それぞれのプランの使用量を使う。LAB は検証範囲・保護ファイル・接続先の Scope Contract 確認も必要。GameMaster が「自動編集」やフルアクセスでも、ユーザーが知らないうちに始まらないように毎回カードで確認する。ALWAYS は出ない。
+- **レバーが残る**: `party` は、PARTY のメニューと同じく、そのセッションの PARTY のレバーを変える。`sessions_list` に各セッションのレバー（`party`）が出る（Swarm は `{ mode: "swarm", agents, models }`、LAB は `{ mode: "lab", track, ... }`）。
+- **レバーが ON なら、毎回 `party` を書く**: レバーが ON のセッションに `party` なしで送ると、道具が断る。断る文に今のレバーを書く。レバーが OFF なら、`party` なしでふつうのターンとして送れる。
+- **キューの指示は、送った形で動く**: ターンが動いているセッションに送った指示（`party` なし = ふつうのターン）はキューに入り、始まるときにユーザーがレバーを ON にしていても、ふつうのターンで動く。`party` 付きの指示は、ターンが動いている間は断る。
+- `session_create` にも `party` を付けられる。作るときにレバーを決めるだけで、何も始めない（SWARM・LAB でも確認カードが出るのは指示を送るとき）。
+- PARTY のターンの指示には、ふつうのターンに付ける「報告を書いて」の文を付けない。
+- **Swarm の人数と AI**（`party.swarm`）: `{ agents: 2〜5, models: [A のモデル, B のモデル, …] }`。A がリーダー（先に 1 人で動き、タスクを作る）。足りない分はセッションのモデル。人数を書かなければ GUILD → SETTINGS の人数。Swarm の AI になれるのは Claude Code・Codex・Grok Build・API のモデル（自前のループ）・モックだけで、Gemini CLI と試用の ACP エージェントは、まだ Swarm の AI に対応していないので断る。
+- **SWARM / LAB の出発カード**: 始める前に毎回聞く。ALWAYS と ALL はない。
+  - SWARM: 目的、AI の人数とモデル、使用量、リーダー、時間・タスク数・ターン合計の上限、場所（git ブランチまたは SAVE POINT）。
+  - LAB: 目的、トラック、対象フォルダ、対象区分、保護ファイル、許可オリジン・メソッド・レート上限・ウィンドウ、予算上限、モデル編成、Reference Vault 設定。
+- **`models_list` の使用量**: モデルごとに `usedMax`（そのプランのいちばん使った枠の %。まだ読んでいなければ `null`）、`near`（90% 以上か、枠を使い切った）、`swarm`（Swarm の AI になれるか）。USAGE ですでに読んだ値から出す。
 - **規則の文（形の決め方）**:
-  - 形の表: ふつうのターン（1 つの場所・少ないファイル・話しながら進める）、複数のふつうのセッション（互いに関係しない 2〜4 つの仕事で、触るファイルが重ならない）、RAID の DRAFT（始める前に分けられる。手順が決まっている。レビューとマージを自動でしたい）、Swarm（目的ははっきりしているが、分け方が始める前に分からない。途中で仕事が増える）。
-  - ユーザーが形を言わなかったときは、ふつうのターン・複数のセッション・RAID の DRAFT を GameMaster が決める（迷ったら、ふつうのターンか DRAFT。DRAFT は PARTY SELECT で確かめるので、外れても仕事は動かない）。AUTO と Swarm は、ユーザーが頼んだか、選択肢のカードで選んだときだけ。どちらも始める前にまた聞く。
-  - Swarm の人数は 3 が基本。範囲が 1〜2 か所か、選べる AI の使用量がどれも 70% 以上なら 2。別々の場所が 4 つ以上で、選ぶ AI がどれも 50% 未満なら 4〜5。リーダーはいちばん強いモデル。90% 以上の AI は選ばない。できれば 2 つ以上の会社の AI を混ぜる。API のモデルは、ユーザーが使うと言ったときだけ。
-  - 合うワークフローがあれば `workflow` を使う。
-- **TODO**: Swarm の開始確認カードを待つ間は、TODO の「対応待ち」に「SWARM 開始の確認」（AUTO なら「PARTY AUTO 開始の確認」）が出る。PARTY SELECT を待つセッションは「PARTY SELECT · N タスクの計画（ヒーローを選ぶ）」と出る（下の「TODO」）。
+  - 5 形態の使い分け: ふつうのターン（1 つの場所・対話しながら進める）、複数のふつうのセッション（互いに独立した 2〜4 つの仕事）、Pipeline ワークフロー（`workflow_run`、手順が確定した定型処理）、SWARM（1 つの実装ゴールを複数 AI で並列消化する収束作業）、LAB（未知の欠陥探索やベンチマーク最適化を多世代・多段階検証で進める発散作業）。
+  - ユーザーが形を言わなかったときは、ふつうのターン・複数セッションを基本とし、SWARM や LAB はユーザーが頼んだか選択肢のカードで選んだときだけ使う（どちらも開始前に毎回確認する）。
+  - Swarm の人数は 3 が基本（範囲が狭いか使用量 70% 以上なら 2、広い範囲で 50% 未満なら 4〜5）。リーダーはいちばん強いモデル。90% 以上の AI は選ばない。2 つ以上のプロバイダを混ぜる。API のモデルは、ユーザーが使うと言ったときだけ。
+- **TODO**: 開始確認カードを待つ間は、TODO の「あなた待ち」に「SWARM 開始の確認」または「LAB Scope Contract 確認」が出る。
 
 ### PARTY を見張る
 
-GameMaster が送った RAID と Swarm は、GameMaster が監視する。答えるのは今までどおりユーザー。
+GameMaster が送った SWARM と LAB は、GameMaster が監視する。答えるのは今までどおりユーザー。
 
-- **PARTY SELECT の計画を読む**（`boss_detail`）: PARTY SELECT を待つ項目の id（`boss_list` の `item`）を渡すと、待っている計画を返す。読むだけで、答える道具はない。
-  - 出るもの: 目的、PARTY のレベル（DRAFT など）、計画を書いたもの、タスクごとの id・種類・題・待つ先（`waitsFor`）・ファイル・中身（600 字まで）、選ばれたワーカー（DRAFT ではまだ「ユーザーが PARTY SELECT で選ぶ」）、ワーカーの案（GUILD → POLICY の候補を 3 つまで。それぞれのプランの使用量と、90% 以上なら「上限に近い」）、注意、作業場所の分け方。
-  - 規則の文で伝えている: PARTY SELECT が待つ間に計画を読み、見えたこと（使用量が 90% 以上のワーカー、大きすぎるタスクなど）を `boss_note` でカードに所見として書く。答えない。
-- **進み具合を読む**（`party_read`、聞かない）: 動いている RAID か Swarm を返す。動いていなければ、最後の PARTY のターンの結果。
-  - 進み具合（`progress`）: タスクの数（全部・終わった・失敗・取り消し・作業中・待ち）。RAID は段階（計画中・PARTY SELECT・作業中・レビュー中・マージ中）と待っているもの（PARTY SELECT・MERGE TITAN）。Swarm は AI の数（作業中・休み・止まっている）と残り時間（時間の上限がなければ経った時間）。
-  - RAID のタスク: 状態・ワーカー・試した回数・ファイル・待つ先・レビューの結果・失敗の理由。
-  - Swarm では、タスクの状態と持ち主、AI の状態と使用量、3つの上限、ターン合計、目的の確認リスト、確かめのコマンドとその最後の状態（`check`: まだ・流している・通った・落ちた と終了コード）も返す。終了後は、達した上限や、確かめの結果、目的の各項目の判定と根拠を返す。
+- **進み具合を読む**（`party_read`、聞かない）: 動いている SWARM か LAB（または旧 RAID）を返す。動いていなければ、最後の PARTY ターンの結果。
+  - **SWARM**: タスクの状態と持ち主、AI の状態（作業中・休み・止まっている）と使用量、時間・タスク数・ターン合計の上限、目的の確認リスト、確かめのコマンドと結果（`check`）、中断時の再開可否（`swarmRecovery`）。
+  - **LAB**: 現在世代（`gen / maxGen`）、各枝のレンズ・モデル・到達ゲート・状態、Verification Cascade の通過数（候補・実測・反証・確認・Verified）、Verified Findings 数、ベストスコア（`optimize`）、Closed-Doors 数、Problem Swarm の上位の問い、残り予算、Allowlist Proxy 統計、Chef → Taster の安全な要約（非公開ペルソナ本文・パスは含まない）。
   - 規則の文で伝えている: Swarm の報告で確かめが落ちていたら、それを最初に（コマンドと終了コードつきで）ユーザーに言う。確かめが流れていなければ、目的の確認はコードを読んだだけの判定だと言う。
-  - Swarm が中断した場合は、再開できるかと、できない場合の理由を返す。セッション一覧の `swarmRecovery` にも出る。再開するときは、ユーザーが中断したターンの LOG で「続きを始める」を押す。
-  - ユーザーが途中で答えた BOSS と選択肢のカードの数。
-  - 数え方は、TODO の「動いている」の 1 行と同じ（同じ関数で数える）。
-- **`session_read` のまとめ**: RAID・Swarm のターンには、結果の数（できた・失敗・残り・全部のタスク、マージの結果とファイルの数、答えた BOSS の数）が付く。動いている PARTY は、`party_read` と同じ進み具合。
-- **タスクを 1 つ止める**（`party_cancel_task`、危ない道具）: 動いている RAID のタスク 1 つを止める（`{ id: "#5", task: "t2" }`）。止めると、そのタスクを待つタスクも止まり、ワーカーがした変更はマージされない。ユーザーの作業を捨てることがあるので、どのモードでも毎回聞く（ALWAYS も ALL もない）。規則の文で「ユーザーが頼んだときだけ使う」と伝えている。Swarm のタスクは AI たちのものなので断る（盤に伝えるなら `session_tell`、全体を止めるなら `session_stop`）。
-- **終わったときの報告の形**（規則の文）: RAID か Swarm が終わったら、GameMaster は次の順にユーザーに書く。
-  1. 結論（できた・一部できた・できなかった）を 1 行
-  2. できたこと（タスクの題と、変わったファイル）
-  3. できなかったこと（失敗・残ったタスクと、その理由）
-  4. 途中でユーザーが答えた BOSS の数
-  5. 使った量（AI ごとの使用量の %。`usage_read`）
-  6. 次にすること（1〜3 個）
+  - ユーザーが途中で答えた BOSS と選択肢のカードの数も返す。数え方は TODO の「動いている」の 1 行と同じ。
+- **`session_read` のまとめ**: SWARM・LAB（および過去 RAID）のターンには結果の要約が付く。動いている PARTY は、`party_read` と同じ進み具合。
+- **途中介入（`session_tell`）**: 実行中の SWARM では盤面へ書き込み、実行中の LAB では次世代の Problem Swarm と枝プロンプトへ渡す方針メモを送る。
+- **LAB の枝を 1 つ止める**（`party_stop_branch`、危ない道具）: 実行中の LAB 全体は止めず、指定した枝 1 本だけを止める（`{ id: "#5", branch: "g1-b2" }`）。フルアクセスでも毎回ユーザーに確認する（承認保留、ALWAYS / ALL なし）。
+- **旧 RAID のタスクを 1 つ止める**（`party_cancel_task`、危ない道具）: 過去互換用の道具。実行中の LAB に対して呼ぶと `party_stop_branch` を使うよう案内して断る。SWARM のタスクも断る（盤に伝えるなら `session_tell`、全体を止めるなら `session_stop`）。
+- **LAB の自動起動条件（通知）**: 次の場面で GameMaster が起きる。(1) Critical / High の新規 `Verified` 確定、(2) 頭打ちによる Escape 迂回発動、(3) 保護ファイル改ざん検出またはスコープ違反の遮断、(4) 時間・予算の 80% 到達、(5) ラン終了。
+- **終わったときの報告の形**（規則の文）: SWARM や LAB が終わったら、結論・成果（SWARM は完了タスクと変更ファイル、LAB は Verified Findings やスコア推移と採用候補・VDP 出力案内）・残った項目や袋小路・答えた BOSS 数・使用量・次にすること（1〜3 個）を順に報告し、未対応の項目は TODO の「あとで」にセッション付きで書く。
   - Swarm は `met` なら全項目を満たしたと伝える。`partial` なら満たせなかった項目や不明な項目を挙げる。判定の根拠を示し、マージの結果も伝える。`done` ならタスクはすべて完了、目的は未確認と伝える。`limit` なら達した上限を伝える。
-  - 終わったあとに残った物（やり直すか決める失敗したタスク、されなかったマージ、目的に足りない所）は、報告を書くときに TODO の「あとで」にセッション付きで書く。
 
 ## プッシュのあとの CI（GitHub Actions）
 

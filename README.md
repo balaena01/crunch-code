@@ -91,15 +91,15 @@ Write your working rules, and the things the AI must not do (prohibitions), in `
 <tr>
 <td width="50%" valign="middle">
 
-### PARTY / RAID
+### PARTY: SWARM & LAB
 
-Give one instruction. The session's AI writes a plan, and several AIs split the work. Each task that writes files runs in its own git worktree, and the results are merged into your folder once, at the end.
+Switch the `⚔ PARTY` lever (`OFF · SWARM · LAB`) to run multiple AIs together. **SWARM** splits one implementation goal across agents on a shared board with kernel checks. **LAB** runs cognitive lenses and mixed providers across generations with a Scope Contract, Problem Swarm, 7-stage Verification Cascade, Chef → Taster feedback, Allowlist Proxy, `crunch-mouse` GUI evidence, and submission-ready VDP evidence bundles. Legacy RAID has moved to SWARM, LAB, and Pipeline workflows while past RAID LOGs stay readable.
 
-[Ask during a RAID](docs/en/guide/party.md#the-desk-ask-the-sessions-ai-during-a-raid) · [More →](docs/en/guide/party.md#the-orchestrator-party--raid)
+[LAB](docs/en/guide/party.md#lab-divergent-exploration-and-multi-stage-verification) · [Swarm](docs/en/guide/party.md#swarm) · [More →](docs/en/guide/party.md#the-3-party-modes-off--swarm--lab)
 
 </td>
 <td width="50%">
-  <a href="docs/en/guide/party.md#the-orchestrator-party--raid"><img src="docs/images/feature-party.png" alt="PARTY SELECT: heroes (models) go into the task columns of each phase." width="100%" /></a>
+  <a href="docs/en/guide/party.md#the-3-party-modes-off--swarm--lab"><img src="docs/images/feature-party.png" alt="PARTY mode overview." width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -109,13 +109,13 @@ Give one instruction. The session's AI writes a plan, and several AIs split the 
 
 Ask GameMaster, and it creates sessions, sends them tasks, watches them and reads their reports. When a session ends, fails or waits for you, GameMaster wakes up by itself.
 
-It can send a task as a RAID, with a workflow when one fits, and it can read, create, update and delete RAID workflows. By default the RAID starts after you check the team in PARTY SELECT. For work in a folder you have not registered, it registers the folder. It keeps the earlier conversation, also after you switch it to another AI.
+It can send a task as a **SWARM** or **LAB** turn, run Pipeline workflows (`workflow_run`), monitor progress with `party_read`, steer running turns with `session_tell`, and stop a single LAB branch with `party_stop_branch`. For work in a folder you have not registered, it registers the folder. It keeps the earlier conversation, also after you switch it to another AI.
 
 You always answer yourself. BOSSes, LOOT and skill candidates of the sessions GameMaster runs show up in its chat as cards. A BOSS card carries GameMaster's reading in one to three lines. Answer on the card, without going to that session.
 
-Adding a folder, restarting the server, deleting a workflow, and a PARTY on AUTO or SWARM ask you every time, in every mode. Deleting sessions asks once for all of them. Its ALL button lets the other deletions of that turn through, until the turn ends.
+Adding a folder, restarting the server, deleting a workflow, stopping a LAB branch, and starting SWARM or LAB (Scope Contract confirmation card) ask you every time, in every mode. Deleting sessions asks once for all of them.
 
-[Chat cards](docs/en/guide/gamemaster.md#chat-cards-answer-what-waits-here) · [RAID](docs/en/guide/gamemaster.md#sending-as-a-party-raid-swarm) · [More →](docs/en/guide/gamemaster.md)
+[Chat cards](docs/en/guide/gamemaster.md#chat-cards-answer-what-waits-here) · [PARTY (SWARM, LAB)](docs/en/guide/gamemaster.md#sending-as-a-party-swarm-lab) · [More →](docs/en/guide/gamemaster.md)
 
 </td>
 <td width="50%">
@@ -220,7 +220,7 @@ Each name links to its part of the user guide.
 - **[Crunch Search](docs/en/guide/extensions.md#crunch-search)**: Built-in search with no setup required. Supports multi-source web search, page text retrieval, offline developer docs (64 built-in entries) and paper records (Crossref). Follows the permission mode (Read-only, Ask, Auto edit, Full access): Read-only blocks external requests, and Ask confirms sending and sharing with the AI separately.
 - **[Crunch Mouse](docs/computer-use.md)** (Japanese): Isolated GUI automation that does not take over your physical mouse or window focus (primarily for Windows, also supports Linux and macOS; install and enable in OPTIONS → EXTENSIONS, off by default). Includes Lean 4 formal kernel checks, virtual cursors with character icons, per-agent concurrent cursors and exclusive window locks in SWARM, permission-mode guards and emergency stop. Works with your regular Chrome out of the box, and enabling Chrome remote debugging switches automatically to CDP without taking focus ([Chrome setup](docs/computer-use.md#chrome-などの-chromium-系ブラウザを操作するとき)).
 - **[Record player](docs/en/guide/sessions.md#record-player-music-folder-setting-and-path-storage)**: Register a music folder on the server PC and play it in both 2D and ULTIMATE (and from other devices connected to the same server). Supports tags, embedded cover art, favorites, queue, custom playlists and M3U files; 2D idle ARENA LIVE and tavern lights react to bass.
-- **[Monitor](docs/en/guide/sessions.md#monitor) and [HEROES activity](docs/en/guide/party.md#the-orchestrator-party--raid)**: The Monitor tab next to TODO shows the open session's estimated output rate (`tok/s`) and the server's CPU, GPU, memory and free space. GUILD → HEROES shows each model's live activity and recent work across regular sessions, GameMaster and SWARM, kept separate from RAID stats.
+- **[Monitor](docs/en/guide/sessions.md#monitor) and [HEROES activity](docs/en/guide/party.md#the-3-party-modes-off--swarm--lab)**: The Monitor tab next to TODO shows the open session's estimated output rate (`tok/s`) and the server's CPU, GPU, memory and free space. GUILD → HEROES shows each model's live activity and recent work across regular sessions, GameMaster and SWARM, kept separate from past RAID stats.
 - **Diagrams, HTML preview and artifacts in the LOG**: Renders Mermaid diagrams (flowcharts and sequence diagrams) and text interval diagrams as SVG with source toggle and copy controls. The file viewer previews static HTML in isolation (scripts and network access disabled), and GameMaster can open artifacts from sessions it runs.
 - **[TRACE (Agent Trace Recorder)](docs/trajectory-logging.md)** (Japanese): Local AI action recorder with automatic masking (OPTIONS → TRACE, off by default). Masks Windows, WSL, MSYS2, Cygwin and URI paths with one consistent mapping, supports in-app trace review, and runs mandatory secret/path audits and provider-policy checks before debug or training export.
 - **[USAGE](docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside)**: The usage and limits of Claude Code, Codex, Grok Build, Antigravity (trial), Ollama Cloud, DeepSeek and OpenRouter on one screen, with a graph of the last 7 days and the time each limit will run out.
@@ -232,8 +232,8 @@ Each name links to its part of the user guide.
 - **[One-line work fold in the LOG](docs/en/guide/sessions.md#sessions)**: Each turn's thinking, tool calls and commands fold under one expandable summary line, so the prompt, one work line and the final answer stay easy to read (WORKER LOG stays unfolded).
 - **[Images and videos in the LOG](docs/en/guide/sessions.md#images-in-the-log)**: Images and videos (`mp4`, `webm`, `mov`, up to 500 MB) the AI made or read show as thumbnails in the LOG. Click to view full size or play.
 - **[Dedicated shell (`crunch-sh`)](docs/en/guide/start.md#start)**: Optional Rust shell binary for running commands, parallel batches, background sessions, command guards and fast file/image helpers (`node scripts/sh-release.mjs fetch`). Falls back cleanly to Node.js when absent or `CRUNCH_SH=off`.
-- **[Kernel](docs/en/guide/party.md#kernel-a-program-with-the-rules-for-tasks-and-resources-proved-in-lean)**: A program with the rules for tasks and resources, written and proved in Lean. It checks every RAID and Swarm operation, one at a time. Prebuilt binaries (`crunch-kernel` and `crunch-sh`) download via direct HTTPS first, falling back to OS `curl` (proxy and OS CA certificates) and `gh`, or a mirror URL (`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`), always with SHA-256 verification.
-- **[Swarm](docs/en/guide/party.md#swarm)**: No planner: several AIs post tasks, take them and finish them. The kernel checks every operation. A normal server restart keeps its branch and record so it can resume afterward.
+- **[Kernel (Lean 4 v0.5.0 · 37 theorems)](docs/en/guide/party.md#kernel-a-program-with-the-rules-for-tasks-and-resources-proved-in-lean)**: A program with the rules for tasks, resources, and LAB contracts proved in Lean 4 (`no sorry · standard axioms`: 31 Swarm/resource theorems + 6 LAB invariants L1–L6). Prebuilt binaries (`crunch-kernel` and `crunch-sh`) download via direct HTTPS first, falling back to OS `curl` (proxy and OS CA certificates) and `gh`, or a mirror URL (`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`), always with SHA-256 verification.
+- **[LAB](docs/en/guide/party.md#lab-divergent-exploration-and-multi-stage-verification)** and **[Swarm](docs/en/guide/party.md#swarm)**: Swarm runs several AIs on a shared board under kernel enforcement and resumes across normal server restarts. LAB runs multi-generation `audit` and `optimize` exploration with Scope Contract approval, Problem Swarm, Reference Vault, 7-stage Verification Cascade, Chef → Taster local persona feedback, Allowlist Proxy, `crunch-mouse` GUI evidence, `authorized_external` safeguards (requiring kernel v0.5.0+), and fail-closed VDP evidence bundles.
 - **[CRUNCH](docs/en/guide/sessions.md#when-a-conversation-gets-long-crunch)**: For AIs on Crunch Code's own loop, when a conversation comes near the model's limit, the old turns become one summary. The turn goes on. `/compact` does it at once. When a linked harness compacts on its own, the LOG shows the same line.
 - **[Maths in the LOG](docs/en/guide/sessions.md#maths-in-the-log)**: LaTeX in a reply (`$$ … $$`, `$ … $`) shows as maths in the LOG, drawn by the browser on a PC or a phone. `$5` and `$HOME` stay as text.
 - **[Links in the LOG](docs/en/guide/sessions.md#links-in-the-log)**: URLs in an agent's answer (http and https) open in a new tab. URLs inside code stay text.

@@ -6,7 +6,7 @@
 //   stop(sessionId)                POST /api/sessions/:id/lab/stop         → the LAB ends safely after its branches stop
 //   note(sessionId, text)          words for the next generation (TELL NOW while a LAB runs)
 //   adopt(sessionId, runId, br)    POST /api/sessions/:id/lab/adopt        → the branch's change into the user's folder
-//   report(sessionId, runId, fmt)  GET  /api/sessions/:id/lab/report       → Markdown or JSON (masked)
+//   report(sessionId, runId, fmt)  GET  /api/sessions/:id/lab/report       → Markdown, JSON, or VDP bundle (masked)
 //   recover()                      after a restart: a cut-off run's worktrees and copies are removed
 // Errors are LabError (scope.js): status + key err.lab.<code>; routes/sessions.js turns them into HTTP answers.
 import fs from 'node:fs';
@@ -19,7 +19,7 @@ import { Gate } from '../kernel/gate.js';
 import { familyOf, tierOf } from './refuter.js';
 import { modelDriver, cleanupLabPlaces } from './branch.js';
 import { mockLabDriver } from './mocklab.js';
-import { auditReport, optimizeSummary, readPatch, applyPatch, maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
+import { auditReport, vdpBundle, optimizeSummary, readPatch, applyPatch, maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
 import { readGuiEvidenceImage } from './mouse.js';
 import { formatTastingRecord } from './taster.js';
 
@@ -379,19 +379,22 @@ export class LabHost {
     return { status: res.status, branch: id, files: res.files };
   }
 
-  // format: 'md' | 'json' → { format, body } (audit: the Verified ledger; optimize: the scores, plus the ledger)
+  // format: 'md' | 'json' | 'vdp' → { format, runId, body }
   report(sessionId, runId, format = 'md') {
     const hit = this.find(sessionId, runId);
     if (!hit) throw new LabError('runGone', {}, 404);
     const state = hit.lab ? hit.lab.state() : this.stateFromDisk(hit.rec, hit.dir);
     if (hit.lab && !hit.lab.over) throw new LabError('stillRunning', {}, 409);
+    if (format === 'vdp') {
+      return { format: 'vdp', runId: state.id, body: vdpBundle(state) };
+    }
     const fmt = format === 'json' ? 'json' : 'md';
     if (fmt === 'json') {
       const body = auditReport(state, 'json');
       if (state.track === 'optimize') body.optimize = optimizeSummary(state);
-      return { format: 'json', body };
+      return { format: 'json', runId: state.id, body };
     }
-    return { format: 'md', body: auditReport(state, 'md') };
+    return { format: 'md', runId: state.id, body: auditReport(state, 'md') };
   }
 
   // Safe GUI screenshot evidence image lookup for GET /api/sessions/:id/lab/evidence/:evId/image
@@ -426,7 +429,27 @@ export class LabHost {
     } catch {
       /* none */
     }
-    return { id: rec.id, goal: rec.goal, track: rec.track, findings: readJsonl(path.join(dir, 'findings.jsonl')), evidence, closedDoors: readJsonl(path.join(dir, 'closed-doors.jsonl')), generations: readJsonl(path.join(dir, 'generations.jsonl')), tasting: readJsonl(path.join(dir, 'tasting.jsonl')), branches, proxy: rec.proxy || null, baselineScore: rec.baselineScore, bestScore: rec.bestScore, bestBranchId: rec.bestBranchId };
+    const scope = readJson(path.join(dir, 'scope.json'));
+    return {
+      id: rec.id,
+      goal: rec.goal,
+      track: rec.track,
+      targetKind: rec.targetKind || (scope && scope.targetKind) || 'local_repo',
+      kernelVersion: rec.kernelVersion || null,
+      scopeDigest: rec.scopeDigest || (scope && scope.digest) || null,
+      evalDigest: rec.evalDigest || (scope && scope.evalDigest) || null,
+      workspace: rec.workspace || (scope && scope.workspace) || null,
+      findings: readJsonl(path.join(dir, 'findings.jsonl')),
+      evidence,
+      closedDoors: readJsonl(path.join(dir, 'closed-doors.jsonl')),
+      generations: readJsonl(path.join(dir, 'generations.jsonl')),
+      tasting: readJsonl(path.join(dir, 'tasting.jsonl')),
+      branches,
+      proxy: rec.proxy || null,
+      baselineScore: rec.baselineScore,
+      bestScore: rec.bestScore,
+      bestBranchId: rec.bestBranchId,
+    };
   }
 
   // after a restart: every run still marked running was cut off; its places go, and it is marked so

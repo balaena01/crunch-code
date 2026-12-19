@@ -2,7 +2,7 @@
 //   openLabSetup(session, opts)    Scope Contract setup & confirmation card before POST /api/sessions/:id/lab
 //   openLabDetail(opts)            4-tab live/completed LAB detail panel (Cascade map, Findings, Scores, Closed-Doors)
 //   notifyLabEvent(ev)             live-refresh the open detail panel on lab.* SSE events
-//   downloadLabReport(sid, runId, format, toast)  1-click Markdown / JSON report download
+//   downloadLabReport(sid, runId, format, toast)  1-click Markdown / JSON / VDP bundle download
 //   adoptLabBranch(sid, runId, branchId, opts)    1-click optimize branch adoption
 import { api } from './api.js';
 import { t } from './i18n.js';
@@ -54,7 +54,7 @@ function fmtScore(v) {
 // ── 1-click report download ──────────────────────────────────────────────────
 export async function downloadLabReport(sessionId, runId, format = 'md', toastFn = () => {}) {
   try {
-    const fmt = format === 'json' ? 'json' : 'md';
+    const fmt = format === 'vdp' ? 'vdp' : format === 'json' ? 'json' : 'md';
     const qs = new URLSearchParams({ format: fmt, ...(runId ? { run: runId } : {}) });
     const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/lab/report?${qs.toString()}`);
     if (!res.ok) {
@@ -68,17 +68,17 @@ export async function downloadLabReport(sessionId, runId, format = 'md', toastFn
       throw new Error(msg);
     }
     const text = await res.text();
-    const mime = fmt === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8';
+    const mime = fmt === 'md' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8';
     const blob = new Blob([text], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `lab-${runId || 'report'}.${fmt}`;
+    a.download = fmt === 'vdp' ? `lab-${runId || 'report'}-vdp.json` : `lab-${runId || 'report'}.${fmt}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toastFn(t('party.lab.report.saved', { fmt: fmt.toUpperCase() }), C.mint);
+    toastFn(fmt === 'vdp' ? t('party.lab.report.vdpSaved') : t('party.lab.report.saved', { fmt: fmt.toUpperCase() }), C.mint);
     return text;
   } catch (err) {
     toastFn(err.message || String(err), C.red);
@@ -936,7 +936,13 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
       const jsBtn = el('button', 'chip', 'JSON');
       jsBtn.type = 'button';
       jsBtn.addEventListener('click', () => downloadLabReport(sessionId, d.id, 'json', toast));
-      headActions.append(mdBtn, jsBtn);
+      const verifiedCount = Number(d.cascade && d.cascade.verified) || (d.findings || []).filter((f) => f.state === 'verified').length;
+      const vdpBtn = el('button', 'chip', t('party.lab.action.exportVdp'));
+      vdpBtn.type = 'button';
+      vdpBtn.title = t('party.lab.action.exportVdpTitle');
+      vdpBtn.disabled = !(d.track === 'audit' || verifiedCount > 0);
+      vdpBtn.addEventListener('click', () => downloadLabReport(sessionId, d.id, 'vdp', toast));
+      headActions.append(mdBtn, jsBtn, vdpBtn);
     }
     const closeBtn = el('button', 'chip icon lab-close', '✕');
     closeBtn.type = 'button';
