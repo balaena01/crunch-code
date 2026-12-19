@@ -1,3 +1,4 @@
+import Kernel.Lab
 import Kernel.Model
 import Kernel.Proofs.Basic
 import Kernel.Proofs.Safety
@@ -6,5 +7,6 @@ import Kernel.Proofs.Graph
 import Kernel.Proofs.Concurrency
 import Kernel.Proofs.Fencing
 import Kernel.Proofs.Progress
+import Kernel.Proofs.Lab
 import Kernel.Protocol
 import Kernel.Audit

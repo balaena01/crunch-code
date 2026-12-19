@@ -1880,7 +1880,7 @@ const swarmSum = { live: '', near: '', quiet: '', music: '' };
     const post = (agent, task, deps = [], extra = {}) => ev({ type: 'swarm.post', agent, task, title: `task ${task}`, deps, ...extra });
     const status = (agent, task, st) => ev({ type: 'swarm.status', agent, task, status: st });
     const celebBefore = celebrations.length;
-    ev({ type: 'swarm.start', id: 'sim', goal: 'Make the list page fast', agents, kernel: { version: '0.4.0', theorems: 31 } });
+    ev({ type: 'swarm.start', id: 'sim', goal: 'Make the list page fast', agents, kernel: { version: '0.5.0', theorems: 37 } });
     ev({ type: 'swarm.criteria', agent: 'A', criteria, check: 'npm test' });
     step(0.5);
     const noBgm = !S.bgm && !S.playing;

@@ -114,6 +114,8 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
   const state = {
     goal: String(initialGoal || '').trim(),
     track: saved.track === 'optimize' ? 'optimize' : 'audit',
+    // Security: never persist authorized_external across runs (no ALWAYS external approval).
+    targetKind: 'local_service',
     maxGenerations: Number(saved.maxGenerations || 5),
     branchWidth: Number(saved.branchWidth || 4),
     maxTotalBranches: Number(saved.maxTotalBranches || 24),
@@ -134,6 +136,8 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     localModels: Array.isArray(saved.localModels) ? saved.localModels.slice() : [],
     allModels: [],
     loadingModels: true,
+    kernel: null,
+    loadingKernel: true,
     busy: false,
     error: '',
   };
@@ -211,6 +215,21 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     return session.modelRef ? [session.modelRef] : [];
   };
 
+  const kernelSupportsLab = () => {
+    const k = state.kernel;
+    if (!k || !k.available || !k.version) return false;
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(k.version));
+    if (!m || (Number(m[1]) === 0 && Number(m[2]) < 5)) return false;
+    const th = Array.isArray(k.theorems) ? k.theorems : [];
+    return th.includes('lab_contract_immutable') && th.includes('lab_scope_target_allowed');
+  };
+
+  const effectiveTargetKind = () => {
+    if (state.track !== 'audit') return 'local_repo';
+    if (state.targetKind === 'authorized_external') return 'authorized_external';
+    return parseOrigins().length ? 'local_service' : 'local_repo';
+  };
+
   const setError = (msg) => {
     state.error = msg || '';
     errBox.textContent = state.error;
@@ -226,8 +245,17 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     };
     addRow(t('party.lab.contract.folder'), session.workspace || '-');
     addRow(t('party.lab.contract.track'), t(`orch.lab.track.${state.track}`));
+    const tKind = effectiveTargetKind();
+    addRow(t('party.lab.contract.targetKind'), t(`party.lab.targetKind.${tKind}`), tKind === 'authorized_external' ? 'warn' : '');
+    if (tKind === 'authorized_external') {
+      addRow(t('party.lab.contract.proxyMode'), t('party.lab.setup.externalProxyNote'), 'warn');
+    }
     const origins = parseOrigins();
-    addRow(t('party.lab.contract.origins'), origins.length ? origins.join(', ') : t('party.lab.contract.originsNone'));
+    addRow(
+      t('party.lab.contract.origins'),
+      origins.length ? origins.join(', ') : tKind === 'authorized_external' ? t('party.lab.contract.externalOriginsRequired') : t('party.lab.contract.originsNone'),
+      tKind === 'authorized_external' && !origins.length ? 'warn' : '',
+    );
     if (state.track === 'audit') {
       const methods = state.httpMethods.length ? state.httpMethods : ['GET', 'HEAD', 'OPTIONS'];
       const hasMutating = methods.some((m) => DESTRUCTIVE_METHODS.has(m));
@@ -242,6 +270,15 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
       const wins = parseWindows();
       addRow(t('party.lab.contract.windows'), wins.length ? wins.join(', ') : t('party.lab.contract.windowsOff'));
     }
+    const kOk = kernelSupportsLab();
+    const kLabel = state.loadingKernel
+      ? t('orch.wl.state.connecting')
+      : kOk
+        ? t('party.lab.contract.kernelV05', { v: state.kernel.version, n: (state.kernel.theorems || []).length })
+        : state.kernel && state.kernel.available
+          ? t('party.lab.contract.kernelOld', { v: state.kernel.version || '?' })
+          : t('party.lab.contract.kernelFallback');
+    addRow(t('party.lab.contract.kernel'), kLabel, tKind === 'authorized_external' && !state.loadingKernel && !kOk ? 'warn' : '');
     addRow(t('party.lab.contract.immutable'), state.immutablePaths.join(', '));
     addRow(
       t('party.lab.contract.budgets'),
@@ -360,18 +397,49 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
       dirField.append(dirSeg);
       row2.append(dirField);
     } else {
+      const tkField = el('div', 'lab-field');
+      tkField.append(el('span', 'lab-label', t('party.lab.setup.targetKind')));
+      const tkSeg = el('div', 'lab-seg');
+      for (const k of ['local_service', 'authorized_external']) {
+        const active = state.targetKind === k;
+        const b = el('button', `chip${active ? ' on' : ''}`, t(`party.lab.targetKind.${k}`));
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          state.targetKind = k;
+          setError('');
+          sfx?.tick?.();
+          renderForm();
+          renderContract();
+        });
+        tkSeg.append(b);
+      }
+      tkField.append(tkSeg);
+      if (state.targetKind === 'authorized_external') {
+        tkField.append(
+          el('small', 'lab-hint warn', t('party.lab.setup.externalWarn')),
+          el('small', 'lab-hint warn', t('party.lab.setup.externalProxyNote')),
+        );
+        if (!state.loadingKernel && !kernelSupportsLab()) {
+          tkField.append(el('small', 'lab-hint warn', t('party.lab.setup.externalNeedKernel')));
+        }
+      }
+      formBox.append(tkField);
+
       const oField = el('label', 'lab-field');
       oField.append(el('span', 'lab-label', t('party.lab.setup.origins')));
       const oIn = document.createElement('input');
       oIn.type = 'text';
       oIn.className = 'lab-input';
-      oIn.placeholder = 'http://127.0.0.1:3945';
+      oIn.placeholder = state.targetKind === 'authorized_external' ? 'https://staging.example.com' : 'http://127.0.0.1:3945';
       oIn.value = state.origins;
       oIn.addEventListener('input', () => {
         state.origins = oIn.value;
         renderContract();
       });
-      oField.append(oIn, el('small', 'lab-hint', t('party.lab.setup.originsHint')));
+      oField.append(
+        oIn,
+        el('small', 'lab-hint', state.targetKind === 'authorized_external' ? t('party.lab.setup.originsHintExternal') : t('party.lab.setup.originsHint')),
+      );
       row2.append(oField);
     }
     const tField = el('label', 'lab-field');
@@ -543,6 +611,20 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
       renderContract();
     });
 
+  api('GET', '/api/kernel')
+    .then((k) => {
+      state.kernel = k || null;
+      state.loadingKernel = false;
+      renderForm();
+      renderContract();
+    })
+    .catch(() => {
+      state.kernel = null;
+      state.loadingKernel = false;
+      renderForm();
+      renderContract();
+    });
+
   startBtn.addEventListener('click', async () => {
     if (state.busy) return;
     const goal = state.goal.trim();
@@ -555,6 +637,20 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
       setError(t('party.lab.setup.errBench'));
       sfx?.deny?.();
       return;
+    }
+    const targetKind = effectiveTargetKind();
+    const origins = parseOrigins();
+    if (targetKind === 'authorized_external') {
+      if (!origins.length) {
+        setError(t('party.lab.setup.errExternalOrigins'));
+        sfx?.deny?.();
+        return;
+      }
+      if (!state.loadingKernel && !kernelSupportsLab()) {
+        setError(t('party.lab.setup.externalNeedKernel'));
+        sfx?.deny?.();
+        return;
+      }
     }
     state.busy = true;
     startBtn.disabled = true;
@@ -582,8 +678,9 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     const immutablePaths = state.immutablePaths.slice();
     const scope = {
       approved: true,
+      targetKind,
       immutablePaths,
-      allowedOrigins: parseOrigins(),
+      allowedOrigins: origins,
       ...(state.track === 'audit' ? { allowedHttpMethods, rateLimit, allowedWindows } : {}),
       searchAllowed: state.searchAllowed,
       evaluator,
@@ -602,7 +699,8 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
             evaluator,
             scope: {
               immutablePaths,
-              allowedOrigins: scope.allowedOrigins,
+              // Never save authorized_external origins as persistent defaults (no ALWAYS external approval).
+              allowedOrigins: targetKind === 'authorized_external' ? [] : scope.allowedOrigins,
               ...(state.track === 'audit' ? { allowedHttpMethods, rateLimit, allowedWindows } : {}),
               searchAllowed: scope.searchAllowed,
             },
@@ -795,6 +893,12 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
       el('span', 'lab-badge', `Gen ${d.gen || 0}/${d.maxGen || 0}`),
       el('span', `lab-badge st-${d.over ? 'done' : 'run'}`, d.over ? t('party.lab.state.over') : t('party.lab.state.running')),
     );
+    if (d.targetKind === 'authorized_external') {
+      headLeft.append(el('span', 'lab-badge warn', 'EXTERNAL'));
+    }
+    if (d.kernelVersion) {
+      headLeft.append(el('span', 'lab-badge ok', `Kernel v${d.kernelVersion}`));
+    }
 
     headActions.innerHTML = '';
     if (!d.over) {

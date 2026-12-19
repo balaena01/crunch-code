@@ -44,10 +44,10 @@ theorem finish_ok {s : State} {a : String} {i e : Nat} {ok : Bool} {t : Task} (h
 
 theorem acquire_ok {s : State} {a : String} {i e : Nat} {t : Task} {rs : List Res} (ht : s.tasks[i]? = some t)
     (h1 : t.status = .running) (h2 : t.owner = some a) (h3 : t.epoch = e) (h4 : rs ≠ [])
-    (h5 : s.holds i = false) (h6 : s.busy i rs = false) :
+    (himm : s.blocksImmutable rs = false) (h5 : s.holds i = false) (h6 : s.busy i rs = false) :
     step s (.acquire a i e rs) =
       .ok { (s.upd i { t with wants := [] } false) with locks := rs.map (fun r => ⟨r, i⟩) ++ s.locks } := by
-  simp [step, ht, h1, h2, h3, h4, h5, h6]
+  simp [step, ht, h1, h2, h3, h4, himm, h5, h6]
 
 /-- Two claimed tasks that each have what they wait for can both start, one right after the other. -/
 theorem parallel_start {s : State} {a b : String} {i j ei ej : Nat} {ti tj : Task} (hij : i ≠ j)
@@ -161,8 +161,9 @@ theorem independent_comm {s s1 s2 : State} {c1 c2 : Cmd} {i j : Nat} {ti tj : Ta
     rw [upd_now]
     exact congrArg Except.ok (upd_comm (Ne.symm hij) _ _ _ _)
 
-/-- Same logical state: the same tasks and clock, the same resources held (listed in any order). -/
-def State.Same (s s' : State) : Prop := s.tasks = s'.tasks ∧ s.now = s'.now ∧ s.locks.Perm s'.locks
+/-- Same logical state: the same tasks, clock and LAB state, and the same resources held (listed in any order). -/
+def State.Same (s s' : State) : Prop :=
+  s.tasks = s'.tasks ∧ s.now = s'.now ∧ s.locks.Perm s'.locks ∧ s.lab = s'.lab
 
 theorem after_grant {s : State} {k k' : Nat} {t : Task} {rk rs : List Res} (hk : k ≠ k')
     (hc : ∀ r ∈ rs, ∀ r' ∈ rk, clashRes r r' = false) (hb : s.busy k' rs = false) (hh : s.holds k' = false) :
@@ -192,13 +193,13 @@ both orders are granted and hold the same resources. -/
 theorem acquire_comm {s : State} {a b : String} {i j ei ej : Nat} {ti tj : Task} {ri rj : List Res}
     (hij : i ≠ j) (hti : s.tasks[i]? = some ti) (htj : s.tasks[j]? = some tj)
     (h1i : ti.status = .running) (h2i : ti.owner = some a) (h3i : ti.epoch = ei) (h4i : ri ≠ [])
-    (h5i : s.holds i = false) (h6i : s.busy i ri = false)
+    (himmi : s.blocksImmutable ri = false) (h5i : s.holds i = false) (h6i : s.busy i ri = false)
     (h1j : tj.status = .running) (h2j : tj.owner = some b) (h3j : tj.epoch = ej) (h4j : rj ≠ [])
-    (h5j : s.holds j = false) (h6j : s.busy j rj = false)
+    (himmj : s.blocksImmutable rj = false) (h5j : s.holds j = false) (h6j : s.busy j rj = false)
     (hx : ∀ r ∈ ri, ∀ r' ∈ rj, clashRes r r' = false ∧ clashRes r' r = false) :
     ∃ s12 s21, (step s (.acquire a i ei ri) >>= fun s1 => step s1 (.acquire b j ej rj)) = .ok s12 ∧
       (step s (.acquire b j ej rj) >>= fun s2 => step s2 (.acquire a i ei ri)) = .ok s21 ∧ s12.Same s21 := by
-  rw [acquire_ok hti h1i h2i h3i h4i h5i h6i, acquire_ok htj h1j h2j h3j h4j h5j h6j]
+  rw [acquire_ok hti h1i h2i h3i h4i himmi h5i h6i, acquire_ok htj h1j h2j h3j h4j himmj h5j h6j]
   have htj1 : (s.upd i { ti with wants := [] } false).tasks[j]? = some tj := by
     rw [getElem?_upd_ne hti (Ne.symm hij)]; exact htj
   have hti2 : (s.upd j { tj with wants := [] } false).tasks[i]? = some ti := by
@@ -208,9 +209,9 @@ theorem acquire_comm {s : State} {a b : String} {i j ei ej : Nat} {ti tj : Task}
   obtain ⟨hbi, hhi⟩ := after_grant (t := { tj with wants := [] }) (rk := rj) (Ne.symm hij)
     (fun r hr r' hr' => (hx r hr r' hr').1) h6i h5i
   refine ⟨_, _, acquire_ok (s := { (s.upd i { ti with wants := [] } false) with locks := ri.map (fun r => ⟨r, i⟩) ++ s.locks })
-      htj1 h1j h2j h3j h4j hhj hbj,
+      htj1 h1j h2j h3j h4j himmj hhj hbj,
     acquire_ok (s := { (s.upd j { tj with wants := [] } false) with locks := rj.map (fun r => ⟨r, j⟩) ++ s.locks })
-      hti2 h1i h2i h3i h4i hhi hbi, ?_, rfl, ?_⟩
+      hti2 h1i h2i h3i h4i himmi hhi hbi, ?_, rfl, ?_, rfl⟩
   · simp only [State.upd]
     exact List.set_comm _ _ hij
   · simp only [State.upd, ↓reduceIte, Bool.false_eq_true]

@@ -1,22 +1,27 @@
-// LAB Loopback Allowlist Proxy (docs/internal/lab-mode.md 4-3, Phase 3B):
-//   - Node built-ins only (node:http, node:https, node:net); binds 127.0.0.1:0 (ephemeral port).
+// LAB Loopback Allowlist Proxy (docs/internal/lab-mode.md 4-3, Phase 3B–3C):
+//   - Node built-ins only (node:http, node:https, node:net, node:dns); binds 127.0.0.1:0 (ephemeral port).
 //   - Enforces ScopeContract on every HTTP request & HTTPS CONNECT tunnel:
 //       1) Destination allowlist: exact allowedOrigins match only; deniedOrigins / port 3939 / embedded creds /
-//          non-loopback (Phase 3B) -> 403 + scope_denied trace/count.
-//       2) Method allowlist: methods outside allowedHttpMethods -> 403.
+//          non-loopback (for local_*) -> 403 + scope_denied trace/count.
+//       2) authorized_external SSRF / DNS-rebinding defense: right before connecting, resolves all IPs with
+//          dns.lookup(..., { all: true }), blocks with 403 if ANY resolved IP is loopback / RFC1918 / CGNAT /
+//          link-local / metadata / IPv6 ULA / link-local / IPv4-mapped private, and pins the verified resolved
+//          IP directly into the upstream socket/request lookup hook so DNS rebinding cannot occur.
+//       3) Method allowlist: methods outside allowedHttpMethods -> 403.
 //          CONNECT is refused (403) for http:// origins and whenever HTTP policy is read_only (since encrypted
 //          tunnels bypass method/body inspection).
-//       3) Rate limit (sliding 60s window): reserved BEFORE reading request body; > rateLimit.requestsPerMin ->
+//       4) Rate limit (sliding 60s window): reserved BEFORE reading request body; > rateLimit.requestsPerMin ->
 //          immediate 429 + Connection: close.
 //          Body size limit: > rateLimit.maxBodyBytes -> 413 + Connection: close + socket destroy (both Content-Length
 //          and streamed bytes).
 //   - Masks all sensitive headers, Referer/Location query params, JWTs, JSON/kv secrets, tokens, emails, and home
 //     paths before recording traces or building Evidence (kind: 'http_trace', harnessExecuted: true, redacted: true).
 //   - Tracks all active sockets so close() tears down keep-alive and CONNECT sockets cleanly with zero leftovers.
+import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { checkOrigin, DEFAULT_HTTP_METHODS, DESTRUCTIVE_HTTP_METHODS, PROD_PORT, RATE_LIMIT_DEFAULTS } from './scope.js';
+import { checkOrigin, checkRawOriginSyntax, isPrivateOrSpecialIp, DEFAULT_HTTP_METHODS, DESTRUCTIVE_HTTP_METHODS, PROD_PORT, RATE_LIMIT_DEFAULTS } from './scope.js';
 import { LabRefused } from './gate.js';
 import { maskText } from './report.js';
 
@@ -141,30 +146,45 @@ function statusForCode(code) {
 
 function parseTargetUrl(req) {
   const raw = String(req.url || '');
+  let candidate = '';
   if (/^https?:\/\//i.test(raw)) {
-    try {
-      return new URL(raw);
-    } catch {
-      return null;
-    }
+    candidate = raw;
+  } else {
+    const host = req.headers && req.headers.host ? String(req.headers.host).trim() : '';
+    if (!host) return null;
+    candidate = `http://${host}${raw.startsWith('/') ? raw : `/${raw}`}`;
   }
-  const host = req.headers && req.headers.host ? String(req.headers.host).trim() : '';
-  if (!host) return null;
+  // Validate raw authority syntax BEFORE WHATWG `new URL()` normalizes octal/hex/integer/shorthand IPs or `\`.
+  if (checkRawOriginSyntax(candidate)) return null;
   try {
-    return new URL(raw.startsWith('/') ? raw : `/${raw}`, `http://${host}`);
+    return new URL(candidate);
   } catch {
     return null;
   }
 }
 
+export function makePinnedLookup(address, family) {
+  const fam = family === 6 ? 6 : 4;
+  return (_hostname, opts, cb) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    const wantAll = typeof opts === 'object' && opts && opts.all === true;
+    if (wantAll) {
+      process.nextTick(() => callback(null, [{ address, family: fam }]));
+    } else {
+      process.nextTick(() => callback(null, address, fam));
+    }
+  };
+}
+
 export class LabAllowlistProxy {
-  constructor({ contract, gate = null, runId = '', branchId = '', now = () => Date.now(), onTrace = null, onDenied = null } = {}) {
+  constructor({ contract, gate = null, runId = '', branchId = '', now = () => Date.now(), lookup = null, onTrace = null, onDenied = null } = {}) {
     if (!contract || typeof contract !== 'object') throw new Error('LabAllowlistProxy requires a ScopeContract');
     this.contract = contract;
     this.gate = gate;
     this.runId = String(runId || '');
     this.branchId = String(branchId || '');
     this.now = now;
+    this.lookup = typeof lookup === 'function' ? lookup : (host, opts) => dns.promises.lookup(host, opts);
     this.onTrace = typeof onTrace === 'function' ? onTrace : null;
     this.onDenied = typeof onDenied === 'function' ? onDenied : null;
     this.server = null;
@@ -178,18 +198,49 @@ export class LabAllowlistProxy {
     this.stats = { total: 0, allowed: 0, denied: 0, deniedByReason: {} };
   }
 
-  _checkAccess({ url, method, bodyBytes = 0, checkRate = true }) {
+  async _resolveExternalTarget(hostname) {
+    const clean = String(hostname || '').trim().replace(/^\[|\]$/g, '');
+    if (!clean) return { ok: false, code: 'badOrigin', detail: 'empty host' };
+    const ipFamily = net.isIP(clean);
+    if (ipFamily) {
+      if (isPrivateOrSpecialIp(clean)) {
+        return { ok: false, code: 'privateTarget', detail: `blocked IP ${clean}` };
+      }
+      return { ok: true, address: clean, family: ipFamily };
+    }
+    let records;
+    try {
+      records = await this.lookup(clean, { all: true, verbatim: true });
+    } catch {
+      return { ok: false, code: 'dnsBlocked', detail: 'DNS lookup failed' };
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      return { ok: false, code: 'dnsBlocked', detail: 'no DNS records' };
+    }
+    for (const rec of records) {
+      const addr = String((rec && rec.address) || '').trim();
+      if (!addr || !net.isIP(addr) || isPrivateOrSpecialIp(addr)) {
+        return { ok: false, code: 'privateTarget', detail: `DNS resolved to blocked IP (${addr || 'invalid'})` };
+      }
+    }
+    const first = records[0];
+    const addr = String(first.address).trim();
+    const family = first.family === 6 || net.isIP(addr) === 6 ? 6 : 4;
+    return { ok: true, address: addr, family };
+  }
+
+  async _checkAccess({ url, method, bodyBytes = 0, checkRate = true }) {
     const ts = this.now();
     if (this.gate) {
       try {
-        this.gate.checkTarget(url, { method, bodyBytes, now: ts, checkRate });
+        await this.gate.checkTarget(url, { method, bodyBytes, now: ts, checkRate });
         return { ok: true };
       } catch (err) {
         const code = err instanceof LabRefused ? err.code : 'scopeDenied';
         return { ok: false, code, status: statusForCode(code), detail: err.detail || code };
       }
     }
-    const bad = checkOrigin(url);
+    const bad = checkOrigin(url, { targetKind: this.contract.targetKind });
     if (bad) return { ok: false, code: bad.code, status: 403, detail: bad.code };
     let u;
     try {
@@ -208,6 +259,9 @@ export class LabAllowlistProxy {
       if (u.protocol !== 'https:') return { ok: false, code: 'scopeDenied', status: 403, detail: 'CONNECT requires https origin' };
       const readOnly = this.contract.destructivePolicy === 'read_only' || !methods.some((x) => DESTRUCTIVE_HTTP_METHODS.has(x));
       if (readOnly) return { ok: false, code: 'methodDenied', status: 403, detail: 'CONNECT disabled in read_only policy' };
+      if (this.contract.targetKind === 'authorized_external' && !methods.includes('CONNECT')) {
+        return { ok: false, code: 'methodDenied', status: 403, detail: 'CONNECT requires explicit opt-in for authorized_external' };
+      }
     } else if (!methods.includes(m)) {
       return { ok: false, code: 'methodDenied', status: 403, detail: m };
     }
@@ -288,7 +342,8 @@ export class LabAllowlistProxy {
     }
   }
 
-  _handleHttp(req, res) {
+  async _handleHttp(req, res) {
+    req.pause();
     const startedAt = Date.now();
     const method = String(req.method || 'GET').trim().toUpperCase();
     const reqHeaders = maskHeaders(req.headers);
@@ -314,7 +369,8 @@ export class LabAllowlistProxy {
 
     // Reserve rate limit BEFORE reading body so rate-limited callers cannot buffer memory on the proxy.
     // Declared oversized Content-Length fails 413 inside _checkAccess BEFORE reserving a rate slot.
-    const decision = this._checkAccess({ url: target.href, method, bodyBytes: declaredLen, checkRate: true });
+    const decision = await this._checkAccess({ url: target.href, method, bodyBytes: declaredLen, checkRate: true });
+    if (this.closed || res.destroyed) return;
     if (!decision.ok) {
       if (decision.status !== 429 && decision.status !== 413) req.resume();
       return this._respondBlocked(req, res, decision.status, decision.code, {
@@ -325,6 +381,25 @@ export class LabAllowlistProxy {
         reqBytes: declaredLen,
         startedAt,
       });
+    }
+
+    const cleanHost = target.hostname.replace(/^\[|\]$/g, '');
+    let pinnedExternal = null;
+    if (this.contract.targetKind === 'authorized_external') {
+      const resolved = await this._resolveExternalTarget(cleanHost);
+      if (this.closed || res.destroyed) return;
+      if (!resolved.ok) {
+        req.resume();
+        return this._respondBlocked(req, res, 403, resolved.code, {
+          method,
+          url: maskedUrl,
+          origin: target.origin,
+          reqHeaders,
+          reqBytes: declaredLen,
+          startedAt,
+        });
+      }
+      pinnedExternal = resolved;
     }
 
     // Buffer request body up to maxBodyBytes before forwarding so chunked bodies over limit never reach upstream.
@@ -389,17 +464,26 @@ export class LabAllowlistProxy {
       if (bodyBuf && bodyBuf.length > 0) outHeaders['content-length'] = String(bodyBuf.length);
 
       const transport = target.protocol === 'https:' ? https : http;
-      const cleanHost = target.hostname.replace(/^\[|\]$/g, '');
+      const reqOpts = {
+        protocol: target.protocol,
+        hostname: cleanHost,
+        port: target.port || (target.protocol === 'https:' ? 443 : 80),
+        method,
+        path: `${target.pathname}${target.search}`,
+        headers: outHeaders,
+        timeout: UPSTREAM_TIMEOUT_MS,
+        ...(pinnedExternal
+          ? {
+              // Dedicated single-use connection (no globalAgent pooling) so pinnedLookup is never bypassed and no keep-alive socket leaks.
+              agent: false,
+              lookup: makePinnedLookup(pinnedExternal.address, pinnedExternal.family),
+              family: pinnedExternal.family,
+              autoSelectFamily: false,
+            }
+          : {}),
+      };
       upReq = transport.request(
-        {
-          protocol: target.protocol,
-          hostname: cleanHost,
-          port: target.port || (target.protocol === 'https:' ? 443 : 80),
-          method,
-          path: `${target.pathname}${target.search}`,
-          headers: outHeaders,
-          timeout: UPSTREAM_TIMEOUT_MS,
-        },
+        reqOpts,
         (upRes) => {
           const resHeaders = stripHopHeaders(upRes.headers);
           const previewChunks = [];
@@ -456,6 +540,11 @@ export class LabAllowlistProxy {
         },
       );
 
+      upReq.on('socket', (sock) => {
+        if (!sock) return;
+        this.sockets.add(sock);
+        sock.once('close', () => this.sockets.delete(sock));
+      });
       upReq.on('timeout', () => {
         upReq.destroy(new Error('upstream timeout'));
       });
@@ -483,9 +572,11 @@ export class LabAllowlistProxy {
       if (bodyBuf && bodyBuf.length > 0) upReq.write(bodyBuf);
       upReq.end();
     });
+    req.resume();
   }
 
-  _handleConnect(req, clientSocket, head) {
+  async _handleConnect(req, clientSocket, head) {
+    clientSocket.pause();
     const startedAt = Date.now();
     const reqHeaders = maskHeaders(req.headers);
     const denyTunnel = (status, code, origin = '') => {
@@ -516,22 +607,34 @@ export class LabAllowlistProxy {
 
     const parsed = parseConnectAuthority(req.url);
     if (!parsed) return denyTunnel(403, 'badOrigin');
-    if (parsed.port === PROD_PORT) return denyTunnel(403, 'prodPort', `https://${parsed.host}:${parsed.port}`);
+    const rawConnectUrl = `https://${parsed.host}:${parsed.port}`;
+    // Validate raw CONNECT authority BEFORE `new URL()` normalizes octal/hex/integer/shorthand IPv4 hosts.
+    if (checkRawOriginSyntax(rawConnectUrl)) return denyTunnel(403, 'badOrigin');
+    if (parsed.port === PROD_PORT) return denyTunnel(403, 'prodPort', rawConnectUrl);
 
     let targetOrigin;
     try {
-      targetOrigin = new URL(`https://${parsed.host}:${parsed.port}`).origin;
+      targetOrigin = new URL(rawConnectUrl).origin;
     } catch {
       return denyTunnel(403, 'badOrigin');
     }
 
     // CONNECT is only allowed for explicitly allowlisted https:// origins when policy is not read_only.
     // _checkAccess enforces allowedOrigins, non-read_only HTTP policy, and sliding rate limit (via gate if present).
-    const decision = this._checkAccess({ url: targetOrigin, method: 'CONNECT', bodyBytes: 0, checkRate: true });
+    const decision = await this._checkAccess({ url: targetOrigin, method: 'CONNECT', bodyBytes: 0, checkRate: true });
+    if (this.closed || clientSocket.destroyed) return;
     if (!decision.ok) return denyTunnel(decision.status, decision.code, targetOrigin);
 
+    let connectOpts = { host: parsed.hostname, port: parsed.port };
+    if (this.contract.targetKind === 'authorized_external') {
+      const resolved = await this._resolveExternalTarget(parsed.hostname);
+      if (this.closed || clientSocket.destroyed) return;
+      if (!resolved.ok) return denyTunnel(403, resolved.code, targetOrigin);
+      connectOpts = { host: resolved.address, port: parsed.port, family: resolved.family };
+    }
+
     let established = false;
-    const upSocket = net.connect(parsed.port, parsed.hostname, () => {
+    const upSocket = net.connect(connectOpts, () => {
       if (this.closed || clientSocket.destroyed) {
         upSocket.destroy();
         if (!clientSocket.destroyed) clientSocket.destroy();
@@ -554,6 +657,7 @@ export class LabAllowlistProxy {
       });
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head && head.length) upSocket.write(head);
+      clientSocket.resume();
       upSocket.pipe(clientSocket);
       clientSocket.pipe(upSocket);
     });
@@ -594,8 +698,19 @@ export class LabAllowlistProxy {
   async start() {
     if (this.server) return this;
     this.closed = false;
-    this.server = http.createServer((req, res) => this._handleHttp(req, res));
-    this.server.on('connect', (req, sock, head) => this._handleConnect(req, sock, head));
+    this.server = http.createServer((req, res) => {
+      this._handleHttp(req, res).catch(() => {
+        if (!res.headersSent && !res.destroyed) {
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', Connection: 'close' });
+          res.end(JSON.stringify({ error: 'proxy_error' }));
+        }
+      });
+    });
+    this.server.on('connect', (req, sock, head) => {
+      this._handleConnect(req, sock, head).catch(() => {
+        if (!sock.destroyed) sock.destroy();
+      });
+    });
     this.server.on('connection', (sock) => {
       this.sockets.add(sock);
       sock.on('close', () => this.sockets.delete(sock));
@@ -620,6 +735,8 @@ export class LabAllowlistProxy {
       HTTPS_PROXY: this.url,
       http_proxy: this.url,
       https_proxy: this.url,
+      ALL_PROXY: '',
+      all_proxy: '',
       NO_PROXY: '',
       no_proxy: '',
       LAB_PROXY_URL: this.url,

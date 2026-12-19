@@ -2,7 +2,7 @@
 The build fails if any headline theorem stops being a real proof: each may use only Lean's three
 standard axioms. A `sorry` would show up here as `sorryAx` and break the build.
 -/
-import Kernel.Proofs.Progress
+import Kernel.Proofs.Lab
 
 /-- info: 'Kernel.reachable_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.reachable_inv
@@ -96,3 +96,21 @@ import Kernel.Proofs.Progress
 
 /-- info: 'Kernel.merge_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kernel.merge_ok
+
+/-- info: 'Kernel.lab_contract_immutable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.lab_contract_immutable
+
+/-- info: 'Kernel.lab_finding_requires_evidence' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.lab_finding_requires_evidence
+
+/-- info: 'Kernel.lab_refuter_distinct_provider' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.lab_refuter_distinct_provider
+
+/-- info: 'Kernel.lab_immutable_paths_protected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.lab_immutable_paths_protected
+
+/-- info: 'Kernel.lab_budget_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.lab_budget_bounded
+
+/-- info: 'Kernel.lab_scope_target_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Kernel.lab_scope_target_allowed

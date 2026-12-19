@@ -23,6 +23,12 @@ export const RELIC_ICON = {
   acquire_clash_needed: 'pencil',
   stale_refused: 'flag',
   claims_bounded: 'timer',
+  lab_contract_immutable: 'lock',
+  lab_finding_requires_evidence: 'check',
+  lab_refuter_distinct_provider: 'scales',
+  lab_immutable_paths_protected: 'shield',
+  lab_budget_bounded: 'timer',
+  lab_scope_target_allowed: 'lab',
 };
 
 // a refusal's reason → the rule that held the move back (the shield in the arena names it)
@@ -35,12 +41,40 @@ export const RULE_OF_ERROR = {
   notOwner: 'stale_refused',
   capReached: 'claims_bounded',
   holdsLocks: 'no_wait_cycle',
+  contractLocked: 'lab_contract_immutable',
+  unverified: 'lab_finding_requires_evidence',
+  evalTampered: 'lab_finding_requires_evidence',
+  sameProvider: 'lab_refuter_distinct_provider',
+  immutablePath: 'lab_immutable_paths_protected',
+  budgetExceeded: 'lab_budget_bounded',
+  genLimit: 'lab_budget_bounded',
+  rateLimit: 'lab_budget_bounded',
+  scopeDenied: 'lab_scope_target_allowed',
 };
 
 export const ruleOf = (error) => RULE_OF_ERROR[error] || 'reachable_inv';
 export const relicName = (id) => t(`guild.relic.${id}`);
 
-const REFUSALS = new Set(['depsNotMet', 'busy', 'lockHeld', 'wouldCycle', 'stale', 'notOwner', 'capReached', 'holdsLocks', 'badState']);
+const REFUSALS = new Set([
+  'depsNotMet',
+  'busy',
+  'lockHeld',
+  'wouldCycle',
+  'stale',
+  'notOwner',
+  'capReached',
+  'holdsLocks',
+  'badState',
+  'contractLocked',
+  'unverified',
+  'evalTampered',
+  'sameProvider',
+  'immutablePath',
+  'budgetExceeded',
+  'genLimit',
+  'rateLimit',
+  'scopeDenied',
+]);
 // why the kernel refused a move, as the exact condition (shown on the arena and in the quest log)
 export const refusalText = (error) => t(`guild.refusal.${REFUSALS.has(error) ? error : 'other'}`);
 

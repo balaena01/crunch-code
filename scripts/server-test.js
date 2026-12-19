@@ -3691,8 +3691,8 @@ async function kernelWitnessChecks({ hasGit, makeRepo }) {
   const kinds = (k) => swEvs.filter((e) => e.type === k).length;
   const swarmKernel = swEvs.find((e) => e.type === 'swarm.start')?.kernel;
   const kernelStatus = (await request('GET', '/api/kernel')).json;
-  check(swarmKernel?.version === '0.4.0' && swarmKernel.theorems === 31 && kernelStatus?.theorems?.length === 31,
-    'the Swarm card and GUILD kernel status use the same 31 theorems');
+  check(swarmKernel?.version === '0.5.0' && swarmKernel.theorems === 37 && kernelStatus?.theorems?.length === 37,
+    'the Swarm card and GUILD kernel status use the same 37 theorems');
   check(kinds('swarm.start') === 1 && kinds('swarm.post') === 7 && kinds('swarm.refused') === 2 && kinds('swarm.flow') === 1 && kinds('swarm.merge') === 2 && kinds('swarm.end') === 1,
     `the Swarm's stream tells the story (${['swarm.post', 'swarm.refused', 'swarm.flow', 'swarm.merge', 'swarm.end'].map((k) => `${k} ${kinds(k)}`).join(', ')})`);
   if (hasGit) {

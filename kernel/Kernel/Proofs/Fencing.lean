@@ -199,6 +199,7 @@ theorem step_counters {s s' : State} {c : Cmd} (h : step s c = .ok s') {i : Nat}
       obtain ⟨_, h⟩ := ite_err h
       obtain ⟨_, h⟩ := ite_err h
       obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
       rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
       · cases h
         obtain ⟨t', h1, h2, h3⟩ := counters_upd (t2 := { tk with wants := rs }) (d := false) hk ht
@@ -225,6 +226,72 @@ theorem step_counters {s s' : State} {c : Cmd} (h : step s c = .ok s') {i : Nat}
     simp only [step] at h
     cases h
     exact ⟨t, ht, rfl, Nat.le_refl _, by simp [Cmd.claims]⟩
+  | labInit c =>
+    simp only [step] at h
+    obtain ⟨_, h⟩ := ite_err h
+    obtain ⟨_, h⟩ := ite_err h
+    obtain ⟨_, h⟩ := ite_err h
+    cases h
+    exact ⟨t, ht, rfl, Nat.le_refl _, by simp [Cmd.claims]⟩
+  | labBranchOpen gen branchId provider cost =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨t, ht, rfl, Nat.le_refl _, by simp [Cmd.claims]⟩
+  | labCheckTarget origin method now =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨t, ht, rfl, Nat.le_refl _, by simp [Cmd.claims]⟩
+  | labRecordEvidence evidId branchId ok evalDigest =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨t, ht, rfl, Nat.le_refl _, by simp [Cmd.claims]⟩
+  | labRecordRefute refId evidId originProv refuterProv passed =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      split at h
+      · cases h
+      · split at h
+        · cases h
+        · obtain ⟨_, h⟩ := ite_err h
+          obtain ⟨_, h⟩ := ite_err h
+          cases h
+          exact ⟨t, ht, rfl, Nat.le_refl _, by simp [Cmd.claims]⟩
+  | labPromoteFinding findId evidId refId =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      split at h
+      · cases h
+      · obtain ⟨_, h⟩ := ite_err h
+        split at h
+        · cases h
+        · obtain ⟨_, h⟩ := ite_err h
+          obtain ⟨_, h⟩ := ite_err h
+          cases h
+          exact ⟨t, ht, rfl, Nat.le_refl _, by simp [Cmd.claims]⟩
   | claim | handoff | release | start | resume | publish | finish | renew | retry | cancel | expire | merge =>
     exact local_counters rfl h ht
 

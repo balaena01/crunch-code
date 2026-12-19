@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
+import { Gate, formatKernelLog } from '../kernel/gate.js';
 import { LabGate, LabRefused } from './gate.js';
 import { freezeContract, hashFiles, tamperOf } from './scope.js';
 import { ClosedDoors } from './deadend.js';
@@ -87,6 +88,8 @@ export class LabRun {
     this.lang = lang === 'en' ? 'en' : 'ja';
     this.now = now;
     this.startedAt = 0;
+    this.kernelGate = null;
+    this.kernelVersion = null;
     this.gate = new LabGate({ now });
     this.dir = path.join(host && host.runsDir ? host.runsDir : LAB_RUNS_DIR, this.id);
     this.doors = new ClosedDoors(null);
@@ -237,7 +240,8 @@ export class LabRun {
     if (!this.proxyEnabled || !this.contract) return null;
     return {
       active: !this.over && this.branchProxies.size > 0,
-      url: this.proxy ? this.proxy.url : null,
+      // Per-branch proxies are ephemeral and closed when each branch ends; never publish a stale closed URL.
+      url: null,
       allowedOrigins: (this.contract.allowedOrigins || []).slice(),
       allowedHttpMethods: (this.contract.allowedHttpMethods || []).slice(),
       rateLimit: this.contract.rateLimit ? { ...this.contract.rateLimit } : null,
@@ -256,6 +260,7 @@ export class LabRun {
       runId: this.id,
       branchId,
       now: this.now,
+      lookup: this.host && this.host.proxyLookup ? this.host.proxyLookup : null,
       onTrace: (tr) => {
         this.proxyStats.total++;
         if (tr.allowed) {
@@ -347,6 +352,27 @@ export class LabRun {
     try {
       // L1: no run without an approved contract, before anything is made on disk
       if (!this.raw || this.raw.approved !== true) throw new LabRefused('scopeNotApproved');
+      // Phase 3C: connect to Lean 4 kernel v0.5.0+ when available; mandatory for authorized_external (fail-closed)
+      const requireKernel = this.raw.targetKind === 'authorized_external';
+      const openKernel = this.host && typeof this.host.openKernel === 'function' ? this.host.openKernel : (opts) => Gate.openForLab(opts);
+      try {
+        this.kernelGate = await openKernel({ required: requireKernel });
+      } catch (err) {
+        if (requireKernel) throw new LabRefused('needKernelV05', err && err.message ? err.message : '');
+        this.kernelGate = null;
+      }
+      if (requireKernel && (!this.kernelGate || (typeof this.kernelGate.supportsLab === 'function' && !this.kernelGate.supportsLab()))) {
+        if (this.kernelGate) {
+          this.kernelGate.close();
+          this.kernelGate = null;
+        }
+        throw new LabRefused('needKernelV05');
+      }
+      if (this.kernelGate) {
+        this.kernelVersion = (this.kernelGate.info && this.kernelGate.info.version) || null;
+        this.gate.kernel = this.kernelGate;
+        this.gate.kernelVersion = this.kernelVersion;
+      }
       fs.mkdirSync(this.dir, { recursive: true });
       this.made = true;
       this.doors.file = path.join(this.dir, 'closed-doors.jsonl');
@@ -358,11 +384,11 @@ export class LabRun {
       // the base every branch starts from: its immutable files are what the contract locks
       const b0 = await this.place.open('g0-b0');
       this.contract = freezeContract(this.raw, hashFiles(b0.root, this.raw.immutablePaths));
-      this.gate.init(this.contract);
-      this.proxyEnabled = this.track === 'audit' && Array.isArray(this.contract.allowedOrigins) && this.contract.allowedOrigins.length > 0;
+      await this.gate.init(this.contract);
+      this.proxyEnabled = Array.isArray(this.contract.allowedOrigins) && this.contract.allowedOrigins.length > 0 && (this.track === 'audit' || this.contract.targetKind === 'authorized_external');
       writeJson(path.join(this.dir, 'scope.json'), this.contract);
       this.saveRun();
-      this.emit({ type: 'lab.start', id: this.id, goal: this.goal, track: this.track, budgets: this.contract.budgets, searchAllowed: this.contract.searchAllowed, mouseAllowed: !!this.contract.mouseAllowed, proxy: this.proxySummary(), place: this.place.mode, immutable: this.contract.immutablePaths.length, digest: this.contract.digest.slice(0, 12), models: this.slots.map((m) => ({ ref: m.modelRef, provider: m.provider, tier: m.tier })), refuters: this.refuters.map((r) => ({ ref: r.ref, provider: r.provider })), c: this.cascade() });
+      this.emit({ type: 'lab.start', id: this.id, goal: this.goal, track: this.track, targetKind: this.contract.targetKind, kernelVersion: this.kernelVersion, budgets: this.contract.budgets, searchAllowed: this.contract.searchAllowed, mouseAllowed: !!this.contract.mouseAllowed, proxy: this.proxySummary(), place: this.place.mode, immutable: this.contract.immutablePaths.length, digest: this.contract.digest.slice(0, 12), models: this.slots.map((m) => ({ ref: m.modelRef, provider: m.provider, tier: m.tier })), refuters: this.refuters.map((r) => ({ ref: r.ref, provider: r.provider })), c: this.cascade() });
       // Knowledge Intake (D7(a): runs external searchProvider only when contract.searchAllowed === true)
       const intake = await this.vault.intake({ goal: this.goal, track: this.track, queries: this.contract.searchQueries || [], workspace: this.contract.workspace });
       if (intake.fetched > 0) this.emit({ type: 'lab.vault', fetched: intake.fetched, entries: this.vault.entries.length, c: this.cascade() });
@@ -471,6 +497,22 @@ export class LabRun {
       if (this.host && this.host.mouse && typeof this.host.mouse.releaseLabRun === 'function') {
         await this.host.mouse.releaseLabRun(this.id).catch(() => {});
       }
+      if (this.kernelGate) {
+        if (this.made && Array.isArray(this.kernelGate.log) && this.kernelGate.log.length > 0) {
+          try {
+            fs.writeFileSync(path.join(this.dir, 'kernel.jsonl'), formatKernelLog(this.kernelVersion, this.kernelGate.log));
+          } catch {
+            /* best effort */
+          }
+        }
+        this.gate.detachKernel();
+        try {
+          this.kernelGate.close();
+        } catch {
+          /* best effort */
+        }
+        this.kernelGate = null;
+      }
       this.guiTrees.clear();
       let left = [];
       if (this.place) {
@@ -488,7 +530,7 @@ export class LabRun {
       }
       this.placesLeft = left.length + this.gate.places.size;
       this.over = true;
-      this.status = ['genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped'].includes(this.endReason) ? 'done' : this.endReason ? 'failed' : 'done';
+      this.status = ['genLimit', 'converged', 'timeLimit', 'branchLimit', 'budgetExceeded', 'stopped'].includes(this.endReason) ? 'done' : this.endReason ? 'failed' : 'done';
       if (!this.endReason) this.endReason = 'done';
       this.saveRun();
       this.emit({ type: 'lab.end', status: this.status, reason: this.endReason, verified: this.counts.verified, doors: this.doors.size, best: this.bestScore, baseline: this.baselineScore, bestBranch: this.bestBranchId, gens: this.generations.length, placesLeft: this.placesLeft, ...(this.error ? { error: this.error } : {}), c: this.cascade() });
@@ -570,13 +612,16 @@ export class LabRun {
   async runBranch(gen, i, slot) {
     const id = `g${gen}-b${i + 1}`;
     try {
-      this.gate.openBranch({ id, gen, provider: slot.provider });
+      await this.gate.openBranch({ id, gen, provider: slot.provider });
     } catch (err) {
       if (!(err instanceof LabRefused)) throw err;
       this.emit({ type: 'lab.skip', branch: id, reason: err.code, c: this.cascade() });
-      if (err.code === 'branchLimit' && !this.endReason) {
-        this.endReason = 'branchLimit';
-        this.stop('branchLimit');
+      if (err.code === 'kernelDown') {
+        if (!this.endReason) this.endReason = 'kernelDown';
+        this.stop('kernelDown');
+      } else if ((err.code === 'branchLimit' || err.code === 'budgetExceeded') && !this.endReason) {
+        this.endReason = err.code;
+        this.stop(err.code);
       }
       return;
     }
@@ -697,7 +742,7 @@ export class LabRun {
       const httpEv = this.captureProxyTrace(id, branchProxy, proxySeqStart);
       let reason = vr.reason;
       try {
-        this.gate.recordEvidence({ id: evId, branchId: id, ok: vr.ok, evalDigest: vr.evidence.evalDigest, harnessExecuted: vr.evidence.harnessExecuted });
+        await this.gate.recordEvidence({ id: evId, branchId: id, ok: vr.ok, evalDigest: vr.evidence.evalDigest, harnessExecuted: vr.evidence.harnessExecuted });
       } catch (err) {
         if (!(err instanceof LabRefused)) throw err;
         reason = err.code === 'evalTampered' ? 'tamper_detected' : 'scope_denied';
@@ -738,7 +783,7 @@ export class LabRun {
         return;
       }
       const refId = `R-${id}`;
-      const rec = this.gate.recordRefute({ id: refId, evidenceId: evId, originProvider: branch.provider, refuterProvider: rr.refuterProvider, passed: rr.passed });
+      const rec = await this.gate.recordRefute({ id: refId, evidenceId: evId, originProvider: branch.provider, refuterProvider: rr.refuterProvider, passed: rr.passed });
       const finding = {
         id: this.nextFindingId(),
         gen,
@@ -832,7 +877,7 @@ export class LabRun {
           writeJson(path.join(this.dir, 'evidence', `${cid}.json`), vrCheck.evidence);
           let reason = vrCheck.reason;
           try {
-            this.gate.recordEvidence({ id: cid, branchId: id, ok: vrCheck.ok, evalDigest: vrCheck.evidence.evalDigest, harnessExecuted: vrCheck.evidence.harnessExecuted });
+            await this.gate.recordEvidence({ id: cid, branchId: id, ok: vrCheck.ok, evalDigest: vrCheck.evidence.evalDigest, harnessExecuted: vrCheck.evidence.harnessExecuted });
           } catch (err) {
             if (!(err instanceof LabRefused)) throw err;
             reason = err.code === 'evalTampered' ? 'tamper_detected' : 'scope_denied';
@@ -977,7 +1022,7 @@ export class LabRun {
       });
       if (httpEv && !branchExtraIds.includes(httpEv.id)) branchExtraIds.push(httpEv.id);
       if (branchExtraIds.length) finding.extraEvidenceIds = branchExtraIds;
-      this.gate.promote({ findingId: finding.id, branchId: id, evidenceId: evId, refuteId: refId });
+      await this.gate.promote({ findingId: finding.id, branchId: id, evidenceId: evId, refuteId: refId });
       finding.state = 'verified';
       this.findings.push(finding);
       appendJsonl(path.join(this.dir, 'findings.jsonl'), finding);
@@ -1031,6 +1076,8 @@ export class LabRun {
       sessionId: this.sessionId,
       turnId: this.turn ? this.turn.turnId : null,
       track: this.track,
+      targetKind: this.contract ? this.contract.targetKind : (this.raw ? this.raw.targetKind : 'local_repo'),
+      kernelVersion: this.kernelVersion || null,
       goal: this.goal,
       status: this.over ? this.status : 'running',
       endReason: this.endReason || null,
@@ -1091,6 +1138,8 @@ export class LabRun {
       id: this.id,
       goal: this.goal,
       track: this.track,
+      targetKind: this.contract ? this.contract.targetKind : (this.raw ? this.raw.targetKind : 'local_repo'),
+      kernelVersion: this.kernelVersion || null,
       status: this.over ? this.status : 'running',
       reason: this.endReason || null,
       startedAt: this.startedAt || null,

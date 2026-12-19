@@ -25,6 +25,12 @@ Every move goes through `step` (Kernel/Model.lean); a refused move leaves the st
   covers  ID EPOCH PATH                   → {"ok":true,"covers":true|false}   (read-only: may task ID at
                                             EPOCH write PATH under a live exclusive lock?)
   held    ID EPOCH                        → {"ok":true,"held":[…]} (read-only: live resource keys and modes)
+  lab_init MAX_GEN MAX_BRANCHES MAX_COST MAX_RATE DISTINCT_PROV EVAL_DIGEST [imm:KEY|allow:ORIGIN|deny:ORIGIN|meth:METHOD…]
+  lab_branch_open GEN BRANCH_ID PROVIDER COST
+  lab_check_target ORIGIN METHOD NOW
+  lab_record_evidence EVID_ID BRANCH_ID OK EVAL_DIGEST
+  lab_record_refute REF_ID EVID_ID ORIGIN_PROV REFUTER_PROV PASSED
+  lab_promote_finding FIND_ID EVID_ID REF_ID
   anything refused                        → {"ok":false,"error":"depsNotMet"}
 
   DEP: hard:N · art:N:NAME · merge:N · soft:N        RES: x:KEY (exclusive) · s:KEY (shared)
@@ -33,7 +39,7 @@ import Kernel.Model
 
 namespace Kernel
 
-def version : String := "0.4.0"
+def version : String := "0.5.0"
 
 /-- The headline theorems (Kernel/Proofs/), checked by Kernel/Audit.lean. -/
 def theorems : List String :=
@@ -42,7 +48,9 @@ def theorems : List String :=
    "free_needs", "claim_ok", "start_ok", "finish_ok", "acquire_ok", "parallel_start", "local_comm",
    "independent_comm", "acquire_comm", "two_workers_same_file", "two_workers_same_relative_file",
    "start_refusal_needed", "claim_cap_needed", "acquire_clash_needed", "covers_live", "stale_refused",
-   "stale_refused_more", "step_counters", "claims_bounded", "merge_ok"]
+   "stale_refused_more", "step_counters", "claims_bounded", "merge_ok",
+   "lab_contract_immutable", "lab_finding_requires_evidence", "lab_refuter_distinct_provider",
+   "lab_immutable_paths_protected", "lab_budget_bounded", "lab_scope_target_allowed"]
 
 inductive Req where
   | hello
@@ -96,8 +104,51 @@ def Err.name : Err → String
   | .notExpired => "notExpired"
   | .expired => "expired"
   | .internal => "internal"
+  | .noContract => "noContract"
+  | .contractLocked => "contractLocked"
+  | .genLimit => "genLimit"
+  | .budgetExceeded => "budgetExceeded"
+  | .scopeDenied => "scopeDenied"
+  | .rateLimit => "rateLimit"
+  | .evalTampered => "evalTampered"
+  | .sameProvider => "sameProvider"
+  | .unverified => "unverified"
+  | .immutablePath => "immutablePath"
+  | .duplicateId => "duplicateId"
+  | .unknownBranch => "unknownBranch"
 
 def okName (s : String) : Bool := !s.isEmpty
+
+def parseBool (s : String) : Option Bool :=
+  match s with
+  | "true" | "1" => some true
+  | "false" | "0" => some false
+  | _ => none
+
+private structure LabInitLists where
+  immutables : List String := []
+  allowed    : List String := []
+  denied     : List String := []
+  methods    : List String := []
+
+private def parseLabInitToken (acc : LabInitLists) (tok : String) : Option LabInitLists :=
+  match tok.splitOn ":" with
+  | "imm" :: rest =>
+    let v := ":".intercalate rest
+    if v.isEmpty then none else some { acc with immutables := v :: acc.immutables }
+  | "allow" :: rest =>
+    let v := ":".intercalate rest
+    if v.isEmpty then none else some { acc with allowed := v :: acc.allowed }
+  | "deny" :: rest =>
+    let v := ":".intercalate rest
+    if v.isEmpty then none else some { acc with denied := v :: acc.denied }
+  | "meth" :: rest =>
+    let v := ":".intercalate rest
+    if v.isEmpty then none else some { acc with methods := v :: acc.methods }
+  | _ => none
+
+private def parseLabInitTokens (toks : List String) : Option LabInitLists :=
+  toks.foldlM parseLabInitToken {}
 
 def parseDep (s : String) : Option Dep :=
   match s.splitOn ":" with
@@ -158,6 +209,48 @@ def parse (line : String) : Option Req :=
   | ["tick", n] => do pure (.move (.tick (← n.toNat?)))
   | ["covers", i, e, p] => if okName p then do pure (.covers (← i.toNat?) (← e.toNat?) p) else none
   | ["held", i, e] => do pure (.held (← i.toNat?) (← e.toNat?))
+  | "lab_init" :: maxGen :: maxBranches :: maxCost :: maxRate :: distinctProv :: evalDigest :: rest =>
+    if okName evalDigest then do
+      let mg ← maxGen.toNat?
+      let mb ← maxBranches.toNat?
+      let mc ← maxCost.toNat?
+      let mr ← maxRate.toNat?
+      let dp ← parseBool distinctProv
+      let lists ← parseLabInitTokens rest
+      let methods := if lists.methods.isEmpty then ["GET", "HEAD", "OPTIONS"] else lists.methods.reverse
+      pure (.move (.labInit {
+        maxGen := mg
+        maxBranches := mb
+        maxCost := mc
+        maxRate := mr
+        requireDistinctProvider := dp
+        evalDigest := evalDigest
+        immutableKeys := lists.immutables.reverse
+        allowedTargets := lists.allowed.reverse
+        deniedTargets := lists.denied.reverse
+        allowedMethods := methods
+      }))
+    else none
+  | ["lab_branch_open", gen, branchId, provider, cost] =>
+    if okName branchId && okName provider then do
+      pure (.move (.labBranchOpen (← gen.toNat?) branchId provider (← cost.toNat?)))
+    else none
+  | ["lab_check_target", origin, method, now] =>
+    if okName origin && okName method then do
+      pure (.move (.labCheckTarget origin method (← now.toNat?)))
+    else none
+  | ["lab_record_evidence", evidId, branchId, ok, evalDigest] =>
+    if okName evidId && okName branchId && okName evalDigest then do
+      pure (.move (.labRecordEvidence evidId branchId (← parseBool ok) evalDigest))
+    else none
+  | ["lab_record_refute", refId, evidId, originProv, refuterProv, passed] =>
+    if okName refId && okName evidId && okName originProv && okName refuterProv then do
+      pure (.move (.labRecordRefute refId evidId originProv refuterProv (← parseBool passed)))
+    else none
+  | ["lab_promote_finding", findId, evidId, refId] =>
+    if okName findId && okName evidId && okName refId then do
+      pure (.move (.labPromoteFinding findId evidId refId))
+    else none
   | _ => none
 
 def depJson (d : Dep) : String :=
@@ -185,9 +278,35 @@ def lockJson (l : Lock) : String :=
   "{\"key\":" ++ jsonStr l.res.key ++ ",\"mode\":" ++ (if l.res.mode == .exclusive then "\"x\"" else "\"s\"") ++
   ",\"task\":" ++ toString l.task ++ "}"
 
+def labContractJson (c : LabContract) : String :=
+  "{\"maxGen\":" ++ toString c.maxGen ++
+  ",\"maxBranches\":" ++ toString c.maxBranches ++
+  ",\"maxCost\":" ++ toString c.maxCost ++
+  ",\"maxRate\":" ++ toString c.maxRate ++
+  ",\"requireDistinctProvider\":" ++ jsonBool c.requireDistinctProvider ++
+  ",\"evalDigest\":" ++ jsonStr c.evalDigest ++
+  ",\"immutableKeys\":" ++ jsonList (c.immutableKeys.map jsonStr) ++
+  ",\"allowedTargets\":" ++ jsonList (c.allowedTargets.map jsonStr) ++
+  ",\"deniedTargets\":" ++ jsonList (c.deniedTargets.map jsonStr) ++
+  ",\"allowedMethods\":" ++ jsonList (c.allowedMethods.map jsonStr) ++ "}"
+
+def labStateJson (lab : LabState) (c : LabContract) : String :=
+  "{\"contract\":" ++ labContractJson c ++
+  ",\"currentGen\":" ++ toString lab.currentGen ++
+  ",\"branchCount\":" ++ toString lab.branches.length ++
+  ",\"spentCost\":" ++ toString lab.spentCost ++
+  ",\"evidenceCount\":" ++ toString lab.evidence.length ++
+  ",\"refuteCount\":" ++ toString lab.refutes.length ++
+  ",\"findingCount\":" ++ toString lab.findings.length ++
+  ",\"rateCount\":" ++ toString lab.rateTimestamps.length ++
+  ",\"findings\":" ++ jsonList (lab.findings.reverse.map fun f => jsonStr f.id) ++ "}"
+
 def dumpJson (s : State) : String :=
+  let labPart := match s.lab.contract with
+    | none => ""
+    | some c => ",\"lab\":" ++ labStateJson s.lab c
   "{\"ok\":true,\"now\":" ++ toString s.now ++ ",\"tasks\":" ++ jsonList (s.tasks.mapIdx taskJson) ++
-  ",\"locks\":" ++ jsonList (s.locks.map lockJson) ++ "}"
+  ",\"locks\":" ++ jsonList (s.locks.map lockJson) ++ labPart ++ "}"
 
 def epochOf (s : State) (i : Nat) : String := toString ((s.tasks[i]?.map Task.epoch).getD 0)
 

@@ -32,10 +32,10 @@ export async function replayFile(file) {
   return { file, moves, diffs };
 }
 
-// RAID runs (orchestrator/runs) and Swarm runs (swarm/runs)
+// RAID runs (orchestrator/runs), Swarm runs (swarm/runs), and LAB runs (lab/runs)
 export function recordedRuns(dataDir) {
   const out = [];
-  for (const runs of [path.join(dataDir, 'orchestrator', 'runs'), path.join(dataDir, 'swarm', 'runs')]) {
+  for (const runs of [path.join(dataDir, 'orchestrator', 'runs'), path.join(dataDir, 'swarm', 'runs'), path.join(dataDir, 'lab', 'runs')]) {
     if (!fs.existsSync(runs)) continue;
     for (const id of fs.readdirSync(runs)) {
       const f = path.join(runs, id, 'kernel.jsonl');
