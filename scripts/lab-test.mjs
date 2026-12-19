@@ -2056,9 +2056,9 @@ console.log('\n[28] Allowlist Proxy (forward, 403/429/413, masking, http_trace, 
       res.writeHead(200, {
         'Content-Type': 'application/json',
         'Set-Cookie': 'sid=super-secret-cookie-value; HttpOnly',
-        'X-Api-Key': 'sk-live-secret-token-1234567890abcdef',
+        'X-Api-Key': 'sk-live-secret-token-1234567890abcdef', // secret-scan: allow
       });
-      res.end(JSON.stringify({ ok: true, echo: 'PROXY_TARGET_OK', email: 'alice@example.com', key: 'sk-ant-api03-secretvalue12345678901234567890' }));
+      res.end(JSON.stringify({ ok: true, echo: 'PROXY_TARGET_OK', email: 'alice@example.com', key: 'sk-ant-api03-secretvalue12345678901234567890' })); // secret-scan: allow
     });
   });
   await new Promise((resolve) => targetSrv.listen(0, '127.0.0.1', resolve));
@@ -2117,7 +2117,7 @@ console.log('\n[28] Allowlist Proxy (forward, 403/429/413, masking, http_trace, 
         Host: `127.0.0.1:${targetPort}`,
         Authorization: 'Bearer super-secret-bearer-token-9999',
         Cookie: 'session=secret-session-id',
-        'X-API-Key': 'sk-test-1234567890abcdef1234567890',
+        'X-API-Key': 'sk-test-1234567890abcdef1234567890', // secret-scan: allow
       },
     });
     check(rOk.status === 200 && rOk.body.includes('PROXY_TARGET_OK'), '28a: proxy forwards allowed loopback GET to target', JSON.stringify(rOk));
@@ -2378,7 +2378,7 @@ console.log('\n[29] crunch-mouse GUI integration (D7 OFF, allowedWindows, self-w
       diverge: ({ onGuiScreenshot, onGuiUiTree }) => {
         onGuiUiTree({ windowId: 'win:100:8888:111', tree: { elements: [{ element_id: 'b1', role: 'button', name: 'Save', value: 'idle' }] } });
         onGuiUiTree({ windowId: 'win:100:8888:111', tree: { elements: [{ element_id: 'b1', role: 'button', name: 'Save', value: 'double-sent' }, { element_id: 'p1', role: 'password', name: 'Pass', is_password: true, value: 'secret-pw-123' }] } });
-        onGuiScreenshot({ windowId: 'win:100:8888:111', windowTitle: 'Demo Target App - user@example.com sk-test-secret1234567890abcdef', snapshotId: 'snap-1', imageBase64: TINY_PNG_B64, mimeType: 'image/png', sensitive: false });
+        onGuiScreenshot({ windowId: 'win:100:8888:111', windowTitle: 'Demo Target App - user@example.com sk-test-secret1234567890abcdef', snapshotId: 'snap-1', imageBase64: TINY_PNG_B64, mimeType: 'image/png', sensitive: false }); // secret-scan: allow
         onGuiScreenshot({ windowId: 'win:100:8888:111', windowTitle: 'Demo Target App Login', snapshotId: 'snap-2', imageBase64: TINY_PNG_B64, mimeType: 'image/png', sensitive: true });
         return {
           files: { 'poc.js': AUDIT_POC },
