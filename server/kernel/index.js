@@ -24,6 +24,83 @@ export const EXE = process.platform === 'win32' ? 'crunch-kernel.exe' : 'crunch-
 export const PLATFORM = `${process.platform}-${process.arch}`;
 export const LEGACY_RELEASE_REPO = 'balaena01/crunch-code';
 
+export const LAB_THEOREMS = [
+  'lab_contract_immutable',
+  'lab_finding_requires_evidence',
+  'lab_refuter_distinct_provider',
+  'lab_immutable_paths_protected',
+  'lab_budget_bounded',
+  'lab_scope_target_allowed',
+];
+
+export function semverGte(version, minVersion = '0.5.0') {
+  const parse = (v) => {
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v || '').trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const a = parse(version);
+  const b = parse(minVersion);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true;
+}
+
+export function supportsLabKernel(info) {
+  if (!info || typeof info !== 'object') return false;
+  if (!semverGte(info.version, '0.5.0')) return false;
+  const th = Array.isArray(info.theorems) ? info.theorems : [];
+  return LAB_THEOREMS.every((name) => th.includes(name));
+}
+
+export function labInitFields({
+  maxGen = 0,
+  maxBranches = 0,
+  maxCost = 0,
+  maxRate = 60,
+  requireDistinctProvider = false,
+  evalDigest = '',
+  immutableKeys = [],
+  allowedTargets = [],
+  deniedTargets = [],
+  allowedMethods = [],
+} = {}) {
+  return [
+    'lab_init',
+    Number(maxGen) || 0,
+    Number(maxBranches) || 0,
+    Number(maxCost) || 0,
+    Number(maxRate) || 0,
+    requireDistinctProvider ? 'true' : 'false',
+    String(evalDigest || ''),
+    ...(immutableKeys || []).filter(Boolean).map((k) => `imm:${k}`),
+    ...(allowedTargets || []).filter(Boolean).map((o) => `allow:${o}`),
+    ...(deniedTargets || []).filter(Boolean).map((o) => `deny:${o}`),
+    ...(allowedMethods || []).filter(Boolean).map((m) => `meth:${m}`),
+  ];
+}
+
+export function labBranchOpenFields({ gen, branchId, provider, cost = 0 }) {
+  return ['lab_branch_open', Number(gen) || 0, String(branchId || ''), String(provider || ''), Number(cost) || 0];
+}
+
+export function labCheckTargetFields({ origin, method, now }) {
+  return ['lab_check_target', String(origin || ''), String(method || ''), Math.max(0, Math.floor(Number(now) || 0))];
+}
+
+export function labRecordEvidenceFields({ evidenceId, branchId, ok, evalDigest }) {
+  return ['lab_record_evidence', String(evidenceId || ''), String(branchId || ''), ok ? 'true' : 'false', String(evalDigest || '')];
+}
+
+export function labRecordRefuteFields({ refuteId, evidenceId, originProvider, refuterProvider, passed }) {
+  return ['lab_record_refute', String(refuteId || ''), String(evidenceId || ''), String(originProvider || ''), String(refuterProvider || ''), passed ? 'true' : 'false'];
+}
+
+export function labPromoteFindingFields({ findingId, evidenceId, refuteId }) {
+  return ['lab_promote_finding', String(findingId || ''), String(evidenceId || ''), String(refuteId || '')];
+}
+
 export const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 // the kernel source files, in a fixed order
@@ -176,6 +253,32 @@ export function kernelPath() {
   return kernelSelection().path;
 }
 
+let probedStamp = '';
+let probedInfo = null;
+// Synchronous hello probe (cached by file path + mtime/size/ino) for synchronous pre-flight checks such as LabHost.prepare.
+export function probeKernelInfoSync() {
+  const file = kernelPath();
+  if (!file) return { available: false, version: null, theorems: [], path: null, supportsLab: false };
+  const st = statFile(file);
+  if (!st) return { available: false, version: null, theorems: [], path: null, supportsLab: false };
+  const stamp = `${file}|${st.mtimeMs}:${st.size}:${st.ino}`;
+  if (probedInfo && probedStamp === stamp) return probedInfo;
+  const result = spawnSync(file, [], { input: 'hello\n', encoding: 'utf8', windowsHide: true, timeout: 4000, env: safeEnv() });
+  let info = { available: false, version: null, theorems: [], path: file, supportsLab: false };
+  try {
+    const hello = JSON.parse(result.stdout?.trim());
+    if (result.status === 0 && hello && hello.ok === true && hello.kernel === 'crunch-kernel' && /^[\w.-]{1,50}$/.test(hello.version || '')) {
+      const theorems = Array.isArray(hello.theorems) ? hello.theorems : [];
+      info = { available: true, version: hello.version, theorems, path: file, supportsLab: supportsLabKernel({ version: hello.version, theorems }) };
+    }
+  } catch {
+    /* unreadable or incompatible binary */
+  }
+  probedStamp = stamp;
+  probedInfo = info;
+  return info;
+}
+
 // a field on the wire: tabs and line breaks would split it
 export const field = (s) => String(s == null ? '' : s).replace(/[\t\r\n]/g, ' ').trim();
 
@@ -262,6 +365,34 @@ export class Kernel {
       this.waiting.push(w);
       this.child.stdin.write(`${line}\n`);
     });
+  }
+
+  supportsLab() {
+    return supportsLabKernel(this.info);
+  }
+
+  labInit(opts, timeout = 4000) {
+    return this.send(labInitFields(opts), timeout);
+  }
+
+  labBranchOpen(opts, timeout = 4000) {
+    return this.send(labBranchOpenFields(opts), timeout);
+  }
+
+  labCheckTarget(opts, timeout = 4000) {
+    return this.send(labCheckTargetFields(opts), timeout);
+  }
+
+  labRecordEvidence(opts, timeout = 4000) {
+    return this.send(labRecordEvidenceFields(opts), timeout);
+  }
+
+  labRecordRefute(opts, timeout = 4000) {
+    return this.send(labRecordRefuteFields(opts), timeout);
+  }
+
+  labPromoteFinding(opts, timeout = 4000) {
+    return this.send(labPromoteFindingFields(opts), timeout);
   }
 
   close() {

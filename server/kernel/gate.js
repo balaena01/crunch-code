@@ -12,7 +12,17 @@
 // the two cannot interleave.
 import fs from 'node:fs';
 import path from 'node:path';
-import { Kernel, field } from './index.js';
+import {
+  Kernel,
+  field,
+  supportsLabKernel,
+  labInitFields,
+  labBranchOpenFields,
+  labCheckTargetFields,
+  labRecordEvidenceFields,
+  labRecordRefuteFields,
+  labPromoteFindingFields,
+} from './index.js';
 import { DATA_DIR } from '../settings.js';
 
 // tests only (CRUNCH_TEST_HOOKS=1): DATA_DIR/test-kernel-fault says "open" (no kernel) or "after:N" (the
@@ -75,8 +85,32 @@ export class Gate {
     return g;
   }
 
+  // Open an enforced Gate for LAB (requires kernel v0.5.0+ with all 6 LAB theorems).
+  // When required === false, returns null if no v0.5.0+ kernel is available so local_repo/local_service can fall back.
+  static async openForLab({ required = false, onReject = null } = {}) {
+    const fault = testFault();
+    const k = fault === 'open' ? null : await Kernel.open();
+    if (!k) {
+      if (required) throw new GateDown('no kernel for this machine (requires kernel v0.5.0 or later)');
+      return null;
+    }
+    if (!supportsLabKernel(k.info)) {
+      const ver = k.info?.version || 'unknown';
+      k.close();
+      if (required) throw new GateDown(`the kernel lacks LAB theorems (got v${ver}; requires kernel v0.5.0 or later)`);
+      return null;
+    }
+    const g = new Gate(k, 'enforced', { onReject });
+    if (fault && fault.startsWith('after:')) g.killAfter = Number(fault.slice(6));
+    return g;
+  }
+
   get info() {
     return this.k.info;
+  }
+
+  supportsLab() {
+    return supportsLabKernel(this.k.info);
   }
 
   // one move; fields as for the wire (kernel/Kernel/Protocol.lean)
@@ -155,6 +189,30 @@ export class Gate {
       this.broken = err.message;
       throw new GateDown(err.message);
     }
+  }
+
+  labInit(opts, note = 'lab_init') {
+    return this.move(labInitFields(opts), note);
+  }
+
+  labBranchOpen(opts, note = 'lab_branch_open') {
+    return this.move(labBranchOpenFields(opts), note);
+  }
+
+  labCheckTarget(opts, note = 'lab_check_target') {
+    return this.move(labCheckTargetFields(opts), note);
+  }
+
+  labRecordEvidence(opts, note = 'lab_record_evidence') {
+    return this.move(labRecordEvidenceFields(opts), note);
+  }
+
+  labRecordRefute(opts, note = 'lab_record_refute') {
+    return this.move(labRecordRefuteFields(opts), note);
+  }
+
+  labPromoteFinding(opts, note = 'lab_promote_finding') {
+    return this.move(labPromoteFindingFields(opts), note);
   }
 
   // run fn as one step for this task: no other withTask for the same task interleaves

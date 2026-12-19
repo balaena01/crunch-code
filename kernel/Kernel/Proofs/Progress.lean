@@ -134,6 +134,7 @@ theorem step_final_frozen {s s' : State} {c : Cmd} (hs : Inv s) (h : step s c = 
       obtain ⟨_, h⟩ := ite_err h
       obtain ⟨_, h⟩ := ite_err h
       obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
       have h1 : tk.status = .running := Classical.not_not.mp h1
       have hik := notk hk (by rw [h1]; decide) (by rw [h1]; decide)
       rcases ite_ok h with ⟨_, h⟩ | ⟨_, h⟩
@@ -155,6 +156,72 @@ theorem step_final_frozen {s s' : State} {c : Cmd} (hs : Inv s) (h : step s c = 
     simp only [step] at h
     cases h
     exact ⟨u, hu, rfl, rfl, fun _ => rfl⟩
+  | labInit c =>
+    simp only [step] at h
+    obtain ⟨_, h⟩ := ite_err h
+    obtain ⟨_, h⟩ := ite_err h
+    obtain ⟨_, h⟩ := ite_err h
+    cases h
+    exact ⟨u, hu, rfl, rfl, fun _ => rfl⟩
+  | labBranchOpen gen branchId provider cost =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨u, hu, rfl, rfl, fun _ => rfl⟩
+  | labCheckTarget origin method now =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨u, hu, rfl, rfl, fun _ => rfl⟩
+  | labRecordEvidence evidId branchId ok evalDigest =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨u, hu, rfl, rfl, fun _ => rfl⟩
+  | labRecordRefute refId evidId originProv refuterProv passed =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      split at h
+      · cases h
+      · split at h
+        · cases h
+        · obtain ⟨_, h⟩ := ite_err h
+          obtain ⟨_, h⟩ := ite_err h
+          cases h
+          exact ⟨u, hu, rfl, rfl, fun _ => rfl⟩
+  | labPromoteFinding findId evidId refId =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      split at h
+      · cases h
+      · obtain ⟨_, h⟩ := ite_err h
+        split at h
+        · cases h
+        · obtain ⟨_, h⟩ := ite_err h
+          obtain ⟨_, h⟩ := ite_err h
+          cases h
+          exact ⟨u, hu, rfl, rfl, fun _ => rfl⟩
   | claim | handoff | release | start | resume | publish | finish | renew | retry | cancel | expire | merge =>
     exact local_frozen rfl h hu hf
 

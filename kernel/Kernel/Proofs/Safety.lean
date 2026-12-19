@@ -294,6 +294,8 @@ theorem inv_local {s : State} {c : Cmd} {i : Nat} {t : Task} (hs : Inv s) (ht : 
       (hs.owned i t ht) (fun _ => hs.ready i t ht (.inr h1)) (fun _ => h1) (hs.cap i t ht) ?_ ?_
     · intro _ hh; have := holds_running hs ht hh; rw [h1] at this; cases this
     · intro hw; have := (hs.wants i t ht hw).1; rw [h1] at this; cases this
-  | post | addDep | await | acquire | unlock | tick => simp [Cmd.check] at hc
+  | post | addDep | await | acquire | unlock | tick
+  | labInit | labBranchOpen | labCheckTarget | labRecordEvidence | labRecordRefute | labPromoteFinding =>
+    simp [Cmd.check] at hc
 
 end Kernel

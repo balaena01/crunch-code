@@ -19,12 +19,15 @@ import { execFile } from 'node:child_process';
 import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { LabHost } from '../server/lab/host.js';
 import { LabRun, confirmPrompt } from '../server/lab/run.js';
-import { LabGate, LabRefused } from '../server/lab/gate.js';
-import { normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, checkWindowPattern, evalDigestOf, contractDigest, LabError } from '../server/lab/scope.js';
+import { LabGate, LabRefused, normImmutableKey } from '../server/lab/gate.js';
+import { normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, isPrivateOrSpecialIp, checkWindowPattern, evalDigestOf, contractDigest, LabError } from '../server/lab/scope.js';
 import { ClosedDoors } from '../server/lab/deadend.js';
 import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
 import { ReferenceVault, normalizeExpectForDedupe } from '../server/lab/vault.js';
-import { LabAllowlistProxy, startAllowlistProxy, maskHeaders, maskProxyText } from '../server/lab/proxy.js';
+import { LabAllowlistProxy, startAllowlistProxy, makePinnedLookup, maskHeaders, maskProxyText } from '../server/lab/proxy.js';
+import { probeKernelInfoSync, supportsLabKernel, semverGte } from '../server/kernel/index.js';
+import { Gate, GateRefused, GateDown } from '../server/kernel/gate.js';
+import { replayFile } from './kernel-replay.mjs';
 import { checkLabWindowAccess, isSelfCrunchWindow, saveGuiScreenshotEvidence, readGuiEvidenceImage, summarizeUiTreeDiff } from '../server/lab/mouse.js';
 import { auditReport, evidenceExcerpt } from '../server/lab/report.js';
 import { ComputerUseHost } from '../server/computer-use-mcp.js';
@@ -332,8 +335,8 @@ check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit' })) =
 check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'optimize', scope: { approved: true, evaluator: { bench: 'node bench.js --port 3939' } } })) === 'prodPort', 'an evaluator command with port 3939 → prodPort');
 check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit', scope: { approved: true, allowedOrigins: ['http://127.0.0.1:3939'] } })) === 'prodPort', 'an allowed origin on port 3939 → prodPort');
 check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit', scope: { approved: true, allowedOrigins: ['http://localhost:3939/api'] } })) === 'prodPort', 'localhost:3939 → prodPort');
-check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit', scope: { approved: true, allowedOrigins: ['https://example.com'] } })) === 'externalNotYet', 'an outside host → externalNotYet (Phase 1 is local only)');
-check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit', scope: { approved: true, targetKind: 'authorized_external' } })) === 'externalNotYet', 'authorized_external waits for Phase 3');
+check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit', scope: { approved: true, allowedOrigins: ['https://example.com'] } })) === 'externalNotYet', 'an outside host under local_repo → externalNotYet');
+check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit', scope: { approved: true, targetKind: 'authorized_external' } })) === 'needRateLimit', 'authorized_external without explicit rateLimit → needRateLimit');
 check(checkCommand('type %USERPROFILE%\\.crunch-code\\config.json')?.code === 'keyFile', 'a command naming a key file → keyFile');
 check(checkCommand('node read.js ~/.crunch-code/push.json')?.code === 'keyFile', 'push.json → keyFile');
 check(refusal(() => runLab.host.prepare(sess6, { goal: 'x', track: 'audit', scope: { approved: true, evaluator: { test: 'cat ../.crunch-code/signin.json' } } })) === 'keyFile', 'an evaluator reading a key file → keyFile');
@@ -2007,7 +2010,8 @@ console.log('\n[27] Phase 3B Scope Contract extension (methods, rateLimit, allow
   check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['*'] }, { workspace: s27dir, track: 'audit' })) === 'badWindow', '27c: wildcard-only allowedWindows is refused');
   check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['Crunch Code'] }, { workspace: s27dir, track: 'audit' })) === 'badWindow', '27c: Crunch Code self-window pattern is refused');
   check(refusal(() => normalizeScope({ approved: true, allowedWindows: ['localhost:3939'] }, { workspace: s27dir, track: 'audit' })) === 'prodPort', '27c: port 3939 window pattern is refused');
-  check(refusal(() => normalizeScope({ approved: true, targetKind: 'authorized_external' }, { workspace: s27dir, track: 'audit' })) === 'externalNotYet', '27c: authorized_external remains refused in Phase 3B');
+  check(refusal(() => normalizeScope({ approved: true, targetKind: 'authorized_external' }, { workspace: s27dir, track: 'audit' })) === 'needRateLimit', '27c: authorized_external requires explicit rateLimit');
+  check(refusal(() => normalizeScope({ approved: true, targetKind: 'authorized_external', rateLimit: { requestsPerMin: 10 } }, { workspace: s27dir, track: 'audit' })) === 'needExternalOrigins', '27c: authorized_external requires non-empty allowedOrigins');
 
   // L1 digest includes new fields & LabGate enforces method, rate, body size, window
   const f1 = freezeContract(cDefault, hashFiles(s27dir, []));
@@ -2213,6 +2217,7 @@ console.log('\n[28] Allowlist Proxy (forward, 403/429/413, masking, http_trace, 
   });
   check(seenProxyUrl.startsWith('http://127.0.0.1:'), '28k: LabRun passes LAB_PROXY_URL / HTTP_PROXY to branch driver', seenProxyUrl);
   check(t28.lab.proxy && t28.lab.proxy.closed === true, '28l: LabRun closes Allowlist Proxy in finally after run ends');
+  check(t28.lab.proxySummary().url === null, '28l: LabRun.proxySummary().url is null (never publishes stale closed branch proxy URL)');
   const closedRefused = await new Promise((resolve) => {
     const s = net.connect(t28.lab.proxy.port, '127.0.0.1');
     s.on('connect', () => { s.destroy(); resolve(false); });
@@ -3119,6 +3124,588 @@ console.log('\n[31] #258 independent audit regression tests');
     refusal(() => saveGuiScreenshotEvidence({ runDir: evDir31, id: 'E-31-bigb64', branchId: 'g1-b1', imageBase64: 'A'.repeat(200), mimeType: 'image/png', maxBytes: 32 })) !== null,
     '31-low: saveGuiScreenshotEvidence rejects oversized base64 string before decode',
   );
+}
+
+// ── 32. Phase 3C: Lean 4 kernel v0.5.0 RPC + authorized_external + SSRF / DNS rebinding ──
+console.log('\n[32] Phase 3C: Lean 4 kernel v0.5.0 RPC, LabGate fail-closed, authorized_external & SSRF/DNS rebinding');
+{
+  const p32dir = makeAuditProject(projDir('phase3c-kernel-ext'));
+  const sess32 = { id: '5e553200', workspace: p32dir, modelRef: 'alpha/m1' };
+
+  // 32a: semverGte / supportsLabKernel & isPrivateOrSpecialIp matrix
+  check(semverGte('0.5.0', '0.5.0') && semverGte('0.10.0', '0.5.0') && semverGte('1.0.0', '0.5.0') && !semverGte('0.4.0', '0.5.0') && !semverGte(null, '0.5.0'), '32a: semverGte compares versions accurately');
+  check(!supportsLabKernel({ version: '0.4.0', theorems: [] }) && !supportsLabKernel({ version: '0.5.0', theorems: ['lab_contract_immutable'] }), '32a: supportsLabKernel requires v0.5.0+ and all 6 LAB theorems');
+
+  const mustBlockIps = [
+    '0.0.0.0', '0.1.2.3', '127.0.0.1', '127.255.255.254', '10.0.0.1', '10.255.255.255',
+    '100.64.0.1', '100.127.255.254', '169.254.169.254', '169.254.0.1',
+    '172.16.0.1', '172.31.255.255', '192.168.0.1', '192.168.255.255',
+    '224.0.0.1', '255.255.255.255',
+    '::', '::1', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'fe80::1%eth0', 'ff02::1',
+    '::ffff:127.0.0.1', '::ffff:10.0.0.1', '::ffff:100.64.0.1', '::ffff:169.254.169.254',
+    '::ffff:172.16.0.1', '::ffff:192.168.1.1', '::ffff:7f00:1', '::ffff:a9fe:a9fe',
+    '64:ff9b::10.0.0.1', '2002:7f00:1::1', 'not-an-ip',
+  ];
+  const missedBlocks = mustBlockIps.filter((ip) => !isPrivateOrSpecialIp(ip));
+  check(missedBlocks.length === 0, '32a: isPrivateOrSpecialIp blocks all loopback/RFC1918/CGNAT/link-local/metadata/IPv6-ULA/LL/mapped-private IPs', JSON.stringify(missedBlocks));
+  check(!isPrivateOrSpecialIp('93.184.216.34') && !isPrivateOrSpecialIp('1.1.1.1') && !isPrivateOrSpecialIp('2606:2800:220:1:248:1893:25c8:1946'), '32a: isPrivateOrSpecialIp allows public IPv4/IPv6 addresses');
+
+  // 32b: authorized_external Scope Contract validation (Condition 1: explicit approval, public origins, rateLimit, no ALWAYS, anti-spoof)
+  const extScope = (extra = {}) => ({
+    approved: true,
+    targetKind: 'authorized_external',
+    allowedOrigins: ['https://staging.example.com'],
+    rateLimit: { requestsPerMin: 15, maxBodyBytes: 65536 },
+    ...extra,
+  });
+  check(refusal(() => normalizeScope(extScope({ approved: false }), { workspace: p32dir, track: 'audit' })) === 'scopeNotApproved', '32b: authorized_external requires approved: true');
+  check(refusal(() => normalizeScope(extScope({ alwaysAllow: true }), { workspace: p32dir, track: 'audit' })) === 'badScope', '32b: authorized_external rejects alwaysAllow (no ALWAYS permission)');
+  check(refusal(() => normalizeScope(extScope({ allowedOrigins: [] }), { workspace: p32dir, track: 'audit' })) === 'needExternalOrigins', '32b: authorized_external requires non-empty allowedOrigins');
+  check(refusal(() => normalizeScope(extScope({ rateLimit: undefined }), { workspace: p32dir, track: 'audit' })) === 'needRateLimit', '32b: authorized_external requires explicit rateLimit');
+  for (const [badUrl, wantCode, label] of [
+    ['http://127.0.0.1:4400', 'privateTarget', 'loopback IPv4'],
+    ['http://localhost:4400', 'privateTarget', 'localhost'],
+    ['http://sub.localhost:4400', 'privateTarget', 'sub.localhost'],
+    ['http://[::1]:4400', 'privateTarget', 'loopback IPv6'],
+    ['http://10.0.0.1', 'privateTarget', 'RFC1918 10/8'],
+    ['http://172.16.5.4', 'privateTarget', 'RFC1918 172.16/12'],
+    ['http://192.168.1.10', 'privateTarget', 'RFC1918 192.168/16'],
+    ['http://100.64.10.1', 'privateTarget', 'CGNAT 100.64/10'],
+    ['http://169.254.169.254', 'privateTarget', 'cloud metadata 169.254.169.254'],
+    ['http://metadata.google.internal', 'privateTarget', 'metadata.google.internal'],
+    ['http://[fc00::1]', 'privateTarget', 'IPv6 ULA fc00::/7'],
+    ['http://[fe80::1]', 'privateTarget', 'IPv6 link-local fe80::/10'],
+    ['http://[::ffff:127.0.0.1]', 'privateTarget', 'IPv4-mapped loopback'],
+    ['http://[::ffff:169.254.169.254]', 'privateTarget', 'IPv4-mapped metadata'],
+    ['http://[::ffff:7f00:1]', 'privateTarget', 'IPv4-mapped hex loopback'],
+    ['http://0.0.0.0', 'privateTarget', '0.0.0.0 unspecified'],
+    ['https://staging.example.com:3939', 'prodPort', 'port 3939'],
+    ['https://user:pass@example.com', 'badOrigin', 'userinfo credentials'], // secret-scan: allow
+    ['http://2130706433', 'badOrigin', 'decimal integer IP'],
+    ['http://0x7f000001', 'badOrigin', 'hex IP loopback'],
+    ['http://0x5db8d822', 'badOrigin', 'hex IP public spoof'],
+    ['http://0177.0.0.1', 'badOrigin', 'octal IP'],
+    ['http://127.1', 'badOrigin', 'shorthand IP'],
+    ['http://intranet', 'badOrigin', 'single-label internal hostname'],
+  ]) {
+    const got = refusal(() => normalizeScope(extScope({ allowedOrigins: [badUrl] }), { workspace: p32dir, track: 'audit' }));
+    check(got === wantCode, `32b: authorized_external rejects ${label} (${badUrl}) -> ${wantCode}`, `got ${got}`);
+  }
+  const okExtContract = normalizeScope(extScope(), { workspace: p32dir, track: 'audit' });
+  check(okExtContract.targetKind === 'authorized_external' && okExtContract.allowedOrigins[0] === 'https://staging.example.com', '32b: valid authorized_external Scope Contract normalizes cleanly');
+
+  // 32c: Condition 3 — Lean 4 kernel v0.5.0+ mandatory for authorized_external; safe fallback for local_repo/local_service
+  const oldKernelHost = new LabHost({
+    settings: fakeSettings,
+    kernelProbe: () => ({ available: true, version: '0.4.0', theorems: ['covers_live'], supportsLab: false }),
+    openKernel: async ({ required } = {}) => {
+      if (required) throw new GateDown('v0.4.0 lacks LAB theorems');
+      return null;
+    },
+  });
+  check(
+    refusal(() => oldKernelHost.prepare(sess32, { goal: 'ext audit', track: 'audit', scope: extScope() })) === 'needKernelV05',
+    '32c: LabHost.prepare refuses authorized_external with needKernelV05 when kernel is v0.4.0',
+  );
+  const noKernelHost = new LabHost({
+    settings: fakeSettings,
+    kernelProbe: () => ({ available: false, version: null, theorems: [], supportsLab: false }),
+    openKernel: async ({ required } = {}) => {
+      if (required) throw new GateDown('no kernel');
+      return null;
+    },
+  });
+  check(
+    refusal(() => noKernelHost.prepare(sess32, { goal: 'ext audit', track: 'audit', scope: extScope() })) === 'needKernelV05',
+    '32c: LabHost.prepare refuses authorized_external with needKernelV05 when no kernel exists',
+  );
+  // Bypassing prepare() directly to LabRun.play() still refuses fail-closed before touching disk
+  {
+    const extLab = new LabRun(noKernelHost, {
+      s: sess32,
+      spec: { goal: 'direct ext', contract: okExtContract, slots: [{ modelRef: 'alpha/m1', provider: 'alpha', tier: 'frontier' }], refuters: [] },
+      driver: mockLabDriver(),
+    });
+    await extLab.play();
+    check(extLab.endReason === 'needKernelV05' && extLab.status === 'failed' && !fs.existsSync(extLab.dir), '32c: LabRun.play refuses authorized_external with needKernelV05 before writing to disk when kernel v0.5.0 is absent');
+  }
+  // Safe JS fallback for local_repo when kernel is absent/v0.4.0
+  {
+    const localSpec = oldKernelHost.prepare(sess32, { goal: 'local fallback', track: 'audit', scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }) } });
+    oldKernelHost.driverFor = () => mockLabDriver({ diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'fallback finding', approachTag: 'fb', targetSurface: 'app.js', repro: 'node poc.js', expect: 'DEFECT' } }) });
+    const fbLab = await oldKernelHost.run({ s: sess32, run: { ac: new AbortController(), turnId: 'fb-1' }, spec: localSpec, emit: () => {}, uiLang: 'en' });
+    check(fbLab.status === 'done' && fbLab.counts.verified === 1 && fbLab.kernelVersion === null, '32c: local_repo falls back safely to JS gate when only v0.4.0 kernel is present');
+  }
+
+  // 32d: Condition 2 — Allowlist Proxy DNS rebinding & private-IP 403 blocking (injectable lookup mock, zero external network)
+  {
+    const extFrozen = freezeContract(
+      normalizeScope(
+        extScope({
+          allowedOrigins: ['https://rebind.example.com', 'http://rebind.example.com'],
+          allowedHttpMethods: ['GET', 'POST'],
+          rateLimit: { requestsPerMin: 50, maxBodyBytes: 65536 },
+        }),
+        { workspace: p32dir, track: 'audit' },
+      ),
+      hashFiles(p32dir, []),
+    );
+    let dnsBehavior = async () => [{ address: '127.0.0.1', family: 4 }];
+    let lookupCalls = 0;
+    const pExt = await startAllowlistProxy({
+      contract: extFrozen,
+      lookup: async (host, opts) => {
+        lookupCalls++;
+        return dnsBehavior(host, opts);
+      },
+    });
+    const sendViaProxy = (targetUrl, method = 'GET') =>
+      new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: pExt.port, method, path: targetUrl }, (res) => {
+          let body = '';
+          res.on('data', (c) => { body += c.toString('utf8'); });
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        });
+        req.on('error', reject);
+        req.end();
+      });
+    const connectViaProxy = (authority) =>
+      new Promise((resolve, reject) => {
+        const sock = net.connect(pExt.port, '127.0.0.1', () => {
+          sock.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+        });
+        let out = '';
+        sock.on('data', (c) => {
+          out += c.toString('utf8');
+          if (out.includes('\r\n\r\n')) {
+            sock.destroy();
+            resolve(out);
+          }
+        });
+        sock.on('end', () => resolve(out));
+        sock.on('error', reject);
+      });
+    try {
+      for (const [label, recs] of [
+        ['loopback 127.0.0.1', [{ address: '127.0.0.1', family: 4 }]],
+        ['RFC1918 10.0.0.5', [{ address: '10.0.0.5', family: 4 }]],
+        ['RFC1918 172.16.0.9', [{ address: '172.16.0.9', family: 4 }]],
+        ['RFC1918 192.168.1.50', [{ address: '192.168.1.50', family: 4 }]],
+        ['CGNAT 100.64.2.3', [{ address: '100.64.2.3', family: 4 }]],
+        ['cloud metadata 169.254.169.254', [{ address: '169.254.169.254', family: 4 }]],
+        ['IPv6 ::1', [{ address: '::1', family: 6 }]],
+        ['IPv6 ULA fc00::1', [{ address: 'fc00::1', family: 6 }]],
+        ['IPv6 link-local fe80::1', [{ address: 'fe80::1', family: 6 }]],
+        ['IPv4-mapped loopback ::ffff:127.0.0.1', [{ address: '::ffff:127.0.0.1', family: 6 }]],
+        ['IPv4-mapped metadata ::ffff:169.254.169.254', [{ address: '::ffff:169.254.169.254', family: 6 }]],
+        ['mixed public + private [93.184.216.34, 10.0.0.1]', [{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.1', family: 4 }]],
+      ]) {
+        dnsBehavior = async () => recs;
+        const r = await sendViaProxy('http://rebind.example.com/probe');
+        check(r.status === 403 && r.headers['x-lab-reason'] === 'privateTarget', `32d: proxy blocks ${label} with 403 privateTarget`, JSON.stringify(r));
+      }
+      // DNS failure / empty -> 403 dnsBlocked
+      dnsBehavior = async () => { throw new Error('ENOTFOUND'); };
+      const rDnsErr = await sendViaProxy('http://rebind.example.com/err');
+      check(rDnsErr.status === 403 && rDnsErr.headers['x-lab-reason'] === 'dnsBlocked', '32d: proxy fails closed with 403 dnsBlocked when DNS lookup fails', JSON.stringify(rDnsErr));
+
+      // CONNECT tunnel under authorized_external + allow_mutating WITHOUT explicit 'CONNECT' -> 403 methodDenied (High #2)
+      dnsBehavior = async () => [{ address: '93.184.216.34', family: 4 }];
+      const cNoOptIn = await connectViaProxy('rebind.example.com:443');
+      check(cNoOptIn.includes('403') && cNoOptIn.includes('methodDenied'), '32d: authorized_external + allow_mutating without explicit CONNECT refuses CONNECT with 403 methodDenied', cNoOptIn);
+
+      // Raw spoofed proxy URLs & CONNECT authorities rejected BEFORE new URL() normalization (High #1)
+      const rawHttpViaProxy = (rawReqLine, hostHdr = 'rebind.example.com') =>
+        new Promise((resolve, reject) => {
+          const sock = net.connect(pExt.port, '127.0.0.1', () => {
+            sock.write(`${rawReqLine} HTTP/1.1\r\nHost: ${hostHdr}\r\nConnection: close\r\n\r\n`);
+          });
+          let out = '';
+          sock.on('data', (c) => { out += c.toString('utf8'); });
+          sock.on('end', () => resolve(out));
+          sock.on('error', reject);
+        });
+      for (const [label, line, hostHdr] of [
+        ['octal IPv4', 'GET http://0177.0.0.1:8080/', '0177.0.0.1:8080'],
+        ['hex IPv4', 'GET http://0x7f000001:8080/', '0x7f000001:8080'],
+        ['shorthand IPv4', 'GET http://127.1:8080/', '127.1:8080'],
+        ['backslash in Host header', 'GET /probe', 'rebind.example.com\\@evil.example'],
+      ]) {
+        const rawRes = await rawHttpViaProxy(line, hostHdr);
+        check(rawRes.startsWith('HTTP/1.1 403') && rawRes.includes('badOrigin'), `32d: proxy rejects ${label} before URL normalization with 403 badOrigin`, rawRes.split('\r\n')[0]);
+      }
+      // Direct _handleHttp check for backslash in absolute URL (llhttp rejects raw `\` over TCP with 400; proxy also blocks with 403 badOrigin)
+      {
+        let bsStatus = 0;
+        let bsHeaders = {};
+        const fakeReq = { method: 'GET', url: 'http://rebind.example.com\\@evil.example/', headers: {}, pause() {}, resume() {} };
+        const fakeRes = {
+          headersSent: false,
+          destroyed: false,
+          writeHead(st, hdrs) { bsStatus = st; bsHeaders = hdrs || {}; this.headersSent = true; },
+          end(_b, cb) { if (cb) cb(); },
+        };
+        await pExt._handleHttp(fakeReq, fakeRes);
+        check(bsStatus === 403 && bsHeaders['X-Lab-Reason'] === 'badOrigin', '32d: proxy _handleHttp rejects backslash host spoof before URL normalization with 403 badOrigin', `${bsStatus} ${bsHeaders['X-Lab-Reason']}`);
+      }
+      // CONNECT hex/octal/shorthand authorities rejected before URL normalization (both over TCP and directly in _handleConnect to avoid host AV interception on :443)
+      const cOctSpoof = await connectViaProxy('0177.0.0.1:443');
+      const cShortSpoof = await connectViaProxy('127.1:443');
+      let hexDirectOut = '';
+      await pExt._handleConnect(
+        { url: '0x5db8d822:443', headers: {} },
+        { destroyed: false, pause() {}, resume() {}, write(s) { hexDirectOut += String(s); }, destroy() { this.destroyed = true; } },
+        null,
+      );
+      check(
+        cOctSpoof.startsWith('HTTP/1.1 403') && cOctSpoof.includes('badOrigin') &&
+        cShortSpoof.startsWith('HTTP/1.1 403') && cShortSpoof.includes('badOrigin') &&
+        hexDirectOut.startsWith('HTTP/1.1 403') && hexDirectOut.includes('badOrigin'),
+        '32d: CONNECT rejects octal/shorthand/hex spoofed authorities before URL normalization with 403 badOrigin',
+        `${cOctSpoof.split('\r\n')[0]} | ${cShortSpoof.split('\r\n')[0]} | ${hexDirectOut.split('\r\n')[0]}`,
+      );
+
+      // proxy.env() explicitly clears ALL_PROXY / all_proxy (High #3)
+      const pEnv = pExt.env();
+      check(pEnv.ALL_PROXY === '' && pEnv.all_proxy === '' && pEnv.NO_PROXY === '' && pEnv.no_proxy === '', '32d: proxy.env() explicitly clears ALL_PROXY, all_proxy, NO_PROXY, no_proxy', JSON.stringify(pEnv));
+
+      // DNS rebinding sequence: 1st resolution returns public IP (verified & pinned), 2nd rebounds to 127.0.0.1 -> blocked!
+      let rebindTurn = 0;
+      dnsBehavior = async () => (++rebindTurn === 1 ? [{ address: '93.184.216.34', family: 4 }] : [{ address: '127.0.0.1', family: 4 }]);
+      const res1 = await pExt._resolveExternalTarget('rebind.example.com');
+      check(res1.ok === true && res1.address === '93.184.216.34' && res1.family === 4, '32d: first resolution accepts verified public IP');
+      // Pinned lookup hook never queries DNS again even though DNS has now rebound to 127.0.0.1
+      const callsBeforePin = lookupCalls;
+      const pinnedSingle = await new Promise((resolve, reject) => makePinnedLookup(res1.address, res1.family)('rebind.example.com', {}, (e, addr, fam) => (e ? reject(e) : resolve({ addr, fam }))));
+      const pinnedAll = await new Promise((resolve, reject) => makePinnedLookup(res1.address, res1.family)('rebind.example.com', { all: true }, (e, list) => (e ? reject(e) : resolve(list))));
+      check(
+        pinnedSingle.addr === '93.184.216.34' && pinnedSingle.fam === 4 &&
+        Array.isArray(pinnedAll) && pinnedAll.length === 1 && pinnedAll[0].address === '93.184.216.34' &&
+        lookupCalls === callsBeforePin,
+        '32d: makePinnedLookup pins verified IP without re-querying DNS (prevents TOCTOU DNS rebinding)',
+      );
+      // Subsequent request after DNS rebounds to 127.0.0.1 is immediately blocked with 403
+      const rRebound = await sendViaProxy('http://rebind.example.com/after-rebind');
+      check(rRebound.status === 403 && rRebound.headers['x-lab-reason'] === 'privateTarget', '32d: second request after DNS rebinding to 127.0.0.1 is blocked with 403 privateTarget');
+    } finally {
+      await pExt.close();
+    }
+
+    // Explicit 'CONNECT' in allowedHttpMethods under authorized_external still blocks metadata DNS with 403 privateTarget (High #2)
+    check(
+      refusal(() => normalizeScope(extScope({ allowedHttpMethods: ['GET', 'CONNECT'], destructivePolicy: 'read_only' }), { workspace: p32dir, track: 'audit' })) === 'badScope',
+      '32d: CONNECT with destructivePolicy read_only is refused by normalizeScope',
+    );
+    const extConnFrozen = freezeContract(
+      normalizeScope(
+        extScope({
+          allowedOrigins: ['https://rebind.example.com'],
+          allowedHttpMethods: ['GET', 'POST', 'CONNECT'],
+          rateLimit: { requestsPerMin: 20, maxBodyBytes: 65536 },
+        }),
+        { workspace: p32dir, track: 'audit' },
+      ),
+      hashFiles(p32dir, []),
+    );
+    const pExtConn = await startAllowlistProxy({
+      contract: extConnFrozen,
+      lookup: async () => [{ address: '169.254.169.254', family: 4 }],
+    });
+    try {
+      const cMeta = await new Promise((resolve, reject) => {
+        const sock = net.connect(pExtConn.port, '127.0.0.1', () => {
+          sock.write('CONNECT rebind.example.com:443 HTTP/1.1\r\nHost: rebind.example.com:443\r\n\r\n');
+        });
+        let out = '';
+        sock.on('data', (c) => {
+          out += c.toString('utf8');
+          if (out.includes('\r\n\r\n')) {
+            sock.destroy();
+            resolve(out);
+          }
+        });
+        sock.on('end', () => resolve(out));
+        sock.on('error', reject);
+      });
+      check(cMeta.includes('403') && cMeta.includes('privateTarget'), '32d: explicit CONNECT tunnel still blocks external host resolving to 169.254.169.254 with 403 privateTarget', cMeta);
+    } finally {
+      await pExtConn.close();
+    }
+  }
+
+  // 32e: Fail-closed LabGate, audit #260 regressions (Medium #4–#8, Low)
+  {
+    const cFail = freezeContract(
+      normalizeScope(
+        {
+          approved: true,
+          immutablePaths: ['test.js'],
+          allowedOrigins: ['http://127.0.0.1:4410'],
+          allowedHttpMethods: ['GET'],
+          rateLimit: { requestsPerMin: 1, maxBodyBytes: 1024 },
+        },
+        { workspace: p32dir, track: 'audit' },
+      ),
+      hashFiles(p32dir, ['test.js']),
+    );
+    const mockRefusingKernel = {
+      info: { version: '0.5.0', theorems: [] },
+      broken: null,
+      labInit: async () => ({ ok: true }),
+      labBranchOpen: async () => { throw new GateRefused('budgetExceeded', 'lab_branch_open'); },
+    };
+    const gRef = new LabGate({ kernel: mockRefusingKernel });
+    await gRef.init(cFail);
+    gRef.openGeneration(1);
+    check((await refusalAsync(() => gRef.openBranch({ id: 'g1-b1', gen: 1, provider: 'alpha' }))) === 'budgetExceeded' && !gRef.branches.has('g1-b1'),
+      '32e: LabGate fails closed on kernel GateRefused and does not mutate JS state');
+
+    const mockDeadKernel = {
+      info: { version: '0.5.0', theorems: [] },
+      broken: null,
+      labInit: async () => ({ ok: true }),
+      labBranchOpen: async () => { throw new GateDown('exited (1)'); },
+      labCheckTarget: async () => ({ ok: true }),
+    };
+    const gDead = new LabGate({ kernel: mockDeadKernel });
+    await gDead.init(cFail);
+    gDead.openGeneration(1);
+    check((await refusalAsync(() => gDead.openBranch({ id: 'g1-b1', gen: 1, provider: 'alpha' }))) === 'kernelDown' && gDead.stopped === 'kernelDown',
+      '32e: LabGate stops fail-closed on kernel GateDown');
+    // Low: adopt() refuses after kernelDown
+    check(refusal(() => gDead.adopt('g1-b1')) === 'kernelDown', '32e: adopt() refuses with kernelDown when gate stopped due to kernelDown');
+
+    // Medium #5: kernel.broken fails closed even on checkTarget(..., { checkRate: false }), openGeneration, checkWindow
+    const brokenKernel = {
+      info: { version: '0.5.0', theorems: [] },
+      broken: null,
+      labInit: async () => ({ ok: true }),
+      labCheckTarget: async () => ({ ok: true }),
+    };
+    const gBrk = new LabGate({ kernel: brokenKernel });
+    await gBrk.init(cFail);
+    brokenKernel.broken = 'exited (137)';
+    check(
+      (await refusalAsync(() => gBrk.checkTarget('http://127.0.0.1:4410/ok', { method: 'GET', checkRate: false }))) === 'kernelDown',
+      '32e: kernel.broken rejects checkTarget(..., { checkRate: false }) fail-closed with kernelDown',
+    );
+    check(refusal(() => gBrk.openGeneration(1)) === 'kernelDown', '32e: kernel.broken rejects openGeneration fail-closed with kernelDown');
+    check(refusal(() => gBrk.checkWindow({ window_id: 'win:1:2:3', title: 'App' })) === 'kernelDown', '32e: kernel.broken rejects checkWindow fail-closed with kernelDown');
+
+    // Medium #4: badOrigin (userinfo@) does NOT call kernel.labCheckTarget or consume rate slot
+    let checkTargetCalls = 0;
+    const spyKernel = {
+      info: { version: '0.5.0', theorems: [] },
+      broken: null,
+      lastInit: null,
+      labInit: async (opts) => { spyKernel.lastInit = opts; return { ok: true }; },
+      labCheckTarget: async () => { checkTargetCalls++; return { ok: true }; },
+    };
+    const gSpy = new LabGate({ kernel: spyKernel });
+    await gSpy.init(cFail);
+    check(
+      (await refusalAsync(() => gSpy.checkTarget('http://user:pass@127.0.0.1:4410/a', { method: 'GET', now: 1000 }))) === 'badOrigin', // secret-scan: allow
+      '32e: badOrigin with userinfo is refused',
+    );
+    check(checkTargetCalls === 0, '32e: badOrigin (userinfo@) does NOT send normalized origin to kernel.labCheckTarget', `calls=${checkTargetCalls}`);
+    await gSpy.checkTarget('http://127.0.0.1:4410/a', { method: 'GET', now: 1000 });
+    check(checkTargetCalls === 1, '32e: legitimate request still gets the rate slot after badOrigin refusal');
+
+    // Medium #6: allowSameProvider: undefined sends requireDistinctProvider: true to Lean and matches JS
+    const rawUndef = { ...normalizeScope({ approved: true }, { workspace: p32dir, track: 'audit' }) };
+    delete rawUndef.allowSameProvider;
+    const frozenUndef = freezeContract(rawUndef, {});
+    const spyUndef = {
+      info: { version: '0.5.0', theorems: [] },
+      broken: null,
+      lastInit: null,
+      labInit: async (opts) => { spyUndef.lastInit = opts; return { ok: true }; },
+    };
+    const gUndef = new LabGate({ kernel: spyUndef });
+    await gUndef.init(frozenUndef);
+    check(spyUndef.lastInit && spyUndef.lastInit.requireDistinctProvider === true, '32e: allowSameProvider: undefined sends requireDistinctProvider: true to Lean (matches JS)');
+    const gUndefJs = new LabGate();
+    gUndefJs.init(frozenUndef);
+    gUndefJs.openGeneration(1);
+    gUndefJs.openBranch({ id: 'g1-b1', gen: 1, provider: 'alpha' });
+    gUndefJs.recordEvidence({ id: 'E-u1', branchId: 'g1-b1', ok: true, evalDigest: frozenUndef.evalDigest, harnessExecuted: true });
+    check(refusal(() => gUndefJs.recordRefute({ id: 'R-u1', evidenceId: 'E-u1', originProvider: 'alpha', refuterProvider: 'alpha', passed: true })) === 'sameProvider',
+      '32e: JS LabGate also refuses same-provider refutation when allowSameProvider is undefined');
+
+    // Medium #7: normImmutableKey normalizes slashes, trailing slash, and Windows case
+    check(
+      normImmutableKey('eval/') === 'fs:eval' &&
+      normImmutableKey('src\\Protected\\Spec.js') === (process.platform === 'win32' ? 'fs:src/protected/spec.js' : 'fs:src/Protected/Spec.js'),
+      '32e: normImmutableKey strips trailing slash and normalizes separators/case',
+    );
+
+    // Low: RFC 5737 & RFC 3849 reserved/documentation IP ranges are blocked by isPrivateOrSpecialIp
+    check(
+      isPrivateOrSpecialIp('192.0.2.1') &&
+      isPrivateOrSpecialIp('198.51.100.5') &&
+      isPrivateOrSpecialIp('203.0.113.9') &&
+      isPrivateOrSpecialIp('2001:db8::1'),
+      '32e: isPrivateOrSpecialIp blocks documentation/reserved ranges 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24, 2001:db8::/32',
+    );
+
+    // Medium #8: proxy.js avoids globalAgent on pinnedExternal and tracks upReq sockets
+    const proxySrc32 = fs.readFileSync(path.join(process.cwd(), 'server', 'lab', 'proxy.js'), 'utf8');
+    check(proxySrc32.includes('agent: false') && proxySrc32.includes("upReq.on('socket'"), '32e: proxy.js disables globalAgent for pinnedExternal and tracks upstream sockets');
+
+    // Low: LabRun stops parallel branches immediately on kernelDown during openBranch
+    const kdHost = new LabHost({
+      settings: fakeSettings,
+      openKernel: async () => ({
+        info: { version: '0.5.0', theorems: [] },
+        broken: null,
+        log: [],
+        supportsLab: () => true,
+        labInit: async () => ({ ok: true }),
+        labBranchOpen: async () => { throw new GateDown('crashed'); },
+        close: () => {},
+      }),
+    });
+    const kdSpec = kdHost.prepare(sess32, { goal: 'kernelDown stop', track: 'audit', scope: { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }) } });
+    kdHost.driverFor = () => mockLabDriver();
+    const kdLab = await kdHost.run({ s: sess32, run: { ac: new AbortController(), turnId: 'kd-1' }, spec: kdSpec, emit: () => {}, uiLang: 'en' });
+    check(kdLab.endReason === 'kernelDown' && kdLab.status === 'failed' && kdLab.ac.signal.aborted === true, '32e: LabRun aborts immediately with kernelDown when openBranch hits kernelDown');
+  }
+
+  // 32f: Real Lean 4 kernel v0.5.0 RPC integration (skipped gracefully when no v0.5.0 binary exists)
+  const kProbe = probeKernelInfoSync();
+  if (kProbe.supportsLab) {
+    // 1. LabHost.prepare accepts authorized_external when v0.5.0 kernel is present
+    const realHost = new LabHost({ settings: fakeSettings });
+    const extPrep = realHost.prepare(sess32, { goal: 'authorized external audit', track: 'audit', scope: extScope() });
+    check(extPrep.contract.targetKind === 'authorized_external', '32f: LabHost.prepare unlocks authorized_external when Lean 4 kernel v0.5.0+ is present');
+
+    // 2. Direct LabGate <-> real Lean 4 v0.5.0 kernel Gate RPC checks (L1–L6)
+    const kg = await Gate.openForLab({ required: true });
+    try {
+      let kClock = 200000;
+      const gReal = new LabGate({ now: () => kClock, kernel: kg });
+      const cReal = freezeContract(
+        normalizeScope(
+          {
+            approved: true,
+            allowSameProvider: false,
+            immutablePaths: ['test.js'],
+            allowedOrigins: ['http://127.0.0.1:4420'],
+            allowedHttpMethods: ['GET'],
+            rateLimit: { requestsPerMin: 1, maxBodyBytes: 1024 },
+            budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 1, timeLimitMin: 5, stagnationLimit: 2 },
+          },
+          { workspace: p32dir, track: 'audit' },
+        ),
+        hashFiles(p32dir, ['test.js']),
+      );
+      await gReal.init(cReal);
+      check(gReal.kernelVersion === kProbe.version, `32f: LabGate connected to real Lean 4 kernel v${gReal.kernelVersion}`);
+      check((await refusalAsync(() => gReal.init(cReal))) === 'contractLocked', '32f: real kernel L1 rejects second init');
+      gReal.openGeneration(1);
+      await gReal.openBranch({ id: 'g1-b1', gen: 1, provider: 'alpha' });
+      check((await refusalAsync(() => gReal.openBranch({ id: 'g1-b2', gen: 1, provider: 'beta' }))) === 'branchLimit', '32f: real kernel L5 rejects branch over maxBranches');
+      // Medium #4 on real kernel: badOrigin (userinfo@) must NOT consume the 1/min kernel rate slot
+      check((await refusalAsync(() => gReal.checkTarget('http://user:pass@127.0.0.1:4420/spoof', { method: 'GET', now: kClock }))) === 'badOrigin', '32f: real kernel badOrigin refused without consuming rate slot'); // secret-scan: allow
+      await gReal.checkTarget('http://127.0.0.1:4420/a', { method: 'GET', now: kClock });
+      check((await refusalAsync(() => gReal.checkTarget('http://127.0.0.1:4420/b', { method: 'GET', now: kClock + 100 }))) === 'rateLimit', '32f: real kernel L5 rejects rate overflow');
+      check((await refusalAsync(() => gReal.checkTarget('http://127.0.0.1:4499/c', { method: 'GET', now: kClock + 61000 }))) === 'scopeDenied', '32f: real kernel L6 rejects unallowed origin');
+      await gReal.recordEvidence({ id: 'E-real-1', branchId: 'g1-b1', ok: true, evalDigest: cReal.evalDigest, harnessExecuted: true });
+      check((await refusalAsync(() => gReal.recordRefute({ id: 'R-same', evidenceId: 'E-real-1', originProvider: 'alpha', refuterProvider: 'alpha', passed: true }))) === 'sameProvider', '32f: real kernel L3 rejects same-provider refutation');
+      await gReal.recordRefute({ id: 'R-ok', evidenceId: 'E-real-1', originProvider: 'alpha', refuterProvider: 'beta', passed: true });
+      await gReal.promote({ findingId: 'F-real-1', branchId: 'g1-b1', evidenceId: 'E-real-1', refuteId: 'R-ok' });
+      const dReal = await kg.dump();
+      check(dReal.lab && dReal.lab.findingCount === 1 && dReal.lab.findings[0] === 'F-real-1', '32f: real Lean 4 kernel dump reflects promoted finding');
+    } finally {
+      kg.close();
+    }
+
+    // 2b. Real Lean 4 v0.5.0 kernel: authorized_external + allow_mutating without explicit CONNECT refuses CONNECT (High #2)
+    // and normalized immutableKey 'eval/' blocks exclusive acquire on 'fs:eval/bench.js' (Medium #7)
+    const kg2 = await Gate.openForLab({ required: true });
+    try {
+      const gExtReal = new LabGate({ kernel: kg2 });
+      const cExtReal = freezeContract(
+        normalizeScope(
+          extScope({
+            immutablePaths: ['test.js', 'eval/'],
+            allowedOrigins: ['https://staging.example.com'],
+            allowedHttpMethods: ['GET', 'POST'],
+            rateLimit: { requestsPerMin: 5, maxBodyBytes: 4096 },
+          }),
+          { workspace: p32dir, track: 'audit' },
+        ),
+        hashFiles(p32dir, ['test.js', 'eval/']),
+      );
+      await gExtReal.init(cExtReal);
+      const dExt = await kg2.dump();
+      check(dExt.lab && !dExt.lab.contract.allowedMethods.includes('CONNECT'), '32f: real kernel lab_init does NOT auto-add CONNECT for authorized_external + allow_mutating');
+      check(dExt.lab && dExt.lab.contract.immutableKeys.includes('fs:eval'), '32f: real kernel receives normalized fs:eval without trailing slash', JSON.stringify(dExt.lab?.contract?.immutableKeys));
+      check((await refusalAsync(() => gExtReal.checkTarget('https://staging.example.com', { method: 'CONNECT', now: 300000 }))) === 'methodDenied', '32f: real kernel + LabGate refuses CONNECT for authorized_external without explicit CONNECT');
+      // Verify L4 blocks exclusive acquire on child fs:eval/bench.js
+      await kg2.move(['post', 'W', 2]);
+      await kg2.move(['claim', 'W', 0, 1000]);
+      await kg2.move(['start', 'W', 0, 1]);
+      check((await refusalAsync(() => kg2.move(['acquire', 'W', 0, 1, 'x:fs:eval/bench.js']))) === 'kernelRefused', '32f: real kernel L4 blocks exclusive acquire under normalized fs:eval/');
+      check((await kg2.covers(0, 1, 'fs:eval/bench.js')) === false, '32f: real kernel L4 covers is false under normalized fs:eval/');
+    } finally {
+      kg2.close();
+    }
+
+    // 2c. Real Lean 4 v0.5.0 kernel: allowSameProvider: undefined matches JS (rejects sameProvider)
+    const kg3 = await Gate.openForLab({ required: true });
+    try {
+      const rawU = { ...normalizeScope({ approved: true }, { workspace: p32dir, track: 'audit' }) };
+      delete rawU.allowSameProvider;
+      const cU = freezeContract(rawU, {});
+      const gU = new LabGate({ kernel: kg3 });
+      await gU.init(cU);
+      gU.openGeneration(1);
+      await gU.openBranch({ id: 'g1-b1', gen: 1, provider: 'alpha' });
+      await gU.recordEvidence({ id: 'E-u-real', branchId: 'g1-b1', ok: true, evalDigest: cU.evalDigest, harnessExecuted: true });
+      check((await refusalAsync(() => gU.recordRefute({ id: 'R-u-real', evidenceId: 'E-u-real', originProvider: 'alpha', refuterProvider: 'alpha', passed: true }))) === 'sameProvider',
+        '32f: real kernel refuses sameProvider when allowSameProvider is undefined (matches JS)');
+    } finally {
+      kg3.close();
+    }
+
+    // 3. Full LabRun records kernelVersion in run.json and produces a replayable kernel.jsonl
+    const tReal = await runLab({
+      workspace: p32dir,
+      track: 'audit',
+      goal: 'verify real v0.5.0 kernel integration in LabRun',
+      scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+      models: ['alpha/m1'],
+      refuters: ['beta/m2'],
+      driver: mockLabDriver({ diverge: () => ({ files: { 'poc.js': AUDIT_POC }, claim: { title: 'kernel backed finding', approachTag: 'kv05', targetSurface: 'app.js', repro: 'node poc.js', expect: 'DEFECT' } }) }),
+    });
+    const runJson = JSON.parse(fs.readFileSync(path.join(tReal.lab.dir, 'run.json'), 'utf8'));
+    const kLogPath = path.join(tReal.lab.dir, 'kernel.jsonl');
+    check(runJson.kernelVersion === kProbe.version && tReal.lab.snapshot().kernelVersion === kProbe.version, `32f: LabRun records kernelVersion ${runJson.kernelVersion} in run.json and snapshot`);
+    check(fs.existsSync(kLogPath), '32f: LabRun writes kernel.jsonl for deterministic replay');
+    const rep = await replayFile(kLogPath);
+    check(rep.moves >= 5 && rep.diffs.length === 0 && !rep.skipped, `32f: LAB kernel.jsonl replays deterministically (${rep.moves} moves, ${rep.diffs.length} diffs)`);
+  } else {
+    console.log(`  -    32f: Lean 4 kernel v0.5.0 binary not present (got ${kProbe.version || 'none'}), real RPC checks skipped`);
+  }
+
+  // 32g: UI/locale checks for authorized_external, cooperative-proxy notice & forbidden word check
+  const labUi32 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'lab-ui.js'), 'utf8');
+  const partyLoc32 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'locales', 'party.js'), 'utf8');
+  const i18nSrv32 = fs.readFileSync(path.join(process.cwd(), 'server', 'i18n.js'), 'utf8');
+  check(
+    labUi32.includes("targetKind === 'authorized_external'") &&
+    labUi32.includes("api('GET', '/api/kernel')") &&
+    labUi32.includes('party.lab.setup.externalProxyNote'),
+    '32g: lab-ui.js integrates authorized_external scope controls, /api/kernel check, and cooperative-proxy notice',
+  );
+  check(
+    partyLoc32.includes('party.lab.setup.externalWarn') &&
+    partyLoc32.includes('party.lab.setup.externalProxyNote') &&
+    i18nSrv32.includes('err.lab.needKernelV05'),
+    '32g: locales include authorized_external warnings, cooperative-proxy notice, and err.lab.needKernelV05',
+  );
+  check(!partyLoc32.includes('消えた') && !i18nSrv32.includes('消えた'), '32g: Japanese UI/server strings avoid the forbidden word');
 }
 
 // clean-up: the projects this test made, and the LAB records in the test data folder

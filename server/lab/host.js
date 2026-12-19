@@ -14,6 +14,8 @@ import path from 'node:path';
 import { LabRun, LAB_RUNS_DIR, LAB_RUN_ID } from './run.js';
 import { LabError, normalizeScope, TRACKS } from './scope.js';
 import { LabRefused } from './gate.js';
+import { probeKernelInfoSync } from '../kernel/index.js';
+import { Gate } from '../kernel/gate.js';
 import { familyOf, tierOf } from './refuter.js';
 import { modelDriver, cleanupLabPlaces } from './branch.js';
 import { mockLabDriver } from './mocklab.js';
@@ -42,7 +44,7 @@ const readJson = (file) => {
 export class LabHost {
   // settings: the model registry; runner: index.js runTurn; harnesses: for the refuter's JSON (structured.js);
   // runsDir: where runs are kept (tests: a temp folder); driverFor(spec, ctx): a driver for a run (tests: the mock)
-  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null, tasterConfig = null, mouse = null } = {}) {
+  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null, tasterConfig = null, mouse = null, kernelProbe = null, openKernel = null, proxyLookup = null } = {}) {
     this.settings = settings;
     this.runner = runner;
     this.harnesses = harnesses;
@@ -51,8 +53,19 @@ export class LabHost {
     this.searchProvider = typeof searchProvider === 'function' ? searchProvider : null;
     this.tasterConfig = tasterConfig;
     this.mouse = mouse;
+    this.kernelProbe = typeof kernelProbe === 'function' ? kernelProbe : probeKernelInfoSync;
+    this.openKernel = typeof openKernel === 'function' ? openKernel : (opts) => Gate.openForLab(opts);
+    this.proxyLookup = typeof proxyLookup === 'function' ? proxyLookup : null;
     this.bySession = new Map();
     this.recent = new Map(); // run id → LabRun (the last few: adoption and reports read them from memory)
+  }
+
+  probeKernel() {
+    try {
+      return this.kernelProbe();
+    } catch {
+      return { available: false, version: null, theorems: [], supportsLab: false };
+    }
   }
 
   getTasterConfig() {
@@ -80,12 +93,19 @@ export class LabHost {
     const rawScope = body.scope && typeof body.scope === 'object' && !Array.isArray(body.scope) ? { ...body.scope } : {};
     if (body.evaluator !== undefined && rawScope.evaluator === undefined) rawScope.evaluator = body.evaluator;
     if (body.budgets !== undefined && rawScope.budgets === undefined) rawScope.budgets = body.budgets;
+    if (body.targetKind !== undefined && rawScope.targetKind === undefined) rawScope.targetKind = body.targetKind;
     if (body.allowedOrigins !== undefined && rawScope.allowedOrigins === undefined) rawScope.allowedOrigins = body.allowedOrigins;
     if (body.allowedHttpMethods !== undefined && rawScope.allowedHttpMethods === undefined) rawScope.allowedHttpMethods = body.allowedHttpMethods;
     if (body.destructivePolicy !== undefined && rawScope.destructivePolicy === undefined) rawScope.destructivePolicy = body.destructivePolicy;
     if (body.rateLimit !== undefined && rawScope.rateLimit === undefined) rawScope.rateLimit = body.rateLimit;
     if (body.allowedWindows !== undefined && rawScope.allowedWindows === undefined) rawScope.allowedWindows = body.allowedWindows;
     const contract = normalizeScope(rawScope, { workspace: s.workspace, track });
+    if (contract.targetKind === 'authorized_external') {
+      const kInfo = this.probeKernel();
+      if (!kInfo || !kInfo.supportsLab) {
+        throw new LabError('needKernelV05', { current: kInfo && kInfo.version ? `v${kInfo.version}` : 'none' }, 409);
+      }
+    }
     const refs = (list) => {
       if (list === undefined) return [];
       if (!Array.isArray(list) || list.length > MODELS_MAX || list.some((r) => typeof r !== 'string' || !r || r.length > 200)) throw new LabError('badModel', { model: '' });
@@ -228,6 +248,8 @@ export class LabHost {
       id: r.id,
       goal: r.goal,
       track: r.track,
+      targetKind: r.targetKind || 'local_repo',
+      kernelVersion: r.kernelVersion || null,
       status: r.status,
       reason: r.endReason,
       budgets: r.budgets || null,

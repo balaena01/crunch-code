@@ -352,6 +352,7 @@ theorem step_inv {s s' : State} {c : Cmd} (hs : Inv s) (h : step s c = .ok s') :
       obtain ⟨_, h⟩ := ite_err h
       obtain ⟨_, h⟩ := ite_err h
       obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
       obtain ⟨h5, h⟩ := ite_err h
       have h1 : t.status = .running := Classical.not_not.mp h1
       have h5 : s.holds i = false := by simpa using h5
@@ -400,6 +401,72 @@ theorem step_inv {s s' : State} {c : Cmd} (hs : Inv s) (h : step s c = .ok s') :
     simp only [step] at h
     cases h
     exact ⟨hs.deps, hs.owned, hs.ready, hs.merged, hs.cap, hs.lockRun, hs.lockOk, hs.wants⟩
+  | labInit c =>
+    simp only [step] at h
+    obtain ⟨_, h⟩ := ite_err h
+    obtain ⟨_, h⟩ := ite_err h
+    obtain ⟨_, h⟩ := ite_err h
+    cases h
+    exact ⟨hs.deps, hs.owned, hs.ready, hs.merged, hs.cap, hs.lockRun, hs.lockOk, hs.wants⟩
+  | labBranchOpen gen branchId provider cost =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨hs.deps, hs.owned, hs.ready, hs.merged, hs.cap, hs.lockRun, hs.lockOk, hs.wants⟩
+  | labCheckTarget origin method now =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨hs.deps, hs.owned, hs.ready, hs.merged, hs.cap, hs.lockRun, hs.lockOk, hs.wants⟩
+  | labRecordEvidence evidId branchId ok evalDigest =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      cases h
+      exact ⟨hs.deps, hs.owned, hs.ready, hs.merged, hs.cap, hs.lockRun, hs.lockOk, hs.wants⟩
+  | labRecordRefute refId evidId originProv refuterProv passed =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      split at h
+      · cases h
+      · split at h
+        · cases h
+        · obtain ⟨_, h⟩ := ite_err h
+          obtain ⟨_, h⟩ := ite_err h
+          cases h
+          exact ⟨hs.deps, hs.owned, hs.ready, hs.merged, hs.cap, hs.lockRun, hs.lockOk, hs.wants⟩
+  | labPromoteFinding findId evidId refId =>
+    simp only [step] at h
+    split at h
+    · cases h
+    · obtain ⟨_, h⟩ := ite_err h
+      obtain ⟨_, h⟩ := ite_err h
+      split at h
+      · cases h
+      · obtain ⟨_, h⟩ := ite_err h
+        split at h
+        · cases h
+        · obtain ⟨_, h⟩ := ite_err h
+          obtain ⟨_, h⟩ := ite_err h
+          cases h
+          exact ⟨hs.deps, hs.owned, hs.ready, hs.merged, hs.cap, hs.lockRun, hs.lockOk, hs.wants⟩
   | claim | handoff | release | start | resume | publish | finish | renew | retry | cancel | expire | merge =>
     simp only [step, Cmd.target] at h
     obtain ⟨t, ht, hc, rfl⟩ := localStep_ok h

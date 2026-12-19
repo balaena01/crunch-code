@@ -25,8 +25,8 @@ const check = (ok, what) => {
 const k = await Kernel.open();
 const audit = fs.readFileSync(new URL('../kernel/Kernel/Audit.lean', import.meta.url), 'utf8');
 const audited = [...audit.matchAll(/^#guard_msgs in #print axioms Kernel\.(\w+)$/gm)].map((m) => m[1]);
-check(k && k.info.version === '0.4.0' && audited.length === 31 && k.info.theorems.join() === audited.join(),
-  `hello lists the same 31 theorems as Audit (${k?.info.version}, ${k?.info.theorems.length})`);
+check(k && k.info.version === '0.5.0' && audited.length === 37 && k.info.theorems.join() === audited.join(),
+  `hello lists the same 37 theorems as Audit (${k?.info.version}, ${k?.info.theorems.length})`);
 const expect = async (f, want, what) => {
   const r = await k.send(f);
   const ok = typeof want === 'string' ? r.ok === false && r.error === want : r.ok === true && Object.entries(want || {}).every(([key, v]) => r[key] === v);
@@ -301,6 +301,87 @@ for (let n = 0; n < MOVES; n++) {
 }
 const kindsSeen = ['post', 'adddep', 'claim', 'start', 'await', 'publish', 'finish', 'acquire', 'merge', 'expire'].filter((x) => !kinds.get(x));
 check(accepted > 1000 && !kindsSeen.length, `the random moves did something (${accepted} accepted; never accepted: ${kindsSeen.join(', ') || 'none'})`);
+
+// ── 3. LAB v0.5.0 commands and invariants L1–L6 (normal + refusal paths) ──
+const kLab = await Kernel.open();
+const labExpect = async (f, want, what) => {
+  const r = await kLab.send(f);
+  const ok = typeof want === 'string' ? r.ok === false && r.error === want : r.ok === true && Object.entries(want || {}).every(([key, v]) => r[key] === v);
+  check(ok, `LAB ${what}: ${f.join(' ')} → ${JSON.stringify(r)}`);
+  return r;
+};
+check(kLab.supportsLab() === true, 'v0.5.0 kernel reports supportsLab() === true');
+const preLabDump = await kLab.send('dump');
+check(preLabDump.lab === undefined, 'dump omits lab field before lab_init (v0.4.0 backward compatibility)');
+// Refused before lab_init
+await labExpect(['lab_branch_open', 1, 'g1-b1', 'alpha', 0], 'noContract', 'branch open before lab_init');
+await labExpect(['lab_check_target', 'http://127.0.0.1:4410', 'GET', 1000], 'noContract', 'target check before lab_init');
+await labExpect(['lab_record_evidence', 'E-1', 'g1-b1', 'true', 'dig1'], 'noContract', 'evidence before lab_init');
+await labExpect(['lab_record_refute', 'R-1', 'E-1', 'alpha', 'beta', 'true'], 'noContract', 'refute before lab_init');
+await labExpect(['lab_promote_finding', 'F-1', 'E-1', 'R-1'], 'noContract', 'promote before lab_init');
+// Pre-existing exclusive lock overlapping immutableKeys blocks lab_init (L4)
+await labExpect(['post', 'W', 3], { id: 0 }, 'post task 0');
+await labExpect(['claim', 'W', 0, 1000], { epoch: 1 }, 'claim task 0');
+await labExpect(['start', 'W', 0, 1], null, 'start task 0');
+await labExpect(['acquire', 'W', 0, 1, 'x:fs:eval/bench.js'], { granted: true }, 'acquire eval/bench.js before lab_init');
+await labExpect(['lab_init', 2, 2, 100, 2, 'true', 'digest-v1', 'imm:fs:eval', 'imm:fs:repo/test.js', 'allow:http://127.0.0.1:4410', 'allow:https://staging.example.com', 'deny:http://127.0.0.1:3939', 'meth:GET', 'meth:HEAD'],
+  'immutablePath', 'L4: lab_init refused while exclusive lock overlaps immutableKeys');
+await labExpect(['unlock', 'W', 0, 1, 'fs:eval/bench.js'], null, 'unlock eval/bench.js');
+// L1: lab_init locks the contract once; second lab_init is refused (contractLocked)
+await labExpect(['lab_init', 2, 2, 100, 2, 'true', 'digest-v1', 'imm:fs:eval', 'imm:fs:repo/test.js', 'allow:http://127.0.0.1:4410', 'allow:https://staging.example.com', 'deny:http://127.0.0.1:3939', 'meth:GET', 'meth:HEAD'],
+  null, 'L1: lab_init locks contract');
+const afterInit = await kLab.send('dump');
+check(afterInit.lab && afterInit.lab.contract.evalDigest === 'digest-v1' && afterInit.lab.contract.maxBranches === 2, 'dump exposes locked lab contract');
+await labExpect(['lab_init', 99, 99, 999, 99, 'false', 'digest-hack'], 'contractLocked', 'L1: second lab_init refused');
+check(JSON.stringify(await kLab.send('dump')) === JSON.stringify(afterInit), 'L1: refused second lab_init leaves contract unchanged');
+// L4: exclusive acquire overlapping immutableKeys is always refused; covers is always false; shared read is allowed
+await labExpect(['acquire', 'W', 0, 1, 'x:fs:eval'], 'immutablePath', 'L4: exact immutable key exclusive acquire refused');
+await labExpect(['acquire', 'W', 0, 1, 'x:fs:eval/bench.js'], 'immutablePath', 'L4: child of immutable folder exclusive acquire refused');
+await labExpect(['acquire', 'W', 0, 1, 'x:fs:repo'], 'immutablePath', 'L4: parent overlapping immutable file exclusive acquire refused');
+await labExpect(['acquire', 'W', 0, 1, 's:fs:eval/bench.js'], { granted: true }, 'L4: shared read on immutable key is allowed');
+await labExpect(['covers', 0, 1, 'fs:eval/bench.js'], { covers: false }, 'L4: covers is false on immutable key');
+await labExpect(['covers', 0, 1, 'fs:repo/test.js'], { covers: false }, 'L4: covers is false on immutable file');
+await labExpect(['unlock', 'W', 0, 1, 'fs:eval/bench.js'], null, 'unlock shared read');
+await labExpect(['acquire', 'W', 0, 1, 'x:fs:src/app.js'], { granted: true }, 'L4: non-immutable exclusive acquire succeeds');
+await labExpect(['covers', 0, 1, 'fs:src/app.js'], { covers: true }, 'L4: covers is true on non-immutable exclusive lock');
+// L5: generation, branch count, and cost budgets
+await labExpect(['lab_branch_open', 0, 'g0-b1', 'alpha', 0], 'badRequest', 'L5: gen 0 refused');
+await labExpect(['lab_branch_open', 3, 'g3-b1', 'alpha', 0], 'genLimit', 'L5: gen > maxGen refused');
+await labExpect(['lab_branch_open', 1, 'g1-b1', 'alpha', 60], null, 'L5: open branch 1 (cost 60/100)');
+await labExpect(['lab_branch_open', 1, 'g1-b1', 'alpha', 0], 'duplicateId', 'duplicate branch id refused');
+await labExpect(['lab_branch_open', 1, 'g1-b2', 'beta', 50], 'budgetExceeded', 'L5: cost 60+50 > 100 refused');
+await labExpect(['lab_branch_open', 2, 'g2-b1', 'beta', 40], null, 'L5: open branch 2 (cost 100/100, count 2/2)');
+await labExpect(['lab_branch_open', 2, 'g2-b2', 'gamma', 0], 'budgetExceeded', 'L5: branch count > maxBranches refused');
+// L6 + L5 rate limit: target allowlist, denied list, method allowlist, sliding 60s window
+await labExpect(['lab_check_target', 'http://127.0.0.1:3939', 'GET', 100000], 'scopeDenied', 'L6: denied target refused');
+await labExpect(['lab_check_target', 'http://127.0.0.1:5000', 'GET', 100000], 'scopeDenied', 'L6: unallowed target refused');
+await labExpect(['lab_check_target', 'http://127.0.0.1:4410', 'DELETE', 100000], 'scopeDenied', 'L6: disallowed method refused');
+await labExpect(['lab_check_target', 'http://127.0.0.1:4410', 'GET', 100000], null, 'L6: allowed origin + GET accepted (1/2)');
+await labExpect(['lab_check_target', 'https://staging.example.com', 'HEAD', 100500], null, 'L6: allowed external origin + HEAD accepted (2/2)');
+await labExpect(['lab_check_target', 'http://127.0.0.1:4410', 'GET', 101000], 'rateLimit', 'L5: 3rd request within 60s refused');
+await labExpect(['lab_check_target', 'http://127.0.0.1:4410', 'GET', 5000], 'rateLimit', 'L5: rewinding now does not bypass rate limit');
+await labExpect(['lab_check_target', 'http://127.0.0.1:4410', 'GET', 160000], null, 'L5: request accepted after 60s window slides');
+// L2 + L3: evidence digest integrity, distinct-provider refutation, finding promotion
+await labExpect(['lab_record_evidence', 'E-bad-br', 'missing', 'true', 'digest-v1'], 'unknownBranch', 'evidence for unknown branch refused');
+await labExpect(['lab_record_evidence', 'E-tamp', 'g1-b1', 'true', 'digest-tampered'], 'evalTampered', 'L2/L4: mismatched evalDigest refused');
+await labExpect(['lab_record_evidence', 'E-fail', 'g1-b1', 'false', 'digest-v1'], null, 'failing evidence recorded');
+await labExpect(['lab_record_evidence', 'E-ok', 'g1-b1', 'true', 'digest-v1'], null, 'passing evidence recorded');
+await labExpect(['lab_record_evidence', 'E-ok', 'g1-b1', 'true', 'digest-v1'], 'duplicateId', 'duplicate evidence id refused');
+await labExpect(['lab_record_refute', 'R-same', 'E-ok', 'alpha', 'alpha', 'true'], 'sameProvider', 'L3: same-provider refutation refused');
+await labExpect(['lab_record_refute', 'R-spoof', 'E-ok', 'gamma', 'beta', 'true'], 'badRequest', 'L3: spoofed originProvider refused');
+await labExpect(['lab_record_refute', 'R-fail', 'E-ok', 'alpha', 'beta', 'false'], null, 'failed refutation recorded');
+await labExpect(['lab_record_refute', 'R-on-fail', 'E-fail', 'alpha', 'beta', 'true'], null, 'passed refutation on failing evidence recorded');
+await labExpect(['lab_record_refute', 'R-ok', 'E-ok', 'alpha', 'beta', 'true'], null, 'L3: distinct-provider passing refutation recorded');
+await labExpect(['lab_promote_finding', 'F-noev', 'E-missing', 'R-ok'], 'unverified', 'L2: missing evidence refused');
+await labExpect(['lab_promote_finding', 'F-failev', 'E-fail', 'R-on-fail'], 'unverified', 'L2: ok=false evidence refused');
+await labExpect(['lab_promote_finding', 'F-failref', 'E-ok', 'R-fail'], 'unverified', 'L2: passed=false refutation refused');
+await labExpect(['lab_promote_finding', 'F-mismatch', 'E-ok', 'R-on-fail'], 'unverified', 'L2: refutation for another evidence refused');
+await labExpect(['lab_promote_finding', 'F-001', 'E-ok', 'R-ok'], null, 'L2/L3: valid finding promoted');
+await labExpect(['lab_promote_finding', 'F-001', 'E-ok', 'R-ok'], 'duplicateId', 'duplicate finding id refused');
+const labFinal = await kLab.send('dump');
+check(labFinal.lab.findingCount === 1 && labFinal.lab.findings.join() === 'F-001' && labFinal.lab.spentCost === 100 && labFinal.lab.branchCount === 2,
+  `LAB final dump matches expected state: ${JSON.stringify(labFinal.lab)}`);
+kLab.close();
 k.close();
 k2.close();
 

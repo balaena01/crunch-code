@@ -11,6 +11,8 @@ independent is held back (parallel moves, moves that commute).
 Everything here is pure: `step` takes a state and a command and gives the next state or a reason
 for refusing. Main.lean runs exactly this `step`.
 -/
+import Kernel.Lab
+
 namespace Kernel
 
 /-- Where a task is in its life. `done` and `cancelled` are final. -/
@@ -89,24 +91,38 @@ structure State where
   locks : List Lock := []
   /-- the app's clock (only moves forward) -/
   now   : Nat := 0
+  /-- LAB mode state (v0.5.0); empty (`contract := none`) when unused -/
+  lab   : LabState := {}
   deriving Repr
 
 inductive Err where
-  | noTask       -- no task with that id
-  | badState     -- the task is not in a state where that move is allowed
-  | notOwner     -- only the agent holding the task may do that
-  | stale        -- the epoch is old: someone else holds the task now (or the lease ran out)
-  | depUnknown   -- it can only wait for a task that exists, and not for itself
-  | wouldCycle   -- waiting for that would make a circle of tasks waiting for each other
-  | depsNotMet   -- something it waits for is not there yet
-  | capReached   -- claimed as many times as allowed
-  | holdsLocks   -- resources are taken all at once: give back what you hold first
-  | notHeld      -- that task does not hold that resource
-  | notMerger    -- merging needs a running task holding the merge resource exclusively
-  | badRequest   -- the request itself makes no sense (an empty list, a soft await, …)
-  | notExpired   -- the lease has not run out
-  | expired      -- the lease has run out and cannot be renewed
-  | internal     -- the kernel could not finish its own check (never expected)
+  | noTask         -- no task with that id
+  | badState       -- the task is not in a state where that move is allowed
+  | notOwner       -- only the agent holding the task may do that
+  | stale          -- the epoch is old: someone else holds the task now (or the lease ran out)
+  | depUnknown     -- it can only wait for a task that exists, and not for itself
+  | wouldCycle     -- waiting for that would make a circle of tasks waiting for each other
+  | depsNotMet     -- something it waits for is not there yet
+  | capReached     -- claimed as many times as allowed
+  | holdsLocks     -- resources are taken all at once: give back what you hold first
+  | notHeld        -- that task does not hold that resource
+  | notMerger      -- merging needs a running task holding the merge resource exclusively
+  | badRequest     -- the request itself makes no sense (an empty list, a soft await, …)
+  | notExpired     -- the lease has not run out
+  | expired        -- the lease has run out and cannot be renewed
+  | internal       -- the kernel could not finish its own check (never expected)
+  | noContract     -- a LAB move arrived before `lab_init` locked a contract
+  | contractLocked -- `lab_init` was already accepted for this kernel instance (L1)
+  | genLimit       -- requested LAB generation exceeds `maxGen` (L5)
+  | budgetExceeded -- LAB branch count or cost budget would be exceeded (L5)
+  | scopeDenied    -- target origin or HTTP method is outside the locked Scope Contract (L6)
+  | rateLimit      -- target request count in the sliding window reached `maxRate` (L5)
+  | evalTampered   -- evidence `evalDigest` does not match the locked contract's digest (L2/L4)
+  | sameProvider   -- refuter provider matches origin provider when distinct providers are required (L3)
+  | unverified     -- finding promotion lacks passing evidence or passing refutation (L2)
+  | immutablePath  -- exclusive lock overlaps a protected immutable key of the locked LAB contract (L4)
+  | duplicateId    -- branch, evidence, refutation, or finding id is already recorded
+  | unknownBranch  -- evidence or refutation references a branch that was never opened
   deriving DecidableEq, Repr
 
 /-- What an agent can do. The first argument is always the agent doing it. -/
@@ -129,6 +145,12 @@ inductive Cmd where
   | unlock  (agent : String) (id epoch : Nat) (key : String)        -- give one resource back
   | merge   (agent : String) (id epoch : Nat) (key : String) (target : Nat) -- mark a done task merged
   | tick    (now : Nat)                                             -- the app's clock moves on
+  | labInit           (contract : LabContract)
+  | labBranchOpen     (gen : Nat) (branchId provider : String) (cost : Nat)
+  | labCheckTarget    (origin method : String) (now : Nat)
+  | labRecordEvidence (evidId branchId : String) (ok : Bool) (evalDigest : String)
+  | labRecordRefute   (refId evidId originProv refuterProv : String) (passed : Bool)
+  | labPromoteFinding (findId evidId refId : String)
   deriving Repr
 
 /-! ### Reading the state -/
@@ -152,9 +174,6 @@ def held (st : Status) : Bool := st == .claimed || st == .running || st == .bloc
 /-- Does task `i` hold any resource? -/
 def State.holds (s : State) (i : Nat) : Bool := s.locks.any fun l => l.task == i
 
-/-- `b` is inside `a` (keys are normalised by the app: forward slashes, no trailing one). -/
-def under (a b : String) : Bool := b.startsWith (a ++ "/")
-
 /-- Resources held by a running task at the specified epoch while its lease is still live. -/
 def State.heldResources (s : State) (i e : Nat) : List Res :=
   match s.tasks[i]? with
@@ -164,12 +183,15 @@ def State.heldResources (s : State) (i e : Nat) : List Res :=
     else []
   | none => []
 
-/-- Whether the task may write the key, including descendants of an exclusive folder key. -/
+/-- Whether the task may write the key, including descendants of an exclusive folder key.
+Always false when `p` overlaps an immutable key of a locked LAB contract (L4). -/
 def State.covers (s : State) (i e : Nat) (p : String) : Bool :=
+  !(s.lab.isImmutable p) &&
   (s.heldResources i e).any fun r => r.mode == .exclusive && (r.key == p || under r.key p)
 
-/-- Two keys name overlapping resources: the same one, or one inside the other. -/
-def overlaps (a b : String) : Bool := a == b || under a b || under b a
+/-- Whether any exclusive resource in `rs` overlaps an immutable key of a locked LAB contract (L4). -/
+def State.blocksImmutable (s : State) (rs : List Res) : Bool :=
+  rs.any fun r => r.mode == .exclusive && s.lab.isImmutable r.key
 
 /-- Two requests for overlapping resources clash unless both only read. -/
 def clashRes (a b : Res) : Bool :=
@@ -366,6 +388,7 @@ def step (s : State) : Cmd → Except Err State
       else if t.owner ≠ some a then .error .notOwner
       else if t.epoch ≠ e then .error .stale
       else if rs = [] then .error .badRequest
+      else if s.blocksImmutable rs = true then .error .immutablePath
       else if s.holds i = true then .error .holdsLocks
       else if s.busy i rs = true then .ok (s.upd i { t with wants := rs } false)
       else .ok { (s.upd i { t with wants := [] } false) with locks := rs.map (fun r => ⟨r, i⟩) ++ s.locks }
@@ -378,6 +401,80 @@ def step (s : State) : Cmd → Except Err State
       else if (s.locks.any fun l => l.task == i && l.res.key == key) = false then .error .notHeld
       else .ok { s with locks := s.locks.filter fun l => !(l.task == i && l.res.key == key) }
   | .tick n => .ok { s with now := max s.now n }
+  | .labInit c =>
+    if s.lab.contract.isSome then .error .contractLocked
+    else if c.evalDigest.isEmpty then .error .badRequest
+    else if s.locks.any fun l => l.res.mode == .exclusive && c.isImmutable l.res.key then .error .immutablePath
+    else .ok { s with lab := { s.lab with contract := some c } }
+  | .labBranchOpen gen branchId provider cost =>
+    match s.lab.contract with
+    | none => .error .noContract
+    | some c =>
+      if branchId.isEmpty || provider.isEmpty || gen = 0 then .error .badRequest
+      else if gen > c.maxGen then .error .genLimit
+      else if s.lab.branches.any fun b => b.id == branchId then .error .duplicateId
+      else if s.lab.branches.length ≥ c.maxBranches then .error .budgetExceeded
+      else if s.lab.spentCost + cost > c.maxCost then .error .budgetExceeded
+      else .ok { s with lab := { s.lab with
+        currentGen := max s.lab.currentGen gen,
+        branches := ⟨branchId, gen, provider, cost⟩ :: s.lab.branches,
+        spentCost := s.lab.spentCost + cost } }
+  | .labCheckTarget origin method now =>
+    match s.lab.contract with
+    | none => .error .noContract
+    | some c =>
+      if origin.isEmpty || method.isEmpty then .error .badRequest
+      else if c.allowsTarget origin method = false then .error .scopeDenied
+      else
+        let effNow := max s.lab.rateNow now
+        let recent := s.lab.rateTimestamps.filter fun ts => effNow < ts + labRateWindowMs
+        if recent.length ≥ c.maxRate then .error .rateLimit
+        else .ok { s with lab := { s.lab with
+          rateTimestamps := effNow :: recent,
+          rateNow := effNow } }
+  | .labRecordEvidence evidId branchId ok evalDigest =>
+    match s.lab.contract with
+    | none => .error .noContract
+    | some c =>
+      if evidId.isEmpty || branchId.isEmpty then .error .badRequest
+      else if s.lab.evidence.any fun e => e.id == evidId then .error .duplicateId
+      else if (s.lab.branches.any fun b => b.id == branchId) = false then .error .unknownBranch
+      else if evalDigest ≠ c.evalDigest then .error .evalTampered
+      else .ok { s with lab := { s.lab with
+        evidence := ⟨evidId, branchId, ok, evalDigest⟩ :: s.lab.evidence } }
+  | .labRecordRefute refId evidId originProv refuterProv passed =>
+    match s.lab.contract with
+    | none => .error .noContract
+    | some c =>
+      if refId.isEmpty || evidId.isEmpty || originProv.isEmpty || refuterProv.isEmpty then .error .badRequest
+      else if s.lab.refutes.any fun r => r.id == refId then .error .duplicateId
+      else match s.lab.evidence.find? fun e => e.id == evidId with
+      | none => .error .unverified
+      | some ev =>
+        match s.lab.branches.find? fun b => b.id == ev.branchId with
+        | none => .error .unknownBranch
+        | some br =>
+          if br.provider ≠ originProv then .error .badRequest
+          else if c.requireDistinctProvider && originProv == refuterProv then .error .sameProvider
+          else .ok { s with lab := { s.lab with
+            refutes := ⟨refId, evidId, originProv, refuterProv, passed⟩ :: s.lab.refutes } }
+  | .labPromoteFinding findId evidId refId =>
+    match s.lab.contract with
+    | none => .error .noContract
+    | some c =>
+      if findId.isEmpty || evidId.isEmpty || refId.isEmpty then .error .badRequest
+      else if s.lab.findings.any fun f => f.id == findId then .error .duplicateId
+      else match s.lab.evidence.find? fun e => e.id == evidId with
+      | none => .error .unverified
+      | some ev =>
+        if ev.ok = false || ev.evalDigest ≠ c.evalDigest then .error .unverified
+        else match s.lab.refutes.find? fun r => r.id == refId with
+        | none => .error .unverified
+        | some rf =>
+          if rf.evidenceId ≠ evidId || rf.passed = false then .error .unverified
+          else if c.requireDistinctProvider && rf.originProvider == rf.refuterProvider then .error .sameProvider
+          else .ok { s with lab := { s.lab with
+            findings := ⟨findId, evidId, refId, rf.originProvider, rf.refuterProvider⟩ :: s.lab.findings } }
   | c => match c.target with
     | some i => localStep s c i
     | none => .error .badRequest

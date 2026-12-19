@@ -5,11 +5,13 @@
 //   tamperOf(root, contract)                    → { ok, changed: [rel] } (a file differs from the contract)
 //   evalDigestOf(contract, digests)             → one SHA-256 over the immutable files, evaluator and scope rules
 //   checkCommand(cmd)                           → null, or { code, why } (port 3939, the app's key files)
-//   checkOrigin(url)                            → null, or { code } (loopback only in Phase 1–3B, never port 3939)
+//   checkOrigin(url, { targetKind })            → null, or { code } (loopback for local_*, strict public for authorized_external)
+//   isPrivateOrSpecialIp(ip)                    → true for loopback, RFC1918, CGNAT, link-local, metadata, IPv6 ULA/LL, etc.
 //   checkWindowPattern(pattern)                 → null, or { code, detail } (D7: crunch-mouse window allowlist)
-// Phase 1–3B keeps the target local: local_repo or local_service (127.0.0.1 / localhost / ::1). authorized_external
-// waits for Lean 4 kernel v0.5.0 (Phase 3C).
+// local_repo / local_service stay local (127.0.0.1 / localhost / ::1). authorized_external is unlocked in Phase 3C
+// ONLY when explicit Scope Contract approval, Allowlist Proxy DNS/private-IP blocking, and Lean 4 kernel v0.5.0+ align.
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { KEY_NAMES } from '../keyfiles.js';
@@ -20,14 +22,15 @@ export const TRACKS = ['audit', 'optimize'];
 // hard caps of a contract's budgets (a request over them is refused, never cut down silently)
 export const BUDGET_CAPS = { maxGenerations: 10, branchWidth: 5, maxTotalBranches: 60, timeLimitMin: 240, stagnationLimit: 5 };
 export const BUDGET_DEFAULTS = { maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 30, stagnationLimit: 2 };
-export const VALID_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'];
+export const VALID_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'CONNECT'];
 export const DEFAULT_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS'];
-export const DESTRUCTIVE_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+export const DESTRUCTIVE_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'CONNECT']);
 export const DESTRUCTIVE_POLICIES = ['read_only', 'allow_mutating'];
 export const RATE_LIMIT_DEFAULTS = { requestsPerMin: 60, maxBodyBytes: 1024 * 1024 };
 export const RATE_LIMIT_CAPS = { requestsPerMin: 600, maxBodyBytes: 10 * 1024 * 1024 };
 const WIN = process.platform === 'win32';
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const TARGET_KINDS = ['local_repo', 'local_service', 'authorized_external'];
 const PORT_WORD = new RegExp(`(^|[^\\d])${PROD_PORT}(?!\\d)`);
 const EXTRA_KEY_NAMES = /(?:^|[^\w.-])crunch-server\.json(?![\w-])/i;
 const SELF_WINDOW_RE = /\bcrunch[\s_-]*code\b|crunchcode/i;
@@ -38,6 +41,169 @@ const MAX_WINDOWS = 20;
 const MAX_CMD = 2000;
 const HASH_SKIP = new Set(['.git', 'node_modules']);
 const HASH_MAX_FILES = 5000;
+const CANON_IPV4_LABEL = /^(?:0|[1-9]\d{0,2})$/;
+const NUMERIC_LIKE_LABEL = /^(?:0[xX][0-9a-fA-F]+|0[0-7]+|\d+)$/;
+const DNS_HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const BLOCKED_EXTERNAL_HOSTS = new Set(['localhost', 'metadata.google.internal', 'metadata.goog', 'instance-data']);
+const BLOCKED_EXTERNAL_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
+
+function isPrivateIpv4Octets(a, b, c) {
+  if (a === 0) return true; // 0.0.0.0/8 unspecified / "this network"
+  if (a === 10) return true; // 10.0.0.0/8 RFC 1918
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT / Tailscale
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata (169.254.169.254)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 RFC 1918
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF protocol assignments
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1 (RFC 5737)
+  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 6to4 relay anycast
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmark
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2 (RFC 5737)
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3 (RFC 5737)
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+  return false;
+}
+
+function parseIpv4Octets(ip) {
+  const parts = String(ip || '').split('.');
+  if (parts.length !== 4) return null;
+  const nums = [];
+  for (const p of parts) {
+    if (!CANON_IPV4_LABEL.test(p)) return null;
+    const n = Number(p);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return nums;
+}
+
+function expandIpv6Words(raw) {
+  const s = String(raw || '').trim().replace(/^\[|\]$/g, '');
+  if (!s || s.includes('%')) return null; // zone-scoped addresses are always treated as non-public / rejected
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const parseSide = (side, allowIpv4Tail) => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (!tok) return null;
+      if (tok.includes('.')) {
+        if (!allowIpv4Tail || i !== tokens.length - 1) return null;
+        const v4 = parseIpv4Octets(tok);
+        if (!v4) return null;
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  if (halves.length === 1) {
+    const words = parseSide(halves[0], true);
+    return words && words.length === 8 ? words : null;
+  }
+  const left = parseSide(halves[0], false);
+  const right = parseSide(halves[1], true);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
+}
+
+// Fail-closed check: returns true if `rawIp` is loopback, RFC1918, CGNAT, link-local, metadata, IPv6 ULA/LL,
+// IPv4-mapped private, NAT64/6to4 private, multicast, unspecified, or not a valid IP literal.
+export function isPrivateOrSpecialIp(rawIp) {
+  const s = String(rawIp || '').trim().replace(/^\[|\]$/g, '');
+  if (!s) return true;
+  if (net.isIPv4(s)) {
+    const oct = parseIpv4Octets(s);
+    if (!oct) return true;
+    return isPrivateIpv4Octets(oct[0], oct[1], oct[2]);
+  }
+  if (net.isIPv6(s) || s.includes(':')) {
+    const w = expandIpv6Words(s);
+    if (!w) return true;
+    // ::/96 (includes :: unspecified, ::1 loopback, and deprecated IPv4-compatible ::a.b.c.d)
+    if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) return true;
+    // ::ffff:0:0/96 IPv4-mapped IPv6
+    if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0xffff) {
+      return isPrivateIpv4Octets(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
+    // ::ffff:0:0:0/96 IPv4-translated
+    if (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xffff && w[5] === 0) {
+      return isPrivateIpv4Octets(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
+    // 64:ff9b::/96 NAT64 well-known prefix
+    if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0) {
+      return isPrivateIpv4Octets(w[6] >> 8, w[6] & 0xff, w[7] >> 8);
+    }
+    // 64:ff9b:1::/48 local-use NAT64
+    if (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0x0001) return true;
+    // 100::/64 discard-only
+    if (w[0] === 0x0100 && w[1] === 0 && w[2] === 0 && w[3] === 0) return true;
+    // 2001:0000::/32 Teredo
+    if (w[0] === 0x2001 && w[1] === 0) return true;
+    // 2001:db8::/32 documentation (RFC 3849)
+    if (w[0] === 0x2001 && w[1] === 0x0db8) return true;
+    // 2002::/16 6to4 (embedded IPv4 in w[1..2])
+    if (w[0] === 0x2002) {
+      return isPrivateIpv4Octets(w[1] >> 8, w[1] & 0xff, w[2] >> 8);
+    }
+    // fc00::/7 Unique Local Address (ULA)
+    if ((w[0] & 0xfe00) === 0xfc00) return true;
+    // fe80::/10 link-local
+    if ((w[0] & 0xffc0) === 0xfe80) return true;
+    // fec0::/10 deprecated site-local
+    if ((w[0] & 0xffc0) === 0xfec0) return true;
+    // ff00::/8 multicast
+    if ((w[0] & 0xff00) === 0xff00) return true;
+    return false;
+  }
+  return true;
+}
+
+// Inspect the raw authority before WHATWG URL normalization so integer (2130706433), hex (0x7f000001),
+// octal (0177.0.0.1), shorthand (127.1), backslash, and userinfo (@) spoofing are always rejected.
+export function checkRawOriginSyntax(raw) {
+  const s = String(raw || '').trim();
+  if (!s || /[\s\x00-\x1f\x7f\\]/.test(s)) return { code: 'badOrigin' };
+  const m = /^https?:\/\/([^/?#]+)/i.exec(s);
+  if (!m) return { code: 'badOrigin' };
+  const authority = m[1];
+  if (!authority || authority.includes('@')) return { code: 'badOrigin' };
+  let rawHost = authority;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close <= 1) return { code: 'badOrigin' };
+    rawHost = authority.slice(0, close + 1);
+    const rest = authority.slice(close + 1);
+    if (rest && !/^:\d{1,5}$/.test(rest)) return { code: 'badOrigin' };
+  } else {
+    const idx = authority.lastIndexOf(':');
+    if (idx >= 0) {
+      if (authority.indexOf(':') !== idx) return { code: 'badOrigin' };
+      const portStr = authority.slice(idx + 1);
+      if (!/^\d{1,5}$/.test(portStr)) return { code: 'badOrigin' };
+      rawHost = authority.slice(0, idx);
+    }
+    if (!rawHost) return { code: 'badOrigin' };
+    const labels = rawHost.split('.');
+    if (labels.some((l) => !l)) return { code: 'badOrigin' };
+    if (labels.every((l) => NUMERIC_LIKE_LABEL.test(l))) {
+      // Only canonical 4-octet decimal IPv4 (no leading zeros, no hex, no integer/shorthand forms) is valid.
+      if (labels.length !== 4 || !labels.every((l) => CANON_IPV4_LABEL.test(l) && Number(l) <= 255)) {
+        return { code: 'badOrigin' };
+      }
+    } else if (/^(?:0[xX][0-9a-fA-F]+|\d+)$/.test(labels[labels.length - 1])) {
+      return { code: 'badOrigin' };
+    }
+  }
+  return null;
+}
 
 export class LabError extends Error {
   // status: the HTTP status the routes answer with; key: err.lab.<code> (server/i18n.js)
@@ -73,18 +239,36 @@ export function checkCommand(cmd) {
   return null;
 }
 
-// an origin a run may reach (Phase 1–2: loopback only, any port but 3939, no embedded credentials)
-export function checkOrigin(origin) {
+// an origin a run may reach:
+//   - local_repo / local_service (default): loopback only (127.0.0.1 / localhost / ::1), never port 3939, no credentials
+//   - authorized_external: explicit public http(s):// origin only; refuses loopback, private/CGNAT/link-local/metadata/
+//     IPv6 ULA/LL IPs, internal hostnames, port 3939, userinfo, and numeric/octal/hex/shorthand spoofed hosts
+export function checkOrigin(origin, { targetKind = 'local_service' } = {}) {
+  const rawErr = checkRawOriginSyntax(origin);
+  if (rawErr) return rawErr;
   let u;
   try {
-    u = new URL(String(origin || ''));
+    u = new URL(String(origin || '').trim());
   } catch {
     return { code: 'badOrigin' };
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return { code: 'badOrigin' };
   if (u.username || u.password) return { code: 'badOrigin' };
   const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { code: 'badOrigin' };
   if (port === PROD_PORT) return { code: 'prodPort' };
+  if (targetKind === 'authorized_external') {
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (!host) return { code: 'badOrigin' };
+    if (BLOCKED_EXTERNAL_HOSTS.has(host) || BLOCKED_EXTERNAL_SUFFIXES.some((sfx) => host.endsWith(sfx))) {
+      return { code: 'privateTarget' };
+    }
+    if (net.isIP(host)) {
+      return isPrivateOrSpecialIp(host) ? { code: 'privateTarget' } : null;
+    }
+    if (!DNS_HOSTNAME_RE.test(host)) return { code: 'badOrigin' };
+    return null;
+  }
   if (!LOOPBACK.has(u.hostname)) return { code: 'externalNotYet' };
   return null;
 }
@@ -192,8 +376,16 @@ export function normalizeScope(raw, { workspace, track }) {
   // the work folder may not be (in) the app's data folder, and may not hold its key files
   if (inDataFolder(ws) || keyShapeOf(ws)) throw new LabError('keyFile', { detail: 'the work folder is in the data folder' });
   const targetKind = r.targetKind === undefined ? 'local_repo' : r.targetKind;
-  if (targetKind === 'authorized_external') throw new LabError('externalNotYet');
-  if (!['local_repo', 'local_service'].includes(targetKind)) throw new LabError('badScope', { field: 'targetKind' });
+  if (!TARGET_KINDS.includes(targetKind)) throw new LabError('badScope', { field: 'targetKind' });
+  if (targetKind === 'authorized_external') {
+    // No ALWAYS approval is permitted for authorized_external: every run must explicitly approve its Scope Contract.
+    if (r.alwaysAllow !== undefined || r.allowAlways !== undefined || r.persistApproval !== undefined) {
+      throw new LabError('badScope', { field: 'alwaysAllow', detail: 'ALWAYS approval is forbidden for authorized_external' });
+    }
+    if (!r.rateLimit || typeof r.rateLimit !== 'object' || Array.isArray(r.rateLimit) || r.rateLimit.requestsPerMin === undefined) {
+      throw new LabError('needRateLimit');
+    }
+  }
   const list = (v, field) => {
     if (v === undefined) return [];
     if (!Array.isArray(v) || v.length > MAX_PATHS) throw new LabError('badScope', { field });
@@ -226,13 +418,16 @@ export function normalizeScope(raw, { workspace, track }) {
   const allowedOrigins = [];
   const originSeen = new Set();
   for (const o of list(r.allowedOrigins, 'allowedOrigins')) {
-    const bad = checkOrigin(o);
+    const bad = checkOrigin(o, { targetKind });
     if (bad) throw new LabError(bad.code, { origin: String(o).slice(0, 200) });
-    const normalized = new URL(String(o)).origin;
+    const normalized = new URL(String(o).trim()).origin;
     if (!originSeen.has(normalized)) {
       originSeen.add(normalized);
       allowedOrigins.push(normalized);
     }
+  }
+  if (targetKind === 'authorized_external' && allowedOrigins.length === 0) {
+    throw new LabError('needExternalOrigins');
   }
   const { allowedHttpMethods, destructivePolicy } = normalizeHttpMethods(r.allowedHttpMethods, r.destructivePolicy);
   const rateLimit = normalizeRateLimit(r.rateLimit);
@@ -296,6 +491,8 @@ export function normalizeScope(raw, { workspace, track }) {
       `https://localhost:${PROD_PORT}`,
       `http://[::1]:${PROD_PORT}`,
       `https://[::1]:${PROD_PORT}`,
+      'http://169.254.169.254',
+      'https://169.254.169.254',
     ],
     allowedHttpMethods,
     destructivePolicy,
@@ -365,6 +562,7 @@ const deepFreeze = (o) => {
 export function evalDigestOf(contract, digests) {
   const parts = Object.keys(digests || {}).sort().map((k) => `${k}\t${digests[k] || '-'}`);
   parts.push(
+    `targetKind\t${contract.targetKind || 'local_repo'}`,
     `test\t${contract.evaluator.test}`,
     `bench\t${contract.evaluator.bench}`,
     `origins\t${(contract.allowedOrigins || []).slice().sort().join(',')}`,
