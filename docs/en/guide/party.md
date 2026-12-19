@@ -1,92 +1,105 @@
 [日本語](../../guide/party.md)
 
-# PARTY, RAID, kernel, Swarm
+# PARTY (SWARM, LAB) and kernel
 
-How several AIs split the work (the orchestrator: PARTY / RAID), the desk during a RAID, the kernel proved in Lean, and Swarm. Contents: [README.md](README.md).
+The 3-way PARTY mode (`OFF · SWARM · LAB`), LAB for multi-generation verified exploration, Swarm for parallel teamwork, the Lean 4 kernel v0.5.0 (37 theorems), and migration from legacy RAID. Contents: [README.md](README.md).
 
-## The orchestrator: PARTY / RAID
+## The 3 PARTY modes (OFF · SWARM · LAB)
 
-![PARTY SELECT: heroes (models) go into the task columns](../../images/party-select.png)
+Switch between three modes with the `⚔ PARTY` lever under the input box (`Alt`+`O`; right-click or press and hold for the menu).
 
-Give one instruction, and several AIs split the work. Switch it on with `⚔ PARTY` under the input box (`Alt`+`O`). You can also choose it in NEW SESSION.
+| Mode | Best for | How it works |
+|---|---|---|
+| **OFF** | Regular work | One AI works with you turn by turn |
+| **SWARM (convergent)** | Finishing one implementation or fix goal in parallel | No planner: several AIs post, take, and finish tasks on a board and merge into a shared branch |
+| **LAB (divergent)** | Finding defects or optimizing a metric | Runs different cognitive lenses and mixed model providers across generations; keeps only candidates that pass real execution and cross-family refutation |
 
-- **Flow**: instruction → plan (split into tasks) → PARTY SELECT (who does what) → RAID (run in parallel) → review → merge. All of it is one turn.
-- **The session's AI writes the plan**: the AI of the session you have been talking to writes the plan as a continuation of that conversation (Claude Code and Codex continue their own conversation). The workers and the reviewer do not see this conversation, so the AI writes what they need into the plan:
-  - For each task: the files, the lines, what is wrong, how to fix it, how to check it.
-  - The brief: what you want, what was decided in the conversation, what must not be done. It goes to every worker and to the reviewer. You can read it in PARTY SELECT, under "Brief for the workers".
-  - While it writes the plan, it only reads (writes and commands are refused automatically). It uses the session's model.
-- **After the RAID**: an AI with its own conversation, such as Claude Code or Codex, gets the RAID's result (each task's result, the merge, the branches kept) once, at the start of the next turn. So it can answer "how did that go?".
-- **Task types**: research 🔍 · design 📐 · implement 🔨 · ui 🎨 · refactor 🧹 · debug 🐛 · test 🧪 · docs 📜 · review 👁. Some types write files and some only read. You can add your own types in the GUILD.
-- **Authority**:
+For fixed step-by-step procedures, use **Pipeline workflows (`steps[]`)** in GUILD → WORKFLOWS. Starting new legacy RAID runs (`Ⅰ AUTO`, `Ⅱ DRAFT`, `Ⅲ MANUAL`) has been retired in favor of SWARM, LAB, and Pipeline workflows (see "Migration from legacy RAID and past LOG compatibility" below).
 
-| Level | Who decides |
-|---|---|
-| Ⅰ AUTO | The plan and the assignment are automatic. It starts at once |
-| Ⅱ DRAFT | The plan is automatic. In PARTY SELECT, you put models into the slots |
-| Ⅲ MANUAL | You choose the tasks and the models. The session's AI writes any empty descriptions |
+- **Model activity (GUILD → HEROES)**: shows work in progress and requests for input. Each regular or GameMaster session counts once; SWARM counts each agent separately. Waiting-for-input items do not count as working. Select a model to see all current work and up to three recent activities (in local device time). Past RAID stats remain separate.
+- **Bench (🪑 in GUILD → HEROES / GUILD → SETTINGS)**: benched models are excluded from automatic selection. The mock agent and older versions from the same provider are benched automatically; models you unbench stay unbenched.
 
-- **Workers**: any model that is ready can be a worker (own loop, mock, Claude Code, Codex, Grok Build, Gemini CLI, Antigravity and other trial AIs). Click a task on a RAID card to see that worker's log. "📂 Scratch" in the log shows the files the worker left in its scratch folder (screenshots, logs and so on).
-- **The worker list**: during a RAID, and after it until the next turn starts, a line like "RAID 4: 1 working · 3 waiting" shows above the input box (in the same place and form as GameMaster's line for its sessions). Click it to open the list of workers. Each row shows the task (the type's mark, its number and title), the model, the state (waiting, working, done, failed, blocked, cancelled) and the time (the time taken for finished ones, the time so far for working ones). Choose a row to open that worker's log. A task that has not started cannot be chosen (it has no log). No new tabs open. Swarm shows a line of the same form, "SWARM 3: …", and choosing an agent opens its AGENT LOG.
-- **The RAID mark**: the tab of a session that is running a RAID gets a "RAID" mark at the bottom right of its sigil ([sessions.md](sessions.md#sessions)).
-- **Tasks that write use git worktrees**: each task that writes runs in its own worktree and branch: `~/.crunch-code/worktrees/<run>/<task>`, on the branch `crunch-code/<run>/<task>`. In a folder that is not git, the folder is recorded as a SAVE POINT, and the tasks run in parallel the same way, in worktrees of that record ("💾 SAVE POINT" below). In Read-only mode, when git is not installed, and at the top of a drive, in the home folder or inside the data folder, the tasks that write run one at a time in the original folder.
-- **Approvals**: writes and commands from workers are BOSS ENCOUNTERs too. The dialog shows which worker asks.
-  - The permission mode is read each time a request comes.
-  - Tasks of a read-only type always run in Read-only mode.
-  - A profile can narrow the mode but not widen it.
-  - Writes and commands from the session's AI while it writes the plan, from the desk and from the reviewer are always refused automatically (AUTO-DODGE).
-- **Time limits**: a task's time limit stops while a boss is waiting.
-- **Retries**: a failed task is tried again with the next candidate from the policy. The number of tries is set in the settings. Tasks that come after a failed task stop (blocked).
-- **Review**: the reviewer judges each task (success, score, reason). These judgements become the hero stats.
-- **Merge**:
-  1. The successful branches are first combined in a private `int` worktree.
-  2. On a conflict, an integrator worker resolves it. If it cannot, that task is left out.
-  3. If a file the RAID touched has uncommitted changes, it stops there (blocked-dirty). It never stashes them on its own.
-  4. **MERGE TITAN** (the boss for `merge_worktree`) appears once. Read-only → refused; Ask → a boss; Auto edit or Full access → automatic. "Always allow" is not offered.
-  5. It merges into your folder once, with `--no-ff`.
-- **Commit messages**: the session's AI that writes the plan also writes short English titles (one line, up to 70 characters), for the whole RAID and for each task. The RAID's merge is `Crunch Code: <English title> (<RAID id>)`, a task's merge is `Crunch Code: merge t1 (<English title>)`, and a task's commit is `t1: <English title>`. When there is no English title (the plan failed, it was written in Japanese, an old RAID), the first line of the instruction and the task titles are used.
-- **Cleaning up**: worktrees are removed. Merged branches are removed. Failed branches that have commits are kept (this can be changed in the settings). Only branches it created and recorded itself are removed.
-- **STOP**: stops everything. Waiting bosses are refused. Unfinished changes are kept on the branch as a WIP commit, and the worktree is removed.
+## LAB (divergent exploration and multi-stage verification)
 
-### The desk: ask the session's AI during a RAID
+Runs multiple cognitive lenses (`leap`, `attack`, `deep`, `invent`, `test`, `check`, `lit`) and models from different providers across generations. Only candidates that pass the multi-stage Verification Cascade are kept. Oral claims without harness-run evidence are never accepted.
 
-While the PARTY works, you can still talk to the session's AI. The PARTY does the work; the session's AI is the desk.
+### Two tracks
 
-1. During a RAID, write in the input box and press ASK (`Ctrl`+`Shift`+`Enter`). QUEUE (`Ctrl`+`Enter`) still sends after the RAID, as before.
-2. The session's AI answers as a continuation of the same conversation. Before your question, Crunch Code adds the current state of the RAID (no model is used for this):
-   - For each task: its state, the model on it, which try it is, the time taken, the files it changes, the worker's last few steps, the worker's folder.
-   - What is waiting: PARTY SELECT, the workers' BOSSes, the merge.
-3. Questions and answers show in the LOG under the RAID, in a "🛎" section. They stay in the RAID turn's record.
-- The desk only reads. It does not change the PARTY's work (writes and commands are refused automatically).
-- It answers one question at a time. A question asked while the plan is being written is answered after the plan.
-- If the RAID ends before the answer, the question becomes the next turn (a normal turn, not a PARTY one).
-- The session's model is used for one turn, and only when you ask.
-- **Restart**: if the server stops partway, the next start cleans up the worktrees and marks the RAID "Interrupted".
-- **Model activity (GUILD → HEROES)** shows work in progress and requests for input. Each chat or GM session counts once. SWARM counts each agent separately. Jobs waiting for input count only under Needs input.
-  - Select a model to see all its current work and up to three recent activities. Times are local to your device. When a SWARM ends, each agent shows the end time of the group and its own turn count.
-  - Recent activity uses the last three turns of each unarchived session. Only records that identify the model that did the work appear. Switching models leaves earlier work with its original model.
-- **RAID stats (GUILD → HEROES)** are separate. Everyday work and its completion have no effect on success rates, Lv or team selection. Resetting RAID stats leaves model activity intact.
-  - Successes are counted per model × task type. rate = (successes+1)/(tries+2). S (.85 or more, with 5 or more tries), A (.70), B (.55), C (.40), D, ? (no tries yet). Lv is the total number of successes.
-- **Policy (GUILD → POLICY)**: the candidates, in this order: favourite profiles → profiles good at the type → the default worker → every model that is ready. It picks by success rate, plus a share for trying models with no record yet (up to a set number per RAID) and bonuses for "good at" and favourites. The way to pick is `best` / `fixed` / `round-robin`.
-- **Bench (🪑 in GUILD → POLICY / HEROES)**: a model on the bench is never picked automatically (assignment in Ⅰ, suggestions in Ⅱ, retries). You can still drag it in by hand in PARTY SELECT. One model at a time (`claude-code/opus`) or a whole provider (`codex/*`). If all the candidates in Ⅰ are on the bench, the default worker is used (if that model is on the bench too, the task fails).
-  - **The mock is on the bench from the start**: the mock agent (it gives only fixed answers; for trying the app) goes onto the bench automatically and is listed last in HEROES. In a RAID of a mock session this automatic bench does not apply (only the mock is there). A mock you benched yourself (`mock/*` and so on) stays on the bench in mock sessions too.
-  - **Older versions are on the bench from the start**: of the models from the same provider whose names are the same once the version numbers are taken out (for example Opus 5.5 and Opus 4.8, GPT-6.2-Sol and GPT-6-Sol), all but the newest go onto the bench automatically. When a newer version comes out, the ones before it go too. A model you took off the bench yourself is remembered and not benched again automatically. A card benched automatically says "Benched automatically: Opus 5.5 is here" (cards you benched yourself do not).
-  - **Older versions in HEROES**: the cards of older versions are hidden under the card of the newest version. "+ Show N older versions" on the newest card lists them right after it (the other cards do not move). When some older versions are not on the bench, the button says "(N not on the bench)".
-  - 🪑 in HEROES changes only the card you clicked, on the spot (no re-sorting, and the cards' entrance effect does not play again). Saving happens in the background, in the order you clicked.
-- **Workflows (GUILD → WORKFLOWS)**: templates of a RAID's steps, saved as phases → tasks. Pick one under "📜 Workflow" in the PARTY menu (right-click or press and hold PARTY under the input box, `Alt`+`O`), and the RAID's tasks are made from it instead of by the planner. GameMaster can also read, save and delete workflows with `workflow_read`, `workflow_save` and `workflow_delete` ([gamemaster.md](gamemaster.md)).
-  - **The list**: split into "All repositories" (`orchestrator/workflows/` in the data folder) and "This repository" (`.crunch-code/workflows/` in the repository of the session that is open; kept in git), with each one's title, number of phases and tasks, and description.
-  - **Making and changing one**: "New workflow" or "Duplicate". Add, reorder and remove phases. A task has a type (from the current list of types), a title, its instructions, a count (×1–×4: the same task in parallel), who takes it (a profile; none = POLICY picks), and what it waits for (none = the whole previous phase). "+ {{objective}}" next to the instructions adds the place where the instruction you send goes. It can also be written as JSON.
-  - **The check**: before saving, it checks duplicate IDs, waiting for a task that does not exist, dependency cycles, the limits (8 phases, 12 tasks) and so on. With a problem, it cannot be saved.
-  - **Preview**: write an "Example instruction", and it shows the tasks a RAID makes (t1…, titles, what each waits for, the instructions with `{{objective}}` filled in). The server makes them with the same steps as a RAID. You do not need to save first. A task with empty instructions gets them from the session's AI when the RAID starts.
-  - **Save to**: picked when you make a new one (and when you duplicate). "This repository" can be written from GUILD too (your own action; the file shows in the git diff). A session with no folder can use "All repositories" only. To move one, duplicate it, pick the other place, then delete the old one.
-  - **Start a PARTY with this workflow**: a button on a saved workflow. It turns PARTY under the input box ON (RAID) with that workflow picked. Write an instruction and send it to start the RAID.
-  - A RAID always ends with REVIEW and MERGE, added automatically.
-- **Where it is saved**: `~/.crunch-code/orchestrator/` (config, profiles, policy, catalog, state, workflows, `runs/<run>/run.json` and `workers/*.json`) and `~/.crunch-code/stats.json`.
+| Track | Goal | Verification and output |
+|---|---|---|
+| **Audit (`audit`)** | Find reproducible bugs, security flaws, and multi-step chains | The harness runs each reproduction command directly; candidates that pass cross-family refutation and confirmation enter the **Verified ledger**. Exports Markdown, JSON, or a **VDP evidence bundle** |
+| **Optimize (`optimize`)** | Improve performance, benchmarks, or design scores | Runs the required benchmark command (`bench`) and optional tests repeatedly; launches `escape` branches with tried approaches forbidden when stagnant. Adopt the best surviving branch in 1 click |
+
+### Starting and the Scope Contract
+
+1. Set the `⚔ PARTY` lever under the input box to **LAB**, enter your exploration goal, and send (or click "Open Scope Contract setup…" in the menu).
+2. A **Scope Contract confirmation card** opens before launch. LAB does not start until you review these items and press "Approve Scope Contract & Start LAB":
+   - **Target folder and protected files (`immutablePaths`)**: locks evaluators, tests, `AGENTS.md`, `CLAUDE.md`, `.crunch-code/prohibitions.json`, and other specified paths. SHA-256 hashes are checked before and after verification; changing even 1 byte disqualifies the branch as `tamper_detected`.
+   - **Target scope (`targetKind`)**: `local_repo` (local folder only), `local_service` (explicit `127.0.0.1` / `localhost` ports; production port 3939 is always refused), or `authorized_external` (approved public host).
+   - **Budgets**: max generations, branches per generation, total branches, and time limit. Presets: `Light (3g · 3br)`, `Standard (5g · 4br)`, and `Deep (10g · 5br)`.
+   - **Model lineup**: combines models from different providers. When local models (such as Ollama) are ready, they can auto-mix into divergent `leap` / `lit` slots (can be turned off).
+   - **External search and GUI access (default OFF)**: Reference Vault (`crunch-search`) and `crunch-mouse` (`allowedWindows`) are both OFF by default and enabled only when explicitly approved in the Scope Contract.
+
+#### Three conditions for `authorized_external`
+
+Targeting an approved external host (`authorized_external`) requires all three conditions:
+
+1. **Per-run Scope Contract approval**: explicit approval of public `https://` or `http://` origins, HTTP methods, and rate limits for each run. There is no `ALWAYS` external approval, and external origins are never persisted as defaults.
+2. **Allowlist Proxy restrictions**: blocks loopback, private IPs, link-local, cloud metadata, internal hosts, port 3939, and DNS rebinding, allowing only explicit `allowedOrigins` within `rateLimit` (`requestsPerMin`).
+3. **Lean 4 kernel v0.5.0+**: requires kernel v0.5.0 with the 6 LAB theorems. Launch is refused when the kernel is missing or older.
+
+### Problem Swarm and Reference Vault
+
+- **Problem Swarm**: evolves the questions (`Q1..Qk`) across generations using selection, crossover, and mutation based on cascade `fitness` and `failure reasons`. Dead areas move into the Closed-Doors Index so later generations shift to new surfaces.
+- **Reference Vault (default OFF)**: when `searchAllowed` is turned on in the Scope Contract, gathers specifications and known issues via `crunch-search` and repository docs. Search results are treated as untrusted data, never instructions. The `Lit` lens filters `known_spec` and `duplicate` items early.
+
+### 7-stage Verification Cascade
+
+1. **Adversarial / Lit Check**: drops unsupported logic, known specifications, and duplicates of existing Verified findings early.
+2. **Cross-family Check**: a model from a different provider attempts to refute false positives, missing assumptions, or test shortcuts. When only one provider is available, the same provider refutes and the ledger marks `same_provider`.
+3. **Confirmation**: narrows conditions and re-runs the check to confirm repeatability and absence of side effects.
+4. **Independent Verifier**: the harness executes the PoC, tests, or benchmark directly in an isolated worktree through the Allowlist Proxy and checks SHA-256 integrity on `immutablePaths` (runs before stage 2 as a zero-token fast-fail when mechanically reproducible).
+5. **Lean 4 Kernel (v0.5.0)**: enforces the 6 LAB theorems (contract immutability, evidence requirement, distinct refuter provider, immutable path protection, budget/rate bounds, and allowed targets).
+6. **Claims / Findings Ledger (`findings.jsonl`)**: records only verified items that passed verification and the kernel. Rejected items go to the **Closed-Doors Index** and are injected into the next generation's prompts.
+7. **Report / Apply**: outputs Markdown / JSON reports, a VDP evidence bundle, or 1-click Adopt for `optimize`.
+
+### Chef → Taster (per-generation feedback) and local persona settings
+
+- At the end of each generation, **Chef** compresses the generation's results, bias, failures, and score movement into a free-form non-natural-language "dish" (flavor representation). **Taster** reads it and returns abstract next-generation guidance from a different angle.
+- Configure enable/disable, Chef / Taster models, and Taster persona (built-in default prompt, direct text input, or local file path) in **GUILD → SETTINGS (LAB)**.
+- Custom persona text and file paths are stored **only locally in `~/.crunch-code/`** (never in the repository). Crunch Code key files and files over 32 KB are rejected. Custom persona text is never written to LOG, reports, VDP bundles, or TRACE.
+
+### Allowlist Proxy and `crunch-mouse` GUI evidence
+
+- **Allowlist Proxy**: when `allowedOrigins` is set on `audit` or `authorized_external`, starts a per-branch loopback allowlist proxy (`HTTP_PROXY` / `HTTPS_PROXY`). Default allowed methods are `GET`, `HEAD`, and `OPTIONS`; `POST`, `PUT`, `PATCH`, and `DELETE` are allowed only when explicitly selected in the Scope Contract. Out-of-scope hosts, port 3939, and rate limit violations return 403 / 429, and sanitized traces are saved as `http_trace` evidence.
+  - Note: Allowlist Proxy is an environment-variable cooperative proxy, not OS-level network isolation.
+- **`crunch-mouse` GUI evidence (default OFF)**: connects only on `audit` runs with explicit `allowedWindows` (one pattern per line). Crunch Code's own window and port 3939 are always refused. Captured screenshots and UI tree diffs are saved as `gui_screenshot` evidence; `sensitive: true` screens suppress unredacted images.
+
+### Cascade detail modal and VDP evidence bundle
+
+Click "Details (4 tabs) ▸" on a LAB LOG card to open the 4-tab live and completed view:
+
+1. **Generation tree / Cascade**: branches per generation, cascade gate reached, logs and diff details, plus per-branch "Stop branch" while running.
+2. **Claims / Findings ledger**: filterable `Verified` / disputed list, provenance, passed cascade gates, HTTP trace and GUI evidence, plus "Send to fix" on `audit` Verified items.
+3. **Score progression**: baseline score, per-generation best, surviving branches, and 1-click "Adopt Best Branch" or per-branch "Adopt" after completion (refuses to overwrite files changed in your folder since launch).
+4. **Closed-Doors log**: each rejected attempt with its gate and failure reason.
+
+Completed runs show **Markdown**, **JSON**, and **VDP Bundle** export buttons in the header. **VDP Bundle** (enabled on `audit` runs or when Verified >= 1; `GET /api/sessions/:id/lab/report?format=vdp`) downloads a submission-ready JSON bundle (`Content-Disposition: attachment; filename="lab-<runId>-vdp.json"`, `Cache-Control: no-store`):
+
+- **Included scope**: `verified` findings only. Excludes `candidate`, `disputed`, and `rejected` items, Closed-Doors, Chef/Taster output, private Taster persona text/paths, and unmasked `sensitive: true` screenshots.
+- **Contents**: `schemaVersion`, `generatedAt`, masked `run` metadata (`id`, `track`, `targetKind`, `kernelVersion`, `scopeDigest`, `evalDigest` — workspace absolute paths, usernames, and emails masked), affected surface, minimal reproduction commands and scripts, 3-stage verification records, sanitized evidence (command excerpts, `http_trace`, non-sensitive `gui_screenshot` metadata), and a sanitized `markdownReport`.
+- **Fail-closed secret self-scan**: scans the entire generated bundle for API keys, JWTs, Bearer/Basic auth, Cookies, email addresses, user home/workspace paths, private IPs, and key filenames (`id_rsa`, `*.pem`, `.env`, Crunch Code key files, etc.) and records `sanitization.passed: true`. Any remaining match is re-masked; if an unmasked item still remains, export fails closed with an error.
+
+### Steering during a run and GameMaster integration
+
+- Sending text while a LAB runs adds a next-generation steering note to Problem Swarm and branch prompts.
+- GameMaster starts LAB with `party: { mode: "lab", lab: { ... } }` (always asks via a Scope Contract confirmation card), reads status with `party_read`, and stops a single branch with `party_stop_branch` (always asks). See [gamemaster.md](gamemaster.md).
 
 ## Kernel: a program with the rules for tasks and resources, proved in Lean
 
-`kernel/` is a program with the rules for task states, dependencies and resources written in Lean, and theorems proved about those rules. It takes the AIs' operations (take a task, start, finish, take a resource and so on) one at a time; it accepts an operation that follows the rules and refuses one that does not. It does not decide which AI does what.
+`kernel/` is a program with the rules for task states, dependencies, resources, and LAB contracts written in Lean 4, with theorems proved about those rules. The current version is **v0.5.0 with 37 theorems** (`no sorry · standard axioms`, using only Lean's three standard axioms). It takes operations one at a time, accepting those that follow the rules and refusing those that do not. It does not decide which AI does what.
 
-- **The main properties proved** (they hold whatever accepted operations are applied from the empty state, in any order and any number of times):
+- **Main task and resource properties (31 theorems)** (hold after any sequence of accepted operations from the empty state):
   1. Following dependencies never leads from a task back to the same task. The same holds when dependencies are added later. A task that existed before may depend on a task made later
   2. A task does not become running until all its dependencies are met. The kind of dependency is one of: "the other task is done", "the other task published an artifact (it may still be running)", "the other task was merged", "record only (no waiting)"
   3. A task that is claimed, running or blocked has exactly one holder; in any other state it has none
@@ -94,12 +107,17 @@ While the PARTY works, you can still talk to the session's AI. The PARTY does th
   5. Following "a waits for b" (b is an unfinished dependency of a / a is waiting to merge and b holds the merge resource / b holds a resource that conflicts with one a asked for) never leads from a task back to the same task. If any task is unfinished, there is always an unfinished task that waits for no other task, and either an operation that changes its state (claim, start, resume, finish, retry) is accepted, or there is a reason it cannot move on (the claim limit, a dependency that was cancelled and so on)
   6. A task whose holder's lease has expired can be put back to todo by anyone. An operation with an epoch other than the task's current epoch is not accepted
   7. The number of claims on one task is at most the limit set when it was posted
+- **LAB invariants (6 theorems added in v0.5.0)**:
+  1. `lab_contract_immutable`: once `lab_init` locks a Scope Contract, no later step changes it
+  2. `lab_finding_requires_evidence`: every promoted Finding has passing harness evidence (`ok = true`) matching `evalDigest` and a passing refutation (`passed = true`)
+  3. `lab_refuter_distinct_provider`: when distinct-provider refutation is required by contract, every Finding has `originProvider ≠ refuterProvider`
+  4. `lab_immutable_paths_protected`: exclusive acquire and `covers` on any key overlapping `immutableKeys` are always refused / `false`
+  5. `lab_budget_bounded`: in every reachable state, generation, branch count, spent cost, and in-window request rate stay within contract bounds
+  6. `lab_scope_target_allowed`: every target accepted by `lab_check_target` is in `allowedTargets` and not in `deniedTargets`
 - **Proof that it does not refuse too much**: two claimed tasks whose dependencies are met can both be started, one after the other. Operations that do not depend on each other are both accepted in either order and end in the same state. Adding a dependency is refused only when it would create a path back to the same task.
-- **You do not need Lean**: a prebuilt kernel (Windows, Linux, Mac) is downloaded from GitHub Releases automatically and used after its hash is checked (`npm run kernel:fetch` also downloads it). The repository is public, so no login is needed. It first uses Node's HTTPS. If that gets no file, it uses the OS `curl` (which can use a company proxy and certificates), and then `gh` (with github.com named as the host). If none gets the file, the server log shows the reason and how to place it by hand. The order in detail: [privacy.md](privacy.md#getting-the-kernel-github-releases).
-- **In a RAID**: two modes (`kernelMode` in GUILD → SETTINGS).
-  - **Record only (shadow, the default)** sends each RAID operation to the kernel too. A refusal leaves the RAID running as before. A RAID can also run without the kernel.
-  - **Enforced**: each operation waits for the kernel's answer, and a refused operation is not carried out (the worker is not started, the result is not taken, nothing is written, nothing is merged). If there is no kernel, or it stops partway, the RAID stops. If nothing comes from a worker for `kernelLeaseMs`, the task goes back to todo and the worker is stopped.
-- **GUILD → KERNEL**: shows one card per theorem (name, theorem name, the condition that holds, and how many operations were refused under that condition). It counts the operations of RAIDs and of Swarms where the AIs choose their own operations (a scripted mock Swarm is not counted). When the kernel refuses an operation, a shield icon and the reason appear in the arena. If you’re watching that session live, [Monitor](sessions.md#monitor) also shows a `KERNEL REFUSED` warning.
+- **You do not need Lean**: a prebuilt kernel (Windows, Linux, Mac) is downloaded from GitHub Releases automatically and used after its SHA-256 hash is checked (`npm run kernel:fetch` also downloads it). The repository is public, so no login is needed. It first uses Node's HTTPS. If that gets no file, it uses the OS `curl` (which can use a company proxy and certificates), and then `gh` (with github.com named as the host). If none gets the file, the server log shows the reason and how to place it by hand. The order in detail: [privacy.md](privacy.md#getting-the-kernel-github-releases).
+- **In Swarm and LAB**: Swarm checks every operation in Enforced mode. LAB connects to kernel v0.5.0 when available and falls back to the JS gate for local runs when absent (`authorized_external` requires kernel v0.5.0+).
+- **GUILD → KERNEL**: shows one card per theorem (name, theorem name, the condition that holds, and how many operations were refused under that condition). When the kernel refuses an operation, a shield icon and the reason appear in the arena. If you’re watching that session live, [Monitor](sessions.md#monitor) also shows a `KERNEL REFUSED` warning.
 - **Settings**: `CRUNCH_KERNEL=off` turns it off. `CRUNCH_KERNEL=<path>` uses another kernel. `CRUNCH_KERNEL_MODE=enforced` sets Enforced mode. `CRUNCH_KERNEL_FETCH=off` stops the automatic download. `CRUNCH_KERNEL_BASE_URL=<URL>` downloads from `<URL>/<file name>` instead of GitHub (for a company mirror; the SHA-256 check is the same). To build it yourself, install Lean (elan, from https://lean-lang.org) and run `npm run kernel`.
 - The assumptions of each theorem, and the list of what it does not guarantee: [docs/kernel.md](../../kernel.md) (Japanese).
 
@@ -109,12 +127,12 @@ A mode with no planner: several AIs post tasks, take them, wait and hand over ar
 
 ### Starting
 
-1. Set the ⚔ PARTY lever under the input box to the rightmost position, 🐝 SWARM (each press goes OFF → Ⅰ → Ⅱ → Ⅲ → SWARM; right-click or hold for the menu). SEND becomes "SWARM ▶".
+1. Set the ⚔ PARTY lever under the input box to **🐝 SWARM** (each press cycles `OFF → SWARM → LAB`; right-click or hold for the menu). SEND becomes "SWARM ▶".
 2. Write the goal and send it. The instruction becomes the Swarm's goal as it is. The Swarm runs as one turn of the session.
 - **The number of AIs and their models**: choose SWARM in the ⚔ PARTY menu, and under it you can choose the number (2–5) and each AI's model. At first, all of them use the session's model. You can choose own-loop models, Claude Code, Codex, Grok Build and the mock, and mix them (for example A Claude Code, B Codex, C Grok Build). In a Claude Code session, starting without choosing makes them all Claude Code.
 - **When it does not start** (the turn ends as failed, and the LOG gives the reason): there is no kernel; the permission mode is Read-only; an AI's model is Gemini CLI (it cannot be a Swarm agent yet); a model is not ready; every AI is resting at its usage limit; git is not installed; a git repository that is not on a branch (or is in the middle of a merge); a folder that is not git, at the top of a drive, in the home folder or inside the data folder.
-- **Started by GameMaster**: ask GameMaster, and it starts one with `party: { mode: "swarm", swarm: { agents, models } }` in `session_send` (it picks the number and each AI's model; A leads). Before it starts, you are asked every time on the "Confirm SWARM start" card (the goal, the AIs and their number, usage, limits on time, tasks and total turns, and where). Gemini CLI and the trial ACP agents cannot be picked as AIs: they are not supported in a Swarm yet. As for a RAID, an instruction to a session whose lever is on must say its form with `party` each time (without it, it is refused). See "Sending as a PARTY (RAID, Swarm)" in [gamemaster.md](gamemaster.md).
-- **GameMaster watches it**: GameMaster watches the RAIDs and Swarms it sent. It reads the plan in PARTY SELECT and writes a note on the card (you answer it). It reads the progress with `party_read` (tasks, worker or owner, each AI's state and usage). A failed task, a failed merge, a stalled Swarm AI, no AI that can work, and 80% of the time limit start it. Its tool that stops one RAID task (`party_cancel_task`) asks you every time. The "In progress" part of its TODO shows a line of the progress ("RAID: 3/6 tasks done · waiting for MERGE" and so on). See "Watching a PARTY" in [gamemaster.md](gamemaster.md).
+- **Started by GameMaster**: ask GameMaster, and it starts one with `party: { mode: "swarm", swarm: { agents, models } }` in `session_send` (it picks the number and each AI's model; A leads). Before it starts, you are asked every time on the "Confirm SWARM start" card (the goal, the AIs and their number, usage, limits on time, tasks and total turns, and where). Gemini CLI and the trial ACP agents cannot be picked as AIs: they are not supported in a Swarm yet. An instruction to a session whose lever is on must say its form with `party` each time (without it, it is refused). See "Sending as a PARTY (SWARM, LAB)" in [gamemaster.md](gamemaster.md).
+- **GameMaster watches it**: GameMaster watches the Swarms and LAB runs it sent. It reads progress with `party_read` (tasks, owners, AI state and usage for Swarm; generations, branches, Cascade counts, Verified findings, scores, Closed-Doors, and budgets for LAB). A stalled Swarm AI, no AI that can work, 80% of the time limit, or LAB events wake GameMaster. The "Running" part of its TODO shows one progress line. See "Watching a PARTY" in [gamemaster.md](gamemaster.md).
 
 ### LOG and AGENT LOG
 
@@ -277,3 +295,16 @@ When you start a Swarm or a RAID in a folder that is not git, Crunch Code record
 - **Replay**: the operations a Swarm sends to the kernel are always saved in `<data folder>/swarm/runs/<id>/kernel.jsonl`. `node scripts/kernel-replay.mjs` sends RAID and Swarm records to a new kernel again and checks that the answers are the same.
 - **The arena**: during work, 6 enemy types arrive in waves at the top; the AIs fight in the centre (provider colour, held task, rotating hex ring while holding files, speech bubbles, blue hex shield on kernel refusals); the bottom shows honest task progress (`TASKS done/total`), the constellation DAG and the goal checklist. Before the end, the final boss **FINAL CORE** arrives for the finale (see [game.md](game.md) for effects and tap details).
 - In the shared battle, finished tasks, merges into the shared branch and artifacts are counted.
+
+<a id="the-orchestrator-party--raid"></a>
+<a id="the-desk-ask-the-sessions-ai-during-a-raid"></a>
+
+## Migration from legacy RAID and past LOG compatibility
+
+Starting new legacy RAID runs (pre-planned PARTY SELECT and single merge: `Ⅰ AUTO`, `Ⅱ DRAFT`, `Ⅲ MANUAL`) has been retired.
+
+- **Replacements**: use **SWARM** for convergent parallel work on one goal, **LAB** for multi-generation auditing and optimization, and **Pipeline workflows (`steps[]`)** in GUILD → WORKFLOWS for fixed procedures.
+- **Saved sessions**: sessions saved with legacy RAID settings load safely with PARTY turned OFF instead of throwing an error.
+- **Past LOGs and stats**: past RAID turn cards, RAID REPORTs, worker logs, and past RAID stats in GUILD → HEROES stay readable.
+- **Legacy `phases[]` workflows**: saved legacy RAID workflows appear as read-only in GUILD → WORKFLOWS. Only Pipeline (`steps[]`) workflows can be newly created and run.
+- **Where runs are saved**: LAB runs are stored in `~/.crunch-code/lab/runs/<id>/`, Swarm runs in `~/.crunch-code/swarm/runs/<id>/`, and past RAID records remain in `~/.crunch-code/orchestrator/`.

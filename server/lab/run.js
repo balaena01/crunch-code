@@ -803,6 +803,7 @@ export class LabRun {
         evidenceId: evId,
         reproPath: claim && claim.repro ? claim.repro : '',
         expect: claim && claim.expect ? claim.expect : '',
+        expectExit: normalizeExpectExit(claim && claim.expectExit),
         branchId: id,
       };
       if (!rr.passed) {
@@ -930,6 +931,7 @@ export class LabRun {
             if (narrowedRepro) {
               finding.reproPath = narrowedRepro;
               finding.expect = narrowedExpect;
+              finding.expectExit = narrowedExpectExit;
             }
             finding.checks.confirmation = { ok: true, reason: confirmReason, evidenceId: ev2Id, narrowed: true };
           }
@@ -1082,6 +1084,7 @@ export class LabRun {
       status: this.over ? this.status : 'running',
       endReason: this.endReason || null,
       scopeDigest: this.contract ? this.contract.digest : null,
+      evalDigest: this.contract ? this.contract.evalDigest : null,
       workspace: this.raw ? this.raw.workspace : null,
       budgets: this.raw ? this.raw.budgets : null,
       searchAllowed: !!(this.raw && this.raw.searchAllowed),
@@ -1214,7 +1217,27 @@ export class LabRun {
 
   // the report state (report.js)
   state() {
-    return { id: this.id, goal: this.goal, track: this.track, findings: this.findings, evidence: this.evidence, closedDoors: this.doors.list(), generations: this.generations, branches: this.branches, questions: this.swarm.list(), vault: this.vault.entries.slice(), proxy: this.proxySummary(), baselineScore: this.baselineScore, bestScore: this.bestScore, bestBranchId: this.bestBranchId };
+    return {
+      id: this.id,
+      goal: this.goal,
+      track: this.track,
+      targetKind: this.contract ? this.contract.targetKind : (this.raw ? this.raw.targetKind : 'local_repo'),
+      kernelVersion: this.kernelVersion || null,
+      scopeDigest: this.contract ? this.contract.digest : null,
+      evalDigest: this.contract ? this.contract.evalDigest : null,
+      workspace: this.raw ? this.raw.workspace : null,
+      findings: this.findings,
+      evidence: this.evidence,
+      closedDoors: this.doors.list(),
+      generations: this.generations,
+      branches: this.branches,
+      questions: this.swarm.list(),
+      vault: this.vault.entries.slice(),
+      proxy: this.proxySummary(),
+      baselineScore: this.baselineScore,
+      bestScore: this.bestScore,
+      bestBranchId: this.bestBranchId,
+    };
   }
 
   // the turn's answer: what happened, in the page's language

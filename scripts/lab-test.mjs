@@ -29,7 +29,7 @@ import { probeKernelInfoSync, supportsLabKernel, semverGte } from '../server/ker
 import { Gate, GateRefused, GateDown } from '../server/kernel/gate.js';
 import { replayFile } from './kernel-replay.mjs';
 import { checkLabWindowAccess, isSelfCrunchWindow, saveGuiScreenshotEvidence, readGuiEvidenceImage, summarizeUiTreeDiff } from '../server/lab/mouse.js';
-import { auditReport, evidenceExcerpt } from '../server/lab/report.js';
+import { auditReport, vdpBundle, VDP_BUNDLE_SCHEMA_VERSION, evidenceExcerpt } from '../server/lab/report.js';
 import { ComputerUseHost } from '../server/computer-use-mcp.js';
 import { pickRefuter, familyOf, refutePrompt } from '../server/lab/refuter.js';
 import { parseScore, commandRefusal, matchExpect, runCommand } from '../server/lab/evaluator.js';
@@ -3706,6 +3706,346 @@ console.log('\n[32] Phase 3C: Lean 4 kernel v0.5.0 RPC, LabGate fail-closed, aut
     '32g: locales include authorized_external warnings, cooperative-proxy notice, and err.lab.needKernelV05',
   );
   check(!partyLoc32.includes('消えた') && !i18nSrv32.includes('消えた'), '32g: Japanese UI/server strings avoid the forbidden word');
+}
+
+// ── 33. Phase 4A-2: VDP evidence bundle (unit, fail-closed self-scan, HTTP route, disk fallback, UI) ──
+console.log('\n[33] Phase 4A-2: VDP evidence bundle output');
+{
+  const fakeWs = process.platform === 'win32' ? 'C:\\Users\\alice\\work\\secret-project' : '/home/alice/work/secret-project';
+  const jwt = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwiYWRtaW4iOnRydWV9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+  const apiKey = 'sk-proj-TestSecretKey1234567890abcdef'; // secret-scan: allow
+  const ghTok = 'ghp_1234567890abcdefghij1234567890abcd'; // secret-scan: allow
+  const bearerVal = 'Bearer SuperSecretBearerToken9876543210';
+  const cookieVal = 'Cookie: sessionid=deadbeefcafebabe1234; theme=dark';
+  const emailVal = 'researcher@secret-corp.example';
+  const privIp1 = '192.168.42.19';
+  const privIp2 = '10.20.30.40';
+  const metaIp = '169.254.169.254';
+  const privatePersona = 'PRIVATE_TASTER_PERSONA_NEVER_EXPORT_991122';
+
+  const evMap = new Map();
+  evMap.set('E-001-g1-b1', {
+    id: 'E-001-g1-b1',
+    branchId: 'g1-b1',
+    kind: 'command',
+    harnessExecuted: true,
+    redacted: true,
+    exitCode: 1,
+    commands: [{ command: `node ${fakeWs}/poc.js --token ${apiKey}`, exitCode: 1 }],
+    metrics: { expectExit: 'nonzero', reproduced: true },
+    outputTail: [
+      `DEFECT from ${fakeWs}/src/auth.js`,
+      `Authorization: ${bearerVal}`,
+      `JWT=${jwt}`,
+      `${cookieVal}`,
+      `contact ${emailVal} token=${ghTok}`,
+      `host ${privIp1} / ${privIp2} / ${metaIp}`,
+      `files: id_rsa server.pem .crunch-code/config.json .env.production taster-persona.txt`,
+    ].join('\n'),
+  });
+  evMap.set('E-002-g1-b1-c', {
+    id: 'E-002-g1-b1-c',
+    branchId: 'g1-b1',
+    kind: 'command',
+    harnessExecuted: true,
+    redacted: true,
+    exitCode: 1,
+    commands: [{ command: 'node poc.js', exitCode: 1 }],
+    outputTail: 'DEFECT confirmed cleanly',
+  });
+  evMap.set('E-003-g1-b1-http', {
+    id: 'E-003-g1-b1-http',
+    branchId: 'g1-b1',
+    kind: 'http_trace',
+    harnessExecuted: true,
+    redacted: true,
+    metrics: { total: 2, allowed: 1, denied: 1, deniedByReason: { scopeDenied: 1 } },
+    traces: [
+      { method: 'GET', url: `http://127.0.0.1:4400/admin?email=${emailVal}`, status: 200, allowed: true },
+      { method: 'GET', url: `http://${privIp1}:8080/internal`, status: 403, allowed: false, reason: 'scopeDenied' },
+    ],
+    outputTail: `GET /admin ${cookieVal}`,
+  });
+  evMap.set('E-004-g1-b1-gui-ok', {
+    id: 'E-004-g1-b1-gui-ok',
+    branchId: 'g1-b1',
+    kind: 'gui_screenshot',
+    harnessExecuted: true,
+    redacted: true,
+    mimeType: 'image/png',
+    bytes: 4096,
+    artifactPath: `${fakeWs}/evidence/E-004-g1-b1-gui-ok.png`,
+    metrics: { sensitive: false, imageSuppressed: false, windowTitle: `Admin Panel (${emailVal})`, uiTreeDiff: { added: ['btn1'], changed: [], removed: [] } },
+  });
+  evMap.set('E-005-g1-b1-gui-sensitive', {
+    id: 'E-005-g1-b1-gui-sensitive',
+    branchId: 'g1-b1',
+    kind: 'gui_screenshot',
+    harnessExecuted: true,
+    redacted: true,
+    mimeType: 'image/png',
+    bytes: 8192,
+    artifactPath: `${fakeWs}/evidence/E-005-sensitive.png`,
+    metrics: { sensitive: true, sensitiveRedacted: false, imageSuppressed: false, windowTitle: 'Password Prompt' },
+  });
+  evMap.set('E-006-g1-b1-gui-suppressed', {
+    id: 'E-006-g1-b1-gui-suppressed',
+    branchId: 'g1-b1',
+    kind: 'gui_screenshot',
+    harnessExecuted: true,
+    redacted: true,
+    mimeType: 'image/png',
+    bytes: 0,
+    artifactPath: null,
+    metrics: { sensitive: true, imageSuppressed: true, windowTitle: 'OTP Entry' },
+  });
+
+  const sampleState = {
+    id: 'la1b2c3d4',
+    track: 'audit',
+    targetKind: 'local_service',
+    kernelVersion: '0.5.0',
+    scopeDigest: 'scope-digest-abc123',
+    evalDigest: 'eval-digest-def456',
+    workspace: fakeWs,
+    goal: `Audit auth in ${fakeWs} for ${emailVal}`,
+    generations: [{ gen: 1 }],
+    findings: [
+      {
+        id: 'F-001',
+        branchId: 'g1-b1',
+        title: `Auth bypass via ${privIp1} (${emailVal})`,
+        severity: 'high',
+        state: 'verified',
+        summary: `Leaked ${apiKey} and ${jwt} from ${fakeWs}/auth.js`,
+        targetSurface: `POST /api/admin (${fakeWs}/auth.js)`,
+        reproPath: `node ${fakeWs}/poc.js`,
+        expect: 'DEFECT',
+        expectExit: 'nonzero',
+        evidenceId: 'E-001-g1-b1',
+        extraEvidenceIds: ['E-003-g1-b1-http', 'E-004-g1-b1-gui-ok', 'E-005-g1-b1-gui-sensitive', 'E-006-g1-b1-gui-suppressed'],
+        provenance: { originBranchId: 'g1-b1', lens: 'attack', originProvider: 'alpha' },
+        checks: {
+          verify: { ok: true, evidenceId: 'E-001-g1-b1' },
+          refutation: { passed: true, verdict: 'holds', refuterProvider: 'beta', sameProvider: false, reason: `Verified independently without ${ghTok}` },
+          confirmation: { ok: true, narrowed: true, evidenceId: 'E-002-g1-b1-c', reason: 'Repeatable under narrowed conditions' },
+        },
+      },
+      {
+        id: 'F-002',
+        branchId: 'g1-b2',
+        title: 'Unverified candidate should not appear',
+        severity: 'critical',
+        state: 'candidate',
+        summary: 'CANDIDATE_ONLY_SECRET_MARKER',
+      },
+      {
+        id: 'F-003',
+        branchId: 'g1-b3',
+        title: 'Disputed false positive should not appear',
+        severity: 'medium',
+        state: 'disputed',
+        summary: 'DISPUTED_ONLY_MARKER',
+      },
+      {
+        id: 'F-004',
+        branchId: 'g1-b4',
+        title: 'Rejected finding should not appear',
+        severity: 'low',
+        state: 'rejected',
+        summary: 'REJECTED_ONLY_MARKER',
+      },
+    ],
+    evidence: evMap,
+    closedDoors: [{ id: 'CD-001', gen: 1, reason: 'refuted_fp', summary: 'CLOSED_DOOR_MARKER_SHOULD_NOT_APPEAR' }],
+    tasting: [{ gen: 1, dish: 'TASTING_DISH_MARKER', feedback: privatePersona }],
+  };
+
+  const b33 = vdpBundle(sampleState, { secrets: [privatePersona] });
+  const rawJson = JSON.stringify(b33);
+  check(b33.schemaVersion === VDP_BUNDLE_SCHEMA_VERSION && b33.kind === 'crunch-code-lab-vdp-bundle' && typeof b33.generatedAt === 'string', '33a: vdpBundle has schemaVersion, kind, generatedAt');
+  check(
+    b33.run.id === 'la1b2c3d4' &&
+    b33.run.track === 'audit' &&
+    b33.run.targetKind === 'local_service' &&
+    b33.run.kernelVersion === '0.5.0' &&
+    b33.run.scopeDigest === 'scope-digest-abc123' &&
+    b33.run.evalDigest === 'eval-digest-def456',
+    '33a: vdpBundle run metadata carries id, track, targetKind, kernelVersion, scopeDigest, evalDigest',
+  );
+  check(b33.findings.length === 1 && b33.findings[0].id === 'F-001', '33b: vdpBundle includes ONLY Verified findings (candidate/disputed/rejected excluded)');
+  check(
+    !rawJson.includes('CANDIDATE_ONLY_SECRET_MARKER') &&
+    !rawJson.includes('DISPUTED_ONLY_MARKER') &&
+    !rawJson.includes('REJECTED_ONLY_MARKER') &&
+    !rawJson.includes('CLOSED_DOOR_MARKER_SHOULD_NOT_APPEAR') &&
+    !rawJson.includes('TASTING_DISH_MARKER') &&
+    !rawJson.includes(privatePersona),
+    '33b: vdpBundle excludes candidate, disputed, rejected, closedDoors, tasting, and private persona',
+  );
+  const vf = b33.findings[0];
+  check(
+    vf.affected && typeof vf.affected.targetSurface === 'string' && vf.affected.targetSurface.includes('POST /api/admin') &&
+    vf.reproduction && vf.reproduction.expect === 'DEFECT' && vf.reproduction.expectExit === 'nonzero' && vf.reproduction.script.includes('#!/usr/bin/env sh') &&
+    vf.verification.verify.ok === true &&
+    vf.verification.refutation.passed === true && vf.verification.refutation.sameProvider === false &&
+    vf.verification.confirmation.ok === true && vf.verification.confirmation.narrowed === true,
+    '33c: vdpBundle finding carries affected, reproduction (reproPath/expect/expectExit/script), and 3-stage verification',
+  );
+  const evKinds = vf.evidence.map((e) => `${e.id}:${e.kind}`);
+  check(
+    vf.evidence.some((e) => e.id === 'E-001-g1-b1' && e.kind === 'command') &&
+    vf.evidence.some((e) => e.id === 'E-002-g1-b1-c' && e.kind === 'command') &&
+    vf.evidence.some((e) => e.id === 'E-003-g1-b1-http' && e.kind === 'http_trace') &&
+    vf.evidence.some((e) => e.id === 'E-004-g1-b1-gui-ok' && e.kind === 'gui_screenshot' && e.artifactName === 'E-004-g1-b1-gui-ok.png'),
+    '33d: vdpBundle includes sanitized command, confirmation, http_trace, and non-sensitive gui_screenshot metadata',
+    evKinds.join(', '),
+  );
+  check(
+    !vf.evidence.some((e) => e.id === 'E-005-g1-b1-gui-sensitive' || e.id === 'E-006-g1-b1-gui-suppressed') &&
+    b33.sanitization.excludedSensitiveImages === 2,
+    '33d: vdpBundle excludes sensitive unmasked and suppressed gui_screenshot evidence',
+    `excludedSensitiveImages=${b33.sanitization.excludedSensitiveImages}`,
+  );
+  const leaks = [
+    apiKey, ghTok, jwt, 'SuperSecretBearerToken9876543210', 'deadbeefcafebabe1234',
+    emailVal, fakeWs, 'C:\\Users\\alice', '/home/alice', privIp1, privIp2, metaIp,
+    'id_rsa', 'server.pem', '.crunch-code/config.json', '.env.production', 'taster-persona.txt',
+  ].filter((needle) => rawJson.includes(needle));
+  check(leaks.length === 0, '33e: vdpBundle has ZERO leaks (API key, JWT, Bearer, Cookie, email, workspace/home path, private IP, key filenames)', leaks.join(', '));
+  check(
+    b33.sanitization &&
+    b33.sanitization.passed === true &&
+    b33.sanitization.redactions > 0 &&
+    b33.sanitization.findingsCount === 1 &&
+    b33.sanitization.excludedFindings === 3 &&
+    typeof b33.markdownReport === 'string' && b33.markdownReport.includes('F-001') &&
+    Array.isArray(b33.reproductionScripts) && b33.reproductionScripts.length === 1,
+    '33f: vdpBundle includes sanitization summary, markdownReport, and reproductionScripts',
+  );
+
+  // 33g: Fail-closed post-build self-scan: re-masks an escaped secret AND throws if an un-maskable leak remains
+  const bReMask = vdpBundle(sampleState, {
+    _mutateBeforeScan: (bundle) => {
+      bundle.run.goal = `${bundle.run.goal} leaked=${apiKey}`;
+    },
+  });
+  check(
+    bReMask.sanitization.passed === true &&
+    bReMask.sanitization.reMasked >= 1 &&
+    !JSON.stringify(bReMask).includes(apiKey),
+    '33g: post-build self-scan catches and re-masks escaped secret',
+  );
+  const failClosedCode = refusal(() =>
+    vdpBundle(sampleState, {
+      _mutateBeforeScan: (bundle) => {
+        Object.defineProperty(bundle.run, 'unmaskable', {
+          enumerable: true,
+          configurable: true,
+          get: () => apiKey,
+          set: () => {},
+        });
+      },
+    }),
+  );
+  check(failClosedCode === 'vdpSanitizationFailed', '33g: post-build self-scan fails closed with LabError vdpSanitizationFailed if leak cannot be masked', String(failClosedCode));
+
+  // 33h: End-to-end LabRun + Taster private persona + HTTP route GET /api/sessions/:id/lab/report?format=vdp + disk fallback
+  const p33dir = makeAuditProject(projDir('vdp-e2e'));
+  const tasterSecret = 'SUPER_PRIVATE_TASTER_PROMPT_TEXT_778899';
+  writePersonaText(tasterSecret, dataDir);
+  try {
+    const t33 = await runLab({
+      workspace: p33dir,
+      track: 'audit',
+      goal: `Audit ${p33dir} for researcher@example.org`,
+      scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 2, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 } }),
+      models: ['alpha/m1'],
+      refuters: ['beta/m2'],
+      tasterConfig: { enabled: true, personaMode: 'text' },
+      driver: mockLabDriver({
+        diverge: ({ branch }) => {
+          if (branch.id === 'g1-b1') {
+            return {
+              files: { 'poc.js': AUDIT_POC },
+              claim: { title: 'verified VDP defect', approachTag: 'vdp-ok', targetSurface: 'app.js:login', repro: 'node poc.js', expect: 'DEFECT', severity: 'high' },
+            };
+          }
+          return {
+            files: { 'poc-fp.js': AUDIT_POC },
+            claim: { title: 'false positive defect', approachTag: 'vdp-fp', targetSurface: 'app.js:other', repro: 'node poc-fp.js', expect: 'DEFECT', severity: 'low' },
+          };
+        },
+        refute: ({ branch }) => (branch.id === 'g1-b1' ? { verdict: 'holds', reason: 'reproduced cleanly' } : { verdict: 'false_positive', reason: 'not a real bug' }),
+        chef: () => ({ dish: 'CHEF_DISH_TOKEN_4455' }),
+        taster: () => ({ feedback: 'Try boundary conditions next' }),
+      }),
+    });
+
+    const host33 = runLab.host;
+    const directVdp = host33.report(t33.s.id, t33.lab.id, 'vdp');
+    check(directVdp.format === 'vdp' && directVdp.runId === t33.lab.id && directVdp.body.sanitization.passed === true, '33h: host.report(..., "vdp") returns sanitized VDP bundle');
+    check(
+      directVdp.body.findings.length === 1 &&
+      directVdp.body.findings[0].title === 'verified VDP defect' &&
+      !JSON.stringify(directVdp.body).includes('false positive defect') &&
+      !JSON.stringify(directVdp.body).includes(tasterSecret) &&
+      !JSON.stringify(directVdp.body).includes('CHEF_DISH_TOKEN_4455') &&
+      !JSON.stringify(directVdp.body).includes('researcher@example.org'),
+      '33h: end-to-end VDP bundle excludes disputed finding, Taster persona, Chef dish, and email',
+    );
+
+    // HTTP route check: Content-Disposition attachment + Cache-Control: no-store
+    const out33 = {};
+    const res33 = { writeHead: (st, h) => Object.assign(out33, { st, h }), end: (b) => (out33.body = b), setHeader() {} };
+    const store33 = { lab: host33, runs: new Map(), get: (id) => ({ id, workspace: p33dir, modelRef: 'alpha/m1' }) };
+    const deps33 = { store: store33, settings: fakeSettings, readJson: async (req) => req.body || {}, sendJson: (r, st, body) => Object.assign(out33, { st, body }) };
+    const u33 = new URL(`http://127.0.0.1/api/sessions/${t33.s.id}/lab/report?run=${t33.lab.id}&format=vdp`);
+    await sessionRoute({ headers: {} }, res33, u33, u33.pathname, 'GET', deps33);
+    const parsed33 = JSON.parse(String(out33.body || '{}'));
+    check(
+      out33.st === 200 &&
+      /application\/json/.test(out33.h['Content-Type']) &&
+      out33.h['Content-Disposition'] === `attachment; filename="lab-${t33.lab.id}-vdp.json"` &&
+      out33.h['Cache-Control'] === 'no-store' &&
+      parsed33.sanitization && parsed33.sanitization.passed === true &&
+      parsed33.findings.length === 1,
+      '33h: GET /api/sessions/:id/lab/report?format=vdp returns attachment JSON with Cache-Control: no-store',
+    );
+
+    // Disk fallback check (after evicting from host.recent)
+    host33.recent.delete(t33.lab.id);
+    const diskVdp = host33.report(t33.s.id, t33.lab.id, 'vdp');
+    check(
+      diskVdp.format === 'vdp' &&
+      diskVdp.body.sanitization.passed === true &&
+      diskVdp.body.findings.length === 1 &&
+      !!diskVdp.body.run.scopeDigest &&
+      !!diskVdp.body.run.evalDigest &&
+      !JSON.stringify(diskVdp.body).includes(p33dir),
+      '33h: host.report(..., "vdp") from disk preserves scopeDigest/evalDigest and masks workspace path',
+    );
+  } finally {
+    clearPersonaText(dataDir);
+  }
+
+  // 33i: UI / locale checks for VDP bundle export button and forbidden word
+  const labUi33 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'lab-ui.js'), 'utf8');
+  const partyLoc33 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'locales', 'party.js'), 'utf8');
+  const i18nSrv33 = fs.readFileSync(path.join(process.cwd(), 'server', 'i18n.js'), 'utf8');
+  check(
+    labUi33.includes("format === 'vdp'") &&
+    labUi33.includes("party.lab.action.exportVdp") &&
+    labUi33.includes("d.track === 'audit' || verifiedCount > 0"),
+    '33i: lab-ui.js adds VDP bundle download button enabled for audit or Verified >= 1',
+  );
+  check(
+    partyLoc33.includes('party.lab.action.exportVdp') &&
+    partyLoc33.includes('party.lab.report.vdpSaved') &&
+    i18nSrv33.includes('err.lab.vdpSanitizationFailed'),
+    '33i: locales include VDP bundle UI and error strings',
+  );
+  check(!partyLoc33.includes('消えた') && !i18nSrv33.includes('消えた'), '33i: Japanese UI/server strings avoid the forbidden word');
 }
 
 // clean-up: the projects this test made, and the LAB records in the test data folder

@@ -89,15 +89,15 @@ AI がモデルの返事を待つ・考える・書く・ツールを使う、�
 <tr>
 <td width="50%" valign="middle">
 
-### PARTY / RAID
+### PARTY（SWARM・LAB）
 
-指示を 1 つ出すと、セッションの AI が計画を書き、複数の AI が手分けして進める。ファイルを書くタスクはそれぞれ自分の git worktree で動き、最後にフォルダへ 1 回だけマージする。
+`⚔ PARTY` レバー（`OFF · SWARM · LAB`）で複数 AI の協働を切り替える。**SWARM** は 1 つの実装ゴールを複数 AI が盤面で分担し、カーネルで全操作を検証する。**LAB** は複数レンズと異プロバイダ混成で多世代探索し、Scope Contract・Problem Swarm・7 段階 Verification Cascade・Chef → Taster・Allowlist Proxy・`crunch-mouse` GUI 証跡・提出用 VDP 証跡バンドルを備える。旧 RAID は SWARM・LAB・Pipeline ワークフローへ移行し、過去の RAID LOG は閲覧互換を維持している。
 
-[RAID の最中に聞く](docs/guide/party.md#窓口-raid-の最中にセッションの-ai-に聞く) · [詳しく →](docs/guide/party.md#オーケストレーター-party--raid)
+[LAB](docs/guide/party.md#lab発散探索と多段階検証) · [Swarm](docs/guide/party.md#swarm) · [詳しく →](docs/guide/party.md#party-の-3-択off--swarm--lab)
 
 </td>
 <td width="50%">
-  <a href="docs/guide/party.md#オーケストレーター-party--raid"><img src="docs/images/feature-party.png" alt="PARTY SELECT。フェーズごとのタスクの列に、ヒーロー（モデル）を入れていく" width="100%" /></a>
+  <a href="docs/guide/party.md#party-の-3-択off--swarm--lab"><img src="docs/images/feature-party.png" alt="PARTY モードの概要" width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -107,13 +107,13 @@ AI がモデルの返事を待つ・考える・書く・ツールを使う、�
 
 GameMaster に頼むと、セッションを作り、指示を送り、見張り、報告を読む。セッションが終わる・失敗する・ユーザーを待つと、GameMaster は自分で起きる。
 
-指示は RAID でも送れる。合うワークフローがあればそれも使い、RAID のワークフローの読み取り・作成・更新・削除もできる。既定では、PARTY SELECT でユーザーがチームを確認してから始まる。登録していないフォルダの仕事なら、そのフォルダを登録する。別の AI に切り替えても、前の会話を引き継ぐ。
+指示は **SWARM** や **LAB** でも送れる。Pipeline ワークフローの実行（`workflow_run`）、`party_read` での進捗確認、`session_tell` での途中介入、`party_stop_branch` での LAB 単一枝停止にも対応する。登録していないフォルダの仕事なら、そのフォルダを登録する。別の AI に切り替えても、前の会話を引き継ぐ。
 
 答えるのは、いつもユーザー。GameMaster が動かすセッションの BOSS・LOOT・スキルの候補は、GameMaster のチャットにカードで出る。BOSS のカードには、GameMaster の見立てが 1〜3 行付く。そのセッションへ移らずに、カードで答える。
 
-フォルダの登録・サーバーの再起動・ワークフローの削除・PARTY の AUTO と SWARM は、どのモードでも毎回確認する。セッションの削除は、まとめて 1 回だけ確認する。その ALL を押すと、そのターンが終わるまで、ほかの削除も確認せずに通す。
+フォルダの登録・サーバーの再起動・ワークフローの削除・LAB の枝停止・SWARM と LAB の開始（Scope Contract 確認カード）は、どのモードでも毎回確認する。セッションの削除は、まとめて 1 回だけ確認する。
 
-[チャットのカード](docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える) · [RAID](docs/guide/gamemaster.md#partyraidswarmで送る) · [詳しく →](docs/guide/gamemaster.md)
+[チャットのカード](docs/guide/gamemaster.md#チャットのカード-待っているものにここで答える) · [PARTY（SWARM・LAB）](docs/guide/gamemaster.md#partyswarmlabで送る) · [詳しく →](docs/guide/gamemaster.md)
 
 </td>
 <td width="50%">
@@ -216,7 +216,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[Crunch Search](docs/guide/extensions.md#crunch-search)**: 設定不要で使える組込み検索。複数ソースのウェブ検索・ページ本文の取得・オフラインの公式開発資料（初期索引 64 件）・論文書誌検索（Crossref）に対応する。許可モード（読み取り専用・毎回確認・自動編集・フルアクセス）に連動し、読み取り専用では外部通信を止め、毎回確認では送信前と AI への共有前にそれぞれ確認カードを出す。
 - **[Crunch Mouse](docs/computer-use.md)**: 物理マウスとフォーカスを奪わない隔離型 GUI 自動操作（Windows 向けを中心に Linux / macOS にも対応。OPTIONS → EXTENSIONS から導入し、既定は OFF）。Lean 4 形式検証カーネルによる監視、キャラ画像つき仮想カーソル、SWARM のエージェント別同時カーソルとウィンドウ排他ロック、許可モード連動、緊急停止に対応する。普段使いの Chrome もそのまま操作でき、リモートデバッグを有効にするとフォーカスを奪わずに操作できる（[Chrome の設定](docs/computer-use.md#chrome-などの-chromium-系ブラウザを操作するとき)）。
 - **[レコードプレーヤー](docs/guide/sessions.md#レコードプレーヤー音楽フォルダ設定とパス保存)**: サーバー PC の音楽フォルダを登録し、2D と ULTIMATE 共通（同じサーバーにつなぐ別端末でも）で再生できる。曲タグ・埋め込みジャケット・お気に入り・再生待ち・自作リスト・M3U に対応し、2D 待機中の ARENA LIVE と酒場の照明が低音に合わせて反応する。
-- **[モニター](docs/guide/sessions.md#モニター)と [HEROES 稼働状況](docs/guide/party.md#オーケストレーター-party--raid)**: TODO の横の「モニター」タブで、開いているセッションの推定出力速度（`tok/s`）とサーバーの CPU・GPU・メモリ・空き容量を表示する。GUILD → HEROES には、通常セッション・GameMaster・SWARM を含めたモデルごとの稼働状況と最近の活動を、RAID 戦績とは別に表示する。
+- **[モニター](docs/guide/sessions.md#モニター)と [HEROES 稼働状況](docs/guide/party.md#party-の-3-択off--swarm--lab)**: TODO の横の「モニター」タブで、開いているセッションの推定出力速度（`tok/s`）とサーバーの CPU・GPU・メモリ・空き容量を表示する。GUILD → HEROES には、通常セッション・GameMaster・SWARM を含めたモデルごとの稼働状況と最近の活動を、過去の RAID 戦績とは別に表示する。
 - **LOG の図・HTML プレビュー・成果物閲覧**: AI の返答にある Mermaid（フローチャート・シーケンス図）とテキスト区間図を SVG で描画し、原文表示とコピーに対応する。ファイル閲覧では静的 HTML をスクリプト・外部通信なしで隔離プレビューでき、GameMaster から配下セッションの成果物も開ける。
 - **[TRACE（Agent Trace Recorder）](docs/trajectory-logging.md)**: ローカル完結・自動マスク付きの AI 行動レコーダー（OPTIONS → TRACE、既定 OFF）。Windows・WSL・MSYS2・Cygwin・URI 形式のパスを同一規則でマスクし、画面での内容レビューと監査通過後のデバッグ・学習向けエクスポート（提供元ポリシーによる自動制限つき）に対応する。
 - **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Grok Build・Antigravity（試用）・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
@@ -228,8 +228,8 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[LOG の作業過程の 1 行折りたたみ](docs/guide/sessions.md#セッション)**: 各ターンの思考・ツール・コマンドを 1 行の「作業過程」にたたみ、指示・作業過程 1 行・最終回答を読みやすく並べる（WORKER LOG は展開したまま）。
 - **[LOG に出る画像と動画](docs/guide/sessions.md#log-に出る画像)**: AI が作った・読んだ画像と動画（`mp4`・`webm`・`mov`、500 MB まで）を LOG に小さく出し、クリックで拡大表示・再生する。
 - **[専用シェル（`crunch-sh`）](docs/guide/start.md#起動)**: Rust 製の専用シェルバイナリ。コマンド実行・並列バッチ・バックグラウンドセッション・禁則ガード・ファイルや画像の処理を速く行う（`node scripts/sh-release.mjs fetch` で取得）。バイナリがない場合や `CRUNCH_SH=off` では Node.js にフォールバックする。
-- **[カーネル](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスクと資源の規則を Lean で書いて証明したプログラム。RAID と Swarm の操作を 1 つずつ確かめる。配布バイナリ（カーネル・`crunch-sh`）は直接 HTTPS を試し、OS の `curl`（プロキシと OS の CA 証明書に対応）と `gh` にフォールバックする。社内ミラー（`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`）も指定でき、すべて SHA-256 で照合する。
-- **[Swarm](docs/guide/party.md#swarm)**: 計画役を置かず、複数の AI がタスクを出す・取る・終える。すべての操作をカーネルが確かめる。通常のサーバー再起動ではブランチと記録を保ち、再起動後に途中から再開できる。
+- **[カーネル（Lean 4 v0.5.0・37 定理）](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスク・資源・LAB 契約の規則を Lean 4 で証明したプログラム（`no sorry · standard axioms`、従来 31 定理＋LAB 不変条件 6 定理 L1〜L6）。配布バイナリ（カーネル・`crunch-sh`）は直接 HTTPS を試し、OS の `curl`（プロキシと OS の CA 証明書に対応）と `gh` にフォールバックする。社内ミラー（`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`）も指定でき、すべて SHA-256 で照合する。
+- **[LAB](docs/guide/party.md#lab発散探索と多段階検証)** と **[Swarm](docs/guide/party.md#swarm)**: Swarm は計画役なしで複数 AI が盤面で分担し、カーネルが全操作を確かめる（通常再起動後に再開可）。LAB は Scope Contract 承認・Problem Swarm・Reference Vault・7 段階 Verification Cascade・Chef → Taster（ローカル専用ペルソナ設定）・Allowlist Proxy・`crunch-mouse` GUI 証跡・`authorized_external` の 3 条件（カーネル v0.5.0 以上必須）・fail-closed 機密スキャン付き VDP 証跡バンドルを備える。
 - **[CRUNCH](docs/guide/sessions.md#会話が長くなったとき-crunch)**: 自前のループの AI で、会話がモデルの上限に近づくと、古いターンを要約 1 つにまとめる。ターンはそのまま続く。`/compact` で、すぐにまとめることもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ 1 行が出る。
 - **[LOG の数式](docs/guide/sessions.md#log-の数式)**: 返答の LaTeX（`$$ … $$`・`$ … $`）を、LOG に数式で出す。PC でもスマホでも、ブラウザが描く。`$5` や `$HOME` は文字のまま出る。
 - **[LOG のリンク](docs/guide/sessions.md#log-のリンク)**: AI の返事の中の URL（http・https）を押すと、新しいタブで開く。コードの中の URL はリンクにしない。

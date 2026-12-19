@@ -265,7 +265,7 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
   //   POST /api/sessions/:id/lab/stop                 → { stopped, run }  the LAB ends after its branches stop
   //   POST /api/sessions/:id/lab/branches/:branchId/stop → { stopped, run, branch } stop one running branch
   //   POST /api/sessions/:id/lab/adopt {run?, branch?} → { status, branch, files } (optimize; the best branch by default)
-  //   GET  /api/sessions/:id/lab/report?run=&format=md|json → Markdown text, or the JSON report (masked)
+  //   GET  /api/sessions/:id/lab/report?run=&format=md|json|vdp → Markdown, JSON, or VDP bundle download (masked)
   //   GET  /api/sessions/:id/lab/evidence/:evId/image?run=  → PNG/JPEG image for gui_screenshot evidence (non-sensitive)
   const lbImg = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/lab\/evidence\/([A-Za-z0-9_-]{1,64})\/image$/);
   if (lbImg && m === 'GET' && store.lab) {
@@ -317,6 +317,17 @@ export async function sessionRoute(req, res, url, p, m, { store, settings, gm, s
     }
     if (sub === 'report' && m === 'GET') {
       const r = labCall(() => store.lab.report(s.id, url.searchParams.get('run') || null, url.searchParams.get('format') || 'md'));
+      if (r.format === 'vdp') {
+        const safeId = /^[A-Za-z0-9_-]{1,32}$/.test(String(r.runId || '')) ? r.runId : 'report';
+        const payload = JSON.stringify(r.body, null, 2);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename="lab-${safeId}-vdp.json"`,
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        });
+        return res.end(payload);
+      }
       if (r.format === 'json') return sendJson(res, 200, r.body);
       res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
       return res.end(r.body);
