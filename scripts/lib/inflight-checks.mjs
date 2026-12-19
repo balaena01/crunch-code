@@ -456,6 +456,11 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
   // request waits, then fails with HTTP 500; every later one answers. Model "down": every request fails with HTTP 500
   // at once (a turn that fails without a word).
   const seen = {};
+  const openRes = new Set();
+  const releaseOpen = () => {
+    for (const r of openRes) if (!r.writableEnded) r.end();
+    openRes.clear();
+  };
   const llm = await llmServer((reqBody, res) => {
     const m = reqBody.model;
     (seen[m] = seen[m] || []).push(reqBody);
@@ -473,6 +478,9 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
     } else if (m === 'down') {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end('{"error":{"message":"down"}}');
+    } else if (m === 'labhold') {
+      openRes.add(res);
+      res.on('close', () => openRes.delete(res));
     } else llmText(res, 'OK');
   });
   llm.held = null;
@@ -484,7 +492,7 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
   };
   const providers = ['inflightllm', 'nokey'];
   try {
-    const reg = await request('PUT', '/api/settings/providers/inflightllm', { label: 'Inflight', baseURL: `http://127.0.0.1:${llm.port}/v1`, apiKey: 'test-key', models: [{ id: 'steer' }, { id: 'failonce' }, { id: 'down' }] });
+    const reg = await request('PUT', '/api/settings/providers/inflightllm', { label: 'Inflight', baseURL: `http://127.0.0.1:${llm.port}/v1`, apiKey: 'test-key', models: [{ id: 'steer' }, { id: 'failonce' }, { id: 'down' }, { id: 'labhold' }] });
     c(reg.status === 200, `the fake endpoint is added as a provider (${reg.status} ${String(reg.body).slice(0, 120)})`);
 
     // ── A. the queue while a turn runs ──
@@ -789,7 +797,7 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       c(!f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read'), 'nothing was told to the running ACP turn: no steer events in its stream');
       f.st.close();
     });
-    await part(c, 'steer: a RAID', async () => {
+    await part(c, 'steer: LAB (and retired RAID)', async () => {
       let hasGit = true;
       try {
         execFileSync('git', ['--version'], { stdio: 'ignore' });
@@ -797,10 +805,10 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
         hasGit = false;
       }
       if (!hasGit) {
-        console.log('  (git not found: the RAID check of prompts sent during a turn is skipped)');
+        console.log('  (git not found: the LAB/RAID check of prompts sent during a turn is skipped)');
         return;
       }
-      const repo = path.join(tmp, 'inflight-raid');
+      const repo = path.join(tmp, 'inflight-lab');
       fs.mkdirSync(repo, { recursive: true });
       const g = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
       g('init', '-q');
@@ -811,38 +819,58 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       fs.writeFileSync(path.join(repo, 'README.md'), '# demo\n');
       g('add', 'README.md');
       g('commit', '-q', '-m', 'init');
-      const S = await create({ workspace: repo, permission: 'edit', orch: { enabled: true, authority: 2 } });
+
+      // Legacy RAID start is retired (HTTP 410 err.orch.raidRetired) and starts no turn
+      const SR = await create({ workspace: repo, permission: 'edit', orch: { enabled: true, authority: 2 } });
+      made.push(SR.id);
+      const retired = await request('POST', `/api/sessions/${SR.id}/turn`, { content: 'Build the login', display: { text: 'Build the login' } }, EN);
+      c(retired.status === 410 && /retired/i.test(retired.body) && !(await metaOf(SR.id)).running, `legacy RAID start is refused with 410 err.orch.raidRetired and leaves the session idle (${retired.status} ${retired.body.slice(0, 120)})`);
+
+      // Live LAB turn: POST /steer adds a next-generation note (mode 'lab'), POST /queue still queues,
+      // TELL NOW on a queued text row goes to LAB, and TELL NOW on a queued row with attachments stays queued (409 err.queueSteerFiles)
+      const S = await create({ workspace: repo, permission: 'edit', modelRef: 'inflightllm/labhold' });
       made.push(S.id);
-      const r = await startTurn(S.id, 'Build the login [tasks: research, implement*2, review]');
-      const gate = await until(async () => {
-        const m = await metaOf(S.id);
-        return !!(m.pending && m.pending.kind === 'party');
-      }, 30000);
+      const r = await request('POST', `/api/sessions/${S.id}/lab`, {
+        goal: 'Audit inflight steer',
+        track: 'audit',
+        models: ['inflightllm/labhold'],
+        refuters: ['inflightllm/labhold'],
+        autoLocal: false,
+        scope: {
+          approved: true,
+          targetKind: 'local_repo',
+          budgets: { maxGenerations: 2, branchWidth: 1, maxTotalBranches: 4, timeLimitMin: 5, stagnationLimit: 2 },
+        },
+      });
+      const active = await until(async () => {
+        const m0 = await metaOf(S.id);
+        return m0.runKind === 'lab' && m0.canSteer === true && m0.steerKind === 'lab' && openRes.size > 0;
+      }, 20000);
       const m = await metaOf(S.id);
       const f = follow(S.id);
-      // a RAID has no inbox: POST /steer goes to the desk (the session's own agent answers; server/sessions.js
-      // askDesk), POST /queue still waits for after the RAID
-      const told = 'how is the RAID going?';
+      const told = 'focus on auth boundary';
       const sr = await steer(S.id, told);
-      const q = await queue(S.id, 'a queued prompt for after the RAID');
-      const answered = await until(() => f.evs.some((e) => e.type === 'desk.end'), 20000);
-      c(r.status === 202 && gate && m.runKind === 'orch' && m.canSteer === true && m.steerKind === 'desk' && sr.status === 200 && sr.json.mode === 'desk' && q.json.mode === 'queued' && (await metaOf(S.id)).queue.length === 1 && answered && f.evs.some((e) => e.type === 'desk.ask' && e.text === told), `a RAID turn: canSteer is true with steerKind "desk", POST /steer goes to the desk and is answered there, POST /queue still queues (canSteer ${m.canSteer} ${m.steerKind}, ${sr.status} ${J(sr.json)}, kind ${m.runKind})`);
-      // a queued row told now during a RAID goes the same way (the desk); one with attachments stays queued (the desk
-      // reads text only)
-      const asked = 'which files did the party touch?';
+      const srFiles = await request('POST', `/api/sessions/${S.id}/steer`, FILES);
+      const q = await queue(S.id, 'a queued prompt for after the LAB');
+      const noted1 = await until(() => f.evs.some((e) => e.type === 'lab.note' && e.text === told), 10000);
+      c(r.status === 202 && active && m.runKind === 'lab' && m.canSteer === true && m.steerKind === 'lab' && sr.status === 200 && sr.json.mode === 'lab' && sr.json.n === 1 && srFiles.status === 409 && q.json.mode === 'queued' && (await metaOf(S.id)).queue.length === 1 && noted1, `a LAB turn: canSteer is true with steerKind "lab", POST /steer adds a lab.note (rejecting files with 409), POST /queue still queues (canSteer ${m.canSteer} ${m.steerKind}, ${sr.status} ${J(sr.json)}, files ${srFiles.status}, kind ${m.runKind})`);
+
+      const asked = 'check edge cases next gen';
       const qd = await queue(S.id, asked);
       const qf = await request('POST', `/api/sessions/${S.id}/queue`, FILES);
       const sd = await request('POST', `/api/sessions/${S.id}/queue/${qd.json.item.id}/steer`, {});
       const sf = await request('POST', `/api/sessions/${S.id}/queue/${qf.json.item.id}/steer`, {});
       const sfEn = await request('POST', `/api/sessions/${S.id}/queue/${qf.json.item.id}/steer`, {}, EN);
       const mq = await metaOf(S.id);
-      const deskAsked = await until(() => f.evs.some((e) => e.type === 'desk.ask' && e.text === asked), 10000);
-      c(sd.status === 200 && sd.json.mode === 'desk' && deskAsked && sf.status === 409 && /添付（2 件）は渡せません/.test(sf.json.error) && sfEn.status === 409 && /not the 2 attachment/.test(sfEn.json.error) && mq.queue.length === 2 && mq.queue[1].id === qf.json.item.id, `during a RAID, TELL NOW on a queued row asks the desk; a row with attachments stays queued with 409 err.queueSteerFiles (${sd.status} ${J(sd.json)}, ${sf.status} ${sf.json && sf.json.error})`);
+      const noted2 = await until(() => f.evs.some((e) => e.type === 'lab.note' && e.text === asked), 10000);
+      c(sd.status === 200 && sd.json.mode === 'lab' && sd.json.n === 2 && noted2 && sf.status === 409 && /添付（2 件）は渡せません/.test(sf.json.error) && sfEn.status === 409 && /not the 2 attachment/.test(sfEn.json.error) && mq.queue.length === 2 && mq.queue[1].id === qf.json.item.id, `during a LAB turn, TELL NOW on a queued row adds a lab.note; a row with attachments stays queued with 409 err.queueSteerFiles (${sd.status} ${J(sd.json)}, ${sf.status} ${sf.json && sf.json.error})`);
+
       await abort(S.id);
+      releaseOpen();
       const ended = await idle(S.id, 30000);
       await sleep(1000);
       const d = await detail(S.id);
-      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 2 && !d.session.running && d.session.canSteer === true, `STOP on the RAID keeps the queued prompts, sends nothing, the RAID stream has no steer events, and with no turn running canSteer follows the model again (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting, canSteer ${d.session.canSteer})`);
+      c(ended && !f.evs.some((e) => e.type === 'steer' || e.type === 'steer.read') && d.turns.length === 1 && d.turns[0].outcome === 'aborted' && d.session.queue.length === 2 && !d.session.running && d.session.canSteer === true, `STOP on the LAB keeps the queued prompts, sends nothing, the LAB stream has no steer events, and with no turn running canSteer follows the model again (${J(d.turns.map((t) => t.outcome))}, ${d.session.queue.length} waiting, canSteer ${d.session.canSteer})`);
       f.st.close();
     });
 
@@ -935,6 +963,7 @@ export async function inflightServerChecks({ check, request, sse, sleep, tmp, da
       c(toGrok.json.canSteer === false && listed && listed.canSteer === false && back.json.canSteer === true, `switching the model of a session switches canSteer, in the answer and in the session list (${toGrok.json.canSteer}, ${listed && listed.canSteer}, ${back.json.canSteer})`);
     });
   } finally {
+    releaseOpen();
     for (const id of made) await cleanup(id);
     for (const p of providers) await request('DELETE', `/api/settings/providers/${p}`);
     llm.close();
