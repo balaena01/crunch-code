@@ -915,6 +915,7 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
     headLeft.append(
       icEl('lab'),
       el('b', '', 'LAB'),
+      el('span', 'lab-badge warn', t('party.lab.badge.preview')),
       el('span', `lab-badge track-${d.track === 'optimize' ? 'optimize' : 'audit'}`, d.track === 'optimize' ? 'OPTIMIZE' : 'AUDIT'),
       el('span', 'lab-badge', `Gen ${d.gen || 0}/${d.maxGen || 0}`),
       el('span', `lab-badge st-${d.over ? 'done' : 'run'}`, d.over ? t('party.lab.state.over') : t('party.lab.state.running')),

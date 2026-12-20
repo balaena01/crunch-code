@@ -1,8 +1,8 @@
-// The trial ACP agents (server/harness/acp-list.js) as harness modules: the same shape as gemini.js and grok.js
+// The ACP agents (server/harness/acp-list.js) as harness modules: the same shape as gemini.js and grok.js
 // (ID, LABEL, INSTALL_HINT, LOGIN_METHODS, CAPS, status, login, logout, listModels, runTurn, usage?), made from one
 // line each. Their turns run through server/harness/acp.js like Gemini CLI's and Grok Build's.
 // Added for each one:
-//   TRIAL    true: shown with a "trial" mark (acp-list.js `checked` says which one was tried with its real CLI)
+//   TRIAL    true for trial agents (shown with a "trial" mark); false for promoted regular harnesses (Antigravity)
 //   MISSING  what does not work with it yet, for the screens: 'usage' (no official way read), 'steer' (an instruction
 //            sent while a turn runs waits for the next turn), 'crunch' (its compaction is not shown in the LOG),
 //            'crunchAuto' (only its /compact is shown: its own automatic compaction sends no notice), 'equip' (the
@@ -247,7 +247,7 @@ export function acpHarness(def) {
     LABEL,
     INSTALL_HINT: IS_WIN ? def.install.win : def.install.other,
     LOGIN_METHODS,
-    TRIAL: true,
+    TRIAL: def.trial !== false,
     CHECKED: def.checked || null,
     MISSING: missing,
     HELPER: helper,

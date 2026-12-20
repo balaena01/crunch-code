@@ -1,4 +1,4 @@
-// External harnesses (Claude Code, Codex, Grok Build, the trial ACP agents of acp-list.js: Antigravity, OpenCode …,
+// External harnesses (Claude Code, Codex, Grok Build, Antigravity, the trial ACP agents of acp-list.js: OpenCode …,
 // and Gemini CLI) as model providers.
 //   - MODULES is the order of every harness list on screen (OPTIONS, SETUP, the model menus, PARTY SELECT).
 //     Gemini CLI is last: since 2026-06 it no longer accepts a personal Google sign-in (API key only), and
@@ -42,7 +42,7 @@ function providerSig(s) {
 export class HarnessRegistry {
   constructor(modules = MODULES) {
     this._modules = modules;
-    this.state = new Map(modules.map((m) => [m.ID, { id: m.ID, label: m.LABEL, installHint: m.INSTALL_HINT, loginMethods: m.LOGIN_METHODS.map((x) => x.id), ...(m.TRIAL ? { trial: true, missing: m.MISSING || [], helper: m.HELPER !== false, checked: m.CHECKED || null, backstage: m.BACKSTAGE || null } : {}), checking: false, checkedAt: 0, installed: null, loggedIn: false, version: '', account: null, models: [], error: null }]));
+    this.state = new Map(modules.map((m) => [m.ID, { id: m.ID, label: m.LABEL, installHint: m.INSTALL_HINT, loginMethods: m.LOGIN_METHODS.map((x) => x.id), ...(m.TRIAL ? { trial: true, missing: m.MISSING || [], helper: m.HELPER !== false, checked: m.CHECKED || null, backstage: m.BACKSTAGE || null } : m.BACKSTAGE ? { backstage: m.BACKSTAGE } : {}), checking: false, checkedAt: 0, installed: null, loggedIn: false, version: '', account: null, models: [], error: null }]));
     this.pending = new Map();
     this.listeners = new Set();
   }

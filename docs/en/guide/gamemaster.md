@@ -81,7 +81,7 @@ GameMaster can send a PARTY turn (SWARM or LAB) to another session. How a PARTY 
 | mode | PARTY kind | What happens | Permission |
 |---|---|---|---|
 | `swarm` | SWARM | Several AIs share one implementation goal on a board with no planner | Asked every time |
-| `lab` | LAB | Multi-generation divergent exploration with lenses, cross-family refutation, and Verification Cascade | Asked every time (Scope Contract confirmation card) |
+| `lab` | LAB (Preview) | Multi-generation divergent exploration with lenses, cross-family refutation, and Verification Cascade (preview feature in development) | Asked every time (Scope Contract confirmation card) |
 | `off` | none | A normal turn (the lever goes off) | As "Act" |
 
 - **LAB options (`party.lab`)**: `{ track, models, localModels, evaluator, scope, maxGenerations, branchWidth, timeLimitMin }`.

@@ -1,11 +1,13 @@
-// The ACP agents Crunch Code drives as harnesses on trial: one line each (server/harness/acp-agents.js makes a harness
+// The ACP agents Crunch Code drives as harnesses: one line each (server/harness/acp-agents.js makes a harness
 // module of each line; server/harness/acp.js runs their turns). Data only: no imports, so server/settings.js and
 // the test scripts can read the ids.
-// Each line was read in the agent's own docs (docs/internal research 2026-12-04), not tried with the real CLI:
-// every one is shown with a "trial" mark, and the turn, the BOSS and the model choice are checked with the fake
-// ACP CLI only (scripts/fixtures/fake-acp.mjs).
+// Antigravity (`trial: false`) is a regular supported harness checked with the real CLI. The other lines were read
+// in each agent's own docs (docs/internal research 2026-12-04), not tried with the real CLI: they are shown with a
+// "trial" mark, and their turns, BOSS and model choice are checked with the fake ACP CLI only
+// (scripts/fixtures/fake-acp.mjs).
 //   id        the provider id (models are "<id>/<model>"): lowercase letters and "-", 2–20 characters
 //   label     the name on the screen
+//   trial     false: regular supported harness (no trial mark); omitted / true: shown with a "trial" mark
 //   bin       the command looked for on PATH and in the installers' folders (bins: more names, tried after it);
 //             CRUNCH_<binEnv> points at another file (the tests: the fake ACP CLI)
 //   dirs      more folders its installer puts the command in (%NAME% is an environment variable)
@@ -41,6 +43,7 @@ export const ACP_AGENTS = [
   {
     id: 'antigravity',
     label: 'Antigravity',
+    trial: false,
     bin: 'agy',
     binEnv: 'ANTIGRAVITY_BIN',
     dirs: ['%LOCALAPPDATA%/agy/bin'],

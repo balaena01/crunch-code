@@ -112,8 +112,8 @@ export async function acpAgentsUnitChecks({ check }) {
     const copilot = await ax.acpHarnessOf('copilot').listModels();
     check(copilot.length === 1 && copilot[0].id === 'default', 'an agent with no model list command has only its own default');
     const oc = ax.acpHarnessOf('opencode');
-    check(ag.CAPS.helper !== false && ag.HELPER && !ax.ACP_HARNESSES.some((h) => h.CAPS.helper === false) && ag.CAPS.acp && ag.TRIAL && J(ag.MISSING) === J(['crunchAuto']) && J(oc.MISSING) === J(['usage', 'steer', 'crunch', 'equip']),
-      `no trial agent is kept out of Crunch Code's own jobs; Antigravity misses only the line of its automatic compaction, the others list usage, steer, the CRUNCH line and equipment (${J(ag.MISSING)} / ${J(oc.MISSING)})`);
+    check(ag.CAPS.helper !== false && ag.HELPER && !ax.ACP_HARNESSES.some((h) => h.CAPS.helper === false) && ag.CAPS.acp && ag.TRIAL === false && oc.TRIAL === true && ax.ACP_HARNESSES.filter((h) => h.TRIAL).length === 10 && J(ag.MISSING) === J(['crunchAuto']) && J(oc.MISSING) === J(['usage', 'steer', 'crunch', 'equip']),
+      `Antigravity is promoted out of trial while the other 10 ACP agents stay trial; no ACP agent is kept out of Crunch Code's own jobs (${J(ag.MISSING)} / ${J(oc.MISSING)})`);
     check(ag.CAPS.steer === true && ag.CAPS.equip === true && ax.ACP_HARNESSES.filter((h) => h.CAPS.steer || h.CAPS.equip).length === 1,
       'Antigravity takes instructions during a turn and the session\'s equipment (tried with the real agy); no other trial agent does yet');
     const { canBackstage, autoOrder } = await import('../../server/backstage.js');
@@ -155,17 +155,18 @@ export async function acpAgentsServerChecks({ check, request, sessionTurn, sleep
   }
   const mine = hx.filter((h) => ids.includes(h.id));
   const agh = mine.find((h) => h.id === 'antigravity') || {};
-  check(mine.length === ids.length && mine.every((h) => h.trial && h.installed && h.loggedIn && Array.isArray(h.missing) && h.installHint && h.helper === true) && mine.filter((h) => h.id !== 'antigravity').every((h) => h.missing.includes('steer') && h.backstage === null) && J(agh.missing) === J(['crunchAuto']) && agh.backstage === 'chosen' && agh.checked === '1.5.23' && mine.filter((h) => h.checked).length === 1,
-    `every trial agent is listed as a trial harness, installed (the fake) and signed in, with what it misses; Antigravity misses only its automatic compaction's line and is a backstage model when chosen (${J(mine.map((h) => [h.id, h.installed, h.loggedIn, h.helper, h.backstage]))})`);
-  check(!hx.some((h) => ['claude-code', 'codex', 'grok', 'gemini'].includes(h.id) && h.trial), 'Claude Code, Codex, Grok Build and Gemini CLI carry no trial mark');
+  const trialMine = mine.filter((h) => h.id !== 'antigravity');
+  check(mine.length === ids.length && mine.every((h) => h.installed && h.loggedIn && h.installHint) && !agh.trial && agh.backstage === 'chosen' && trialMine.length === 10 && trialMine.every((h) => h.trial && Array.isArray(h.missing) && h.missing.includes('steer') && h.helper === true && h.backstage === null),
+    `Antigravity is listed as a regular harness (backstage chosen, no trial flag), and the other 10 ACP agents stay trial with what they miss (${J(mine.map((h) => [h.id, !!h.trial, h.installed, h.loggedIn, h.backstage]))})`);
+  check(!hx.some((h) => ['claude-code', 'codex', 'grok', 'antigravity', 'gemini'].includes(h.id) && h.trial), 'Claude Code, Codex, Grok Build, Antigravity and Gemini CLI carry no trial mark');
   // the order of every harness list: Claude Code, Codex, Grok Build, Antigravity, the other trial agents, Gemini CLI last
   const order = hx.map((h) => h.id);
   check(J(order) === J(['claude-code', 'codex', 'grok', ...ids, 'gemini']) && ids[0] === 'antigravity', `the harness list runs Claude Code → Codex → Grok Build → Antigravity → the other trial agents → Gemini CLI (${order.join(' ')})`);
   const models = (await request('GET', '/api/models')).json.models || [];
   const groups = [...new Set(models.filter((m) => m.harness).map((m) => m.provider))];
   check(groups.indexOf('antigravity') > groups.indexOf('grok') && groups.indexOf('antigravity') < groups.indexOf('opencode') && (!groups.includes('gemini') || groups[groups.length - 1] === 'gemini'), `the model menu's harness groups keep that order (${groups.join(' ')})`);
-  check(models.some((m) => m.ref === 'antigravity/grok-fake-mini' && m.trial && m.ready && m.harness) && models.some((m) => m.ref === 'copilot/default' && m.trial) && !models.some((m) => m.provider === 'claude-code' && m.trial),
-    `their models are in the model menu with the trial mark (${models.filter((m) => m.trial).length} trial models)`);
+  check(models.some((m) => m.ref === 'antigravity/grok-fake-mini' && !m.trial && m.ready && m.harness) && models.some((m) => m.ref === 'copilot/default' && m.trial) && !models.some((m) => m.provider === 'claude-code' && m.trial),
+    `Antigravity models carry no trial mark while the other ACP agents' models keep it (${models.filter((m) => m.trial).length} trial models)`);
 
   // one turn each: the BOSS, the model, the mode, the arguments
   const said = (t) => t.evs.filter((e) => e.type === 'text.delta').map((e) => e.text).join('');

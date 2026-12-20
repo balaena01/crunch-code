@@ -182,7 +182,7 @@ async function harnessItem(h) {
     const r = await grok.usage();
     return { ...base, ...r, plan: r.plan || base.plan };
   }
-  // a trial ACP agent with a command that prints its quota (Antigravity: `agy usage --json`; acp-agents.js)
+  // an ACP harness with a command that prints its quota (Antigravity: `agy usage --json`; acp-agents.js)
   const ax = acpHarnessOf(h.id);
   if (ax && typeof ax.usage === 'function') {
     const r = await ax.usage();

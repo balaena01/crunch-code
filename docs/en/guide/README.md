@@ -18,7 +18,7 @@ Two things come first in its design: time spent waiting should not feel like wai
 - [sessions.md](sessions.md): new sessions, OPTIONS → MODELS, linked harnesses (and USAGE), what the AI reads, sessions (groups and one-line work fold in the LOG), OPTIONS, ULTIMATE CRUNCH UI MODE and record player, screen language, input, making characters, images and videos in the LOG, links in the LOG, code blocks in the LOG (COPY), quotes in the LOG (COPY), maths in the LOG
 - [gamemaster.md](gamemaster.md): GameMaster (a session that creates, instructs and watches other sessions, and reads, writes and deletes workflows), notices, what it cannot do
 - [approvals.md](approvals.md): permission modes, recording changed files and protected files, approvals (BOSS ENCOUNTER, what ALWAYS covers, cards from other sessions, scratch folders), rules and prohibitions
-- [party.md](party.md): the orchestrator (PARTY / RAID), the desk, the kernel, Swarm
+- [party.md](party.md): PARTY (SWARM, LAB (Preview)), the kernel, and migration from legacy RAID
 - [extensions.md](extensions.md): equipment (MCP servers), skills, [Crunch Search](extensions.md#crunch-search) (built-in search with no setup, and when requests and sharing with the AI are automatic)
 - [game.md](game.md): the incremental parts (Cr, SHOP, RECORDS, GOALS, the shared battle), the ARENA effects, ARENA taps, the player's attacks in a RAID, the big-win effects
 - [privacy.md](privacy.md): where it connects (when, what is sent, how to stop it), what stays on your PC, how to delete it, diagnostics

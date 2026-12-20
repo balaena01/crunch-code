@@ -49,7 +49,7 @@ GUILD → **CHARACTERS** → 「＋ 新しいキャラ」で名前を入れる�
 - **画像生成 AI（工房では「描く AI」）**: GUILD → CHARACTERS の上に、使える AI が出る（HEROES でもペンの印）。
   - Codex: ChatGPT のプランでログインしていれば使える。
   - Grok Build: ログインと SuperGrok / X Premium+ が必要。Grok は JPEG で保存するので、アプリが PNG に変えて取り込む。
-  - Antigravity（試用）: ログインしていれば使える（`agy`）。`generate_image` で描き、JPEG を `~/.gemini/antigravity-cli/brain/<会話の id>/` に保存する。アプリが返事の `FINAL:` の行（ないときはその会話のフォルダの新しい絵）を見つけ、PNG に変えて取り込む。参照画像は添付と、ファイルのパス（`generate_image` の `image_paths`。多くて 3 枚）の両方で渡す。本物の agy 1.5.24 で確かめた（2026-12-04）。
+  - Antigravity: ログインしていれば使える（`agy`）。`generate_image` で描き、JPEG を `~/.gemini/antigravity-cli/brain/<会話の id>/` に保存する。アプリが返事の `FINAL:` の行（ないときはその会話のフォルダの新しい絵）を見つけ、PNG に変えて取り込む。参照画像は添付と、ファイルのパス（`generate_image` の `image_paths`。多くて 3 枚）の両方で渡す。本物の agy 1.5.24 で確かめた（2026-12-04）。
   - Gemini CLI: nanobanana 拡張と Gemini API キーが必要。
 - **AI にさせること**: 絵を描くことと、ファイルを読むことだけ。書き込みはそのキャラのフォルダの中だけで、コマンドやネットは断る。全部許可するフラグは使わない。
 - **置き場所**: データフォルダの `characters/<id>/`（設定・参照画像・raw・比べ用の画像・`assets/`）。作業中のプロジェクトには何も書かない。

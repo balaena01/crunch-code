@@ -81,7 +81,7 @@ GameMaster は、ほかのセッションに PARTY のターン（SWARM か LAB�
 | mode | PARTY の種類 | 動き | 許可 |
 |---|---|---|---|
 | `swarm` | SWARM | 計画役なしで、複数の AI が盤面で 1 つのゴールを分担する | 毎回聞く |
-| `lab` | LAB | 複数レンズ・異プロバイダ反証・多段階検証カスケードで多世代探索する | 毎回聞く（Scope Contract 確認カード） |
+| `lab` | LAB（プレビュー） | 複数レンズ・異プロバイダ反証・多段階検証カスケードで多世代探索する（開発中のプレビュー機能） | 毎回聞く（Scope Contract 確認カード） |
 | `off` | なし | ふつうのターン（レバーを切る） | 「動かす」と同じ |
 
 - **LAB の指定（`party.lab`）**: `{ track, models, localModels, evaluator, scope, maxGenerations, branchWidth, timeLimitMin }`。

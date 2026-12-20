@@ -2,7 +2,7 @@
 //   codex   `codex exec` and its built-in image_gen, in the workspace-write sandbox of the character folder
 //   grok    Grok Build over ACP (server/harness/acp.js) and its image_gen (needs the login with SuperGrok
 //           or X Premium+)
-//   antigravity  Antigravity (`agy acp`, a trial harness) and its generate_image. Checked with agy 1.5.24 on
+//   antigravity  Antigravity (`agy acp`) and its generate_image. Checked with agy 1.5.24 on
 //           2026-12-04: it hands the job to an "Image Generator" subagent (invoke_subagent) that calls generate_image;
 //           neither asks permission in its 'default' mode. The picture is a JPEG saved as
 //           ~/.gemini/antigravity-cli/brain/<ACP session id>/<name>_<number>.jpg. The reply ended with the asked

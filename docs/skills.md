@@ -65,7 +65,7 @@ metadata:
 |---|---|---|
 | `'claude'` | Claude Code | `.claude/skills/` は自分で読む。ほかのスキルは、ターンごとのリンクのフォルダ（下）を `--add-dir` で渡す（Claude Code は、足したフォルダの `.claude/skills/` を読む） |
 | `'roots'` | Codex | `.agents/skills/` は自分で読む。ほかのスキルは、ターンごとのリンクのフォルダの `.claude/skills/` を、app-server の `skills/extraRoots/set` で足す（その process の間だけ。`~/.codex/config.toml` は変えない） |
-| `'text'` | Gemini CLI、Grok Build、試用の ACP AI（Antigravity など） | ACP にスキルを渡す決まりがないので、指示の文に「# Skills (Crunch Code)」の節を足す。1行に1つ、名前・説明・SKILL.md の場所。2,000 文字まで（多いときは、使われた回数の多い順に、説明付き → 名前と場所だけ → 載せない） |
+| `'text'` | Gemini CLI、Grok Build、Antigravity、試用の ACP AI | ACP にスキルを渡す決まりがないので、指示の文に「# Skills (Crunch Code)」の節を足す。1行に1つ、名前・説明・SKILL.md の場所。2,000 文字まで（多いときは、使われた回数の多い順に、説明付き → 名前と場所だけ → 載せない） |
 | `'tool'` | 自前のループ（API のモデル）、モック | 一覧を `<system-reminder>` で渡す（変わったときだけ）。`use_skill` ツールが SKILL.md とファイルの一覧を返す。`file` でスキルのほかのファイルも読める |
 
 - **リンクのフォルダ**: ターンを始めるとき、`<データフォルダ>/skill-links/<セッション>-<時刻>-<乱数>/.claude/skills/<名前>` に、渡すスキルの本物のフォルダへのリンクを作る（Windows はディレクトリのジャンクションで、管理者の権限は要らない。macOS・Linux はシンボリックリンク）。コピーしないので、スキルを直すとそのまま見える。ハーネスが自分で読む場所のスキルと同じ名前は、リンクしない（2つ見えてしまうため）。

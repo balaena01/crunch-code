@@ -2,7 +2,7 @@
 
 # PARTY (SWARM, LAB) and kernel
 
-The 3-way PARTY mode (`OFF · SWARM · LAB`), LAB for multi-generation verified exploration, Swarm for parallel teamwork, the Lean 4 kernel v0.5.0 (37 theorems), and migration from legacy RAID. Contents: [README.md](README.md).
+The 3-way PARTY mode (`OFF · SWARM · LAB`), LAB (Preview) for multi-generation verified exploration, Swarm for parallel teamwork, the Lean 4 kernel v0.5.0 (37 theorems), and migration from legacy RAID. Contents: [README.md](README.md).
 
 ## The 3 PARTY modes (OFF · SWARM · LAB)
 
@@ -12,7 +12,7 @@ Switch between three modes with the `⚔ PARTY` lever under the input box (`Alt`
 |---|---|---|
 | **OFF** | Regular work | One AI works with you turn by turn |
 | **SWARM (convergent)** | Finishing one implementation or fix goal in parallel | No planner: several AIs post, take, and finish tasks on a board and merge into a shared branch |
-| **LAB (divergent)** | Finding defects or optimizing a metric | Runs different cognitive lenses and mixed model providers across generations; keeps only candidates that pass real execution and cross-family refutation |
+| **LAB (divergent, Preview)** | Finding defects or optimizing a metric | Preview feature in development. Runs different cognitive lenses and mixed model providers across generations; keeps only candidates that pass real execution and cross-family refutation |
 
 For fixed step-by-step procedures, use **Pipeline workflows (`steps[]`)** in GUILD → WORKFLOWS. Starting new legacy RAID runs (`Ⅰ AUTO`, `Ⅱ DRAFT`, `Ⅲ MANUAL`) has been retired in favor of SWARM, LAB, and Pipeline workflows (see "Migration from legacy RAID and past LOG compatibility" below).
 
@@ -20,6 +20,8 @@ For fixed step-by-step procedures, use **Pipeline workflows (`steps[]`)** in GUI
 - **Bench (🪑 in GUILD → HEROES / GUILD → SETTINGS)**: benched models are excluded from automatic selection. The mock agent and older versions from the same provider are benched automatically; models you unbench stay unbenched.
 
 ## LAB (divergent exploration and multi-stage verification)
+
+> LAB is a **Preview** feature in development. The UI marks it as Preview in the PARTY menu, Scope Contract, LOG cards, detail modal, and GUILD → SETTINGS. Details and behavior may change in upcoming releases.
 
 Runs multiple cognitive lenses (`leap`, `attack`, `deep`, `invent`, `test`, `check`, `lit`) and models from different providers across generations. Only candidates that pass the multi-stage Verification Cascade are kept. Oral claims without harness-run evidence are never accepted.
 
@@ -66,7 +68,7 @@ Targeting an approved external host (`authorized_external`) requires all three c
 ### Chef → Taster (per-generation feedback) and local persona settings
 
 - At the end of each generation, **Chef** compresses the generation's results, bias, failures, and score movement into a free-form non-natural-language "dish" (flavor representation). **Taster** reads it and returns abstract next-generation guidance from a different angle.
-- Configure enable/disable, Chef / Taster models, and Taster persona (built-in default prompt, direct text input, or local file path) in **GUILD → SETTINGS (LAB)**.
+- Configure enable/disable, Chef / Taster models, and Taster persona (built-in default prompt, direct text input, or local file path) in **GUILD → SETTINGS (LAB (Preview))**.
 - Custom persona text and file paths are stored **only locally in `~/.crunch-code/`** (never in the repository). Crunch Code key files and files over 32 KB are rejected. Custom persona text is never written to LOG, reports, VDP bundles, or TRACE.
 
 ### Allowlist Proxy and `crunch-mouse` GUI evidence

@@ -55,7 +55,7 @@ Claude Code（`claude`）・Codex（`codex`）・Grok Build（`grok`）・Gemini
 - 装備: Grok Build と Gemini CLI には、そのセッションの装備を MCP サーバーとして渡す（入れた値も、その要求の中で渡す）。サーバーはその CLI が起動する。
 - ログイン・ログアウト: カードのボタンで、CLI のログインのコマンドを新しいターミナルで開く。
 - 止め方: その CLI を入れない、またはログインしない。見つからない CLI は動かさない。`CRUNCH_CLAUDE_BIN`・`CRUNCH_CODEX_BIN`・`CRUNCH_GROK_BIN`・`CRUNCH_GEMINI_BIN` で、別の実行ファイルを指せる。
-- **試用の AI**（[sessions.md](sessions.md#試用の-aiacp-で動かすもの)）: Antigravity（`agy`、Google）・OpenCode（`opencode`）・Kilo Code（`kilo`）・Mistral Vibe（`vibe-acp`、Mistral）・GitHub Copilot（`copilot`、GitHub）・Command Code（`cmdc`）・Cline（`cline`）・Goose（`goose`）・Kimi Code（`kimi`、Moonshot）・oh-my-pi（`omp`）・Qwen Code（`qwen`）。入っているものだけ動かす。どれもあなたのログインかキーで、その CLI 自身が自分の会社（またはその CLI で選んだモデルの提供元）と通信する。
+- **Antigravity と試用の AI**（[sessions.md](sessions.md#試用の-aiacp-で動かすもの)）: Antigravity（`agy`、Google・通常対応）と試用の 10 個 — OpenCode（`opencode`）・Kilo Code（`kilo`）・Mistral Vibe（`vibe-acp`、Mistral）・GitHub Copilot（`copilot`、GitHub）・Command Code（`cmdc`）・Cline（`cline`）・Goose（`goose`）・Kimi Code（`kimi`、Moonshot）・oh-my-pi（`omp`）・Qwen Code（`qwen`）。入っているものだけ動かす。どれもあなたのログインかキーで、その CLI 自身が自分の会社（またはその CLI で選んだモデルの提供元）と通信する。
   - 起動時と、モデルの一覧を開いたとき（前の確認から 10 分より古いとき）: 版（`--version`）、ACP の `initialize` と `session/list`（ログイン状態。プロンプトは送らない）、モデルの一覧（Antigravity・OpenCode・Kilo Code は `models`）。
   - ターン: 指示文と会話を、その CLI の ACP に渡す（Crunch Code が足す指示文も入る）。セッションの装備は、Antigravity にだけ渡す（その装備の設定と値。ほかの装備と同じ）。GameMaster をその AI で動かすときは、GameMaster の道具（この PC の Crunch Code の MCP サーバーの URL と、そのターンだけのトークン）を渡す。
   - USAGE: Antigravity だけ `agy usage --json`（Antigravity が Google からプランの使用量を読む。プロンプトは送らない）。ページを開いたときと、サーバーの自動記録で 30 分に 1 回。

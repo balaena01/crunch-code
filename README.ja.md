@@ -7,7 +7,7 @@
   <a href="docs/guide/start.md"><img src="https://img.shields.io/badge/node-16.17%2B-0093A8?style=flat-square&amp;labelColor=101015&amp;logo=nodedotjs&amp;logoColor=white" alt="Node 16.17 以上" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/dependencies-0-0093A8?style=flat-square&amp;labelColor=101015" alt="依存パッケージなし" /></a>
   <a href="docs/guide/privacy.md"><img src="https://img.shields.io/badge/telemetry-none-0093A8?style=flat-square&amp;labelColor=101015" alt="利用状況の送信なし" /></a>
-  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Antigravity%20%2B10%20trial%20%C2%B7%20Gemini%20CLI-0093A8?style=flat-square&amp;labelColor=101015" alt="動かせるエージェント: Claude Code、Codex、Grok Build、Antigravity とほか 10 個（試用）、Gemini CLI" />
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Antigravity%20%2B10%20trial%20%C2%B7%20Gemini%20CLI-0093A8?style=flat-square&amp;labelColor=101015" alt="動かせるエージェント: Claude Code、Codex、Grok Build、Antigravity、ほか 10 個（試用）、Gemini CLI" />
   <a href="docs/guide/start.md"><img src="https://img.shields.io/badge/runs%20on-PC%20%C2%B7%20phone-0093A8?style=flat-square&amp;labelColor=101015" alt="PC とスマホのブラウザで使える" /></a>
   <a href="https://x.com/crunchcode_"><img src="https://img.shields.io/badge/X-@crunchcode__-0093A8?style=flat-square&amp;labelColor=101015&amp;logo=x&amp;logoColor=white" alt="公式 X @crunchcode_" /></a>
   <br>
@@ -19,8 +19,8 @@
 <p align="center">
   Crunch Code は、AI のコーディングエージェントをブラウザの画面から動かすアプリ（ハーネス）。<br>
   打鍵・AI の作業・承認の場面が、コンボと演出と Cr（クレジット）になる。<br>
-  API のモデルのほかに、この PC の Claude Code・Codex・Grok Build も動かせる。<br>
-  試用の Antigravity など 11 の AI と、Gemini CLI も動かせる。
+  API のモデルのほかに、この PC の Claude Code・Codex・Grok Build・Antigravity も動かせる。<br>
+  試用の 10 の AI（ACP）と、Gemini CLI も動かせる。
 </p>
 
 <p align="center">
@@ -91,9 +91,9 @@ AI がモデルの返事を待つ・考える・書く・ツールを使う、�
 
 ### PARTY（SWARM・LAB）
 
-`⚔ PARTY` レバー（`OFF · SWARM · LAB`）で複数 AI の協働を切り替える。**SWARM** は 1 つの実装ゴールを複数 AI が盤面で分担し、カーネルで全操作を検証する。**LAB** は複数レンズと異プロバイダ混成で多世代探索し、Scope Contract・Problem Swarm・7 段階 Verification Cascade・Chef → Taster・Allowlist Proxy・`crunch-mouse` GUI 証跡・提出用 VDP 証跡バンドルを備える。旧 RAID は SWARM・LAB・Pipeline ワークフローへ移行し、過去の RAID LOG は閲覧互換を維持している。
+`⚔ PARTY` レバー（`OFF · SWARM · LAB`）で複数 AI の協働を切り替える。**SWARM** は 1 つの実装ゴールを複数 AI が盤面で分担し、カーネルで全操作を検証する。**LAB（プレビュー版）** は開発中の機能で、複数レンズと異プロバイダ混成で多世代探索し、Scope Contract・Problem Swarm・7 段階 Verification Cascade・Chef → Taster・Allowlist Proxy・`crunch-mouse` GUI 証跡・提出用 VDP 証跡バンドルを備える。旧 RAID は SWARM・LAB・Pipeline ワークフローへ移行し、過去の RAID LOG は閲覧互換を維持している。
 
-[LAB](docs/guide/party.md#lab発散探索と多段階検証) · [Swarm](docs/guide/party.md#swarm) · [詳しく →](docs/guide/party.md#party-の-3-択off--swarm--lab)
+[LAB（プレビュー）](docs/guide/party.md#lab発散探索と多段階検証) · [Swarm](docs/guide/party.md#swarm) · [詳しく →](docs/guide/party.md#party-の-3-択off--swarm--lab)
 
 </td>
 <td width="50%">
@@ -125,9 +125,9 @@ GameMaster に頼むと、セッションを作り、指示を送り、見張り
 
 ### 連携ハーネス
 
-この PC に入っている Claude Code・Codex・Grok Build を、Crunch Code のセッションから動かす。ツールの実行は各ハーネスが行い、許可の問い合わせは BOSS ENCOUNTER になる。
+この PC に入っている Claude Code・Codex・Grok Build・Antigravity を、Crunch Code のセッションから動かす。ツールの実行は各ハーネスが行い、許可の問い合わせは BOSS ENCOUNTER になる。
 
-ACP で話す 11 の AI も、試用として動かせる: Antigravity、OpenCode、Kilo Code、Mistral Vibe、GitHub Copilot、Command Code、Cline、Goose、Kimi Code、oh-my-pi、Qwen Code。名前の横に「試用」の印が出る。本物の CLI で確かめたのは、今は Antigravity だけ。
+ACP で話す 10 の AI も、試用として動かせる: OpenCode、Kilo Code、Mistral Vibe、GitHub Copilot、Command Code、Cline、Goose、Kimi Code、oh-my-pi、Qwen Code。名前の横に「試用」の印が出る（本物の CLI ではまだ確かめていない）。
 
 Gemini CLI は最後に並ぶ。2026 年 6 月から、API キーでしか使えない（個人の Google アカウントのログインでは使えない）。Google のログインで使いたいときは Antigravity を使う。
 
@@ -135,7 +135,7 @@ Gemini CLI は最後に並ぶ。2026 年 6 月から、API キーでしか使え
 
 </td>
 <td width="50%">
-  <a href="docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす"><img src="docs/images/feature-harness.png" alt="OPTIONS → MODELS の連携ハーネス。Claude Code・Codex・Grok Build のログイン状態・モデル・USAGE の読み方と、その下に Antigravity（試用）" width="100%" /></a>
+  <a href="docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす"><img src="docs/images/feature-harness.png" alt="OPTIONS → MODELS の連携ハーネス。Claude Code・Codex・Grok Build のログイン状態・モデル・USAGE の読み方と、その下に Antigravity" width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -219,7 +219,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[モニター](docs/guide/sessions.md#モニター)と [HEROES 稼働状況](docs/guide/party.md#party-の-3-択off--swarm--lab)**: TODO の横の「モニター」タブで、開いているセッションの推定出力速度（`tok/s`）とサーバーの CPU・GPU・メモリ・空き容量を表示する。GUILD → HEROES には、通常セッション・GameMaster・SWARM を含めたモデルごとの稼働状況と最近の活動を、過去の RAID 戦績とは別に表示する。
 - **LOG の図・HTML プレビュー・成果物閲覧**: AI の返答にある Mermaid（フローチャート・シーケンス図）とテキスト区間図を SVG で描画し、原文表示とコピーに対応する。ファイル閲覧では静的 HTML をスクリプト・外部通信なしで隔離プレビューでき、GameMaster から配下セッションの成果物も開ける。
 - **[TRACE（Agent Trace Recorder）](docs/trajectory-logging.md)**: ローカル完結・自動マスク付きの AI 行動レコーダー（OPTIONS → TRACE、既定 OFF）。Windows・WSL・MSYS2・Cygwin・URI 形式のパスを同一規則でマスクし、画面での内容レビューと監査通過後のデバッグ・学習向けエクスポート（提供元ポリシーによる自動制限つき）に対応する。
-- **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Grok Build・Antigravity（試用）・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
+- **[USAGE](docs/guide/sessions.md#連携ハーネス-claude-code--codex--grok-build--gemini-cli-を外から動かす)**: Claude Code・Codex・Grok Build・Antigravity・Ollama Cloud・DeepSeek・OpenRouter の使用量と上限を、1 つの画面に出す。直近 7 日のグラフと、使い切る時刻の予測も出す。
 - **[セッションとグループ](docs/guide/sessions.md#セッション)**: セッションはサーバーで動き、ブラウザを閉じても作業を続ける。タブを名前付きのグループにまとめてボタンの下に一覧で開け、承認待ち・エラー・完了を印と音で知らせる。
 - **[別のセッションのカード](docs/guide/approvals.md#承認-boss-encounter)**: 見ていないセッションの承認に、そのセッションへ移らずに答えられる。
 - **[AI が読むもの](docs/guide/sessions.md#ai-が読むもの-system-promptagentsmd環境)**: AI に渡す system prompt・AGENTS.md・環境・ツールを、📜 GRIMOIRE でいつでも見られる。
@@ -229,7 +229,7 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 - **[LOG に出る画像と動画](docs/guide/sessions.md#log-に出る画像)**: AI が作った・読んだ画像と動画（`mp4`・`webm`・`mov`、500 MB まで）を LOG に小さく出し、クリックで拡大表示・再生する。
 - **[専用シェル（`crunch-sh`）](docs/guide/start.md#起動)**: Rust 製の専用シェルバイナリ。コマンド実行・並列バッチ・バックグラウンドセッション・禁則ガード・ファイルや画像の処理を速く行う（`node scripts/sh-release.mjs fetch` で取得）。バイナリがない場合や `CRUNCH_SH=off` では Node.js にフォールバックする。
 - **[カーネル（Lean 4 v0.5.0・37 定理）](docs/guide/party.md#カーネル-タスクと資源の規則を-lean-で証明したプログラム)**: タスク・資源・LAB 契約の規則を Lean 4 で証明したプログラム（`no sorry · standard axioms`、従来 31 定理＋LAB 不変条件 6 定理 L1〜L6）。配布バイナリ（カーネル・`crunch-sh`）は直接 HTTPS を試し、OS の `curl`（プロキシと OS の CA 証明書に対応）と `gh` にフォールバックする。社内ミラー（`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`）も指定でき、すべて SHA-256 で照合する。
-- **[LAB](docs/guide/party.md#lab発散探索と多段階検証)** と **[Swarm](docs/guide/party.md#swarm)**: Swarm は計画役なしで複数 AI が盤面で分担し、カーネルが全操作を確かめる（通常再起動後に再開可）。LAB は Scope Contract 承認・Problem Swarm・Reference Vault・7 段階 Verification Cascade・Chef → Taster（ローカル専用ペルソナ設定）・Allowlist Proxy・`crunch-mouse` GUI 証跡・`authorized_external` の 3 条件（カーネル v0.5.0 以上必須）・fail-closed 機密スキャン付き VDP 証跡バンドルを備える。
+- **[LAB（プレビュー版）](docs/guide/party.md#lab発散探索と多段階検証)** と **[Swarm](docs/guide/party.md#swarm)**: Swarm は計画役なしで複数 AI が盤面で分担し、カーネルが全操作を確かめる（通常再起動後に再開可）。LAB は開発中のプレビュー機能で、Scope Contract 承認・Problem Swarm・Reference Vault・7 段階 Verification Cascade・Chef → Taster（ローカル専用ペルソナ設定）・Allowlist Proxy・`crunch-mouse` GUI 証跡・`authorized_external` の 3 条件（カーネル v0.5.0 以上必須）・fail-closed 機密スキャン付き VDP 証跡バンドルを備える。
 - **[CRUNCH](docs/guide/sessions.md#会話が長くなったとき-crunch)**: 自前のループの AI で、会話がモデルの上限に近づくと、古いターンを要約 1 つにまとめる。ターンはそのまま続く。`/compact` で、すぐにまとめることもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ 1 行が出る。
 - **[LOG の数式](docs/guide/sessions.md#log-の数式)**: 返答の LaTeX（`$$ … $$`・`$ … $`）を、LOG に数式で出す。PC でもスマホでも、ブラウザが描く。`$5` や `$HOME` は文字のまま出る。
 - **[LOG のリンク](docs/guide/sessions.md#log-のリンク)**: AI の返事の中の URL（http・https）を押すと、新しいタブで開く。コードの中の URL はリンクにしない。
@@ -243,8 +243,8 @@ MCP サーバーを「装備」として入れて、AI に使わせる。設定�
 | 種類 | AI | ツールを動かすもの |
 |---|---|---|
 | 自前のループ | DeepSeek（組み込み）。OpenAI・OpenRouter・Ollama（ローカル、キー不要）はワンクリックで足せる。ほかの OpenAI 互換の API も足せる | Crunch Code |
-| 連携ハーネス | Claude Code・Codex・Grok Build（この PC に入っていて、ログインしているもの） | 各ハーネス |
-| 試用の連携ハーネス（ACP） | Antigravity・OpenCode・Kilo Code・Mistral Vibe・GitHub Copilot・Command Code・Cline・Goose・Kimi Code・oh-my-pi・Qwen Code（この PC に入っていて、ログインしているもの）。本物の CLI で確かめたのは Antigravity だけ | 各ハーネス |
+| 連携ハーネス | Claude Code・Codex・Grok Build・Antigravity（この PC に入っていて、ログインしているもの） | 各ハーネス |
+| 試用の連携ハーネス（ACP） | OpenCode・Kilo Code・Mistral Vibe・GitHub Copilot・Command Code・Cline・Goose・Kimi Code・oh-my-pi・Qwen Code（この PC に入っていて、ログインしているもの。本物の CLI では未確認） | 各ハーネス |
 | API キーで動く連携ハーネス | Gemini CLI（この PC に入っていて、`GEMINI_API_KEY` があるもの）。2026 年 6 月から、個人の Google アカウントのログインでは使えない | Gemini CLI |
 | モック | MOCK AGENT（キー不要。決まった返事だけを返す。動作確認用） | なし（ファイルとコマンドには触れない） |
 

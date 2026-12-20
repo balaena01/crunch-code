@@ -7,7 +7,7 @@
   <a href="docs/en/guide/start.md"><img src="https://img.shields.io/badge/node-16.17%2B-0093A8?style=flat-square&amp;labelColor=101015&amp;logo=nodedotjs&amp;logoColor=white" alt="Node 16.17 or newer" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/dependencies-0-0093A8?style=flat-square&amp;labelColor=101015" alt="No dependencies" /></a>
   <a href="docs/en/guide/privacy.md"><img src="https://img.shields.io/badge/telemetry-none-0093A8?style=flat-square&amp;labelColor=101015" alt="No telemetry" /></a>
-  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Antigravity%20%2B10%20trial%20%C2%B7%20Gemini%20CLI-0093A8?style=flat-square&amp;labelColor=101015" alt="Agents it runs: Claude Code, Codex, Grok Build, Antigravity and 10 more on trial, and Gemini CLI" />
+  <img src="https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20Codex%20%C2%B7%20Grok%20Build%20%C2%B7%20Antigravity%20%2B10%20trial%20%C2%B7%20Gemini%20CLI-0093A8?style=flat-square&amp;labelColor=101015" alt="Agents it runs: Claude Code, Codex, Grok Build, Antigravity, 10 more on trial, and Gemini CLI" />
   <a href="docs/en/guide/start.md"><img src="https://img.shields.io/badge/runs%20on-PC%20%C2%B7%20phone-0093A8?style=flat-square&amp;labelColor=101015" alt="Runs in the browser on a PC or a phone" /></a>
   <a href="https://x.com/crunchcode_"><img src="https://img.shields.io/badge/X-@crunchcode__-0093A8?style=flat-square&amp;labelColor=101015&amp;logo=x&amp;logoColor=white" alt="X @crunchcode_" /></a>
   <br>
@@ -19,8 +19,8 @@
 <p align="center">
   Crunch Code is an app (a harness) that runs AI coding agents from a browser.<br>
   Your typing, the AI's work and every approval turn into combos, effects and Cr (credits).<br>
-  Besides API models, it runs the Claude Code, Codex and Grok Build installed on your PC,<br>
-  11 more agents on trial such as Antigravity, and Gemini CLI.
+  Besides API models, it runs the Claude Code, Codex, Grok Build and Antigravity installed on your PC,<br>
+  10 more agents on trial (ACP), and Gemini CLI.
 </p>
 
 <p align="center">
@@ -93,9 +93,9 @@ Write your working rules, and the things the AI must not do (prohibitions), in `
 
 ### PARTY: SWARM & LAB
 
-Switch the `⚔ PARTY` lever (`OFF · SWARM · LAB`) to run multiple AIs together. **SWARM** splits one implementation goal across agents on a shared board with kernel checks. **LAB** runs cognitive lenses and mixed providers across generations with a Scope Contract, Problem Swarm, 7-stage Verification Cascade, Chef → Taster feedback, Allowlist Proxy, `crunch-mouse` GUI evidence, and submission-ready VDP evidence bundles. Legacy RAID has moved to SWARM, LAB, and Pipeline workflows while past RAID LOGs stay readable.
+Switch the `⚔ PARTY` lever (`OFF · SWARM · LAB`) to run multiple AIs together. **SWARM** splits one implementation goal across agents on a shared board with kernel checks. **LAB (Preview)** is a preview feature in development that runs cognitive lenses and mixed providers across generations with a Scope Contract, Problem Swarm, 7-stage Verification Cascade, Chef → Taster feedback, Allowlist Proxy, `crunch-mouse` GUI evidence, and submission-ready VDP evidence bundles. Legacy RAID has moved to SWARM, LAB, and Pipeline workflows while past RAID LOGs stay readable.
 
-[LAB](docs/en/guide/party.md#lab-divergent-exploration-and-multi-stage-verification) · [Swarm](docs/en/guide/party.md#swarm) · [More →](docs/en/guide/party.md#the-3-party-modes-off--swarm--lab)
+[LAB (Preview)](docs/en/guide/party.md#lab-divergent-exploration-and-multi-stage-verification) · [Swarm](docs/en/guide/party.md#swarm) · [More →](docs/en/guide/party.md#the-3-party-modes-off--swarm--lab)
 
 </td>
 <td width="50%">
@@ -127,9 +127,9 @@ Adding a folder, restarting the server, deleting a workflow, stopping a LAB bran
 
 ### Linked harnesses
 
-Run the Claude Code, Codex and Grok Build installed on this PC from a Crunch Code session. Each harness runs its own tools, and its permission requests become BOSS ENCOUNTERs.
+Run the Claude Code, Codex, Grok Build and Antigravity installed on this PC from a Crunch Code session. Each harness runs its own tools, and its permission requests become BOSS ENCOUNTERs.
 
-11 more agents that speak ACP run on trial: Antigravity, OpenCode, Kilo Code, Mistral Vibe, GitHub Copilot, Command Code, Cline, Goose, Kimi Code, oh-my-pi and Qwen Code. Their names carry a "trial" mark. Only Antigravity has been tried with its real CLI so far.
+10 more agents that speak ACP run on trial: OpenCode, Kilo Code, Mistral Vibe, GitHub Copilot, Command Code, Cline, Goose, Kimi Code, oh-my-pi and Qwen Code. Their names carry a "trial" mark (not yet tried with their real CLIs).
 
 Gemini CLI comes last. Since June 2026 it works only with an API key, not with a personal Google account sign-in. With a Google sign-in, use Antigravity.
 
@@ -137,7 +137,7 @@ Gemini CLI comes last. Since June 2026 it works only with an API key, not with a
 
 </td>
 <td width="50%">
-  <a href="docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside"><img src="docs/images/feature-harness.png" alt="The linked harnesses in OPTIONS → MODELS: the login state, models and USAGE source of Claude Code, Codex and Grok Build, then Antigravity (trial)." width="100%" /></a>
+  <a href="docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside"><img src="docs/images/feature-harness.png" alt="The linked harnesses in OPTIONS → MODELS: the login state, models and USAGE source of Claude Code, Codex and Grok Build, then Antigravity." width="100%" /></a>
 </td>
 </tr>
 <tr>
@@ -223,7 +223,7 @@ Each name links to its part of the user guide.
 - **[Monitor](docs/en/guide/sessions.md#monitor) and [HEROES activity](docs/en/guide/party.md#the-3-party-modes-off--swarm--lab)**: The Monitor tab next to TODO shows the open session's estimated output rate (`tok/s`) and the server's CPU, GPU, memory and free space. GUILD → HEROES shows each model's live activity and recent work across regular sessions, GameMaster and SWARM, kept separate from past RAID stats.
 - **Diagrams, HTML preview and artifacts in the LOG**: Renders Mermaid diagrams (flowcharts and sequence diagrams) and text interval diagrams as SVG with source toggle and copy controls. The file viewer previews static HTML in isolation (scripts and network access disabled), and GameMaster can open artifacts from sessions it runs.
 - **[TRACE (Agent Trace Recorder)](docs/trajectory-logging.md)** (Japanese): Local AI action recorder with automatic masking (OPTIONS → TRACE, off by default). Masks Windows, WSL, MSYS2, Cygwin and URI paths with one consistent mapping, supports in-app trace review, and runs mandatory secret/path audits and provider-policy checks before debug or training export.
-- **[USAGE](docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside)**: The usage and limits of Claude Code, Codex, Grok Build, Antigravity (trial), Ollama Cloud, DeepSeek and OpenRouter on one screen, with a graph of the last 7 days and the time each limit will run out.
+- **[USAGE](docs/en/guide/sessions.md#linked-harnesses-run-claude-code--codex--grok-build--gemini-cli-from-outside)**: The usage and limits of Claude Code, Codex, Grok Build, Antigravity, Ollama Cloud, DeepSeek and OpenRouter on one screen, with a graph of the last 7 days and the time each limit will run out.
 - **[Sessions and groups](docs/en/guide/sessions.md#sessions)**: Sessions run on the server and keep working after you close the browser. Organize session tabs into named groups that open as a list under the group button, with status marks and sounds for waiting approvals, errors and finished turns.
 - **[Cards from other sessions](docs/en/guide/approvals.md#approvals-boss-encounter)**: Answer an approval in a session you are not looking at, without going to that session.
 - **[What the AI reads](docs/en/guide/sessions.md#what-the-ai-reads-system-prompt-agentsmd-environment)**: 📜 GRIMOIRE shows the system prompt, AGENTS.md, environment and tools given to the AI, at any time.
@@ -233,7 +233,7 @@ Each name links to its part of the user guide.
 - **[Images and videos in the LOG](docs/en/guide/sessions.md#images-in-the-log)**: Images and videos (`mp4`, `webm`, `mov`, up to 500 MB) the AI made or read show as thumbnails in the LOG. Click to view full size or play.
 - **[Dedicated shell (`crunch-sh`)](docs/en/guide/start.md#start)**: Optional Rust shell binary for running commands, parallel batches, background sessions, command guards and fast file/image helpers (`node scripts/sh-release.mjs fetch`). Falls back cleanly to Node.js when absent or `CRUNCH_SH=off`.
 - **[Kernel (Lean 4 v0.5.0 · 37 theorems)](docs/en/guide/party.md#kernel-a-program-with-the-rules-for-tasks-and-resources-proved-in-lean)**: A program with the rules for tasks, resources, and LAB contracts proved in Lean 4 (`no sorry · standard axioms`: 31 Swarm/resource theorems + 6 LAB invariants L1–L6). Prebuilt binaries (`crunch-kernel` and `crunch-sh`) download via direct HTTPS first, falling back to OS `curl` (proxy and OS CA certificates) and `gh`, or a mirror URL (`CRUNCH_KERNEL_BASE_URL` / `CRUNCH_SH_BASE_URL`), always with SHA-256 verification.
-- **[LAB](docs/en/guide/party.md#lab-divergent-exploration-and-multi-stage-verification)** and **[Swarm](docs/en/guide/party.md#swarm)**: Swarm runs several AIs on a shared board under kernel enforcement and resumes across normal server restarts. LAB runs multi-generation `audit` and `optimize` exploration with Scope Contract approval, Problem Swarm, Reference Vault, 7-stage Verification Cascade, Chef → Taster local persona feedback, Allowlist Proxy, `crunch-mouse` GUI evidence, `authorized_external` safeguards (requiring kernel v0.5.0+), and fail-closed VDP evidence bundles.
+- **[LAB (Preview)](docs/en/guide/party.md#lab-divergent-exploration-and-multi-stage-verification)** and **[Swarm](docs/en/guide/party.md#swarm)**: Swarm runs several AIs on a shared board under kernel enforcement and resumes across normal server restarts. LAB is a preview feature in development for multi-generation `audit` and `optimize` exploration with Scope Contract approval, Problem Swarm, Reference Vault, 7-stage Verification Cascade, Chef → Taster local persona feedback, Allowlist Proxy, `crunch-mouse` GUI evidence, `authorized_external` safeguards (requiring kernel v0.5.0+), and fail-closed VDP evidence bundles.
 - **[CRUNCH](docs/en/guide/sessions.md#when-a-conversation-gets-long-crunch)**: For AIs on Crunch Code's own loop, when a conversation comes near the model's limit, the old turns become one summary. The turn goes on. `/compact` does it at once. When a linked harness compacts on its own, the LOG shows the same line.
 - **[Maths in the LOG](docs/en/guide/sessions.md#maths-in-the-log)**: LaTeX in a reply (`$$ … $$`, `$ … $`) shows as maths in the LOG, drawn by the browser on a PC or a phone. `$5` and `$HOME` stay as text.
 - **[Links in the LOG](docs/en/guide/sessions.md#links-in-the-log)**: URLs in an agent's answer (http and https) open in a new tab. URLs inside code stay text.
@@ -247,8 +247,8 @@ Each name links to its part of the user guide.
 | Type | AI | What runs the tools |
 |---|---|---|
 | Own loop | DeepSeek (built in). OpenAI, OpenRouter and Ollama (local, no key) can be added with one click. Other OpenAI-compatible APIs can be added too | Crunch Code |
-| Linked harnesses | Claude Code, Codex, Grok Build (installed on this PC and logged in) | Each harness |
-| Linked harnesses on trial (ACP) | Antigravity, OpenCode, Kilo Code, Mistral Vibe, GitHub Copilot, Command Code, Cline, Goose, Kimi Code, oh-my-pi, Qwen Code (installed on this PC and logged in). Only Antigravity has been tried with its real CLI | Each harness |
+| Linked harnesses | Claude Code, Codex, Grok Build, Antigravity (installed on this PC and logged in) | Each harness |
+| Linked harnesses on trial (ACP) | OpenCode, Kilo Code, Mistral Vibe, GitHub Copilot, Command Code, Cline, Goose, Kimi Code, oh-my-pi, Qwen Code (installed on this PC and logged in; not yet tried with their real CLIs) | Each harness |
 | Linked harness with an API key | Gemini CLI (installed on this PC, with `GEMINI_API_KEY`). A personal Google account sign-in no longer works since June 2026 | Gemini CLI |
 | Mock | MOCK AGENT (no key; it returns fixed replies only; for trying things out) | Nothing (it does not touch files or run commands) |
 

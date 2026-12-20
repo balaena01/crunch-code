@@ -693,14 +693,16 @@ export class OptionsMenu {
     }
     // Gemini CLI: which sign-in still works (shown whether or not it is installed)
     if (h.id === 'gemini') card.appendChild(el('div', 'hx-msg hx-trial-note', t('opt.hx.note.gemini')));
-    // a trial agent: what is not checked, what does not work yet, and (Antigravity) what it is not used for
+    // a trial agent: what is not checked, what does not work yet, and what it is not used for
     if (h.trial) {
       const names = (h.missing || []).map((k) => t(`opt.hx.missing.${k}`));
       // (checked: the real CLI's version a turn was tried with, server/harness/acp-list.js)
       card.appendChild(el('div', 'hx-msg hx-trial-note', h.checked ? t('opt.hx.trialChecked', { version: h.checked, missing: names.join(' · ') || '—' }) : t('opt.hx.trialNote', { missing: names.join(' · ') || '—' })));
       if (h.helper === false) card.appendChild(el('div', 'hx-msg hx-trial-note', t('opt.hx.noHelper', { label: h.label })));
-      // may be the backstage model: only when chosen (Antigravity), or 'auto' too (server/harness/acp-agents.js BACKSTAGE_AUTO)
-      else if (h.backstage === 'chosen' || h.backstage === 'auto') card.appendChild(el('div', 'hx-msg hx-trial-note', t(h.backstage === 'auto' ? 'opt.hx.backstageAuto' : 'opt.hx.backstageChosen', { label: h.label })));
+    }
+    // may be the backstage model: only when chosen (Antigravity), or 'auto' too (server/harness/acp-agents.js BACKSTAGE_AUTO)
+    if (h.helper !== false && (h.backstage === 'chosen' || h.backstage === 'auto')) {
+      card.appendChild(el('div', h.trial ? 'hx-msg hx-trial-note' : 'hx-msg', t(h.backstage === 'auto' ? 'opt.hx.backstageAuto' : 'opt.hx.backstageChosen', { label: h.label })));
     }
     if (h.models && h.models.length) {
       const list = el('div', 'hx-models');

@@ -465,7 +465,7 @@ To ask for a change to a prohibition, call request_prohibition_change.
   - まだ測っていないモデルは、測るために1回先に使う。そのあとは速い順。
   - GUILD → SETTINGS の選ぶ欄と「自動」の段の行に、平均の時間を出す。
 - 決めたモデルは、上限で止まっている間だけ使わない。
-- ACP ハーネス（Gemini CLI・Grok Build など）は原則選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れないため）。ただし `CAPS.backstage.chosen` が真のハーネス（現在は試用の Antigravity）は、GUILD → SETTINGS または SETUP で明示的に選んだときだけ使える（「自動」では選ばない）。
+- ACP ハーネス（Gemini CLI・Grok Build など）は原則選べない（決まった形の JSON で答える仕組みがなく、読むツールを切れないため）。ただし `CAPS.backstage.chosen` が真のハーネス（現在は Antigravity）は、GUILD → SETTINGS または SETUP で明示的に選んだときだけ使える（「自動」では選ばない）。
 - モデルにはツールを渡さない。作業フォルダは空のフォルダ（`DATA_DIR/backstage/room/`）で、ハーネスがリポジトリの CLAUDE.md・設定を自分で読まない。仕事に要る文はプロンプトに入れる。
   - 自前のループ: もともとツールを渡さない。`response_format: json_object`。
   - Claude Code: `--tools ""`（組み込みのツールを全部切る）、`--strict-mcp-config`、`--no-session-persistence`、`--json-schema`。許可の問い合わせは全部断る。

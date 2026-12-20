@@ -50,10 +50,10 @@
 
 ## 連携ハーネス: Claude Code / Codex / Grok Build / Gemini CLI を外から動かす
 
-この PC に入っている **Claude Code**・**Codex**・**Grok Build**・**Gemini CLI** と、試用の 11 個（Antigravity など。下の「試用の AI」）を、Crunch Code のセッションからそのまま動かす。ツールの実行（ファイルを読む・書く・コマンド）は各ハーネスが自分で行い、Crunch Code は画面・演出・承認を受け持つ。
+この PC に入っている **Claude Code**・**Codex**・**Grok Build**・**Antigravity**・**Gemini CLI** と、試用の 10 個（下の「試用の AI」）を、Crunch Code のセッションからそのまま動かす。ツールの実行（ファイルを読む・書く・コマンド）は各ハーネスが自分で行い、Crunch Code は画面・演出・承認を受け持つ。
 
 - **モデルの選び方**: OPTIONS → MODELS の「連携ハーネス」にログイン状態とモデル一覧が出る。モデルメニュー（入力欄の下・NEW SESSION）には `Claude Code` / `Codex` のグループで、そのハーネスで今使えるモデルが並ぶ。選ぶとそのセッションはハーネスで動き、入力欄の下のチップが `🤖 Claude Code · Opus 5.5` のようになる。
-- **並び順**: どの画面でも、Claude Code → Codex → Grok Build → Antigravity（試用）→ ほかの試用の 10 個 → Gemini CLI の順に並ぶ。OPTIONS → MODELS、SETUP、モデルメニュー、PARTY SELECT（成績が同じとき）が同じ順。
+- **並び順**: どの画面でも、Claude Code → Codex → Grok Build → Antigravity → 試用の 10 個 → Gemini CLI の順に並ぶ。OPTIONS → MODELS、SETUP、モデルメニュー、PARTY SELECT（成績が同じとき）が同じ順。
   - この PC に入っていない試用の AI は、「ほかの AI（試用）」の 1 行にたたむ。その行は、たたんだ AI の位置に出る（Gemini CLI はその下）。
   - Gemini CLI が最後なのは、2026 年 6 月から、個人の Google アカウントのログインでは使えなくなったため。API キー（`GEMINI_API_KEY`）があれば使える。Google のログインで使いたいときは Antigravity を使う。Gemini CLI のカード（OPTIONS → MODELS と SETUP）にも、同じことが出る。
 - **承認**: 編集・コマンドなど許可が要る操作は、ハーネスからの問い合わせを **BOSS ENCOUNTER** にする。許可しない限り実行されない。「常に許可」はそのセッションの中だけ。コマンドの「常に許可」は先頭ごと（[承認: BOSS ENCOUNTER](approvals.md#承認-boss-encounter)）。コマンドの「常に許可」はハーネス自身には覚えさせず、次のコマンドも Crunch Code が判定する。
@@ -97,15 +97,15 @@
     - 使う値: 今の枠が始まってから（リセット時刻 − 枠の長さ）、値が下がった（リセットされた）あと、直近の一定時間（5時間の枠は2時間、1日の枠は9.6時間、1週間の枠と長さのない枠は24時間）の値。増え方は、その値の最小二乗の傾き。
     - 値が少ないとき（3点より少ない、またはその一定時間の4分の1より短い）は予測を出さず、「予測なし: 値が足りません（6時間分・3点以上で出します）」と出す。無料モデルのリクエスト数と `x-ratelimit-*` の枠には出さない。
   - **RAID**: 使用量が 90% 以上の枠に当たるモデル（Claude Code の「1週間の枠（Fable）」なら Fable のモデルだけ）は、自動の割り当てで最後に回す。ほかに候補がないときだけ使う。PARTY SELECT のおすすめには「上限が近い 92%」と出る。使う値は、最後に読んだもの（45分以内。サーバーの自動記録は30分ごとで、ページが15分以内に読んだエージェントを飛ばすため）だけ。
-- **画像の生成**: Codex と Grok Build は組み込みの画像生成（`image_gen`）を持つ（Grok はログイン＋ SuperGrok か X Premium+ が必要）。Antigravity（試用）も組み込みの `generate_image` を持つ。Gemini CLI は組み込みではなく、nanobanana 拡張（Gemini API キーが必要）で生成する。作った画像は LOG に出る。
+- **画像の生成**: Codex と Grok Build は組み込みの画像生成（`image_gen`）を持つ（Grok はログイン＋ SuperGrok か X Premium+ が必要）。Antigravity も組み込みの `generate_image` を持つ。Gemini CLI は組み込みではなく、nanobanana 拡張（Gemini API キーが必要）で生成する。作った画像は LOG に出る。
 
 ### 試用の AI（ACP で動かすもの）
 
-ACP（Agent Client Protocol）で外から動かせる 11 の AI を、**試用** として足している。本物の CLI で確かめたのは Antigravity だけ（下）。ほかの 10 個は、まだ確かめていない。名前の横（OPTIONS → MODELS、SETUP、モデルメニュー）に「試用」と出る。
+ACP（Agent Client Protocol）で外から動かせる AI のうち、**Antigravity** は実 CLI で確認済みの通常ハーネスとして扱う（試用の印は付かない）。残りの 10 個を **試用** として足している（まだ本物の CLI では確かめていない）。試用の 10 個は名前の横（OPTIONS → MODELS、SETUP、モデルメニュー）に「試用」と出る。
 
 | AI | 起動のコマンド | 入れ方（Windows） |
 |---|---|---|
-| Antigravity | `agy acp --process-per-session` | `irm https://antigravity.google/cli/install.ps1 \| iex` |
+| Antigravity（通常対応） | `agy acp --process-per-session` | `irm https://antigravity.google/cli/install.ps1 \| iex` |
 | OpenCode | `opencode acp` | `npm i -g @opencode/cli` |
 | Kilo Code | `kilo acp` | `npm i -g @kilocode/cli` |
 | Mistral Vibe | `vibe-acp` | `uv tool install mistral-vibe` |
@@ -129,7 +129,7 @@ ACP（Agent Client Protocol）で外から動かせる 11 の AI を、**試用*
   - 途中の指示: ターン中に 2 つ目の指示を送ると、Antigravity はそれを受け取る。今の作業を続け、次にモデルに聞く前に新しい指示を読む（長い一覧を書き終えてから、新しい指示に答えた）。
   - 圧縮: `/compact` を送ると、Antigravity が自分の会話を短くする（次の呼び出しで会話の大きさが 12830 → 11200 トークンに減った）。終わったという知らせは来ない。
 - **許可**: Grok Build と同じく、ACP の `session/request_permission` が BOSS ENCOUNTER になる。Antigravity・Command Code・Qwen Code・Mistral Vibe は、その AI 自身の許可のモードを `default`（聞くモード）に固定する（Antigravity の `auto` では、聞かずに動く操作があるため）。Goose は `GOOSE_MODE=approve` で起動する（ないと何も聞かない）。
-- **セッションが開かなかったとき**: 試用の AI が返したエラーの文と番号を、そのまま出す（例: `Antigravity did not open the session. It said "…" (code -32000)`）。番号 -32000 はいろいろなエラーに使われるので、それだけでは「ログインしていない」とは出さない。「ログインしていない（OPTIONS → MODELS でログイン）」と出すのは、その AI のセッションの一覧もログインを求めたときだけ。Grok Build・Gemini CLI は今までどおり、自分でログインし直してからもう一度開く。
+- **セッションが開かなかったとき**: Antigravity と試用の AI が返したエラーの文と番号を、そのまま出す（例: `Antigravity did not open the session. It said "…" (code -32000)`）。番号 -32000 はいろいろなエラーに使われるので、それだけでは「ログインしていない」とは出さない。「ログインしていない（OPTIONS → MODELS でログイン）」と出すのは、その AI のセッションの一覧もログインを求めたときだけ。Grok Build・Gemini CLI は今までどおり、自分でログインし直してからもう一度開く。
 - **作業フォルダが WSL などのネットワークのパス（`\\wsl.localhost\Ubuntu\…`）のとき**: Antigravity（agy 1.5.25）は、そのフォルダの中で起動すると、ログインしていても `session/new` に「Authentication required」と答える（2026-12-07 に確かめた）。そこで Crunch Code は、Antigravity をセッションの作業場所（データフォルダの `scratch/<セッション id>/`）で起動し、作業フォルダは `session/new` で渡す。こうすると、そのフォルダで作業できる。
 - **Antigravity で使えるもの**（本物で確かめたもの）:
   - 途中の指示（今伝える）: 動いているターンに届く。
@@ -367,7 +367,7 @@ OPTIONS → VISUAL の **ULTIMATE CRUNCH UI MODE（プレビュー）** で、�
 - 3ポーズがそろうと、工房が完成画像の両目をポーズごとに検出する。「両目検出 OK · まばたきを確認」を開き、「目を閉じる」「目を開く」で見比べる。両目を検出できないポーズは黄色で示し、まばたきをオフにする。必要なら「描き直す」でそのポーズだけ直せる。
 - 修正メモを書いた素材をまとめて描き直せる。動きや表情の「1コマだけ直す」では、選んだコマだけを描き直したり、手持ちの絵や以前の版から差し替えたりできる。
 - 描く AI は、工房の「描く AI」で選ぶ。並びは Codex → Grok Build → Antigravity → Gemini CLI。入っていない・ログインしていない AI は選べない（理由が横に出る）。
-  - Antigravity（試用）: 自分の画像生成（`generate_image`）で描く。Antigravity は絵を描く係（サブエージェント）に仕事を渡し、JPEG で `~/.gemini/antigravity-cli/brain/<会話の id>/` に保存する。Crunch Code はそれを PNG にしてキャラのフォルダに入れる。参照画像は、添付と、ファイルのパス（`generate_image` に渡す。多くて 3 枚）の両方で渡す。選んだときだけ使う。本物の agy 1.5.24 で確かめた（2026-12-04）。
+  - Antigravity: 自分の画像生成（`generate_image`）で描く。Antigravity は絵を描く係（サブエージェント）に仕事を渡し、JPEG で `~/.gemini/antigravity-cli/brain/<会話の id>/` に保存する。Crunch Code はそれを PNG にしてキャラのフォルダに入れる。参照画像は、添付と、ファイルのパス（`generate_image` に渡す。多くて 3 枚）の両方で渡す。選んだときだけ使う。本物の agy 1.5.24 で確かめた（2026-12-04）。
   - Gemini CLI: nanobanana 拡張と Gemini API キーが要る。
 - 絵の背景: Codex は透明の背景で描く。透明のない絵を返す AI（Grok Build・Antigravity・Gemini CLI）には、キャラに使っていない一色の背景（マゼンタか緑）と、キャラを絵のふちから離すことを頼む。取り込むときに、その背景や、AI が「透明」のつもりで描いた市松模様（灰色と白の四角）も抜く。キャラが絵のふちに触れていても、そこからは消さない。
   - 抜けなかった絵は、確認ボードに「背景が残った」と出る。抜いたらキャラがほとんど残らなかった絵は「背景を抜いたら、キャラがほとんど残らなかった」と出る。どちらも黄色になり、ターンの終わりの文にも出る。「描き直す」で描き直す。

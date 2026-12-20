@@ -65,7 +65,7 @@ You can write and send in the input box while the AI works. There are two ways t
 | Own loop (API models) | Yes | At the start of the next step. If it arrives while the AI writes its answer, one step is added to read it (within the maximum steps) |
 | Claude Code | Yes | With the next tool result, in the same turn. If Claude Code had already finished its answer, it goes on to answer the instruction (one more step) |
 | Codex | Yes | The next time Codex asks the model |
-| Antigravity (trial) | Yes | Sends a second `session/prompt` into the running turn; read before its next model call |
+| Antigravity | Yes | Sends a second `session/prompt` into the running turn; read before its next model call |
 | Mock | Yes | At the start of step 2 or 3. If it arrives after the answer, a step is added to read it |
 | Grok Build, Gemini CLI, other trial AIs (ACP) | No | The button does not show; it goes to the next turn (in Grok Build 1.0.100, `grok agent stdio` itself keeps a message that arrives during a turn for its next turn. Only Grok's own backend service can add one in the middle) |
 

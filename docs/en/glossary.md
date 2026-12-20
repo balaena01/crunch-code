@@ -360,5 +360,5 @@ change it here and in the guide.
 - 行の確定 → "lines you type".
 - 自前のループ → "Own loop".
 - 見立て → "reading".
-- Swarm is just "Swarm" (it has no badge any more). "trial" is only for the 11 agents on trial (ACP).
-  The agents badge in README lists "Antigravity +10 trial" (11 trial agents in total).
+- Swarm is just "Swarm" (it has no badge any more). "trial" is only for the 10 agents on trial (ACP); Antigravity is a regular supported harness.
+  The agents badge in README lists "Antigravity +10 trial".

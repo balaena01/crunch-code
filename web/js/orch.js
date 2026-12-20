@@ -246,7 +246,7 @@ export class OrchMenu {
     const rows = [
       { id: 0, icon: '○', ic: '', label: t('orch.menu.off'), color: '#8f84b8' },
       { id: SWARM.id, icon: '', ic: SWARM.icon, label: SWARM.name, color: SWARM.color },
-      { id: LAB.id, icon: '', ic: LAB.icon, label: LAB.name, color: LAB.color },
+      { id: LAB.id, icon: '', ic: LAB.icon, label: t('orch.lab.menu.label'), color: LAB.color },
     ];
     for (const r of rows) {
       const row = el('button', `pm-row orch-row a-${r.id}${r.id === cur ? ' on' : ''}`);

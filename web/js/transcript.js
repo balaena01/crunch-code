@@ -3045,7 +3045,7 @@ class AssistantView {
       card.className = 'swarm-card lab-card';
       card.dataset.lab = lb.id;
       card.innerHTML =
-        `<div class="sw-head lab-card-head"><span class="lab-card-id">${ic('lab')}<b>LAB</b><em class="lab-badge track-${lb.track}">${lb.track === 'optimize' ? 'OPTIMIZE' : 'AUDIT'}</em></span><span class="sw-goal"></span><button type="button" class="chip mini lab-open-btn" data-lab-act="open"></button></div>` +
+        `<div class="sw-head lab-card-head"><span class="lab-card-id">${ic('lab')}<b>LAB</b><em class="lab-badge warn">${t('party.lab.badge.preview')}</em><em class="lab-badge track-${lb.track}">${lb.track === 'optimize' ? 'OPTIMIZE' : 'AUDIT'}</em></span><span class="sw-goal"></span><button type="button" class="chip mini lab-open-btn" data-lab-act="open"></button></div>` +
         '<div class="sw-place lab-meta"></div>' +
         '<div class="lab-card-bar"></div>' +
         '<div class="sw-place lab-cascade"></div>' +

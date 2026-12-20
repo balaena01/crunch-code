@@ -18,7 +18,7 @@ Crunch Code の説明書。話題ごとにファイルを分けた。入口の�
 - [sessions.md](sessions.md): 新しいセッション、OPTIONS → MODELS、連携ハーネス（USAGE も）、AI が読むもの、セッション（グループ分け・LOG の作業過程の 1 行折りたたみ）、OPTIONS、ULTIMATE CRUNCH UI MODE とレコードプレーヤー、画面の言語、入力、キャラ作り、LOG に出る画像と動画、LOG のリンク、LOG のコードのかたまり（コピー）、LOG の引用（コピー）、LOG の数式
 - [gamemaster.md](gamemaster.md): GameMaster（ほかのセッションを作る・送る・見張る・ワークフローを読み書き・削除するセッション）、知らせ、できないこと
 - [approvals.md](approvals.md): 許可モード、変わったファイルの記録と守るファイル、承認（BOSS ENCOUNTER・ALWAYS の範囲・別のセッションのカード・作業場所）、ルールと禁則事項
-- [party.md](party.md): オーケストレーター（PARTY / RAID）、窓口、カーネル、Swarm
+- [party.md](party.md): PARTY（SWARM・LAB（プレビュー））、カーネル、旧 RAID からの移行
 - [extensions.md](extensions.md): 装備（MCP サーバー）、スキル、[Crunch Search](extensions.md#crunch-search)（設定不要で使える組込み検索、外部送信と AI への共有が自動になる条件）
 - [game.md](game.md): インクリメンタル要素（Cr・SHOP・RECORDS・GOALS・共通バトル）、ARENA の演出、ARENA のタップ、RAID でのプレイヤーの攻撃、大きな当たりの演出
 - [privacy.md](privacy.md): 通信する先（いつ・何を送るか・止め方）、手元に残るもの、削除のしかた、診断情報
