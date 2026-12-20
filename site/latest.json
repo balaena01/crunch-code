@@ -31,5 +31,12 @@
       "2D ARENA LAB board: shows live Verification Cascade progress, evolution, and Chef → Taster boosts, with branch log clicks and a no-model DEMO in the PARTY menu"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.0"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.0",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.7.0/CrunchCode_0.7.0_x64-setup.exe",
+      "sha256": "97a9c6da404930bfa84ed8077aea16d84a33b556b8b2a9b5364efb203d7d47f7",
+      "size": 40555565
+    }
+  }
 }
