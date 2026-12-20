@@ -60,9 +60,10 @@ async function scenario(lang, phone) {
       else seq.forEach((e) => apply(v, e));
       flushText();
       const correct = () => [...v.blocks.children].filter(visible).map((n) => n.textContent).join('') === 'Done.';
-      const live = correct();
+      // Work stays expanded until finish() marks the turn complete.
+      const live = [...v.blocks.children].filter(visible).map((n) => n.textContent);
       v.finish(stats);
-      result[(stored ? 'history ' : 'live ') + tail] = live && correct();
+      result[(stored ? 'history ' : 'live ') + tail] = live.includes('Progress') && live.includes('Done.') && correct();
     }
   }
   root.replaceChildren();
@@ -82,7 +83,15 @@ async function scenario(lang, phone) {
   const other = 'sequenceDiagram\nautonumber\nNote left of A: 開始\nA->B: first\nNote right of B: 注記\nB-->A: second\nA->>C: </text><script>bad</script>';
   const chain = Array.from({ length: 64 }, (_, i) => 'N' + i).join('-->');
   const invalid = [
-    'graph LR\nA-->|"bad|B\nB-->A', 'graph TD\nA[/shape/]-->A',
+    'graph LR\nA-->|"bad|B\nB-->A', 'graph TD\nA[/shape]-->A',
+    'graph LR;subgraph S;A-->B', 'graph TD;A;end', 'graph TD;subgraph S;end',
+    'graph LR;subgraph S;subgraph T;subgraph U;subgraph V;A;end;end;end;end',
+    'graph LR;subgraph S;A;click A callback;end', 'graph TD;A:::safe;style A fill:red;CLICK A callback',
+    'graph LR;A\nstyle A "red\nclick A callback\nblue"', 'graph TD;subgraph S[bad;A;end',
+    'graph LR;subgraph "' + 'a'.repeat(513) + '";A;end',
+    'stateDiagram-v2\n[*] --> Idle\nclick Idle callback', 'stateDiagram\n[*] -->',
+    'graph TD;subgraph S;A;end;subgraph T;' + chain + ';end',
+    'graph LR;subgraph S;A;end;subgraph T;B;end;' + 'A-->B;'.repeat(97),
     'graph LR\n' + chain + '\n' + 'N0-->N63\n'.repeat(10),
     'sequenceDiagram\n' + ('A->>A: ' + '行<br>'.repeat(10) + '確認\n').repeat(40),
     'flowchart LR\nA -->', 'flowchart LR\nA --> B\nclick B "https://invalid.example"', 'graph LR\nA-->A-->',
@@ -235,6 +244,89 @@ async function scenario(lang, phone) {
   const dx = (p) => p.getPointAtLength(p.getTotalLength()).x - p.getPointAtLength(0).x;
   result.responses = dx(lines[0]) > 0 && dx(lines[1]) === 0 && lines[1].getBBox().height > 0
     && dx(lines[2]) < 0 && lines[2].getAttribute('stroke-dasharray') !== 'none';
+  const audit = [
+    'flowchart LR',
+    'subgraph S1["1. 認証・入口"]',
+    'A1["QRコードAPI GET素通り"] --> F1["POST+JSON+PagePass必須化"]',
+    'A2["Workflow API フォルダ未検証"] --> F2["登録済みフォルダ限定・UNC拒否"]',
+    'A3["再起動handover・ローカル判定"] --> F3["定数時間比較・転送ヘッダ拒否"]',
+    'end',
+    'subgraph S2["2. AIコマンド・ファイル保護"]',
+    'B1["Codex装備の環境変数が丸見え"] --> G1["シェルから環境変数を空に隔離"]',
+    'B2["退避config・一時tmp・ペルソナ漏れ"] --> G2["JSとRust両方の鍵ガードを拡張"]',
+    'B3["Scratch・Skill閲覧の抜け"] --> G3["秘密ファイル除外・リンク再確認"]',
+    'end',
+    'subgraph S3["3. ログ・画面・保存先"]',
+    'C1["マウス機密入力がログに平文保存"] --> H1["ターン跨ぎで伏字化"]',
+    'C2["Forge・装備・LAB・Workflowの無マスク"] --> H2["既知シークレット統一＋全面伏字"]',
+    'C3["Desktopログ不足・0o600未指定"] --> H3["Rust伏字強化＋0o600徹底"]',
+    'end',
+  ].join('\n');
+  const nested = 'graph TD;subgraph 外側;subgraph id[内側];subgraph "深い 層";direction LR;A-->B;end;end;end;' +
+    'subgraph S;direction TD;C-->D;end;B-->|移動|C;D-->A';
+  const shapes = 'graph LR;A([開始]) --> B[[関数]] --> C[(データベース)] --> D{{条件}} --> E(((完了))) --> F[/入力/] --> G>出力]';
+  const arrows = 'graph TD;A -. 破線 .-> B == 太線 ==> C -- 線 --- D -.->|点| E ==>|太| F o--o G x--x H ~~~ I';
+  const styles = 'graph LR;A["単独"]:::red;classDef red fill:url(https://invalid.example);class A red;style A fill:red;linkStyle 0 stroke:red';
+  const states = 'stateDiagram-v2\n[*] --> Idle\nIdle --> Running : start\nstate "待機中" as Idle\nRunning --> [*]';
+  const unsafe = 'graph LR;subgraph X["<img onerror=bad>"];A[["javascript:bad"]]-->B;end';
+  const extra = [audit, nested, shapes, arrows, styles, states, states.replace('-v2', ''), unsafe, 'graph TD\nA[/shape/]-->A',
+    'graph LR;Ao--oBx--xC:::red-->End', 'stateDiagram-v2\n[*] --> Ready\nReady --> [*] : <img onerror=bad>'];
+  root.replaceChildren();
+  const added = tr.startAssistant('Mock');
+  added.drawStored([text(extra.map((s) => fence('mermaid', s)).join('\n')), ...events('usage', 'step.end', 'turn.end')], apply);
+  added.finish(stats);
+  flushText();
+  const rendered = [...added.blocks.querySelectorAll('.md-code')].map((el) => el.querySelector('svg'));
+  result.extraBounds = rendered.length === extra.length && rendered.every((g) => g && inside(g));
+  const [groups, cross, forms, routes, plainNode, v2, v1, escaped, slanted, compact, safeState] = rendered;
+  const rects = (g, selector) => [...g.querySelectorAll(selector)].map((el) => el.getBoundingClientRect());
+  const encloses = (outer, inner) => outer.left < inner.left && outer.right > inner.right && outer.top < inner.top && outer.bottom > inner.bottom;
+  if (groups) {
+    result.groupBorders = [...groups.querySelectorAll(':scope > rect')].every((r) => {
+      const style = getComputedStyle(r);
+      return style.stroke !== 'none' && style.strokeDasharray !== 'none' && Number(style.strokeOpacity) > 0;
+    });
+    const frames = rects(groups, ':scope > rect').sort((a, b) => a.top - b.top);
+    const titles = rects(groups, ':scope > text').sort((a, b) => a.top - b.top);
+    const nodes = rects(groups, 'g rect');
+    const paths = rects(groups, 'path');
+    result.groupFrames = frames.length === 3 && titles.length === 3 && nodes.length === 18 && paths.length === 9 &&
+      frames.every((f, i) => {
+        const boxes = nodes.filter((n) => encloses(f, n));
+        return (!i || frames[i - 1].bottom < f.top) && encloses(f, titles[i]) &&
+          boxes.length === 6 && boxes.every((n, j) => titles[i].bottom < n.top && boxes.slice(j + 1).every((b) =>
+            n.right < b.left || b.right < n.left || n.bottom < b.top || b.bottom < n.top)) &&
+          paths.filter((p) => encloses(f, p) && p.height === 0 && p.top > titles[i].bottom).length === 3;
+      });
+    result.groupText = [...audit.matchAll(/"([^"]+)"/g)].every((m) => groups.textContent.includes(m[1])) &&
+      [...groups.querySelectorAll('g rect')].every((r) => rects(r.parentElement, 'text').every((b) => encloses(r.getBoundingClientRect(), b)));
+  } else result.groupFrames = false;
+  result.crossGroup = cross?.querySelectorAll(':scope > rect').length === 4 && cross.querySelectorAll('polyline').length === 2 &&
+    ['外側', '内側', '深い 層', '移動'].every((s) => cross.textContent.includes(s)) &&
+    [...cross.querySelectorAll('path')].every((p, i) => i ? !p.getBBox().width : !p.getBBox().height);
+  if (cross) {
+    const obstacles = rects(cross, 'g rect, text');
+    result.crossClear = [...cross.querySelectorAll('polyline')].every((p) => {
+      const matrix = p.getScreenCTM();
+      for (let s = 1; s < p.getTotalLength(); s += 2) {
+        const { x, y } = p.getPointAtLength(s).matrixTransform(matrix);
+        if (obstacles.some((r) => x > r.left && x < r.right && y > r.top && y < r.bottom)) return false;
+      }
+      return true;
+    });
+  }
+  result.shapes = forms?.querySelectorAll('g polygon').length === 3 && forms.querySelectorAll('g path').length === 4 &&
+    forms.querySelectorAll('g circle').length === 1 && !!slanted?.querySelector('g polygon');
+  result.arrows = routes?.querySelectorAll('circle').length === 2 && routes.querySelectorAll(':scope > polygon').length === 4 &&
+    routes.querySelectorAll('path[stroke-dasharray="4 3"]').length === 4 && routes.querySelectorAll('path[stroke-width="3"]').length === 4 &&
+    routes.querySelectorAll('path').length === 14 && ['破線', '太線', '線', '点', '太'].every((s) => routes.textContent.includes(s));
+  result.ignoreStyles = plainNode?.textContent === '単独' && !/invalid\.example|fill:red|stroke:red/.test(plainNode.outerHTML);
+  result.compact = compact?.textContent === 'ABCEnd' && compact.querySelectorAll('circle').length === 2;
+  result.escapedState = safeState?.textContent.includes('<img onerror=bad>') && !safeState.querySelector('img,[onerror]');
+  result.states = [v1, v2].every((g) => g?.querySelectorAll('circle').length === 3 && g.querySelectorAll(':scope > polygon').length === 3 &&
+    ['待機中', 'Running', 'start'].every((s) => g.textContent.includes(s)));
+  result.escapedGroup = escaped?.textContent.includes('<img onerror=bad>') && escaped.textContent.includes('javascript:bad') &&
+    !escaped.querySelector('image,script,foreignObject,a,img,style,[href],[onload],[onerror]');
   const show = (sample) => {
     root.replaceChildren();
     const live = tr.startAssistant('Mock');
@@ -258,7 +350,7 @@ async function scenario(lang, phone) {
     return open && ok && visible(panel) && panel.scrollWidth <= panel.clientWidth + 1 && panel.scrollHeight <= panel.clientHeight + 1
       && root.scrollWidth <= root.clientWidth && [...box.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= innerWidth);
   };
-  for (const [name, sample] of Object.entries({ cycle, sequence })) {
+  for (const [name, sample] of Object.entries({ cycle, sequence, audit, states })) {
     result[name + ' live'] = show(sample);
     root.querySelector('.md-copy').click();
     await Promise.resolve();
