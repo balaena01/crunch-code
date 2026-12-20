@@ -100,10 +100,10 @@ async function freePort(from) {
 
 // one request to `host`, with the headers given → { status, headers, text, json }; `pass`: the page pass
 // (scripts/lib/page-pass.mjs), its cookie joined to `cookie`
-function ask(host, port, method, p, { body, cookie, hostHeader, pass } = {}) {
+function ask(host, port, method, p, { body, cookie, hostHeader, pass, origin } = {}) {
   return new Promise((resolve, reject) => {
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
-    const headers = { Host: hostHeader || `${host}:${port}`, 'Accept-Language': 'ja,en;q=0.8', ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...passHeaders(pass, cookie) };
+    const headers = { Host: hostHeader || `${host}:${port}`, 'Accept-Language': 'ja,en;q=0.8', ...(data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {}), ...(origin ? { Origin: origin } : {}), ...passHeaders(pass, cookie) };
     const r = http.request({ host, port, path: p, method, headers }, (res) => {
       let text = '';
       res.setEncoding('utf8');
@@ -169,9 +169,16 @@ export async function signinServerChecks({ check }) {
     const shown = await local('POST', '/api/signin/show', { body: {} });
     const token = shown.json && shown.json.token;
     const lanUrl = `http://${ip}:${port}`;
-    const qr = await local('GET', `/api/signin/qr?url=${encodeURIComponent(lanUrl)}`);
-    const badQr = await local('GET', `/api/signin/qr?url=${encodeURIComponent('http://example.com:1')}`);
-    check(st.status === 200 && st.json.local && st.json.lan.open && st.json.lan.urls.some((u) => u.url === lanUrl && u.allowed) && !JSON.stringify(st.json).includes(token) && /^[A-Za-z0-9_-]{43}$/.test(token || '') && qr.status === 200 && /^image\/svg\+xml/.test(qr.headers['content-type']) && /<svg/.test(qr.text) && badQr.status === 400 && fs.existsSync(path.join(world, 'data', 'signin.json')), `this PC: the state (open, the LAN address) without the token, the token on "show", a QR code for an allowed address only (${st.status} ${qr.status} ${badQr.status})`);
+    const qrPath = '/api/signin/qr';
+    const body = { url: lanUrl };
+    const getQr = await local('GET', qrPath);
+    const noOrigin = await local('POST', qrPath, { body });
+    const origin = `http://127.0.0.1:${port}`;
+    const noPass = await local('POST', qrPath, { body, origin, pass: null });
+    check(getQr.status === 404 && noOrigin.status === 403 && noPass.status === 403, 'QR rejects GET, missing Origin and missing page pass');
+    const qr = await local('POST', qrPath, { body, origin });
+    const badQr = await local('POST', qrPath, { body: { url: 'http://example.com:1' }, origin });
+    check(st.status === 200 && st.json.local && st.json.lan.open && st.json.lan.urls.some((u) => u.url === lanUrl && u.allowed) && !JSON.stringify(st.json).includes(token) && /^[A-Za-z0-9_-]{43}$/.test(token || '') && qr.status === 200 && qr.headers['cache-control'] === 'no-store' && qr.json?.url === `${lanUrl}/signin` && /<svg/.test(qr.json.svg) && badQr.status === 400 && fs.existsSync(path.join(world, 'data', 'signin.json')), `this PC: the state (open, the LAN address) without the token, the token on "show", a QR code for an allowed address only (${st.status} ${qr.status} ${badQr.status})`);
     // signing in from the LAN
     const wrong = await lan('POST', '/api/signin', { body: { token: 'x'.repeat(43) } });
     const right = await lan('POST', '/api/signin', { body: { token } });

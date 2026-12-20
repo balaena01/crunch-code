@@ -17,9 +17,9 @@ import { dataPath, isShortName } from './data-root.js';
 const WIN = process.platform === 'win32';
 // relative to a data folder, / separated; * = one folder name (not one that starts with a dot); a trailing / = the
 // folder and everything in it
-export const KEY_FILES = ['config.json', 'push.json', 'equipments/*/env.json', 'run/', 'browser-profiles/', 'signin.json', 'page-pass.json', 'crunch-server.json'];
+export const KEY_FILES = ['config.json', 'push.json', 'equipments/*/env.json', 'run/', 'browser-profiles/', 'signin.json', 'page-pass.json', 'crunch-server.json', 'lab/taster-persona.txt'];
 // folders that hold key files: a search, a copy or a removal of one reaches them
-const HOLDERS = ['', 'equipments', 'equipments/*'];
+const HOLDERS = ['', 'equipments', 'equipments/*', 'lab'];
 // Check these directory aliases by identity. Match short file names by spelling only.
 const KEY_DIRS = ['equipments', 'browser-profiles'];
 
@@ -34,27 +34,40 @@ function below(root, abs) {
   return segsOf(rel);
 }
 
+// Keep partial wildcards out of the shapes sent to older shell binaries.
+// A variant has one arbitrary middle. Compare the fixed ends up to a glob star.
+function reachesVariant(leaf, base, glob) {
+  const name = WIN ? leaf.toLowerCase() : leaf;
+  const matches = (prefix, suffix) => {
+    if (!glob) return name.startsWith(prefix) && name.endsWith(suffix);
+    if (!name.includes('*') && name.length < prefix.length + suffix.length) return false;
+    const fits = (edge, part) => [...edge].every((c, i) => i >= part.length || part[i] === '?' || part[i] === c);
+    const parts = name.split('*');
+    return fits(prefix, parts[0]) && fits([...suffix].reverse(), [...parts.at(-1)].reverse());
+  };
+  if (matches(base, '.tmp') || (base === 'config.json' && matches('config.json.broken-', ''))) return true;
+  if (!WIN || !isShortName(name)) return false;
+  return name.endsWith('.tmp') || name.endsWith(base.endsWith('.txt') ? '.txt' : '.jso') ||
+    (base === 'config.json' && name.endsWith('.bro'));
+}
+
 // → the key shape the absolute path falls under, or null
 export function keyShapeIn(roots, abs) {
   for (const r of roots || []) {
     const s = below(r, abs);
     if (!s || !s.length) continue;
-    // Windows truncates .json to .JSO. The generated stem can vary, so
-    // protect possible aliases only at key-file locations, without opening them.
-    if (WIN && /\.jso$/i.test(s.at(-1)) && isShortName(s.at(-1))) {
-      if (s.length === 1) return '*.jso';
-      if (s.length === 3 && same(s[0], 'equipments') && segEq('*', s[1])) return 'equipments/*/*.jso';
-    }
     for (const shape of KEY_FILES) {
       const folder = shape.endsWith('/');
       const ps = segsOf(shape);
-      if (folder ? s.length >= ps.length && ps.every((p, i) => segEq(p, s[i])) : s.length === ps.length && ps.every((p, i) => segEq(p, s[i]))) return shape;
+      if (folder ? s.length < ps.length : s.length !== ps.length) continue;
+      if (ps.every((p, i) => segEq(p, s[i]) ||
+          (!folder && i === ps.length - 1 && reachesVariant(s[i], p, false)))) return shape;
     }
   }
   return null;
 }
 
-// is the absolute path a folder that holds key files (the data folder itself, equipments/, equipments/<id>/)?
+// Is the absolute path a folder that holds key files?
 export function holdsKeysIn(roots, abs) {
   for (const r of roots || []) {
     const s = below(r, abs);
@@ -77,11 +90,13 @@ export function globReachesKeysIn(roots, globAbs) {
     const rs = segsOf(path.resolve(r));
     const alt = dataPath(r, globAbs, KEY_DIRS);
     const candidates = alt === globAbs ? [g] : [g, segsOf(alt)];
-    const shapes = [...KEY_FILES.map((k) => ({ segs: [...rs, ...segsOf(k)], folder: k.endsWith('/') })), ...HOLDERS.map((h) => ({ segs: [...rs, ...segsOf(h)], folder: false }))];
-    for (const { segs, folder } of shapes) {
+    const shapes = [...KEY_FILES.map((k) => ({ segs: [...rs, ...segsOf(k)], variant: !k.endsWith('/'), folder: k.endsWith('/') })), ...HOLDERS.map((h) => ({ segs: [...rs, ...segsOf(h)], folder: false }))];
+    for (const { segs, folder, variant } of shapes) {
       for (const candidate of candidates) {
         if (candidate.length < segs.length || (candidate.length > segs.length && !folder)) continue;
         if (segs.every((ps, i) => meet(candidate[i], ps))) return true;
+        if (variant && segs.slice(0, -1).every((ps, i) => meet(candidate[i], ps)) &&
+            reachesVariant(candidate.at(-1), segs.at(-1), true)) return true;
       }
     }
   }
@@ -89,4 +104,4 @@ export function globReachesKeysIn(roots, globAbs) {
 }
 
 // the key files' names, to look for in a command whose places can't be read (code, a variable)
-export const KEY_NAMES = /(?:^|[^\w.-])(?:config\.json|push\.json|env\.json|browser-profiles|signin\.json|page-pass\.json)(?![\w-])|\.crunch[\w-]*["'`\s,+/\\]+run(?![\w.-])/i;
+export const KEY_NAMES = /(?:^|[^\w.-])(?:config\.json|push\.json|env\.json|browser-profiles|signin\.json|page-pass\.json|crunch-server\.json|taster-persona\.txt)(?![\w-]|\.(?:example|sample|template|dist)(?![\w.-]))|\.crunch[\w-]*["'`\s,+/\\]+run(?![\w.-])/i;

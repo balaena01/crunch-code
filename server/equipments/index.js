@@ -272,7 +272,7 @@ export class Equipments {
       scope: m.mcp.scope,
       transport: m.mcp.transport,
       command: commandLine(m.mcp),
-      env: m.mcp.env.map((n) => ({ name: n, set: !!env[n], hint: env[n] ? `••••${String(env[n]).slice(-4)}` : '' })),
+      env: m.mcp.env.map((n) => ({ name: n, set: !!env[n], hint: env[n] ? (String(env[n]).length > 8 ? `••••${String(env[n]).slice(-4)}` : '••••') : '' })),
       tools: it.tools ? it.tools.map((t) => ({ name: t.name, description: t.description.slice(0, 200) })) : null,
       toolsAt: it.toolsAt,
       cards: m.cards,

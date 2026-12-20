@@ -1,3 +1,4 @@
+import { shownEquipmentArgs } from '../computer-use-mcp.js';
 // Codex as an external harness, through `codex app-server`: JSON-RPC over stdio, one JSON object
 // per line, no "jsonrpc" field.
 //   → {method:'initialize', id, params:{clientInfo}}   ← {id, result}   → {method:'initialized'}
@@ -553,7 +554,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     called.add(item.id);
     const eq = item.type === 'mcpToolCall' ? asEquip(item.server, item.tool) : null;
     mouse?.note(item.id, eq);
-    emit({ type: 'tool.call', id: item.id, name: eq ? eq.full : call.name, args: JSON.stringify(call.args), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
+    emit({ type: 'tool.call', id: item.id, name: eq ? eq.full : call.name, args: JSON.stringify(shownEquipmentArgs(mouse, eq, call.args)), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
   };
 
   s.onNotify = (msg) => {
@@ -833,7 +834,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       // prohibitions, and outcome guard once, so accept here without a second BOSS encounter.
       if (eq && eq.selfGuarded) return s.respond(msg.id, { action: 'accept', content: {}, _meta: null });
       const full = eq ? eq.full : `${p.serverName || 'mcp'}/${meta.tool_name || 'tool'}`;
-      const details = { target: full, preview: `${full}\n${JSON.stringify(meta.tool_params || {}, null, 2)}`.slice(0, 2000), risk: 'medium', ...(eq ? { equip: eq.equip } : { note: String(p.message || '').slice(0, 200) }) };
+      const details = { target: full, preview: `${full}\n${JSON.stringify(shownEquipmentArgs(mouse, eq, meta.tool_params || {}), null, 2)}`.slice(0, 2000), risk: 'medium', ...(eq ? { equip: eq.equip } : { note: String(p.message || '').slice(0, 200) }) };
       let decision = 'deny';
       try {
         decision = await approve({ id: `mcp-${msg.id}`, tool: eq ? `use_equipment:${full}` : `mcp:${full}`, emit, signal, details });

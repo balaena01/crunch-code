@@ -133,6 +133,7 @@ export async function appRoute(req, res, url, p, m, { store, settings, harnesses
   }
   if (p === '/api/server/restart' && m === 'DELETE') return sendJson(res, 200, { cancelled: restarter.cancel(), ...restarter.view() });
   if (p === '/api/server/handover' && m === 'POST') {
+    if (!isLocalRequest(req)) return sendJson(res, 403, { error: 'local request required' });
     const b = await readJson(req, 4096);
     if (!restarter.handover(b)) return sendJson(res, 403, { error: 'not the restart this server started' });
     res.on('finish', () => restarter.release()); // (the answer first, then the port)

@@ -200,8 +200,8 @@ export class Restarter {
     let out = 'ignore';
     try {
       fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
-      fs.appendFileSync(LOG_FILE, `\n── ${new Date().toISOString()} restart from pid ${process.pid} (${st.when}, by ${st.by})\n`);
-      out = fs.openSync(LOG_FILE, 'a');
+      fs.appendFileSync(LOG_FILE, `\n── ${new Date().toISOString()} restart from pid ${process.pid} (${st.when}, by ${st.by})\n`, { mode: 0o600 });
+      out = fs.openSync(LOG_FILE, 'a', 0o600);
     } catch (err) {
       console.warn(`  ! restart: no log file (${err.message})`);
     }
@@ -232,7 +232,10 @@ export class Restarter {
   // sent: release) the port freed. → true when the token is the one it was given
   handover(body = {}) {
     const st = this.state;
-    if (!st || st.phase !== 'starting' || !st.token || String(body.token || '') !== st.token) return false;
+    if (!st || st.phase !== 'starting' || !st.token || typeof body?.token !== 'string') return false;
+    const expected = Buffer.from(st.token);
+    const supplied = Buffer.from(body.token);
+    if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) return false;
     clearTimeout(this.timer);
     st.phase = 'handing';
     this.announce(); // the pages show "restarting" (their feed drops in a moment)

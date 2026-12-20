@@ -25,9 +25,50 @@ pub const KEY_FILES: &[&str] = &[
     "signin.json",
     "page-pass.json",
     "crunch-server.json",
+    "lab/taster-persona.txt",
 ];
 
-const HOLDERS: &[&str] = &["", "equipments", "equipments/*"];
+const HOLDERS: &[&str] = &["", "equipments", "equipments/*", "lab"];
+const KEY_DIRS: &[&str] = &["equipments", "browser-profiles"];
+
+// As in server/data-root.js, the stem (including ~ and digits) fits in 8 characters.
+fn is_short_name(name: &str) -> bool {
+    static SHORT: OnceLock<Regex> = OnceLock::new();
+    let short = SHORT.get_or_init(|| {
+        Regex::new(r#"^[^.\\/:*?"<>| \x00-\x1f]{1,6}~[1-9][0-9]*(?:\.[^.\\/:*?"<>| \x00-\x1f]{1,3})?$"#).unwrap()
+    });
+    name.contains('~') && name.chars().take_while(|c| *c != '.').count() <= 8 && short.is_match(name)
+}
+
+// Only inspect direct directory entries under a trusted local root. Never look up
+// a short file name or follow a junction to decide whether it is an alias.
+fn key_dir_alias(root: &str, child: &str, is_win: bool) -> Option<&'static str> {
+    if !cfg!(windows) || !is_win || child.contains('.') || !is_short_name(child) {
+        return None;
+    }
+    let root = std::path::Path::new(root);
+    if !matches!(root.components().next(), Some(std::path::Component::Prefix(p))
+        if matches!(p.kind(), std::path::Prefix::Disk(_))) || !root.is_absolute() {
+        return None;
+    }
+    let directory = |name: &str| {
+        let entry = root.join(name);
+        let meta = std::fs::symlink_metadata(&entry).ok()?;
+        if !meta.is_dir() || meta.is_symlink() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
+                return None;
+            }
+        }
+        std::fs::canonicalize(entry).ok()
+    };
+    let alias = directory(child)?;
+    KEY_DIRS.iter().copied().find(|name| directory(name).as_ref() == Some(&alias))
+}
 
 fn segs_of(p: &str) -> Vec<&str> {
     p.split(['/', '\\']).filter(|s| !s.is_empty()).collect()
@@ -52,7 +93,45 @@ fn below(root: &str, abs: &str, is_win: bool) -> Option<Vec<String>> {
     if rel == ".." || rel.starts_with("../") || is_abs_str(&rel) {
         return None;
     }
-    Some(rel.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect())
+    let mut parts: Vec<_> = segs_of(&rel).into_iter().map(str::to_string).collect();
+    if let Some(child) = parts.first_mut() {
+        if let Some(dir) = key_dir_alias(root, child, is_win) {
+            *child = dir.to_string();
+        }
+    }
+    Some(parts)
+}
+
+// Mirror server/keyfiles.js without adding partial wildcards to KEY_FILES.
+pub fn reaches_variant(leaf: &str, base: &str, is_win: bool, glob: bool) -> bool {
+    let lower;
+    let name = if is_win {
+        lower = leaf.to_ascii_lowercase();
+        lower.as_str()
+    } else {
+        leaf
+    };
+    let matches = |prefix: &str, suffix: &str| {
+        if !glob {
+            return name.starts_with(prefix) && name.ends_with(suffix);
+        }
+        if !name.contains('*') && name.chars().count() < prefix.len() + suffix.len() {
+            return false;
+        }
+        let fits = |(c, p): (char, char)| p == '?' || c == p;
+        prefix.chars().zip(name.chars().take_while(|c| *c != '*')).all(fits)
+            && suffix.chars().rev().zip(name.chars().rev().take_while(|c| *c != '*')).all(fits)
+    };
+    if matches(base, ".tmp") || (base == "config.json" && matches("config.json.broken-", "")) {
+        return true;
+    }
+    if !is_win {
+        return false;
+    }
+    is_short_name(name)
+        && (name.ends_with(".tmp")
+            || name.ends_with(if base.ends_with(".txt") { ".txt" } else { ".jso" })
+            || (base == "config.json" && name.ends_with(".bro")))
 }
 
 pub fn key_shape_in(roots: &[String], abs: &str, is_win: bool) -> Option<&'static str> {
@@ -66,13 +145,11 @@ pub fn key_shape_in(roots: &[String], abs: &str, is_win: bool) -> Option<&'stati
         for &shape in KEY_FILES {
             let folder = shape.ends_with('/');
             let ps = segs_of(shape);
-            let ok = if folder {
-                s.len() >= ps.len()
-                    && ps.iter().enumerate().all(|(i, p)| seg_eq(p, &s[i], is_win))
-            } else {
-                s.len() == ps.len()
-                    && ps.iter().enumerate().all(|(i, p)| seg_eq(p, &s[i], is_win))
-            };
+            let length_ok = if folder { s.len() >= ps.len() } else { s.len() == ps.len() };
+            let ok = length_ok && ps.iter().enumerate().all(|(i, p)| {
+                seg_eq(p, &s[i], is_win)
+                    || (!folder && i + 1 == ps.len() && reaches_variant(&s[i], p, is_win, false))
+            });
             if ok {
                 return Some(shape);
             }
@@ -100,13 +177,19 @@ pub fn holds_keys_in(roots: &[String], abs: &str, is_win: bool) -> bool {
 
 pub fn glob_reaches_keys_in(roots: &[String], glob_abs: &str, is_win: bool) -> bool {
     let norm = glob_abs.replace('\\', "/");
-    let g = segs_of(&norm);
+    let original = segs_of(&norm);
     let meet = |gs: &str, ps: &str| -> bool {
         ps == "*" || glob_to_regex(gs, is_win).is_some_and(|re| re.is_match(ps))
     };
     for r in roots {
         let resolved = resolve_path_str(r, None, is_win).replace('\\', "/");
         let rs = segs_of(&resolved);
+        let mut g = original.clone();
+        if is_win && g.len() > rs.len() && rs.iter().zip(&g).all(|(a, b)| a.eq_ignore_ascii_case(b)) {
+            if let Some(dir) = key_dir_alias(r, g[rs.len()], is_win) {
+                g[rs.len()] = dir;
+            }
+        }
         for &k in KEY_FILES {
             let mut segs: Vec<&str> = rs.clone();
             segs.extend(segs_of(k));
@@ -114,7 +197,9 @@ pub fn glob_reaches_keys_in(roots: &[String], glob_abs: &str, is_win: bool) -> b
             if g.len() < segs.len() || (g.len() > segs.len() && !folder) {
                 continue;
             }
-            if segs.iter().enumerate().all(|(i, ps)| meet(g[i], ps)) {
+            if segs.iter().enumerate().all(|(i, ps)| {
+                meet(g[i], ps) || (!folder && i + 1 == segs.len() && reaches_variant(g[i], ps, is_win, true))
+            }) {
                 return true;
             }
         }
@@ -134,11 +219,18 @@ pub fn glob_reaches_keys_in(roots: &[String], glob_abs: &str, is_win: bool) -> b
 
 pub fn key_names_match(text: &str) -> bool {
     static FILE_RE: OnceLock<Regex> = OnceLock::new();
+    static EXAMPLE_RE: OnceLock<Regex> = OnceLock::new();
     static RUN_RE: OnceLock<Regex> = OnceLock::new();
     let f_re = FILE_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|[^\w.-])(config\.json|push\.json|env\.json|browser-profiles|signin\.json|page-pass\.json)").expect("key_file_re")
+        Regex::new(r"(?i)(?:^|[^\w.-])(config\.json|push\.json|env\.json|browser-profiles|signin\.json|page-pass\.json|crunch-server\.json|taster-persona\.txt)").expect("key_file_re")
+    });
+    let example = EXAMPLE_RE.get_or_init(|| {
+        Regex::new(r"(?i)^\.(?:example|sample|template|dist)(?:$|[^\w.-])").unwrap()
     });
     for m in f_re.find_iter(text) {
+        if example.is_match(&text[m.end()..]) {
+            continue;
+        }
         let after = text.as_bytes().get(m.end()).copied();
         let word_or_dash = after.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
         if !word_or_dash {
@@ -155,6 +247,35 @@ pub fn key_names_match(text: &str) -> bool {
         }
     }
     false
+}
+
+#[test]
+fn key_names_and_short_stems() {
+    for suffix in ["example", "sample", "template", "dist"] {
+        assert!(!key_names_match(&format!("cat config.json.{suffix} env.json.{suffix}")));
+        assert!(key_names_match(&format!("config.json.{suffix}.tmp")));
+    }
+    assert!(key_names_match("config.json.example config.json.broken-1"));
+    for name in ["EQUIPM~1", "BROWSE~1", "CONFIG~1.BRO", "X~123456.TMP"] {
+        assert!(is_short_name(name));
+    }
+    for name in ["EQUIPM~12", "X~0", "X~1.JSON", "X~1234567.TMP", "A ~1.TXT"] {
+        assert!(!is_short_name(name));
+    }
+}
+
+#[test]
+fn protected_copies_and_aliases() {
+    let roots = vec!["C:/data".to_string()];
+    for leaf in ["config.json.broken-1", "push.json.42.tmp", "lab/taster-persona.txt",
+        "lab/TASTER~1.TXT", "equipments/x/ENV~1.TMP", "CONFIG~1.BRO", "PAGE-P~1.JSO"] {
+        assert!(key_shape_in(&roots, &format!("C:/data/{leaf}"), true).is_some(), "{leaf}");
+    }
+    for glob in ["config.json.broken-*", "*.tmp", "lab/taster*.tmp", "equipments/*/env.json.*.tmp"] {
+        assert!(glob_reaches_keys_in(&roots, &format!("C:/data/{glob}"), true));
+    }
+    assert!(!glob_reaches_keys_in(&roots, "C:/data/notes*.tmp", true));
+    assert!(holds_keys_in(&roots, "C:/data/lab", true));
 }
 
 // ── readsNoFileContents (server/approvals.js) ───────────────────────────────

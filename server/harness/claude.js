@@ -38,6 +38,7 @@ import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
+import { shownEquipmentArgs } from '../computer-use-mcp.js';
 import { describeForApproval, safeEnv, hideKeyArgs, inDataFolder, killTree } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
 import { keepToolImages, imageFields } from '../tool-images.js';
@@ -1022,7 +1023,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 // a write to one of the app's key files is shown without what it writes (tools.js hideKeyArgs)
                 const input = c.input || {};
                 const shown = TOOL_AS[c.name] && TOOL_AS[c.name] !== 'run_command' ? hideKeyArgs(input.file_path || input.notebook_path, input, workspace) : input;
-                emit({ type: 'tool.call', id: c.id, name: eq ? eq.full : c.name, args: JSON.stringify(shown), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
+                emit({ type: 'tool.call', id: c.id, name: eq ? eq.full : c.name, args: JSON.stringify(shownEquipmentArgs(mouse, eq, shown)), ...(eq ? { equip: eq.equip, card: eq.card } : {}) });
               }
             }
             sawText = false;
@@ -1109,7 +1110,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
                 break;
               }
               const { tool, details } = eq
-                ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
+                ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(shownEquipmentArgs(mouse, eq, input), null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
                 : await approvalFor(req.tool_name, input, workspace, extra);
               if (req.decision_reason && !details.note) details.note = String(req.decision_reason).slice(0, 200);
               let decision = 'deny';

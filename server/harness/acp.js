@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
+import { sanitizeToolCallArgs, shownEquipmentArgs } from '../computer-use-mcp.js';
 import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
 import { turnGuard } from './turn-guard.js';
@@ -224,7 +225,8 @@ function contentOut(content) {
   return out.join('\n');
 }
 
-const KIND_NAME = { read: 'read_file', edit: 'edit_file', delete: 'delete_file', move: 'move_file', search: 'search', execute: 'shell', fetch: 'web_fetch', think: 'think' };
+const WRITE_KINDS = new Set(['edit', 'write', 'delete', 'move']);
+const KIND_NAME = { read: 'read_file', write: 'write_file', edit: 'edit_file', delete: 'delete_file', move: 'move_file', search: 'search', execute: 'shell', fetch: 'web_fetch', think: 'think' };
 function toolName(u) {
   if (KIND_NAME[u.kind]) return KIND_NAME[u.kind];
   // an MCP tool through Grok's use_tool: its own name ("<server>__<tool>"), not "use_tool"
@@ -292,6 +294,22 @@ export function equipArgs(raw, title = '') {
   );
 }
 
+// An initial tool_call can arrive before the MCP server and tool name.
+// Show only the unwrapped input, since titles and summaries can echo it.
+export function earlyMouseArgs(raw, mouse) {
+  let args = parseJsonObj(raw);
+  for (let depth = 0; args && depth < 4; depth++) {
+    const inner = parseJsonObj(args.tool_input ?? args.Arguments ?? args.arguments);
+    if (!inner) break;
+    args = { ...inner, window_id: inner.window_id ?? args.window_id, sensitive: inner.sensitive === true || args.sensitive === true };
+  }
+  if (!args || !(args.sensitive === true || args.window_id ||
+      (Array.isArray(args.actions) && args.actions.some(s => s?.sensitive === true)))) return null;
+  const { window_id, sensitive, text, key, value, action, actions } = args;
+  const input = { window_id, sensitive, text, key, value, action, actions };
+  return mouse?.sanitize?.(null, input) ?? sanitizeToolCallArgs(null, input);
+}
+
 // Lazy MCP peers may encode the empty permission input as a JSON string too.
 const hasNonEmptyRawInput = (raw) =>
   raw != null && (typeof raw === 'string' ? !/^(?:\{\s*\})?$/.test(raw.trim()) : typeof raw === 'object' && Object.keys(raw).length > 0);
@@ -327,10 +345,10 @@ async function describePermission(u, workspace, scratch = null) {
     if (raw.description) details.why = String(raw.description).slice(0, 600);
     return { tool: 'run_command', details };
   }
-  if (u.kind === 'edit' || u.kind === 'delete' || u.kind === 'move') {
+  if (WRITE_KINDS.has(u.kind)) {
     // one file named twice (Antigravity 1.5.23: its location as C:/…/hello.txt, its diff as C:\…\hello.txt) is one target
     const seen = new Map();
-    for (const p of [...paths, ...diffs.map((d) => d.path).filter(Boolean)]) {
+    for (const p of [...paths, ...[raw.path, raw.file_path].filter(Boolean), ...diffs.map((d) => d.path).filter(Boolean)]) {
       const abs = path.resolve(workspace, String(p));
       const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
       if (!seen.has(key)) seen.set(key, String(p));
@@ -521,7 +539,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   // command's window that is open while it writes (server/written.js; sessions.js notes them when its card shows, but
   // an agent may name them only later)
   const noteEdit = (u) => {
-    if (!u || !['edit', 'delete', 'move'].includes(u.kind)) return;
+    if (!u || !WRITE_KINDS.has(u.kind)) return;
     const raw = u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : {};
     const names = [...(u.locations || []).map((l) => l && l.path), ...(u.content || []).filter((c) => c && c.type === 'diff').map((c) => c.path), raw.path, raw.file_path];
     for (const p of names) if (typeof p === 'string' && p) noteWrite(path.resolve(workspace, p), { by: 'edit' });
@@ -595,11 +613,23 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       return t;
     }
     if (eq) {
-      emit({ type: 'tool.call', id: u.toolCallId, name: eq.full, args: privacy ? '{}' : JSON.stringify(equipArgs(t.rawInput, t.title)), equip: eq.equip, card: eq.card });
+      emit({ type: 'tool.call', id: u.toolCallId, name: eq.full, args: privacy ? '{}' : JSON.stringify(shownEquipmentArgs(mouse, eq, equipArgs(t.rawInput, t.title))), equip: eq.equip, card: eq.card });
       return t;
     }
-    const shownArgs = toolArgs(t);
-    emit({ type: 'tool.call', id: u.toolCallId, name: toolName(t), args: JSON.stringify(t.kind === 'edit' ? hideKeyArgs(shownArgs.file_path || shownArgs.path, shownArgs, workspace) : shownArgs) });
+    let shownArgs = earlyMouseArgs(t.rawInput, mouse) ?? toolArgs(t);
+    if (WRITE_KINDS.has(t.kind)) {
+      // ACP peers also send oldText/newText or include the text in the title.
+      const targets = [shownArgs.file_path, shownArgs.path, ...(t.locations || []).map(l => l?.path),
+        ...(t.content || []).filter(c => c?.type === 'diff').map(c => c.path)];
+      for (const file of targets) {
+        const safe = hideKeyArgs(file, shownArgs, workspace);
+        if (safe !== shownArgs) {
+          shownArgs = { path: file, content: '(not shown: a key file)' };
+          break;
+        }
+      }
+    }
+    emit({ type: 'tool.call', id: u.toolCallId, name: toolName(t), args: JSON.stringify(shownArgs) });
     return t;
   };
   const closeTool = (t) => {
@@ -808,7 +838,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       } else {
         const input = knownLookup ? '…' : equipArgs(u.rawInput, u.title);
         const { tool, details } = eq
-          ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(input, null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
+          ? { tool: `use_equipment:${eq.full}`, details: { target: eq.full, preview: `${eq.full}\n${JSON.stringify(shownEquipmentArgs(mouse, eq, input), null, 2)}`.slice(0, 2000), risk: 'medium', equip: eq.equip } }
           : await describePermission(u, workspace, scratch);
         if (!knownLookup) what = { tool, target: String((details && details.target) || what.target) };
         decision = await approve({ id: tc.toolCallId || `perm-${msg.id}`, tool, emit, signal, details });

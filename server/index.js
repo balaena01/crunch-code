@@ -161,6 +161,19 @@ function gitCommit() {
   return commitOnce;
 }
 const SECRET_ENV = /API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE[_-]?KEY/i; // as server/tools.js safeEnv
+function collectKnownSecrets() {
+  const devices = push.data?.devices;
+  return [
+    ...settings.providers().map((p) => p.apiKey),
+    ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {})),
+    ...Object.entries(process.env).filter(([k]) => SECRET_ENV.test(k)).map(([, v]) => v),
+    signin.peekToken(),
+    pagePass.peekSecret(),
+    push.data?.vapid?.privateJwk?.d,
+    ...(Array.isArray(devices) ? devices.flatMap((d) => [d?.endpoint, d?.keys?.auth, d?.keys?.p256dh]) : []),
+  ].filter((value) => typeof value === 'string' && value.length > 0);
+}
+
 async function diagnostics() {
   const providers = settings.providers();
   const hostOf = (u) => {
@@ -170,12 +183,7 @@ async function diagnostics() {
       return '';
     }
   };
-  // every value we know that must not show: the providers' keys, the equipments' values, secret-named variables
-  const secrets = [
-    ...providers.map((p) => p.apiKey),
-    ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {})),
-    ...Object.entries(process.env).filter(([k]) => SECRET_ENV.test(k)).map(([, v]) => v),
-  ].filter(Boolean);
+  const secrets = collectKnownSecrets();
   const urls = providers.flatMap((p) => [p.baseURL, hostOf(p.baseURL)]).filter(Boolean);
   const clean = (t) => cleanText(t, { secrets, urls });
   const k = await kernelInfo().catch(() => ({}));
@@ -629,6 +637,7 @@ const computerUseHost = new ComputerUseHost({
   getStudio: () => store.characters,
   onTell: (ev) => store.tell(ev),
 });
+store.computerUseHost = computerUseHost;
 // optional extensions manager (server/extensions.js): Crunch Sh & Crunch Mouse install/uninstall/status
 const extensions = new ExtensionsManager({ settings, shHost, computerUse, dataDir: DATA_DIR });
 // a Swarm (⚔ PARTY → 🐝): one session turn whose agents organise themselves on a board (server/swarm/host.js)
@@ -653,7 +662,7 @@ const gm = new GmHost({
   mcpUrl: `http://${HOST === '::1' ? '[::1]' : '127.0.0.1'}:${PORT}/api/gm/mcp`,
   usage: () => usageList({ settings, harnesses }).items.map((x) => ({ label: x.label, kind: x.kind, bars: x.value && Array.isArray(x.value.bars) ? x.value.bars.map((b) => ({ label: b.label, usedPercent: b.usedPercent, resetsAt: b.resetsAt || null, scope: b.scope || '' })) : null, read: !!x.value })),
   // (called while a GameMaster turn runs, long after `equipments` below is made)
-  secrets: () => [...settings.providers().map((p) => p.apiKey), ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {}))].filter(Boolean),
+  secrets: collectKnownSecrets,
   // → { pct } of its fullest window at 90 % or more (a window used up: 100), or null
   isNear: (ref) => {
     const models = settings.models();
@@ -672,11 +681,7 @@ const storage = new Storage({ store, settings, gm, scratchRoot: SCRATCH_ROOT, da
 const trajectory = createTrajectoryService({
   dataDir: DATA_DIR,
   settings,
-  getSecrets: () => [
-    ...settings.providers().map((p) => p.apiKey),
-    ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {})),
-    ...Object.entries(process.env).filter(([k]) => SECRET_ENV.test(k)).map(([, v]) => v),
-  ].filter(Boolean),
+  getSecrets: collectKnownSecrets,
 });
 // character sessions (GUILD → CHARACTERS): the studio runs their turns (server/characters/studio.js)
 const studio = new CharacterStudio({ dataDir: DATA_DIR, harnesses });
@@ -704,7 +709,7 @@ const workflows = new WorkflowRunner({
   sessionStore: store,
   shHost,
   settings,
-  secrets: () => [...settings.providers().map((p) => p.apiKey), ...equipments.list().flatMap((e) => Object.values(equipments.envOf(e.id) || {}))].filter(Boolean),
+  secrets: collectKnownSecrets,
 });
 store.workflows = workflows;
 workflows.restore();

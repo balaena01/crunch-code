@@ -32,6 +32,14 @@ const SYSTEM = [
 // values that can be told by their shape are taken out before a command leaves this computer
 export function redactSecrets(cmd) {
   return String(cmd ?? '')
+    .replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g, '[secret]')
+    // Keep the delimiters and the following fields of one-line JSON intact.
+    .replace(/\b((?:Set-Cookie|Cookie|X-Api-Key|X-Auth-Token|Proxy-Authorization)["']?[ \t]*:[ \t]*)(["'`])(?:\\.|(?!\2)[^\\\r\n])*\2/gi, '$1$2[secret]$2')
+    .replace(/\b((?:Set-Cookie|Cookie)["']?[ \t]*:[ \t]*)(?![ \t])[^\r\n"'`]+/gi, '$1[secret]')
+    .replace(/\b((?:X-Api-Key|X-Auth-Token|Proxy-Authorization)["']?[ \t]*:[ \t]*)(?:(?:Basic|Bearer|Token|Digest|Negotiate|NTLM)[ \t]+)?[^\s'"`,;)}\]]+/gi, '$1[secret]')
+    .replace(/\b(?:AIza|xai-|github_pat_|ya29\.|glpat-)[A-Za-z0-9._~-]{8,}=*/g, '[secret]')
+    .replace(/\b(?:npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{32,})/g, '[secret]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[secret]')
     .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g, '[secret]')
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[secret]')
     .replace(/\bxox[abpr]-[A-Za-z0-9-]{10,}/g, '[secret]')

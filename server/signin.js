@@ -59,8 +59,8 @@ export class SignIn {
     this.allUntil = 0;
   }
 
-  // the token: read from signin.json, or made and kept there
-  current() {
+  // Mask existing credentials without creating a token on a fresh installation.
+  peekToken() {
     if (this.token) return this.token;
     try {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
@@ -68,7 +68,10 @@ export class SignIn {
     } catch {
       this.token = null;
     }
-    return this.token || this.make();
+    return this.token;
+  }
+  current() {
+    return this.peekToken() || this.make();
   }
   make() {
     const token = crypto.randomBytes(32).toString('base64url');
@@ -203,16 +206,21 @@ export class SignIn {
       ctx.sendJson(res, 200, { token: this.current(), rotated: true });
       return true;
     }
-    if (p === '/api/signin/qr' && m === 'GET') {
-      const want = String(url.searchParams.get('url') || '');
+    if (p === '/api/signin/qr' && m === 'POST') {
+      // RequestGuard validates supplied origins but allows non-browser clients to omit them.
+      if (!req.headers.origin) {
+        ctx.sendJson(res, 403, { error: 'Origin required' });
+        return true;
+      }
+      const want = (await ctx.readJson(req, 4 * 1024))?.url;
       const pick = this.lanUrls(ctx).urls.find((u) => u.url === want && u.allowed);
       if (!pick) {
         ctx.sendJson(res, 400, { error: msg(lang, 'signin.qrNoUrl') });
         return true;
       }
       const svg = qrToSvg(makeQR(`${pick.url}/signin#${this.current()}`, 'M'));
-      res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-      res.end(svg);
+      res.setHeader('Cache-Control', 'no-store');
+      ctx.sendJson(res, 200, { url: `${pick.url}/signin`, svg });
       return true;
     }
     ctx.sendJson(res, 404, { error: 'unknown endpoint' });

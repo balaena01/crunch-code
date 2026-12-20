@@ -1124,6 +1124,7 @@ export class SessionStore {
     if (s.kind === 'gm') throw httpError(409, 'err.gm.delete');
     if (this.runs.has(id)) throw httpError(409, 'err.deleteRunning');
     searchHost(this).forget(id);
+    this.computerUseHost?.forgetSession(id);
     this.gm?.unobserve(id);
     this.sessions.delete(id);
     clearTimeout(this.timers.get(id));

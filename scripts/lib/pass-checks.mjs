@@ -108,6 +108,7 @@ export async function passUnitChecks({ check }) {
       ['POST', '/api/prohibitions', true],
       ['POST', '/api/signin/show', true],
       ['POST', '/api/signin/rotate', true],
+      ['POST', '/api/signin/qr', true],
       ['POST', '/api/server/restart', true],
       ['POST', '/api/progress/ops', true],
       ['POST', '/api/push/presence', true],

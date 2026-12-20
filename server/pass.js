@@ -35,7 +35,7 @@ export class PagePass {
     this.secret = null;
   }
 
-  key() {
+  peekSecret() {
     if (this.secret) return this.secret;
     try {
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8'));
@@ -43,7 +43,12 @@ export class PagePass {
     } catch {
       this.secret = null;
     }
-    if (this.secret) return this.secret;
+    return this.secret;
+  }
+
+  key() {
+    const existing = this.peekSecret();
+    if (existing) return existing;
     const secret = crypto.randomBytes(32).toString('base64url');
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.tmp`;

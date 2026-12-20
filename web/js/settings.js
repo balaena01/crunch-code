@@ -111,10 +111,13 @@ export class OptionsMenu {
   }
 
   close() {
+    this.clearQr?.();
     this.root.hidden = true;
   }
 
   show(id) {
+    this.clearQr?.();
+    this.clearQr = null;
     this.current = id;
     for (const b of this.nav.children) b.classList.toggle('on', b.dataset.id === id);
     const s = this.sections.find((x) => x.id === id);
@@ -1218,12 +1221,14 @@ export class OptionsMenu {
       });
       rot.addEventListener('click', async () => {
         if (!confirm(t('opt.signin.rotateConfirm'))) return;
+        resetQr();
         try {
           token = (await api('POST', '/api/signin/rotate', {})).token || '';
           paint(code.classList.contains('shown'));
           said.textContent = t('opt.signin.rotated');
-          if (qrImg && !qrImg.hidden) drawQr();
+          if (qrRequested && box.isConnected && !this.root.hidden) drawQr();
         } catch (err) {
+          clearQr();
           this.flash(err.message);
         }
       });
@@ -1231,11 +1236,51 @@ export class OptionsMenu {
       const allowed = lan.urls.filter((u) => u.allowed);
       box.appendChild(el('b', 'opt-signin-h', t('opt.signin.qr')));
       let qrImg = null;
+      let qrBtn = null;
+      let qrRequested = false;
       let pick = null;
-      const drawQr = () => {
-        qrImg.src = `/api/signin/qr?url=${encodeURIComponent(pick.value)}&n=${Date.now()}`;
-        qrImg.hidden = false;
-        cap.textContent = `${pick.value}/signin`;
+      let generation = 0;
+      let objectUrl = null;
+      // Also release the Blob if the dialog is removed outside close() or show().
+      const detached = new MutationObserver(() => {
+        if (!qrImg.isConnected || this.root.hidden || qrImg.hidden) clearQr();
+      });
+      const resetQr = () => {
+        generation++;
+        detached.disconnect();
+        if (qrImg) qrImg.hidden = true;
+        qrImg?.removeAttribute('src');
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+        cap.textContent = '';
+      };
+      const clearQr = () => {
+        resetQr();
+        qrRequested = false;
+        if (qrBtn) qrBtn.textContent = t('opt.signin.qrShow');
+      };
+      this.clearQr = clearQr;
+      const drawQr = async () => {
+        resetQr();
+        const current = generation;
+        qrRequested = true;
+        qrBtn.textContent = t('opt.signin.qrHide');
+        try {
+          const { svg, url } = await api('POST', '/api/signin/qr', { url: pick.value });
+          if (current !== generation || !box.isConnected || this.root.hidden) return;
+          const blob = new Blob([svg], { type: 'image/svg+xml' });
+          objectUrl = URL.createObjectURL(blob);
+          qrImg.src = objectUrl;
+          qrImg.hidden = false;
+          for (let node = qrImg.parentNode; node; node = node.parentNode) detached.observe(node, { childList: true });
+          detached.observe(this.root, { childList: true, attributes: true, attributeFilter: ['hidden'] });
+          detached.observe(qrImg, { attributes: true, attributeFilter: ['hidden'] });
+          cap.textContent = url;
+        } catch (err) {
+          if (current !== generation) return;
+          clearQr();
+          if (box.isConnected) cap.textContent = err.message;
+        }
       };
       const cap = el('small', 'opt-signin-cap', '');
       if (!allowed.length) {
@@ -1244,24 +1289,14 @@ export class OptionsMenu {
       } else {
         pick = el('select', 'opt-signin-url');
         for (const u of allowed) pick.appendChild(Object.assign(el('option', '', u.url), { value: u.url }));
-        const qrBtn = chip(t('opt.signin.qrShow'));
+        qrBtn = chip(t('opt.signin.qrShow'));
         const qrRow = el('div', 'opt-signin-row');
         qrRow.append(pick, qrBtn);
         qrImg = el('img', 'opt-signin-qrimg');
         qrImg.alt = t('opt.signin.qrAlt');
         qrImg.hidden = true;
-        qrBtn.addEventListener('click', () => {
-          if (!qrImg.hidden) {
-            qrImg.hidden = true;
-            qrImg.removeAttribute('src');
-            cap.textContent = '';
-            qrBtn.textContent = t('opt.signin.qrShow');
-            return;
-          }
-          drawQr();
-          qrBtn.textContent = t('opt.signin.qrHide');
-        });
-        pick.addEventListener('change', () => !qrImg.hidden && drawQr());
+        qrBtn.addEventListener('click', () => qrRequested ? clearQr() : drawQr());
+        pick.addEventListener('change', () => qrRequested && drawQr());
         box.append(qrRow, qrImg, cap);
       }
       box.appendChild(el('small', 'opt-signin-note', t('opt.signin.note')));

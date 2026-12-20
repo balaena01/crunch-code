@@ -115,7 +115,7 @@ function sleepSyncMs(ms) {
 // Crash-safe atomic write with Windows EPERM/EBUSY/EACCES rename retry + safe fallback.
 export function atomicWriteFileSync(targetPath, content, { fsImpl = fs, maxRetries = 4, retryDelayMs = 15 } = {}) {
   const tmp = `${targetPath}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  fsImpl.writeFileSync(tmp, content, 'utf8');
+  fsImpl.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
   let lastErr = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -136,7 +136,7 @@ export function atomicWriteFileSync(targetPath, content, { fsImpl = fs, maxRetri
   }
   // All rename attempts hit transient Windows lock (EPERM/EBUSY/EACCES): fall back to direct write and clean up temp file
   try {
-    fsImpl.writeFileSync(targetPath, content, 'utf8');
+    fsImpl.writeFileSync(targetPath, content, { encoding: 'utf8', mode: 0o600 });
     return { fallback: true, attempts: maxRetries + 1, lastCode: lastErr && lastErr.code };
   } finally {
     try {
@@ -468,7 +468,7 @@ export class TrajectoryStorage {
     const file = this.recordPath(trajectoryId);
     await fs.promises.mkdir(this.recordsDir, { recursive: true });
     const line = `${JSON.stringify(recordObj)}\n`;
-    await fs.promises.appendFile(file, line, 'utf8');
+    await fs.promises.appendFile(file, line, { encoding: 'utf8', mode: 0o600 });
     this._summaryCache.delete(trajectoryId);
   }
 

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
+import { shownEquipmentArgs } from './computer-use-mcp.js';
 import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForApproval, hideKeyArgs } from './tools.js';
 import { rootOf, fileOf, proposeChange, saveFileText, lineDiff } from './prohibitions.js';
 import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';
@@ -265,6 +266,7 @@ function shownArgs(name, rawArgs, workspace) {
 export async function runAgentTurn({ config, messages, emit, signal, approve = requestApproval, inbox = null }) {
   const isDeepSeek = /deepseek/i.test(config.baseURL);
   const kit = config.equipKit || null;
+  const mouse = kit?.mouseHistory?.(emit);
   const extra = new Map([...(config.extraTools || []), ...(typeof config.ask === 'function' ? [askUserTool(config.ask)] : [])].map((x) => [x.def.function.name, x]));
   // the skills (server/skills/): use_skill opens one, when the work folder has any
   const skillDefs = config.workspace && config.skills !== false && skillListing(config.workspace) ? SKILL_TOOL_DEFS : [];
@@ -485,6 +487,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     const toolCalls = last ? [] : r.toolCalls.filter((tc) => tc && tc.name);
     const assistant = { role: 'assistant', content: r.content || '' };
     const searchInputs = new WeakMap();
+    const mouseInputs = new WeakMap();
     if (toolCalls.length) {
       assistant.tool_calls = toolCalls.map((tc, i) => routeCall({
         id: tc.id || `call_${step}_${i}`,
@@ -493,6 +496,17 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       }));
       // Protect even calls cancelled before their turn in a serial batch.
       for (const tc of assistant.tool_calls) {
+        if (tc.function.name === 'use_equipment') {
+          // Only the dispatcher needs the original. The assistant message also enters session history.
+          let call;
+          try { call = JSON.parse(tc.function.arguments); } catch { /* handled by runEquip */ }
+          if (typeof call?.tool === 'string' && /^crunch[-_]mouse\//.test(call.tool)) {
+            const tool = call.tool.split('/')[1];
+            mouseInputs.set(tc, tc.function.arguments);
+            const shown = shownEquipmentArgs(mouse, { id: 'crunch-mouse', tool }, call.arguments);
+            tc.function.arguments = JSON.stringify({ tool: call.tool, arguments: shown });
+          }
+        }
         if (!extra.get(tc.function.name)?.searchPrivate) continue;
         searchInputs.set(tc, tc.function.arguments);
         tc.function.arguments = '{}';
@@ -671,7 +685,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
       const name = tc.function.name;
       let a = {};
       try {
-        a = JSON.parse(tc.function.arguments || '{}') || {};
+        a = JSON.parse(mouseInputs.get(tc) || tc.function.arguments || '{}') || {};
       } catch {
         a = null;
       }
@@ -695,8 +709,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
         return finish({ ok: false, output: !a ? 'invalid JSON arguments' : `Unknown equipment tool "${String(a.tool || '')}". Call equipment_tools to see the tools.`, summary: 'unknown tool' });
       }
       const inner = a.arguments && typeof a.arguments === 'object' ? a.arguments : {};
-      emit({ type: 'tool.call', id: tc.id, name: r.full, args: JSON.stringify(inner), equip: r.equip, card: r.card });
-      const details = { target: r.full, preview: `${r.full}\n${JSON.stringify(inner, null, 2)}`.slice(0, 2000), risk: 'medium', equip: r.equip };
+      const shown = shownEquipmentArgs(mouse, r, inner);
+      emit({ type: 'tool.call', id: tc.id, name: r.full, args: JSON.stringify(shown), equip: r.equip, card: r.card });
+      const details = { target: r.full, preview: `${r.full}\n${JSON.stringify(shown, null, 2)}`.slice(0, 2000), risk: 'medium', equip: r.equip };
       const decision = await approve({ id: tc.id, tool: `use_equipment:${r.full}`, emit, signal, details });
       if (decision === 'deny') return finish({ ok: false, output: 'The user denied this action. Do not retry it; ask the user or choose another approach.', summary: 'denied by user' });
       return finish(await kit.call(r.full, inner, signal));

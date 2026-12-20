@@ -55,9 +55,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR } from './settings.js';
 import { envOf } from './env.js';
-import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, mayUseDataLink, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
 import { checkOperation, loadProhibitions, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
-import { parseCommand, progNameOf, placeWord, PS_FILE_CALL, PS_FILE_METHOD, withPowerShellFileCalls, PS_LOOK } from './prohibit-match.js';
+import { parseCommand, progNameOf, placeWord, PS_FILE_CALL, withPowerShellFileCalls, PS_LOOK } from './prohibit-match.js';
 import { NULL_DEVICE } from './write-cmds.js';
 import { holdsKeysIn, KEY_NAMES } from './keyfiles.js';
 import { shortPathHint } from './data-root.js';
@@ -672,13 +672,7 @@ export function keyHit(op) {
   if (checked) {
     const k = pre.res.keys;
     if (k) return hit(k.word, { unit: { text: k.word, via: '' } });
-    // A literal script or a joined path may be consumed through a variable
-    // rather than an argument in Sh's result. Keep positive results above.
-    const psPath = (op.command.includes("@'") && op.command.includes('\n'))
-      || ((PS_FILE_METHOD.test(op.command) || PS_FILE_CALL.test(op.command) || /\bJoin-Path\b/i.test(op.command))
-        && (OFF_LIMITS.length > 1 || /CRUNCH_SCRATCH|\.crunch|[\\/]\.\.[\\/]/i.test(op.command)));
-    const loopTest = /\bfor\s+\w+\s+in\b/.test(op.command) && /(?:^|[\s;])(?:test|\[)\s+-[efd]\b/.test(op.command);
-    if (!psPath && !loopTest && !recheckShortPaths(op, pre.meta.sig.offLimitsKey) && !mayUseDataLink(op.command, op.cwd)) return null;
+    // Older binaries lack key variants and LAB. Reuse their parsed words, never their negative verdict.
   }
   const dialect = op.dialect || 'both';
   let parsed = op.parsed || null;
@@ -691,7 +685,7 @@ export function keyHit(op) {
   }
   if (parsed) parsed = withPowerShellFileCalls(parsed, op.command, op.cwd);
   if (parsed && readsNoFileContents(parsed, dialect, op.command)) return null;
-  const t = parsed ? touchesKeysFromParsed(parsed, op.command, op.cwd || null, { namesChecked: checked, scratch: op.vars?.CRUNCH_SCRATCH }) : touchesKeys(op.command, op.cwd || null, { dialect, vars: op.vars });
+  const t = parsed ? touchesKeysFromParsed(parsed, op.command, op.cwd || null, { scratch: op.vars?.CRUNCH_SCRATCH }) : touchesKeys(op.command, op.cwd || null, { dialect, vars: op.vars });
   if (!t) return null;
   return hit(t.word, { unit: { text: t.word, via: '' } });
 }

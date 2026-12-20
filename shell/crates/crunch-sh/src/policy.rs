@@ -3,16 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_KEY_FILES: &[&str] = &[
-    "config.json",
-    "push.json",
-    "equipments/*/env.json",
-    "run/",
-    "browser-profiles/",
-    "signin.json",
-    "page-pass.json",
-    "crunch-server.json",
-];
+pub use crunch_guard::keyfiles::KEY_FILES as DEFAULT_KEY_FILES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -327,7 +318,11 @@ impl AccessPolicy {
                         && ps
                             .iter()
                             .zip(segs.iter())
-                            .all(|(p, s)| pattern_seg_eq(p, s))
+                            .enumerate()
+                            .all(|(i, (p, s))| {
+                                pattern_seg_eq(p, s) || (i + 1 == ps.len()
+                                    && crunch_guard::keyfiles::reaches_variant(s, p, cfg!(windows), false))
+                            })
                 };
                 if matched {
                     return (Some(shape.clone()), true);
@@ -473,6 +468,9 @@ mod tests {
             allow_keys: false,
         };
 
+        for copy in ["config.json.broken-1", "push.json.1.tmp", "lab/taster-persona.txt"] {
+            assert!(policy.check_abs_path(&data.join(copy), PathAccess::Read).is_err());
+        }
         assert!(policy
             .check_abs_path(&data.join("config.json"), PathAccess::Read)
             .is_err());

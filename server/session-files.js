@@ -58,11 +58,11 @@ const readText = (f) => {
 export function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, text);
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
   try {
     fs.renameSync(tmp, file);
   } catch {
-    fs.writeFileSync(file, text);
+    fs.writeFileSync(file, text, { mode: 0o600 });
     fs.rmSync(tmp, { force: true });
   }
   return Buffer.byteLength(text);
@@ -72,7 +72,7 @@ export function writeAtomic(file, text) {
 export async function writeAtomicAsync(file, text, ok = () => true) {
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.async.tmp`; // (never the name writeAtomic uses: the two can run at once)
-  await fs.promises.writeFile(tmp, text);
+  await fs.promises.writeFile(tmp, text, { mode: 0o600 });
   if (!ok()) {
     await fs.promises.rm(tmp, { force: true });
     return false;
@@ -84,7 +84,7 @@ export async function writeAtomicAsync(file, text, ok = () => true) {
       await fs.promises.rm(tmp, { force: true });
       return false;
     }
-    await fs.promises.writeFile(file, text);
+    await fs.promises.writeFile(file, text, { mode: 0o600 });
     await fs.promises.rm(tmp, { force: true });
   }
   return true;
@@ -218,7 +218,7 @@ export function appendIndex(file, rows) {
   const text = linesOf(rows);
   if (!text) return 0;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, text);
+  fs.appendFileSync(file, text, { mode: 0o600 });
   return Buffer.byteLength(text);
 }
 
@@ -275,7 +275,7 @@ export function startJournal(dir, id, header) {
   const file = journalOf(dir, id, header.id);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const text = `${JSON.stringify({ ...header, type: '_turn' })}\n`;
-  fs.writeFileSync(file, text);
+  fs.writeFileSync(file, text, { mode: 0o600 });
   return Buffer.byteLength(text);
 }
 // events: the turn's events since the last call (their deltas joined here); stats: { ms, tokOut, tokThink, tools, raid };
@@ -287,7 +287,7 @@ export function appendJournal(dir, id, turnId, events, { stats = null, header = 
   if (stats) lines.push(JSON.stringify({ ...stats, type: '_stats' }));
   if (!lines.length) return 0;
   const text = `${lines.join('\n')}\n`;
-  fs.appendFileSync(journalOf(dir, id, turnId), text);
+  fs.appendFileSync(journalOf(dir, id, turnId), text, { mode: 0o600 });
   return Buffer.byteLength(text);
 }
 // → { header, events, stats, torn, bad } (events joined again: the deltas of one write and the next)

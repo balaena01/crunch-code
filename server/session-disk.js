@@ -282,7 +282,7 @@ export class SessionDisk {
     end.steps.add('turn');
     if (!ok()) return;
     // 3. its row: the turn is kept from here on
-    await fs.promises.appendFile(p.index, rowText);
+    await fs.promises.appendFile(p.index, rowText, { mode: 0o600 });
     end.steps.add('row');
     const st = this.idx.get(id) || { lines: 0, patches: 0 };
     st.lines++;
@@ -290,7 +290,7 @@ export class SessionDisk {
     if (!ok()) return;
     // 3b. its files written, for files_changed (a stop before this: the line is made again when it is asked for)
     if (end.edits) {
-      await fs.promises.appendFile(path.join(p.folder, 'edits.jsonl'), `${JSON.stringify(end.edits)}\n`);
+      await fs.promises.appendFile(path.join(p.folder, 'edits.jsonl'), `${JSON.stringify(end.edits)}\n`, { mode: 0o600 });
       this.noteEdits(id, end.edits);
     }
     end.steps.add('edits');
@@ -317,7 +317,7 @@ export class SessionDisk {
       if (!end.steps.has('turn')) F.writeTurnFile(this.dir, s.id, end.rec);
       if (!end.steps.has('row')) F.appendIndex(F.pathsOf(this.dir, s.id).index, [F.rowOf(end.rec)]);
       if (end.edits && !end.steps.has('edits')) {
-        fs.appendFileSync(path.join(F.pathsOf(this.dir, s.id).folder, 'edits.jsonl'), `${JSON.stringify(end.edits)}\n`);
+        fs.appendFileSync(path.join(F.pathsOf(this.dir, s.id).folder, 'edits.jsonl'), `${JSON.stringify(end.edits)}\n`, { mode: 0o600 });
         this.noteEdits(s.id, end.edits);
       }
       fs.rmSync(F.journalOf(this.dir, s.id, end.rec.id), { force: true });
@@ -432,7 +432,7 @@ export class SessionDisk {
       if (add.length && !this.frozen()) {
         try {
           fs.mkdirSync(p.folder, { recursive: true });
-          fs.appendFileSync(file, add.map((x) => `${JSON.stringify(x)}\n`).join(''));
+          fs.appendFileSync(file, add.map((x) => `${JSON.stringify(x)}\n`).join(''), { mode: 0o600 });
         } catch (err) {
           this.log.warn(`  ! could not save the edits of ${s.id}: ${err.message}`);
         }

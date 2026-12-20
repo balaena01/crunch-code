@@ -284,6 +284,7 @@ export const CU_MCP_TOOLS = [
       properties: {
         window_id: { type: 'string' },
         key: { type: 'string' },
+        sensitive: { type: 'boolean', description: 'Hide this key in previews and history.' },
         cursor_id: { type: 'string', description: 'Optional cursor_id (auto-filled from assign_window).' },
         snapshot_id: { type: 'string' },
         modifiers: { type: 'array', items: { type: 'string' } },
@@ -303,6 +304,7 @@ export const CU_MCP_TOOLS = [
         snapshot_id: { type: 'string' },
         tree_id: { type: 'string', description: 'Use the fresh get_ui_tree ID for this element after a focus change.' },
         action: { type: 'string', enum: ['invoke', 'set_value', 'toggle', 'expand', 'collapse', 'scroll', 'select'] },
+        sensitive: { type: 'boolean', description: 'Hide private values in previews and history.' },
         value: { type: 'string' },
         vertical: { type: 'integer' },
         horizontal: { type: 'integer' },
@@ -322,6 +324,7 @@ export const CU_MCP_TOOLS = [
         coord_space: { type: 'string', enum: COORD_SPACES },
         snapshot_id: { type: 'string' },
         stop_on_error: { type: 'boolean', description: 'Stop executing remaining steps on the first error (default true).' },
+        sensitive: { type: 'boolean', description: 'Hide all input values in previews and history.' },
         actions: {
           type: 'array',
           minItems: 1,
@@ -430,19 +433,24 @@ function resolvePermissionMode(ctx) {
   return String(ctx.permission || 'ask');
 }
 
-function sanitizePreviewArgs(name, args) {
+export function sanitizeToolCallArgs(name, args, { sensitiveWindow = false } = {}) {
   const clean = { ...(args || {}) };
-  if (name === 'type_text' && clean.sensitive === true) {
-    clean.text = '[REDACTED]';
+  const redactAll = clean.sensitive === true || sensitiveWindow;
+  // Early ACP notifications may omit the tool name. Mask every supplied input field.
+  if (redactAll) {
+    if (name === 'type_text' || clean.text !== undefined) clean.text = '[REDACTED]';
+    if (name === 'press_key' || clean.key !== undefined) clean.key = '[REDACTED]';
+    if ((name === 'invoke_element' && clean.action === 'set_value') || clean.value !== undefined) clean.value = '[REDACTED]';
   }
-  if (name === 'batch_actions' && Array.isArray(clean.actions)) {
-    const redactAll = clean.sensitive === true;
+  if (Array.isArray(clean.actions)) {
+    // Mask fields directly for both op and type steps, including unknown operations.
     clean.actions = clean.actions.map((step) => {
       if (!step || typeof step !== 'object') return step;
-      if ((redactAll || step.sensitive === true) && (step.text !== undefined || step.value !== undefined)) {
+      if (redactAll || step.sensitive === true) {
         return {
           ...step,
           ...(step.text !== undefined ? { text: '[REDACTED]' } : {}),
+          ...(step.key !== undefined ? { key: '[REDACTED]' } : {}),
           ...(step.value !== undefined ? { value: '[REDACTED]' } : {}),
         };
       }
@@ -891,6 +899,29 @@ function frameContent({ parsed, images }, input) {
 // with history can send frames only once its adapter has installed the filter.
 const recordedTurns = new WeakMap();
 
+function rememberSensitive(turn, args, result) {
+  if (!turn?.sensitiveWindows) return;
+  if (args.sensitive === true || result?.sensitive === true || result?.is_password === true ||
+      result?.status === 'suppressed' || result?.status?.status === 'suppressed' || result?.next_step === 'observe_only') {
+    const key = windowKey(args.window_id ?? result?.window_id ?? result?.meta?.window_id);
+    if (key) turn.sensitiveWindows.add(key);
+  }
+}
+
+function historyArgs(turn, name, args) {
+  rememberSensitive(turn, args || {});
+  return sanitizeToolCallArgs(name, args, { sensitiveWindow: turn?.sensitiveWindows?.has(windowKey(args?.window_id)) });
+}
+
+export function shownEquipmentArgs(mouse, eq, args) {
+  if (eq?.id !== CU_MCP_SERVER) return args;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { return {}; }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
+  return mouse?.sanitize?.(eq.tool, args) ?? sanitizeToolCallArgs(eq.tool, args);
+}
+
 function mouseHistory(emit, resolveCallFirst = false) {
   const turn = recordedTurns.get(emit);
   const pending = new Map();
@@ -898,6 +929,7 @@ function mouseHistory(emit, resolveCallFirst = false) {
   if (turn) turn.canAttach = (name, key) => !resolveCallFirst ||
     [...pending.values()].some((call) => call.name === name && call.key === key);
   return {
+    sanitize: (name, args) => historyArgs(turn, name, args),
     // Only the built-in kit resolves these exact names. Never infer identity
     // from result text, a file extension, or a bare tool name.
     note(id, eq, windowId) {
@@ -1023,6 +1055,8 @@ export class ComputerUseHost {
     this.tokens = new Tokens();
     // agentId -> { cursorId: string | null, windows: Map<windowKey, { windowId, cursorId }>, swarm, observations: Map }
     this.sessionState = new Map();
+    // A lease lasts one turn. Only explicit privacy signals persist across leases.
+    this.sensitiveBySession = new Map();
     // swarm runId -> Set<mouseAgentId>
     this.swarmAgents = new Map();
     // lab runId -> Set<mouseAgentId>
@@ -1114,7 +1148,10 @@ export class ComputerUseHost {
     } else {
       agentId = String(ctx.agentId || ctx.sessionId || turnId);
     }
-    const observation = { revision: 0, privateWindows: new Set(), gridPrefs: new Map(), cropPrefs: new Map(), capturePrefs: new Map() };
+    const sessionId = ctx.sessionId || swarm?.sessionId;
+    const sensitiveWindows = this.sensitiveBySession.get(sessionId) || new Set();
+    if (sessionId) this.sensitiveBySession.set(sessionId, sensitiveWindows);
+    const observation = { revision: 0, sensitiveWindows, privateWindows: new Set(), gridPrefs: new Map(), cropPrefs: new Map(), capturePrefs: new Map() };
     if (typeof ctx.emit === 'function') recordedTurns.set(ctx.emit, observation);
     const data = { ...ctx, turnId, agentId, ...(swarm ? { swarm } : { swarm: null }), ...(labScope ? { labScope } : { labScope: null }), observation };
     this.turnAssignments.set(turnId, { agentId, windows: new Set(), observation });
@@ -1148,8 +1185,10 @@ export class ComputerUseHost {
   _forgetWindow(agentId, windowId) {
     const st = this.sessionState.get(agentId);
     const key = windowKey(windowId) || windowId;
+    this.sensitiveBySession.get(agentId)?.delete(key);
     for (const rec of this.turnAssignments.values()) {
       if (rec.agentId === agentId && rec.observation) {
+        rec.observation.sensitiveWindows?.delete(key);
         rec.observation.gridPrefs?.delete(key);
         rec.observation.gridPrefs?.delete(windowId);
         rec.observation.cropPrefs?.delete(key);
@@ -1280,9 +1319,15 @@ export class ComputerUseHost {
     }));
   }
 
+  forgetSession(sessionId) {
+    this.sensitiveBySession.get(sessionId)?.clear();
+    this.sensitiveBySession.delete(sessionId);
+  }
+
   // Release every window owned by a single Mouse agent (leaves all other agents untouched).
   async releaseAgent(agentId) {
     if (!agentId) return [];
+    this.forgetSession(agentId);
     this.tokens.list = this.tokens.list.filter((e) => e.data?.agentId !== agentId);
     for (const [tid, rec] of this.turnAssignments) {
       if (rec.agentId === agentId) {
@@ -1642,6 +1687,7 @@ export class ComputerUseHost {
     this.turnAssignments.delete(turnId);
     const released = [];
     for (const windowId of rec.windows) {
+      rec.observation?.sensitiveWindows?.delete(windowKey(windowId));
       this._forgetWindow(rec.agentId, windowId);
       try {
         if (this.client && this.client.isRunning()) {
@@ -1682,7 +1728,7 @@ export class ComputerUseHost {
       };
     }
 
-    const previewArgs = sanitizePreviewArgs(name, args);
+    const previewArgs = historyArgs(ctx.observation, name, args);
     const targetWin = previewArgs.window_id ? ` · ${String(previewArgs.window_id).slice(0, 48)}` : '';
     let decision = 'deny';
     try {
@@ -1751,6 +1797,7 @@ export class ComputerUseHost {
       const before = await grant();
       if (before === null) return skipped;
       const raw = await this.client.callToolRaw('screenshot', shot, options());
+      rememberSensitive(ctx.observation, shot, raw?.parsed);
       const frame = frameContent(raw, input);
       if (frame && await grant() === before && current() && performance.now() <= deadline) return frame;
     } catch {
@@ -1765,6 +1812,7 @@ export class ComputerUseHost {
     }
 
     const args = rawArgs && typeof rawArgs === 'object' ? { ...rawArgs } : {};
+    rememberSensitive(ctx.observation, args);
     const gate = await this._gateTool(ctx, name, args);
     if (!gate.allowed) {
       return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error: gate.error }) }] };
@@ -1937,6 +1985,7 @@ export class ComputerUseHost {
           ...(args.color ? { color: String(args.color) } : {}),
         };
         const res = await this.client.assignWindow(payload);
+        rememberSensitive(ctx.observation, args, res);
         const cursorId = (res && res.cursor && res.cursor.cursor_id) || null;
         this._rememberCursor(agentId, windowId, cursorId, ctx.swarm || null);
         this.turnAssignments.get(ctx.turnId)?.windows.add(windowId);
@@ -1987,6 +2036,7 @@ export class ComputerUseHost {
         const revision = ctx.observation.revision;
         const raw = tree ? null : await this.client.callToolRaw(name, payload);
         const r = tree ? await this.client.callTool(name, payload) : raw.parsed;
+        rememberSensitive(ctx.observation, args, r);
         let hint;
         if (hasRecovery(r)) {
           // Never promote a stale, mismatched or malformed observation to a new input.
@@ -2065,6 +2115,7 @@ export class ComputerUseHost {
           r?.sensitive === true ||
           r?.is_password === true ||
           r?.next_step === 'observe_only' ||
+          r?.status === 'suppressed' ||
           r?.status?.status === 'suppressed' ||
           (shotKey && ctx.observation?.privateWindows?.has(shotKey))
         );
@@ -2159,6 +2210,7 @@ export class ComputerUseHost {
         (args.sensitive === undefined || args.sensitive === false) &&
         Object.keys(args).every((k) => Object.hasOwn(schema, k));
       const res = await this.client.callTool(name, payload);
+      rememberSensitive(turn, args, res);
       if (INPUT_ACTIONS.has(name) && res?.dispatched === true) {
         this._notifyAction({ agentId, swarm: ctx.swarm || null, windowId: args.window_id, name });
       }
@@ -2231,6 +2283,7 @@ export class ComputerUseHost {
   stop() {
     this.tokens.list.length = 0;
     this.turnAssignments.clear();
+    this.sensitiveBySession.clear();
     this.sessionState.clear();
     this.swarmAgents.clear();
     this.labAgents.clear();
