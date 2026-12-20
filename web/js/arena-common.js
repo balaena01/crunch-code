@@ -109,6 +109,7 @@ export const SCENES = {
   boss: { label: 'APPROVAL · BOSS ENCOUNTER', color: C.red },
   party: { label: 'PARTY · WAR ROOM', color: C.grape },
   swarm: { label: 'SWARM · RAID FIELD', color: C.mint },
+  lab: { label: 'LAB · VERIFICATION CASCADE', color: C.cyan },
 };
 
 // EQUIP: the equipment's weight (its listing); the heavier the equipment, the thicker this wall

@@ -102,9 +102,9 @@ export function orchChip(btn, session, config, level = null) {
 
 // ── the menu behind the chip ────────────────────────────────────────────
 export class OrchMenu {
-  // onPick(orch patch) · onSwarm({agents, models}) · onLab(labCfg) · onLabConfigure() · loadModels()
-  constructor(root, { anchor, onPick, onWorkflow, loadWorkflows, onSwarm, onLab, onLabConfigure, loadModels }) {
-    Object.assign(this, { root, anchor, onPick, onWorkflow, loadWorkflows, onSwarm, onLab, onLabConfigure, loadModels });
+  // onPick(orch patch) · onSwarm({agents, models}) · onLab(labCfg) · onLabConfigure() · onLabDemo(track) · isBusy() · loadModels()
+  constructor(root, { anchor, onPick, onWorkflow, loadWorkflows, onSwarm, onLab, onLabConfigure, onLabDemo, isBusy, loadModels }) {
+    Object.assign(this, { root, anchor, onPick, onWorkflow, loadWorkflows, onSwarm, onLab, onLabConfigure, onLabDemo, isBusy, loadModels });
     closeOnOutside(this); // keys, placement and focus: popover.js
   }
 
@@ -264,7 +264,22 @@ export class OrchMenu {
         this.close();
         if (r.id !== cur) this.onPick(orchPatch(r.id));
       });
-      this.root.appendChild(row);
+      if (r.id === LAB.id && this.onLabDemo && !(this.isBusy && this.isBusy())) {
+        const wrap = el('div', 'om-lab-row-wrap');
+        const demoBtn = el('button', 'chip mini om-lab-demo');
+        demoBtn.type = 'button';
+        demoBtn.append(icEl('play'), ' ', t('orch.lab.menu.demo'));
+        demoBtn.title = t('orch.lab.menu.demoTitle');
+        demoBtn.addEventListener('click', () => {
+          const curTrack = (session && session.orch && session.orch.lab && session.orch.lab.track) === 'optimize' ? 'optimize' : 'audit';
+          this.close();
+          this.onLabDemo(curTrack);
+        });
+        wrap.append(row, demoBtn);
+        this.root.appendChild(wrap);
+      } else {
+        this.root.appendChild(row);
+      }
       if (r.id === SWARM.id && cur === SWARM.id) this.root.appendChild(this.swarmPanel(session, config));
       if (r.id === LAB.id && cur === LAB.id) this.root.appendChild(this.labPanel(session));
     }
@@ -534,7 +549,13 @@ export class WorkerLog {
     this.filesBtn.setAttribute('aria-expanded', 'false');
     this.filesPanel.hidden = true;
     this.root.querySelector('.wl-files-view').hidden = true;
-    this.root.querySelector('.wl-icon').textContent = info.icon || '⚔';
+    const wlIcon = this.root.querySelector('.wl-icon');
+    if (info.iconName) {
+      wlIcon.textContent = '';
+      wlIcon.append(icEl(info.iconName));
+    } else {
+      wlIcon.textContent = info.icon || '⚔';
+    }
     this.root.querySelector('.wl-label').textContent = info.label || info.taskId || '';
     this.body.innerHTML = '';
     this.view = this.createView(this.body, info.label || info.taskId || 'WORKER');

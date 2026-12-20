@@ -130,6 +130,7 @@ export class Arena {
     this.maxDpr = 1.5; // PC DPR cap: keeps text crisp and Bayer cells integer (2 * 1.5 = 3 px) with 44% fewer pixels than 2x
     this.fpsCap = 0; // optional external FPS cap (0 = automatic per-scene pacing)
     this.swarmBgAcc = 0; // accumulated dt while Swarm runs off-screen (throttled ~250ms)
+    this.labBgAcc = 0; // accumulated dt while LAB board runs off-screen (throttled ~250ms)
     this.pmBgAcc = 0; // accumulated dt while party RAID runs off-screen (throttled ~250ms)
     this.wfBgAcc = 0; // accumulated dt while solo RAID runs off-screen (throttled ~250ms)
     this.scrollBusyUntil = 0; // performance.now() timestamp while LOG is touched/scrolling
@@ -199,7 +200,11 @@ export class Arena {
       this.swarmBoard.dispose();
       this.swarmBoard = null;
     }
-    if (this.scene === 'party' || this.scene === 'swarm') this.setScene('idle');
+    if (this.labBoard) {
+      this.labBoard.dispose();
+      this.labBoard = null;
+    }
+    if (this.scene === 'party' || this.scene === 'swarm' || this.scene === 'lab') this.setScene('idle');
   }
 
   // a phone or open foldable (mobile.js sets html.is-mobile / html.is-duo): taps instead of clicks, no wheel or keys
@@ -262,6 +267,7 @@ export class Arena {
     if (on && !this.seen) {
       this.drawNow = true;
       this.swarmBgAcc = 0;
+      this.labBgAcc = 0;
       this.pmBgAcc = 0;
       this.wfBgAcc = 0;
       if (this.wf) this.wf.routeX = null; // the RAID's route marker starts where it is now, instead of gliding there
@@ -308,11 +314,22 @@ export class Arena {
     return false;
   }
 
-  // the scene that owns the stage right now: a party (orchestrator) turn, a running Swarm, or a running raid.
+  // true while a LAB Verification Cascade board owns the stage (running or active finale / payout)
+  get labActive() {
+    const B = this.labBoard;
+    if (!B) return false;
+    if (!B.ended) return true;
+    if (B.payoutDue) return true;
+    if (B.finaleSeq && B.finaleSeq.active && !B.finaleSeq.detonated) return true;
+    return !!(B.finale && this.t < B.finale.born + Math.max(8, B.finale.span || 0));
+  }
+
+  // the scene that owns the stage right now: a party (orchestrator) turn, a running Swarm, LAB, or raid.
   // Other scenes wait in the queue; only the result screen may cut in.
   holdScene() {
     if (this.pm && !this.pm.done) return 'party';
     if (this.swarmActive) return 'swarm';
+    if (this.labActive) return 'lab';
     if (this.raidActive) return 'workflow';
     return null;
   }
@@ -678,6 +695,8 @@ export class Arena {
         return { tap: 'arena.tap.boss', hold: null };
       case 'swarm':
         return this.swarmBoard ? this.swarmBoard.tapHint() : strike;
+      case 'lab':
+        return this.labBoard ? this.labBoard.tapHint() : strike;
       default:
         return strike;
     }
@@ -754,6 +773,9 @@ export class Arena {
         break;
       case 'swarm':
         hit = this.swarmBoard ? this.swarmBoard.click(x, y, crit, repeat) : repeat ? null : { base: this.tapBase() };
+        break;
+      case 'lab':
+        hit = this.labBoard ? this.labBoard.click(x, y, crit, repeat) : repeat ? null : { base: this.tapBase() };
         break;
       default:
         if (repeat) return;
@@ -859,7 +881,7 @@ export class Arena {
     const left = 1 - (this.t - R.at) / RUSH_WINDOW;
     const col = stepColor(s, this.t);
     const cx = this.w / 2;
-    const y = this.idleTop ? this.idleTop + 30 : Math.min(58, this.h * 0.24);
+    const y = this.scene === 'lab' ? Math.max(88, this.h * 0.28) : this.idleTop ? this.idleTop + 30 : Math.min(58, this.h * 0.24);
     const beat = this.reduceMotion ? 0 : Math.max(0, 1 - (this.t - R.at) / 0.15);
     const bw = Math.min(this.w - 50, 148 + s * 14);
     const next = RUSH[s + 1];
@@ -1018,6 +1040,20 @@ export class Arena {
         }
       }
     }
+    if (this.labBoard) {
+      if (interactive) {
+        this.labBgAcc = 0;
+        this.labBoard.update(simDt);
+      } else {
+        this.labBgAcc += simDt;
+        const bgStep = this.labBoard.finale ? 0.1 : 0.25;
+        if (this.labBgAcc >= bgStep) {
+          const stepDt = this.labBgAcc;
+          this.labBgAcc = 0;
+          this.labBoard.update(stepDt, { background: true });
+        }
+      }
+    }
     if (this.enc) this.updateEncounter(dt);
     this.updateTools(dt);
     if (this.spells.length) this.updateSpells(simDt);
@@ -1111,6 +1147,9 @@ export class Arena {
       case 'swarm':
         if (this.swarmBoard) this.swarmBoard.draw(g);
         break;
+      case 'lab':
+        if (this.labBoard) this.labBoard.draw(g);
+        break;
       default:
         break;
     }
@@ -1122,6 +1161,7 @@ export class Arena {
       this.drawRush(g);
       if (this.scene === 'party') this.drawPartyTop(g);
       if (this.scene === 'swarm' && this.swarmBoard) this.swarmBoard.drawTop(g);
+      if (this.scene === 'lab' && this.labBoard) this.labBoard.drawTop(g);
     }
     this.drawShield(g); // over every scene: a kernel refusal can come at any time
     g.restore();
@@ -1193,7 +1233,7 @@ export class Arena {
     if (this.t < this.quickUntil && !this.reduceMotion && this.density >= 1) return cap;
     if (this.wipe > 0 || this.flashAll > 0 || this.hitstop > 0 || this.hold || this.shieldFx ||
         Math.abs(this.recoil.x) + Math.abs(this.recoil.y) > 0.2 || this.impacts.length) return active;
-    if (this.touchDraw && this.t - this.lastTapAt > 0.45 && (this.scene === 'swarm' || this.scene === 'party' || this.scene === 'workflow')) {
+    if (this.touchDraw && this.t - this.lastTapAt > 0.45 && (this.scene === 'swarm' || this.scene === 'lab' || this.scene === 'party' || this.scene === 'workflow')) {
       return Math.max(1 / 24 - 0.004, cap);
     }
     if (this.shake > 0.3 || this.pops.length || this.spells.length || this.idle.kick > 0.02 ||

@@ -167,6 +167,8 @@ export default {
     'orch.lab.preset.deep': '徹底 10世代・5枝',
     'orch.lab.menu.search': 'Reference Vault（crunch-search、既定 OFF）を有効にする',
     'orch.lab.menu.configure': 'Scope Contract 設定を開く…',
+    'orch.lab.menu.demo': 'DEMO',
+    'orch.lab.menu.demoTitle': 'LAB Verification Cascade のデモを ARENA で再生する（実モデル不要）',
     'orch.lab.menu.note': '送信時に Scope Contract 確認カードが開きます。承認するまで LAB は始まりません。',
     'orch.lab.reason.cut': 'サーバーの停止で中断',
     // LAB UI (lab-ui.js, transcript.js)
@@ -749,6 +751,8 @@ export default {
     'orch.lab.preset.deep': 'Deep 10g · 5br',
     'orch.lab.menu.search': 'Allow Reference Vault (crunch-search, default OFF)',
     'orch.lab.menu.configure': 'Open Scope Contract setup…',
+    'orch.lab.menu.demo': 'DEMO',
+    'orch.lab.menu.demoTitle': 'Play the LAB Verification Cascade demo on ARENA (no live model)',
     'orch.lab.menu.note': 'Sending opens the Scope Contract confirmation card. LAB starts only after approval.',
     'orch.lab.reason.cut': 'cut off by a server stop',
     'party.lab.stage.0': 'Pending',

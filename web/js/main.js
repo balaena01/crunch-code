@@ -41,6 +41,7 @@ import { startPushPresence, onNotificationOpen } from './push.js';
 import { CutIn } from './cutin.js';
 import { refusalText } from './relics.js';
 import { SwarmBoard, swarmRecoveryCard } from './swarm.js';
+import { LabBoard, buildLabDemoScript } from './lab-board.js';
 import { onLogClick as onSavePointClick } from './savepoint.js';
 import { openRewindModal, onRewindClick, rewindBanner } from './rewind.js';
 import { openWorkflowPicker, parseWorkflowCommand } from './workflow-ui.js';
@@ -1116,6 +1117,7 @@ function handle(ev) {
           T.holdFinale = Math.round(arena.pm.tally.span * 1000);
         }
       } else if (ev.type.startsWith('swarm.')) swarmEvent(T, ev);
+      else if (ev.type.startsWith('lab.')) labEvent(T, ev);
       // the SAVE POINT check waits for the user (a folder with more to record than the limits; a Swarm or a RAID)
       else if (ev.type === 'savepoint.gate') {
         toast(t('main.sp.gate', { files: (ev.files || 0).toLocaleString() }), C.lemon);
@@ -1163,6 +1165,102 @@ function swarmEvent(T, ev) {
       break;
     default:
       break;
+  }
+}
+
+// Convert a LAB branch's live/demo history (and optional server snapshot) into WorkerLog events.
+function labBranchEvents(branch, snapBranch = null) {
+  const events = [];
+  const head = [
+    `Branch: ${branch.id}`,
+    `Lens: ${(branch.lens || 'leap').toUpperCase()} (${branch.tier === 'local' ? 'LOCAL' : 'FRONTIER'})`,
+    branch.model ? `Model: ${branch.model}` : '',
+    branch.score != null ? `Score: ${branch.score}` : '',
+  ].filter(Boolean).join(' · ');
+  events.push({ type: 'thinking.delta', text: `${head}\n` });
+  let callN = 0;
+  for (const item of branch.logs || []) {
+    if (item.kind === 'tool') {
+      const cid = `lb-${++callN}`;
+      events.push({ type: 'tool.call', id: cid, name: item.tool || 'tool', args: {} });
+      events.push({ type: 'tool.result', id: cid, ok: true, summary: item.text });
+    } else if (item.kind === 'gate_ok' || item.kind === 'gate_fail') {
+      const cid = `lb-${++callN}`;
+      events.push({ type: 'tool.call', id: cid, name: `cascade_${item.stage || 'gate'}`, args: {} });
+      events.push({ type: 'tool.result', id: cid, ok: item.kind === 'gate_ok', summary: item.text });
+    } else {
+      events.push({ type: 'text.delta', text: `- ${item.text}\n` });
+    }
+  }
+  if (snapBranch) {
+    if (snapBranch.title) events.push({ type: 'text.delta', text: `\nClaim: ${snapBranch.title}\n` });
+    if (snapBranch.summary) events.push({ type: 'text.delta', text: `${snapBranch.summary}\n` });
+    if (snapBranch.evidenceExcerpt) events.push({ type: 'text.delta', text: `\nEvidence:\n${snapBranch.evidenceExcerpt}\n` });
+  }
+  return events;
+}
+
+async function openLabBranchLog(branch, { demo = false, sessionId = null, runId = '' } = {}) {
+  if (!branch) return;
+  const label = `${branch.id} · ${(branch.lens || 'leap').toUpperCase()} · ${branch.tier === 'local' ? 'LOCAL' : 'FRONTIER'}`;
+  const statusMap = { running: 'live', verified: 'done', failed: 'failed', blocked: 'failed', stopped: 'aborted' };
+  const status = statusMap[branch.status] || 'live';
+  let snapBranch = null;
+  if (!demo && sessionId) {
+    try {
+      const qs = runId ? `?run=${encodeURIComponent(runId)}` : '';
+      const d = await api('GET', `/api/sessions/${encodeURIComponent(sessionId)}/lab${qs}`);
+      const list = d && d.lab && Array.isArray(d.lab.branches) ? d.lab.branches : [];
+      snapBranch = list.find((x) => x.id === branch.id) || null;
+    } catch {
+      /* fall back to live event history kept on the board */
+    }
+  }
+  sfx.init();
+  workerLog.open({
+    label,
+    iconName: 'lab',
+    taskId: branch.id,
+    model: branch.model || '',
+    status,
+    events: labBranchEvents(branch, snapBranch),
+  });
+}
+
+const labHooks = ({ demo = false, sessionId = null, runId = '', turnId = turn?.turnId, onDispose = null } = {}) => ({
+  demo,
+  sessionId,
+  runId,
+  quiet: () => catchingUp,
+  onBranchClick: (branch) => openLabBranchLog(branch, { demo, sessionId, runId }),
+  onWin: () => cutin.show('win', { stage: Number(root.dataset.tier || 0), text: 'LAB CLEAR' }),
+  onPayout: (total, tier) => payoutFinale(total, tier, undefined, demo ? null : turnId, demo),
+  onVisualCoins: (x, y, count, color) => {
+    const r = $('arena').getBoundingClientRect();
+    flyCoins(Math.min(14, count), { x: r.left + x, y: r.top + y }, color);
+  },
+  onDispose,
+});
+
+// Live LAB run on the 2D ARENA (same LabBoard as ?lab demo).
+function labEvent(T, ev) {
+  if (ev.type === 'lab.start' || !T.labBoard) {
+    stopLabDemo(false);
+    const runId = String(ev.id || ev.run || (T.lab && T.lab.id) || '');
+    T.lab = { id: runId, track: ev.track === 'optimize' ? 'optimize' : 'audit' };
+    const board = new LabBoard(arena, labHooks({ sessionId: T.sessionId, runId, turnId: T.turnId }));
+    arena.labBoard = board;
+    arena.setScene('lab');
+    T.labBoard = board;
+    mobile.showStatus();
+  }
+  if (T.labBoard) {
+    T.labBoard.onEvent(ev);
+    if (ev.type === 'lab.finding') reward(4 * econ.effect('dividend'), 'raid', true);
+    if (ev.type === 'lab.end' && T.labBoard.payoutDue) {
+      T.labFinale = true;
+      T.holdFinale = Math.round(T.labBoard.finale.span * 1000);
+    }
   }
 }
 
@@ -1292,6 +1390,8 @@ async function runTurn(text, info) {
       initialGoal: text,
       sfx,
       toast,
+      busy,
+      onDemo: (track) => startLabDemo({ track }),
       onSaveOrch: (o) => pickOrch(o),
       onStarted: (res, goal) => {
         $('input').value = '';
@@ -2037,6 +2137,9 @@ function backlog(T, back, ev) {
   // a Swarm in progress: its board on the arena, the same way
   if (ev.type === 'swarm.start') back.swarm = [];
   if (back.swarm && ev.type.startsWith('swarm.')) back.swarm.push(ev);
+  // a LAB run in progress: its Verification Cascade board on the arena
+  if (ev.type === 'lab.start') back.lab = [];
+  if (back.lab && ev.type.startsWith('lab.')) back.lab.push(ev);
   if (ev.type !== 'usage') back.last = ev.type;
 }
 
@@ -2065,6 +2168,19 @@ function catchUp(back) {
     arena.swarmBoard = board;
     arena.setScene('swarm');
     turn.swarmBoard = board;
+  }
+  // a LAB run in progress: restore its board quietly from the replayed lab.* events
+  if (back.lab && back.lab.length && turn) {
+    const start = back.lab[0];
+    const runId = String(start.id || start.run || '');
+    turn.lab = { id: runId, track: start.track === 'optimize' ? 'optimize' : 'audit' };
+    const board = new LabBoard(arena, labHooks({ sessionId: turn.sessionId, runId, turnId: turn.turnId }));
+    board.quiet = true;
+    for (const ev of back.lab) board.onEvent(ev);
+    board.quiet = false;
+    arena.labBoard = board;
+    arena.setScene('lab');
+    turn.labBoard = board;
   }
   // a RAID in progress opens on its party arena stage (WAR ROOM, AWAITING ORDERS, RAID FIELD…)
   const partyOn = !!(back.orch && arena.orchRestore(back.orch));
@@ -2221,8 +2337,8 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   T.view.finish(stats);
   const loot = arena.wr ? { jackpots: arena.wr.jackpots, cashouts: arena.wr.cashouts } : { jackpots: 0, cashouts: 0 };
   let finale = 0;
-  // a Swarm or RAID that reached its goal already ran its payout finale on the arena: no second one here
-  if (cleared && !T.swarmFinale && !T.partyFinale) {
+  // a Swarm, LAB or RAID that reached its goal already ran its payout finale on the arena: no second one here
+  if (cleared && !T.swarmFinale && !T.partyFinale && !T.labFinale) {
     if (loot.jackpots >= 3 || ratio >= 0.6 || (rank === 'S' && loot.jackpots >= 1)) finale = 3;
     else if (loot.jackpots >= 2 || loot.cashouts >= 1 || ratio >= 0.3) finale = 2;
     else if (loot.jackpots >= 1 || ratio >= 0.15) finale = 1;
@@ -2230,7 +2346,7 @@ function showTurnResult(T, base, res, { ttft = null } = {}) {
   if (!cleared) sfx.fail();
   else if (finale) {
     setTimeout(() => payoutFinale(dopa, finale, rank, T.turnId), 600 + (T.holdFinale || 0)); // let a RAID rank-up banner finish first
-  } else if (!T.swarmFinale && !T.partyFinale) {
+  } else if (!T.swarmFinale && !T.partyFinale && !T.labFinale) {
     sfx.clear(rank);
     if (rank === 'S') celebrate(4, 'S RANK!!', { sub: `+${fmt(dopa)} ◆`, color: C.lemon, kind: 'rank', award: 'result', turnId: T.turnId });
     else if (rank === 'A') celebrate(2, 'A RANK!', { sub: `+${fmt(dopa)} ◆`, color: C.pink, kind: 'rank', award: 'result', turnId: T.turnId });
@@ -3283,6 +3399,8 @@ const orchMenu = new OrchMenu(orchMenuEl, {
       initialGoal: $('input').value.trim(),
       sfx,
       toast,
+      busy,
+      onDemo: (track) => startLabDemo({ track }),
       onSaveOrch: (o) => pickOrch(o),
       onStarted: (res, goal) => {
         $('input').value = '';
@@ -3299,6 +3417,8 @@ const orchMenu = new OrchMenu(orchMenuEl, {
       },
     });
   },
+  onLabDemo: (track) => startLabDemo({ track }),
+  isBusy: () => busy,
   loadModels: () => api('GET', '/api/models').then((d) => d.models || []),
 });
 dial($('btn-orch'), turnLever, () => {
@@ -4469,7 +4589,7 @@ async function boot() {
   const again = SetupGuide.reopenStep();
   if (setupNow || params.has('setup') || again != null) setup.open({ step: again != null ? again : Number(params.get('setup')) - 1 || 0 });
 }
-boot();
+const bootPromise = boot();
 
 let lastT = performance.now();
 // while the AI works and you are not typing, the combo box shows the battle: its combo and multiplier
@@ -4664,6 +4784,7 @@ if (params.has('stuck')) setTimeout(() => stuckFx('read_file', 3), 2500);
 // Scripted Swarm demo. The real Swarm is handled by swarmEvent.
 let swarmRun = null;
 async function startSwarm() {
+  stopLabDemo(false);
   if (swarmRun) swarmRun.abort();
   const lang = document.documentElement.lang === 'en' ? 'en' : 'ja';
   let id;
@@ -4715,6 +4836,89 @@ async function startSwarm() {
 
 // dev: ?swarm plays the Swarm demo on the arena
 if (params.has('swarm')) setTimeout(() => startSwarm(), 1500);
+
+// Client-side scripted LAB Verification Cascade demo (?lab / ?lab=optimize &speed=2, and PARTY/LAB DEMO button).
+// Feeds exact server/lab/run.js event shapes into the same LabBoard used by live LAB runs.
+let labDemoCtl = null;
+function stopLabDemo(endBoard = true) {
+  const ctl = labDemoCtl;
+  labDemoCtl = null;
+  if (!ctl) return;
+  for (const timer of ctl.timers) clearTimeout(timer);
+  ctl.timers.length = 0;
+  if (ctl.stopBtn) ctl.stopBtn.remove();
+  if (endBoard && ctl.board && !ctl.board.ended) {
+    ctl.board.onEvent({
+      type: 'lab.end',
+      status: 'done',
+      reason: 'stopped',
+      verified: ctl.board.counts.verified,
+      doors: ctl.board.counts.doors,
+      best: ctl.board.bestScore,
+      baseline: ctl.board.baselineScore,
+      gens: ctl.board.gen,
+    });
+  }
+}
+
+function startLabDemo({ track = 'audit', speed = 1 } = {}) {
+  if (busy) {
+    toast(t('main.lab.demoBusy'), C.orange);
+    return;
+  }
+  if (swarmRun) swarmRun.abort();
+  stopLabDemo(false);
+  const demoTrack = track === 'optimize' ? 'optimize' : 'audit';
+  const mult = Math.max(0.25, Math.min(8, Number(speed) || 1));
+  const timers = [];
+  const ctl = { timers, stopBtn: null, board: null };
+  labDemoCtl = ctl;
+
+  const board = new LabBoard(arena, labHooks({
+    demo: true,
+    onDispose: () => {
+      if (labDemoCtl === ctl) stopLabDemo(false);
+    },
+  }));
+  ctl.board = board;
+  arena.labBoard = board;
+  arena.setScene('lab');
+  mobile.showStatus();
+
+  document.querySelectorAll('.swarm-stop').forEach((b) => b.remove());
+  const stopBtn = document.createElement('button');
+  stopBtn.type = 'button';
+  stopBtn.className = 'swarm-stop lab-stop';
+  stopBtn.textContent = t('main.lab.stop');
+  stopBtn.addEventListener('click', () => stopLabDemo(true));
+  (document.querySelector('.arena-wrap') || document.body).append(stopBtn);
+  ctl.stopBtn = stopBtn;
+
+  const script = buildLabDemoScript({ track: demoTrack });
+  for (const step of script) {
+    const delayMs = Math.max(0, Math.round((step.t * 1000) / mult));
+    const h = setTimeout(() => {
+      if (labDemoCtl !== ctl || board.disposed) return;
+      board.onEvent(step.ev);
+      if (step.ev.type === 'lab.end') {
+        if (ctl.stopBtn) ctl.stopBtn.remove();
+        ctl.stopBtn = null;
+        if (labDemoCtl === ctl) labDemoCtl = null;
+      }
+    }, delayMs);
+    timers.push(h);
+  }
+}
+
+// dev: ?lab / ?lab=optimize (&speed=2) plays the LAB Verification Cascade demo on the 2D arena
+if (params.has('lab')) {
+  const rawTrack = (params.get('lab') || '').toLowerCase();
+  const demoTrack = rawTrack === 'optimize' ? 'optimize' : 'audit';
+  const demoSpeed = Math.max(0.25, Math.min(8, Number(params.get('speed')) || 1));
+  bootPromise.then(() => {
+    setTimeout(() => startLabDemo({ track: demoTrack, speed: demoSpeed }), 250);
+  });
+}
 // dev: ?shield plays a kernel refusal (the rule's shield in the arena)
 if (params.has('shield')) setTimeout(() => (arena.shield(refusalText('busy')), sfx.shield()), 1500);
 // dev: ?boss=github shows the REPO KRAKEN, ?boss=relic the RELIC WARDEN (an equipment tool asking; nothing runs)

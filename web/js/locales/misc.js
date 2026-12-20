@@ -267,6 +267,7 @@ export default {
     'arena.tap.partyField': '敵ウェーブ・金オーブ・仲間を叩く',
     'arena.tap.boss': '叩いて Cr。許可・拒否はボタンで',
     'arena.tap.swarm': '敵ウェーブ・金オーブ・AI を叩く',
+    'arena.tap.lab': '盤面を叩いて Cr・枝をクリックで作業ログ',
     // the Swarm board's end: how many checklist rows (or tasks) are not met
     'arena.swarm.left': 'あと {n} 件',
     // TAP RUSH (taps less than 1 s apart) and CAST CHAIN (×1.2 per step: a PERFECT is a step, a GOOD half)
@@ -516,6 +517,7 @@ export default {
     'arena.tap.partyField': 'blast enemy waves, gold orbs or allies',
     'arena.tap.boss': 'hit for Cr · answer with the buttons',
     'arena.tap.swarm': 'blast enemy waves, gold orbs or AIs',
+    'arena.tap.lab': 'hit the board for Cr · click a branch for its log',
     'arena.swarm.left': '{n} LEFT',
     'arena.rush.hits': '{n} HITS',
     'arena.cast.steps': '×1.2, {n} times',

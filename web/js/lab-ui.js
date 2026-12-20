@@ -106,7 +106,7 @@ export async function adoptLabBranch(sessionId, runId, branchId = null, { toast 
 // ── Scope Contract Setup & Confirmation Modal ────────────────────────────────
 let setupModal = null;
 
-export function openLabSetup(session, { initialGoal = '', onStarted = null, onSaveOrch = null, sfx = null, toast = () => {} } = {}) {
+export function openLabSetup(session, { initialGoal = '', onStarted = null, onSaveOrch = null, onDemo = null, busy = false, sfx = null, toast = () => {} } = {}) {
   if (!session) return;
   if (setupModal) setupModal.remove();
 
@@ -165,11 +165,25 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
   const head = el('div', 'lab-head');
   const titleWrap = el('div', 'lab-head-title');
   titleWrap.append(icEl('lab'), el('b', '', t('party.lab.setup.title')), el('small', '', t('party.lab.setup.sub')));
+  const headActions = el('div', 'lab-head-actions');
+  if (onDemo && !busy) {
+    const demoBtn = el('button', 'chip mini om-lab-demo');
+    demoBtn.type = 'button';
+    demoBtn.append(icEl('play'), ' ', t('orch.lab.menu.demo'));
+    demoBtn.title = t('orch.lab.menu.demoTitle');
+    demoBtn.addEventListener('click', () => {
+      const tr = state.track === 'optimize' ? 'optimize' : 'audit';
+      close();
+      onDemo(tr);
+    });
+    headActions.append(demoBtn);
+  }
   const closeBtn = el('button', 'chip icon lab-close', '✕');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', t('orch.wl.close'));
   closeBtn.addEventListener('click', close);
-  head.append(titleWrap, closeBtn);
+  headActions.append(closeBtn);
+  head.append(titleWrap, headActions);
 
   const body = el('div', 'lab-body');
   const errBox = el('div', 'lab-err');

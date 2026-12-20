@@ -656,6 +656,10 @@ html.is-mobile .ps-progress { flex-wrap: wrap; justify-content: center; row-gap:
 
 /* ── LAB Mode: menu panel, LOG card, Scope Contract modal, 4-tab detail view ── */
 .om-lab { display: flex; flex-direction: column; gap: 6px; }
+.om-lab-row-wrap { display: flex; align-items: stretch; gap: 4px; }
+.om-lab-row-wrap .pm-row { flex: 1 1 auto; min-width: 0; }
+.om-lab-demo { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 4px; border-color: var(--grape); color: var(--cyan); font-size: 10px; padding: 4px 8px; }
+.om-lab-demo:hover { border-color: var(--cyan); color: var(--ink); }
 .om-lab-check { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink); cursor: pointer; }
 .om-lab-open { align-self: flex-start; border-color: var(--cyan); color: var(--cyan); }
 .lab-card { border-color: color-mix(in srgb, var(--cyan) 55%, var(--line)); }
