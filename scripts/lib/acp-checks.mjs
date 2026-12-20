@@ -380,6 +380,9 @@ export async function acpAskChecks({ check }) {
 // run alone: node scripts/lib/acp-checks.mjs (its own data folder in the OS temp folder, removed at the end)
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'crunch-acp-checks-data-'));
+  // TEMP may itself live under the real home's protected data folder.
+  // Put the default data root inside the fixture, away from its workspace.
+  process.env.HOME = process.env.USERPROFILE = data;
   process.env.CRUNCH_DATA_DIR = data;
   process.env.CRUNCH_CLI_SKILLS = 'off';
   let passed = 0;

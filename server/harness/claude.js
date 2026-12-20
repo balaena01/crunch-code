@@ -38,7 +38,7 @@ import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { shownEquipmentArgs } from '../computer-use-mcp.js';
+import { shownEquipmentArgs } from '../computer-use-redact.js';
 import { describeForApproval, safeEnv, hideKeyArgs, inDataFolder, killTree } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
 import { keepToolImages, imageFields } from '../tool-images.js';

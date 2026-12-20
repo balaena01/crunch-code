@@ -1,4 +1,4 @@
-import { shownEquipmentArgs } from '../computer-use-mcp.js';
+import { shownEquipmentArgs } from '../computer-use-redact.js';
 // Codex as an external harness, through `codex app-server`: JSON-RPC over stdio, one JSON object
 // per line, no "jsonrpc" field.
 //   → {method:'initialize', id, params:{clientInfo}}   ← {id, result}   → {method:'initialized'}

@@ -24,7 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnBin, readJsonLines } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
-import { sanitizeToolCallArgs, shownEquipmentArgs } from '../computer-use-mcp.js';
+import { sanitizeToolCallArgs, shownEquipmentArgs } from '../computer-use-redact.js';
 import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
 import { stopTurnTree, settleStop } from './proc-tree.js';
 import { turnGuard } from './turn-guard.js';

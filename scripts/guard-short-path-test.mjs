@@ -157,6 +157,17 @@ async function inspect(base) {
   await shCheck('Sh positive', ordinary, true, { reported: true });
   await shCheck('Sh positive skill write', writeTo(script(linked)), false, { skill: true });
   await shCheck('Sh ordinary workspace', 'node scripts/check.mjs', false, { fast: mode === 'long' && !/~\d/.test(base) });
+  if (mode === 'long') {
+    await shCheck('Sh quoted workspace', 'node "scripts/check.mjs"', false, { fast: !/~\d/.test(base) });
+    // Older binaries can return a negative verdict even with complete parsed words.
+    for (const leaf of ['config.json.broken-1', 'push.json.2.tmp', 'equipments/demo/env.json.tmp',
+      'lab', 'lab/taster-persona.txt', 'lab/taster-persona.txt.1.tmp', 'CONFIG~1.BRO', 'PUSH~1.TMP', 'lab/TASTER~1.TXT']) {
+      await shCheck('Sh legacy ' + leaf, 'cat "' + path.join(data, leaf).replaceAll('\\', '/') + '"', true);
+    }
+    await shCheck('Sh legacy glob', 'cat *.tmp', true, { cwd: data });
+    await shCheck('Sh legacy missing words', 'cat config.json.tmp', true, { cwd: data, empty: true });
+    await shCheck('Sh unrelated temp file', 'cat notes.tmp', false, { cwd: data });
+  }
   await shCheck('Sh safe script', ordinary, false, { fastSkills: mode === 'long' && !/~\d/.test(base) });
   await shCheck('Sh safe nested script', `pwsh.exe -NoProfile -Command '${line}'`, false);
   await shCheck('Sh scratch', 'cat "$CRUNCH_SCRATCH/notes.txt"', false);

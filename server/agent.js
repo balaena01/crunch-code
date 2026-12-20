@@ -1,7 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
-import { shownEquipmentArgs } from './computer-use-mcp.js';
+import { shownEquipmentArgs } from './computer-use-redact.js';
 import { TOOL_DEFS, EQUIP_TOOL_DEFS, executeTool, needsApproval, describeForApproval, hideKeyArgs } from './tools.js';
 import { rootOf, fileOf, proposeChange, saveFileText, lineDiff } from './prohibitions.js';
 import { messageTokens, splitAttachments, estimateTokens } from './tokens.js';

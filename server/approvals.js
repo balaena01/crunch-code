@@ -55,9 +55,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR } from './settings.js';
 import { envOf } from './env.js';
-import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, mayUseDataLink, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
 import { checkOperation, loadProhibitions, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
-import { parseCommand, progNameOf, placeWord, PS_FILE_CALL, withPowerShellFileCalls, PS_LOOK } from './prohibit-match.js';
+import { parseCommand, progNameOf, placeWord, PS_FILE_CALL, PS_FILE_METHOD, withPowerShellFileCalls, PS_LOOK } from './prohibit-match.js';
 import { NULL_DEVICE } from './write-cmds.js';
 import { holdsKeysIn, KEY_NAMES } from './keyfiles.js';
 import { shortPathHint } from './data-root.js';
@@ -669,10 +669,21 @@ export function keyHit(op) {
   if (op.kind !== 'command' || !op.command) return null;
   const pre = op._guard;
   const checked = pre && pre.meta && pre.meta.sig.checkKeys && pre.meta.sig.offLimitsKey === OFF_LIMITS.join('\0');
+  let namesChecked = false;
   if (checked) {
     const k = pre.res.keys;
     if (k) return hit(k.word, { unit: { text: k.word, via: '' } });
-    // Older binaries lack key variants and LAB. Reuse their parsed words, never their negative verdict.
+    // Older Sh versions do not know the backup/temp names or the LAB holder.
+    // Keep name-based checks for these, but do not guess again from the outer
+    // text of a nested script when Sh already checked its names.
+    const src = op.command;
+    namesChecked = !KEY_NAMES.test(src) && !/\blab\b|\.broken-|\.tmp\b/i.test(src);
+    // A variable, glob or composed path can name a key without spelling it
+    // out. Links and DOS aliases also need JS's filesystem-aware checks.
+    const dynamicPath = /[$%*?`]|[\w.]["'][\w."'`]|\bJoin-Path\b|CRUNCH_DATA_DIR/i.test(src);
+    if (namesChecked && !dynamicPath
+        && !PS_FILE_CALL.test(src) && !PS_FILE_METHOD.test(src)
+        && !mayUseDataLink(src, op.cwd) && !recheckShortPaths(op, pre.meta.sig.offLimitsKey)) return null;
   }
   const dialect = op.dialect || 'both';
   let parsed = op.parsed || null;
@@ -685,7 +696,7 @@ export function keyHit(op) {
   }
   if (parsed) parsed = withPowerShellFileCalls(parsed, op.command, op.cwd);
   if (parsed && readsNoFileContents(parsed, dialect, op.command)) return null;
-  const t = parsed ? touchesKeysFromParsed(parsed, op.command, op.cwd || null, { scratch: op.vars?.CRUNCH_SCRATCH }) : touchesKeys(op.command, op.cwd || null, { dialect, vars: op.vars });
+  const t = parsed ? touchesKeysFromParsed(parsed, op.command, op.cwd || null, { namesChecked, scratch: op.vars?.CRUNCH_SCRATCH }) : touchesKeys(op.command, op.cwd || null, { dialect, vars: op.vars });
   if (!t) return null;
   return hit(t.word, { unit: { text: t.word, via: '' } });
 }
