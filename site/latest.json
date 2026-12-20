@@ -1,42 +1,35 @@
 {
-  "version": "0.6.0",
-  "date": "2026-12-17",
+  "version": "0.7.0",
+  "date": "2026-12-20",
   "notes": {
     "ja": [
-      "Crunch Search: 設定不要の組込み検索。ウェブ・公式開発資料（64 件）・論文書誌を許可モード連動で調べられる",
-      "Crunch Mouse v0.4.0: 普段使いの Chrome そのまま操作と自動フォーカス保護、連続操作・変化場所の自動表示・範囲切り出し、SWARM の 4 並列同時カーソルを使えるようになった",
-      "モニターと HEROES: セッション出力速度と CPU・GPU・メモリを TODO の横で確認でき、HEROES にモデルごとの稼働状況と最近の活動を表示できるようになった",
-      "LOG の図と HTML プレビュー: Mermaid やテキスト区間図を SVG で描画でき、静的 HTML の安全なプレビューと GameMaster からの成果物閲覧ができるようになった",
-      "GameMaster と TODO: 監視ターンの追跡・作業中の急ぎ通知・Ctrl+Enter 即送信・TODO からの下書き添付ができるようになった",
-      "レコードプレーヤー: サーバー PC の音楽フォルダを 2D・酒場・別端末で再生でき、タグ・ジャケット・プレイリスト・M3U に対応",
-      "TRACE（Agent Trace Recorder）: ローカル完結の自動マスク付き行動レコーダー。複数 OS のパスを統一マスクし、レビューと監査後に書き出せる",
-      "キャラ作り（GUILD → CHARACTERS）: 2D ドット絵を少ない枚数でまとめ描きでき、1 コマ修正・手持ち画像・ULTIMATE 受付（3 ポーズ）も作れるようになった",
-      "Crunch Sh v0.1.5〜v0.1.7: 6 プラットフォームの配布バイナリを更新し、禁則・鍵ファイル保護を Node.js と Rust で同じ基準で判定できるようになった",
-      "Codex とセッション操作: 会話圧縮後も前提指示を保持でき、質問カードの選択を下書きへ入力でき、更新中も LOG 操作を保てるようになった",
-      "ULTIMATE CRUNCH UI MODE（プレビュー）: 開発中の 3D 酒場 UI（初期設定は 2D・いつでも切替可）。受付会話・掲示板・ゲームとコンボドリンク演出を楽しめる",
-      "ARENA LIVE と安定性: 音楽再生中の 2D 待機ライブ演出を追加し、音声・モニター・2D 復帰・スマホ表示の不具合を修正した"
+      "LAB モード（試用）: 複数視点と異なる提供元の AI を何世代も動かし、手元実測と別モデル反証を通った不具合発見（監査）や性能改善（最適化）だけを残せる新モード",
+      "LAB の安全境界と提出出力: 開始前の Scope Contract 承認・保護ファイル改ざん検知・通信制限プロキシ・Crunch Mouse GUI 証跡・自動機密スキャン付き VDP バンドルを備える",
+      "LAB の進化・振り返りと連携: 問いの自動進化（Problem Swarm）・仕様参照（Reference Vault）・毎世代末の Chef → Taster・振り返り提案・途中介入・GameMaster 連携に対応",
+      "Antigravity の試用解除（OPTIONS → MODELS）: Antigravity を通常対応の連携ハーネスへ昇格し、Claude Code・Codex・Grok Build と同じく使えるようになった",
+      "Lean 4 カーネル v0.5.0（GUILD → KERNEL）: LAB 向け 6 定理（契約不変・証跡必須・別系統反証・保護パス・予算上限・対象許可）を追加し、37 定理で検証できるようになった",
+      "Crunch Mouse v0.4.1: スクリーンショット送信前にパスワード欄を自動黒塗り（確認できない画面は送信停止）し、macOS の誤停止対策と対象アプリ指定入力に対応できるようになった",
+      "Crunch Sh v0.1.8 と機密保護: 破損バックアップ・一時ファイル・LAB ペルソナ・Windows 短縮名の保護を本体と統一し、Codex 装備の環境分離と各ログの機密自動マスクを強化した",
+      "LOG の Mermaid 図: グループ枠（subgraph）・7 種の図形・ラベル付きや点線の矢印・状態遷移図（stateDiagram）を描画できるようになった",
+      "TRACE（OPTIONS → TRACE）: 結果状態の複数選択フィルタと一覧読み込みの高速化に対応し、会話履歴とツール定義を保ったまま書き出せるようになった",
+      "GameMaster と PARTY 整理: 起動時に GameMaster を初期表示し、予定削除の確認を追加。PARTY は OFF・SWARM・LAB の 3 択になり、旧 RAID は過去 LOG 閲覧のみになった",
+      "キャラ作り（GUILD → CHARACTERS）: ULTIMATE 受付キャラ（3 ポーズ）のまばたき用両目を自動検出し、画面上で開閉プレビューを確認できるようになった",
+      "2D ARENA の LAB ボード: 検証突破・世代進化・Chef → Taster ブーストの専用演出を見られ、枝クリックでログ確認、PARTY メニューの DEMO で実モデルなし再生ができる"
     ],
     "en": [
-      "Crunch Search: built-in search with no setup for web, 64 offline developer docs, and paper records, tied to permission modes",
-      "Crunch Mouse v0.4.0: operates everyday Chrome windows with automatic focus protection, batched actions with changed-area highlights, cropped grid views, and 4-worker parallel SWARM cursors",
-      "Monitor & HEROES: check session output speed and host CPU, GPU, and memory next to TODO, and view live model activity and recent work in HEROES",
-      "LOG diagrams & HTML preview: render Mermaid and text interval diagrams as SVG, preview static HTML safely, and open session artifacts from GameMaster",
-      "GameMaster & TODO: track watched turns, deliver urgent notices during work, send immediately with Ctrl+Enter, and attach shared TODO items to drafts",
-      "Record player: play a server PC music folder across 2D, the tavern, and other devices, with tags, embedded cover art, playlists, and M3U support",
-      "TRACE (Agent Trace Recorder): local auto-masked action recorder that masks paths consistently across OSes and exports after review and audit",
-      "Making characters (GUILD → CHARACTERS): supports compact 2D sheets, single-frame fixes, your own images, and 3-pose ULTIMATE custom hosts",
-      "Crunch Sh v0.1.5–v0.1.7: updated 6-platform binaries and aligned prohibition and key-file guards across Node.js and Rust",
-      "Codex & sessions: keep developer instructions across compaction, edit read-only question choices in the draft, and stay responsive during refreshes",
-      "ULTIMATE CRUNCH UI MODE (Preview): optional 3D tavern UI in development (2D default, switch anytime) with host chat, session board, games, and combo drinks",
-      "ARENA LIVE & stability: added bass-synced 2D idle live stage for music playback and fixed audio, Monitor, 2D return, and mobile display issues"
+      "LAB Mode (Preview): runs multiple perspectives and mixed providers across generations, keeping only reproducible Audit findings or measured Optimize gains",
+      "LAB safeguards & VDP export: includes Scope Contract approval, protected-file tamper checks, Allowlist Proxy, Crunch Mouse GUI evidence, and secret-scanned VDP bundles",
+      "LAB evolution, Meta & GM: supports Problem Swarm, Reference Vault, per-generation Chef → Taster feedback, Reflection / Meta suggestions, mid-run steering, and GameMaster control",
+      "Antigravity out of trial (OPTIONS → MODELS): graduated Antigravity to a standard linked harness alongside Claude Code, Codex, and Grok Build",
+      "Lean 4 Kernel v0.5.0 (GUILD → KERNEL): added 6 LAB theorems (contract lock, evidence, distinct refuter, protected paths, budgets, allowed targets) for 37 proved theorems total",
+      "Crunch Mouse v0.4.1: auto-blacks out password fields before sending screenshots (fail-closed) and improves macOS input with self-event filtering, remapper stability, and PID targeting",
+      "Crunch Sh v0.1.8 & security: unified key-file protection (broken backups, temp files, LAB persona, Windows 8.3 names), isolated Codex equipment env, and expanded secret redaction",
+      "LOG Mermaid diagrams: can now render subgraphs (up to 3 nested levels), 7 more node shapes, labeled/styled arrows, and stateDiagram / stateDiagram-v2",
+      "TRACE (OPTIONS → TRACE): added multi-select outcome filters, faster overview loading, and complete prior history and tool definitions on export",
+      "GameMaster & PARTY cleanup: opens GameMaster on startup, confirms schedule removal, moves PARTY to OFF/SWARM/LAB, and retires new legacy RAID runs (past LOGs stay readable)",
+      "Character Studio (GUILD → CHARACTERS): automatically checks 3-pose ULTIMATE hosts for blink-ready eyes and adds an in-studio blink preview",
+      "2D ARENA LAB board: shows live Verification Cascade progress, evolution, and Chef → Taster boosts, with branch log clicks and a no-model DEMO in the PARTY menu"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.6.0",
-  "desktop": {
-    "win32_x64": {
-      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.6.0/CrunchCode_0.6.0_x64-setup.exe",
-      "sha256": "c869034c278af5d37b073799e137e3b12ce8b63bc77c7b4b5518709ac29910e8",
-      "size": 40054230
-    }
-  }
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.0"
 }

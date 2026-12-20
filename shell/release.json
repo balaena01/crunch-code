@@ -1,31 +1,31 @@
 {
   "repo": "balaena01/crunch-code",
-  "tag": "sh-v0.1.7",
-  "source": "079548010309a37e10007c8d37f6e44992a303002f5c74d815ebe59f132fe933",
+  "tag": "sh-v0.1.8",
+  "source": "2e42a6cdbcefcb1b707650ea732feff679ef626706e687e9921735ee63b90d37",
   "files": {
     "darwin-arm64": {
       "name": "crunch-sh-darwin-arm64",
-      "sha256": "d47839bb540c2ebecbff164063487fa2cf4fe2a202014fb932063b97a69a7b5d"
+      "sha256": "5596f90116e26bd691adc2a9e2d2ff9bfca17a738f33d103c10752097c7e7eec"
     },
     "darwin-x64": {
       "name": "crunch-sh-darwin-x64",
-      "sha256": "a27e04920e4e66c8a93d950703167aaefbd3b81f9bf6d64f6ce864dc2f0f4e22"
+      "sha256": "6cff117158cd39ec4338e5d8c0533c2ced1ba0da9d0f16eafb172a318a4299a8"
     },
     "linux-arm64": {
       "name": "crunch-sh-linux-arm64",
-      "sha256": "ac6b90159f83fc20508ec20448913150853c3b5bb753322cc5d4a95f70a6b6ad"
+      "sha256": "5643405ddb63aa38034b0d43abee67c4077746375a865c307bf0515c4d67f5fb"
     },
     "linux-x64": {
       "name": "crunch-sh-linux-x64",
-      "sha256": "33d8873c2de08a4bff0fd71d46b7553b2c3a116e20a52a1e661229cac06e4568"
+      "sha256": "139a84a59ed301c87cb7764832cd375378c970cff1f4e6529663c3e0ee187451"
     },
     "win32-arm64": {
       "name": "crunch-sh-win32-arm64.exe",
-      "sha256": "88a249f3449e4db249c4289503a68c715d87b24aebbfcb9968ee98d8dab75554"
+      "sha256": "4f74edd13ceb9c1f0bc1139c32d5eefe69d22831ff89957905f8677a930f5466"
     },
     "win32-x64": {
       "name": "crunch-sh-win32-x64.exe",
-      "sha256": "bc0da2f5b9d07d468490f1196b753c0a72279eaf38843b754e3ad0b565f00f2b"
+      "sha256": "10feb26f00a2b22473ea0af44bbd4237e17cbbb9bb22c297009da10f3904117d"
     }
   }
 }
