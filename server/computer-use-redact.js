@@ -1,29 +1,32 @@
 // Shared by harnesses and the MCP host. Keep this module independent of settings and CLI initialization.
+import { redactSecretFields, SECRET_FIELD_NAME } from './secret-fields.js';
+
 export const CU_MCP_SERVER = 'crunch-mouse';
 
+function cleanFields(value, sensitive, depth = 0) {
+  if (depth > 16) return '[REDACTED]';
+  if (typeof value === 'string') return redactSecretFields(value);
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => cleanFields(item, sensitive, depth + 1));
+  const privateInput = sensitive || value.sensitive === true;
+  const clean = { ...value };
+  for (const [key, item] of Object.entries(value)) {
+    if ((privateInput && ['text', 'key', 'value'].includes(key)) ||
+        (SECRET_FIELD_NAME.test(key) && item != null && typeof item !== 'boolean' && item !== '')) {
+      clean[key] = '[REDACTED]';
+    } else clean[key] = cleanFields(item, privateInput, depth + 1);
+  }
+  return clean;
+}
+
 export function sanitizeToolCallArgs(name, args, { sensitiveWindow = false } = {}) {
-  const clean = { ...(args || {}) };
+  const clean = cleanFields(args || {}, sensitiveWindow);
   const redactAll = clean.sensitive === true || sensitiveWindow;
   // Early ACP notifications may omit the tool name. Mask every supplied input field.
   if (redactAll) {
     if (name === 'type_text' || clean.text !== undefined) clean.text = '[REDACTED]';
     if (name === 'press_key' || clean.key !== undefined) clean.key = '[REDACTED]';
     if ((name === 'invoke_element' && clean.action === 'set_value') || clean.value !== undefined) clean.value = '[REDACTED]';
-  }
-  if (Array.isArray(clean.actions)) {
-    // Mask fields directly for both op and type steps, including unknown operations.
-    clean.actions = clean.actions.map((step) => {
-      if (!step || typeof step !== 'object') return step;
-      if (redactAll || step.sensitive === true) {
-        return {
-          ...step,
-          ...(step.text !== undefined ? { text: '[REDACTED]' } : {}),
-          ...(step.key !== undefined ? { key: '[REDACTED]' } : {}),
-          ...(step.value !== undefined ? { value: '[REDACTED]' } : {}),
-        };
-      }
-      return step;
-    });
   }
   return clean;
 }

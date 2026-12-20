@@ -121,7 +121,13 @@ const median = (xs) => {
   const n = s.length;
   return n ? (n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2) : null;
 };
-const tail = (s) => maskText(String(s || '').slice(-TAIL));
+// runCommand retains at most OUT_MAX characters. A full buffer might
+// start inside a credential. Never publish a suffix without its context.
+export function maskedOutputTail(output) {
+  const text = String(output ?? '');
+  if (text.length >= OUT_MAX) return '[truncated]';
+  return maskText(text).slice(-TAIL);
+}
 
 // is this command one a branch may run in its folder? (the contract's rules, then the Swarm's fence: no git that
 // writes, nothing in the user's own folder, sibling branches, Crunch Code's data folders, or .git)
@@ -216,7 +222,7 @@ export async function verify({ id, branchId, root, contract, track, claim = null
     const r = await runCommand(cmd, { cwd: root, timeoutSec: ev.timeoutSec, signal, env });
     evidence.commands.push({ kind, command: maskText(cmd), exitCode: r.code, ms: r.ms, ...(r.timedOut ? { timedOut: true } : {}) });
     evidence.exitCode = r.code;
-    evidence.outputTail = tail(r.out);
+    evidence.outputTail = maskedOutputTail(r.out);
     return r;
   };
   // 2. the fixed tests (both tracks, when the contract has them)

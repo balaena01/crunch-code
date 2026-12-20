@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
 import { cleanText } from '../diagnostics.js';
 import { maskText } from './report.js';
+import { redactOrgFields } from '../secret-fields.js';
 import { personaTextFilePath, MAX_PERSONA_BYTES } from './taster.js';
 
 export const META_SCHEMA_VERSION = 1;
@@ -43,9 +44,7 @@ const EXTRA_SECRET_PATTERNS = [
   { re: /\bya29\.[0-9A-Za-z._-]{16,}\b/g, replace: '[secret]' },
   { re: /\b(?:glpat|npm|pypi)-[A-Za-z0-9_-]{16,}\b/g, replace: '[secret]' },
   { re: /\b(Bearer|Basic)\s+(?!\[secret\])[A-Za-z0-9._~+/=-]{8,}/gi, replace: '$1 [secret]' },
-  { re: /\b([A-Za-z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD)\b)(\s*[:=]\s*)(["'`]?)(?!\[secret\])[^\s"'`,;\r\n]{6,}\3/gi, replace: '$1$2$3[secret]$3' },
   { re: /\borg-[A-Za-z0-9_-]{8,}\b/gi, replace: '[org]' },
-  { re: /\b((?:x-openai-)?(?:organization|org_name|org_id)\b)(\s*[:=]\s*)(["'`]?)(?!\[org\])[^\s"'`,;\r\n]{2,}\3/gi, replace: '$1$2$3[org]$3' },
   { re: /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, replace: '[email]' },
   // Absolute file paths (Windows drive, UNC, and common POSIX root folders)
   { re: /(?:[A-Za-z]:[\\/]+[^\s"'`<>|;,)\]]+|\\\\[^\s"'`<>|;,)\]]+|(?<![A-Za-z0-9_.:])\/(?:Users|home|tmp|var|etc|opt|mnt|root|private|Volumes|c|d)\/[^\s"'`<>|;,)\]]+)/g, replace: '<path>' },
@@ -93,7 +92,7 @@ function makeMetaSanitizer({ workspace = '', secrets = [], dataDir = DATA_DIR, h
   const allSecrets = [...new Set([...(Array.isArray(secrets) ? secrets : []), ...personaParts].map((v) => String(v == null ? '' : v)).filter((v) => v.length >= 6))].sort((a, b) => b.length - a.length);
 
   return (input) => {
-    let s = String(input == null ? '' : input);
+    let s = redactOrgFields(String(input ?? ''));
     if (!s) return '';
     for (const v of wsVariants) {
       s = s.replace(new RegExp(escRe(v), 'gi'), '<workspace>');

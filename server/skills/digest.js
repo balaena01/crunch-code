@@ -20,6 +20,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { SKILLS_DIR } from './index.js';
 import { redactSecrets } from '../boss-line.js';
+import { redactCodeFields } from '../secret-fields.js';
 
 export const MAX_TEXT = 8 * 1024;
 export const MIN_TOOLS = 4;
@@ -34,9 +35,8 @@ const sha = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12
 
 // keys, values given to key-like names in code, e-mail addresses
 export function redactText(text) {
-  return redactSecrets(text)
-    .replace(/\b([A-Za-z0-9_]*(?:key|token|secret|password|passwd)[A-Za-z0-9_]*)(["']?\s*[:=]\s*)(["'`])[^"'`\n]{6,}\3/gi, '$1$2$3[secret]$3')
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]');
+  return redactCodeFields(redactSecrets(text))
+    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]');
 }
 
 // a path or a command with the folders named by placeholders (longest first)

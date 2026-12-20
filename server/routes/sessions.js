@@ -13,6 +13,7 @@ import { WORKTREES_DIR } from '../orchestrator/worktree.js';
 import { resolveMedia, sendMedia, codexImageDir, harnessPictureDirs, resolveText, readText } from '../media.js';
 import { scratchDirOf, SCRATCH_ROOT, GM_ROOT, PARTNERS_ROOT, OFF_LIMITS } from '../tools.js';
 import { redactSecrets } from '../boss-line.js';
+import { isSecretPlaceholder } from '../secret-fields.js';
 import { TOOL_IMAGE_DIR } from '../tool-images.js';
 import { IMAGE_DIR as GROK_IMAGE_DIR } from '../harness/grok.js';
 import { EQUIP_IMAGE_DIR } from '../equipments/index.js';
@@ -77,9 +78,10 @@ function logScope(s, requested, media, { store, settings, gm, studio }) {
 
 // Keep scans bounded on long lines such as an embedded image. Never look up the user's stored keys.
 export function viewerText(text) {
-  // redactSecrets also removes unquoted HTTP headers before handling quoted fields.
+  // redactSecrets scans escaped JSON and raw headers before the viewer's broader key rule.
   return redactSecrets(text)
     .replace(/\b([\w-]{0,64}(?:key|token|secret|password|passwd)[\w-]{0,32}["']?\s*:\s*)(["'`])((?:\\.|(?!\2)[^\\\r\n])+)\2/gi, (match, field, quote, value) => {
+      if (isSecretPlaceholder(value)) return match;
       // Markdown shortcut labels overlap with "key". Only exempt literal key names.
       if (quote === '`' && /^(?:keyboard|hotkey)\s*:/i.test(field) &&
           /^(?:(?:Ctrl|Alt|Shift|Cmd|Meta)\+)*(?:Enter|Esc(?:ape)?|Tab|Space|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2])|[A-Z0-9])$/i.test(value)) return match;

@@ -144,8 +144,6 @@ pub fn redact_log_line(line: &str) -> String {
     let sensitive = SENSITIVE.get_or_init(|| {
         regex::RegexSet::new([
             r"(?i)bearer\s|sk-ant-|sk-proj-|ghp_|x-crunch-pass",
-            r#"(?i)(?:authorization|cookie|x-api-key|x-auth-token)["']?\s*:"#,
-            r"(?i)(?:secret|password|token|api_key)\s*=",
             r"\bsk-[A-Za-z0-9_-]{16,}",
             r"\b(?:xai-|github_pat_|glpat-|AIza)[A-Za-z0-9_-]{8,}",
             r"\b(?:AKIA|ASIA)[A-Z0-9]{16}",
@@ -154,7 +152,22 @@ pub fn redact_log_line(line: &str) -> String {
             r"-----(?:BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----",
         ]).expect("valid log redaction patterns")
     });
-    if sensitive.is_match(line) {
+    static ESCAPE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static FIELD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static SAFE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let escape = ESCAPE.get_or_init(|| regex::Regex::new(r"\\+u00(0[9a-dA-D]|[2-7][0-9a-fA-F])").unwrap());
+    let decoded = escape.replace_all(line, |caps: &regex::Captures<'_>| {
+        (u8::from_str_radix(&caps[1], 16).unwrap() as char).to_string()
+    });
+    let field = FIELD.get_or_init(|| regex::Regex::new(
+        r#"(?i)(?:authorization|cookie|secret|password(?:[_-]?hash)?|passwd|passphrase|passcode|db[_-]?pass|pwd|token|credential|jwt|(?:api|private|access|secret|signing|auth|master|encryption|service)[_-]?key)(?:\\*["'\x60])?(?:\s|\\+[nrt])*[:=]"#
+    ).unwrap());
+    // Only exempt complete scalar markers and simple schema declarations.
+    let safe = SAFE.get_or_init(|| regex::Regex::new(
+        r#"(?ix)^\s*(?:null|true|false|undefined|""|''|\{\s*"type"\s*:\s*"(?:string|integer|number|boolean)"\s*\}|["']?(?:\[(?:secret|redacted(?:_(?:password|token|secret|api_key|max_depth))?)\]|<secret_(?:env|password|api_key|token|cookie)_\d+>)["']?)\s*(?:$|[,}\]])"#
+    ).unwrap());
+    if sensitive.is_match(line) || sensitive.is_match(&decoded)
+        || field.find_iter(&decoded).any(|m| !safe.is_match(&decoded[m.end()..])) {
         return "[redacted sensitive line]".to_string();
     }
     line.to_string()
@@ -263,6 +276,25 @@ mod tests {
             "[redacted sensitive line]"
         );
         assert_eq!(redact_log_line("server listening on 3939"), "server listening on 3939");
+        for name in ["password", "passwd", "pwd", "token", "secret", "apiKey", "api_key", "Cookie",
+            "passphrase", "passcode", "dbPass", "master_key", "encryptionKey", "service_key", "passwordHash"] {
+            let json = format!(r#"{{"{name}": "{}"}}"#, "a b");
+            for line in [&json, &json.replace('"', "\\\"")] {
+                assert_eq!(redact_log_line(line), "[redacted sensitive line]");
+            }
+            assert_eq!(redact_log_line(&format!("前 \x60{name}\x60: 12")), "[redacted sensitive line]");
+        }
+        for line in [r#"{"\u0070assword"\u003a 12}"#, "Cookie: [secret]; sid=x", "pwd=[secret]tail"] {
+            assert_eq!(redact_log_line(line), "[redacted sensitive line]");
+        }
+        for space in [r"\u0009", r"\u000a", r"\u000b", r"\u000c", r"\u000d", r"\u000d\u000a"] {
+            let line = format!(r#"前 {{"password"{space}:{space}12}}"#);
+            assert_eq!(redact_log_line(&line), "[redacted sensitive line]");
+        }
+        for line in [r#"{"password": {"type": "string"}}"#, "pwd: [REDACTED_PASSWORD]",
+            r#"{"token":"<SECRET_ENV_1>"}"#, "password: null", "password: false", "password: \"\""] {
+            assert_eq!(redact_log_line(line), line);
+        }
     }
 
     #[test]

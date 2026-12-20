@@ -24,6 +24,7 @@ import net from 'node:net';
 import { checkOrigin, checkRawOriginSyntax, isPrivateOrSpecialIp, DEFAULT_HTTP_METHODS, DESTRUCTIVE_HTTP_METHODS, PROD_PORT, RATE_LIMIT_DEFAULTS } from './scope.js';
 import { LabRefused } from './gate.js';
 import { maskText } from './report.js';
+import { redactProxyFields } from '../secret-fields.js';
 
 const MAX_TRACES = 500;
 const PREVIEW_BYTES = 1024;
@@ -47,12 +48,8 @@ const SENSITIVE_HEADER_RE = /^(?:authorization|proxy-authorization|cookie|set-co
 const URL_HEADER_NAMES = new Set(['referer', 'referrer', 'location']);
 const SENSITIVE_QUERY_RE = /(?:token|secret|key|auth|pass|pwd|email|mail|session|cookie|jwt|code|credential)/i;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g;
-const SECRET_KV_RE = /(["']?(?:jwt|session(?:id|_id)?|cookie|credential|auth(?:token|_token)?|password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)["']?\s*[:=]\s*)(?:"[^"\r\n]{1,256}"|'[^'\r\n]{1,256}'|[^\s,}&;\]]{4,256})/gi;
-
 export function maskProxyText(raw) {
-  return maskText(String(raw == null ? '' : raw))
-    .replace(JWT_RE, '[JWT]')
-    .replace(SECRET_KV_RE, '$1"[REDACTED]"');
+  return maskText(redactProxyFields(String(raw ?? ''))).replace(JWT_RE, '[JWT]');
 }
 
 export function maskProxyUrl(rawUrl) {

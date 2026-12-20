@@ -166,6 +166,113 @@ try {
     check(redactSecrets(raw) === '[secret]' && !masker.maskText(raw).includes(raw) && !masker.validateMasked(raw).ok, 'package credential');
   }
   const { viewerText } = await import('../server/routes/sessions.js');
+  const { maskText, vdpBundle } = await import('../server/lab/report.js');
+  const { maskGuiData } = await import('../server/lab/mouse.js');
+  const { redactText } = await import('../server/skills/digest.js');
+  const codeLiteral = JSON.stringify(JSON.stringify({ serviceKey: sample + ' "tail"', next: 'keep' }));
+  const cleanLiteral = redactText(codeLiteral);
+  check(!cleanLiteral.includes(sample) && !cleanLiteral.includes('tail') && cleanLiteral.includes('keep'), 'escaped key-like identifiers');
+  check(maskGuiData({ pwd: sample }).pwd === '[REDACTED]', 'GUI metadata field');
+  check(sanitizeToolCallArgs(null, { password: sample }).password === '[REDACTED]', 'early tool metadata field');
+  const filters = [redactSecrets, redactText, maskText, viewerText, maskGuiData,
+    text => sanitizeToolCallArgs('type_text', { text }).text,
+    text => sanitizeToolCallArgs('batch_actions', { actions: [{ value: text }] }).actions[0].value,
+    goal => vdpBundle({ goal }).run.goal];
+  const { maskProxyText } = await import('../server/lab/proxy.js');
+  const { sanitizeMetaText } = await import('../server/lab/meta.js');
+  const { maskedOutputTail } = await import('../server/lab/evaluator.js');
+  const metaText = text => sanitizeMetaText(text, { dataDir: data });
+  const suffix = sample.slice(0, 6);
+  const escapedCookie = 'Cookie: [secret]"; sid=' + suffix;
+  const spacedCookie = 'Cookie: [secret]" ; sid=' + suffix;
+  const exposed = [
+    ...['[null]', '[123]', '["a"]', '[envPass, "a"]'].map(prefix => 'password: ' + prefix + suffix),
+    ...['envPass', 'bar', '$name \t', 'env.PW', 'process.env.PW', 'getPwd()']
+      .map(first => 'log: {"password": [' + first + ', "' + suffix + '"]}'),
+    spacedCookie, 'log: ' + JSON.stringify({ x: spacedCookie }),
+    escapedCookie, 'log: ' + JSON.stringify({ x: escapedCookie }),
+    ...[' ', ',', ';', '\n'].map(sep => 'log: {"password": \\u0022a\\\\u0022' + sep + suffix + '\\u0022}'),
+    ...['9', 'a', 'b', 'c', 'd'].map(hex => 'log: {"password"\\u000' + hex + ': "' + suffix + '"}'),
+    'log: {"password"\\u000a:\\u000a"' + suffix + '"}', 'log: {"password":\\u000d\\u000a"' + suffix + '"}',
+    'log: {"password": ["' + suffix + '"]}', "log: {'password': ['" + suffix + "']}",
+    JSON.stringify(JSON.stringify({ password: [null, false, suffix] })),
+    'password: [secret]' + suffix, 'PASSWORD=[REDACTED_PASSWORD]' + suffix,
+    'password: [foo]' + suffix, 'password: [REDACTED_' + suffix + ']',
+    'Cookie: [secret]; sid=' + suffix, 'Cookie: "a=b"; sid=' + suffix,
+    'password = """' + suffix + '"""', "password = '''" + suffix + "'''",
+    'log: {"\\u0070assword": "' + suffix + '"}', 'log: {"password": \\u0022' + suffix + '\\u0022}',
+    'log: {"password"\\u003a "' + suffix + '"}', 'secret: ' + suffix, 'clientSecret: ' + suffix,
+    'signing_key=' + suffix,
+    ...["'", '\x60'].map(q => 'log: ' + JSON.stringify({ cmd: 'echo password=' + q + 'a\\' + q + suffix + q })),
+    ...['passphrase', 'passcode', 'dbPass', 'masterKey', 'encryptionKey', 'serviceKey', 'password_hash', 'passwordHash']
+      .map(key => JSON.stringify(JSON.stringify({ [key]: suffix }))),
+  ];
+  for (const [i, raw] of exposed.entries()) {
+    for (const [j, filter] of [...filters, maskProxyText, metaText].entries()) {
+      check(!filter(raw).includes(suffix), 'audit 275 field ' + i + ' filter ' + j);
+    }
+    const scan = vdpBundle({}, { _mutateBeforeScan: b => { b.run.goal = raw; } });
+    check(scan.sanitization.reMasked > 0 && !JSON.stringify(scan).includes(suffix), 'VDP partial redaction ' + i);
+  }
+  for (const filter of [...filters, maskProxyText, metaText]) {
+    const safeField = 'password: [secret], "next": "keep"';
+    check(filter(safeField) === safeField, 'preserve the field after a standalone marker');
+    const safeArray = JSON.stringify({ password: ['[secret]', null, false, [], { type: 'string' }] });
+    check(filter(safeArray) === safeArray, 'safe array');
+    const numericArray = JSON.stringify({ password: [123456], next: 'keep' });
+    const cleanArray = filter(numericArray);
+    check(!cleanArray.includes('123456') && JSON.parse(cleanArray).next === 'keep', 'numeric array');
+    const command = JSON.stringify({ cmd: 'echo password=' + suffix, next: 'keep' });
+    const safeCommand = filter(command);
+    check(!safeCommand.includes(suffix) && JSON.parse(safeCommand).next === 'keep', 'preserve JSON after command');
+    for (const raw of ['password=ab', 'pwd: 12', 'password: abcd', 'password: abcde', '{"password":123456}']) {
+      check(filter(raw) !== raw && !filter(raw).includes('123456'), 'short and numeric field');
+    }
+    for (const value of ['null', 'false', 'true', 'undefined', '""', '[secret]', '[REDACTED_PASSWORD]', '<SECRET_ENV_1>']) {
+      const raw = 'password: ' + value;
+      check(filter(raw) === raw, 'safe field ' + value);
+    }
+  }
+  const nestedInput = { meta: { password: sample }, actions: [[{ meta: { password: 123456 }, text: 'password=' + sample }]] };
+  const shown = JSON.stringify(sanitizeToolCallArgs('batch_actions', nestedInput));
+  check(!shown.includes(sample) && !shown.includes('123456') && nestedInput.meta.password === sample, 'nested private fields');
+  let deepArgs = { text: sample };
+  for (let depth = 0; depth < 40; depth++) deepArgs = { meta: [deepArgs] };
+  check(!JSON.stringify(sanitizeToolCallArgs(null, deepArgs)).includes(sample), 'bounded tool metadata');
+  check(maskGuiData({ myPwdFolder: 'keep' }).myPwdFolder === 'keep', 'pwd boundary');
+  for (const key of ['session_id', 'sessionid', 'org_id', 'organization']) {
+    const filter = key.startsWith('session') ? maskProxyText : metaText;
+    const text = JSON.stringify({ [key]: 'z'.repeat(512) + suffix, next: 'keep' });
+    for (const raw of [text, JSON.stringify(text)]) {
+      const out = filter(raw);
+      check(!out.includes(suffix) && out.includes('keep'), 'long escaped metadata ' + key);
+    }
+  }
+  check(!metaText('log: {"org_id"\\u0009: "' + suffix + '"}').includes(suffix), 'metadata Unicode whitespace');
+  for (const size of [2100, 63000, 1000000]) {
+    const out = maskedOutputTail('password=' + 'a'.repeat(size) + suffix + '\nkeep');
+    check(!out.includes(suffix) && out.length <= 2000 && (size >= 65536 || out.includes('keep')), 'mask before clipping');
+  }
+  for (const name of ['password', 'passwd', 'pwd', 'api_key', 'token', 'secret', 'Cookie']) {
+    const short = sample.slice(0, 4);
+    const json = JSON.stringify({ [name]: short + ' "middle" tail', next: 'keep' });
+    const escaped = JSON.stringify(json).slice(1, -1);
+    for (const filter of filters) {
+      for (const raw of ['log: ' + json, escaped, JSON.stringify(escaped), "{'" + name + "':'" + short + "'}"]) {
+        const out = filter(raw);
+        check(!out.includes(short) && !out.includes('tail') && (!raw.includes('keep') || out.includes('keep')), 'embedded field ' + name);
+      }
+      check(JSON.parse(filter(json)).next === 'keep', 'preserve adjacent field ' + name);
+    }
+    const rescanned = vdpBundle({}, { _mutateBeforeScan: b => { b.run.goal = escaped; } });
+    check(rescanned.sanitization.reMasked > 0 && !rescanned.run.goal.includes(short), 'VDP rescan ' + name);
+  }
+  for (const goal of ['Cookie: [secret]', 'Cookie: [redacted]', JSON.stringify({ password: '[REDACTED_PASSWORD]', token: '[secret]' }),
+    JSON.stringify({ properties: { password: { type: 'string' } } })]) {
+    const bundle = vdpBundle({ goal });
+    check(bundle.sanitization.passed && (goal.startsWith('Cookie:') ? /^Cookie: \[(?:secret|redacted)\]$/.test(bundle.run.goal) : bundle.run.goal === goal),
+      'VDP accepts safe placeholders and schemas');
+  }
   for (const field of ['Cookie', 'Set-Cookie', 'X-Api-Key', 'X-Auth-Token', 'Proxy-Authorization']) {
     const value = (field.endsWith('Cookie') ? 'a=b; c=' : field === 'Proxy-Authorization' ? 'Basic ' : '') + sample;
     const line = field + ': ' + value;

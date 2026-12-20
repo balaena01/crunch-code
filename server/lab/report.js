@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { cleanText } from '../diagnostics.js';
+import { hasSecretField, redactSecretFields } from '../secret-fields.js';
 import { LabError, relInside } from './scope.js';
 
 const EMAIL = /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
@@ -269,9 +270,7 @@ const VDP_PATTERNS = [
   { kind: 'api_key', re: /\bya29\.[0-9A-Za-z._-]{16,}\b/g, replace: '[secret]' },
   { kind: 'api_key', re: /\b(?:(?:glpat-|xai-|github_pat_)[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{32,})/g, replace: '[secret]' },
   { kind: 'bearer', re: /\b(Bearer|Basic)\s+(?!\[secret\])[A-Za-z0-9._~+/=-]{8,}/gi, replace: '$1 [secret]' },
-  { kind: 'cookie', re: /\b((?:Set-)?Cookie\s*:\s*)(?!\[(?:redacted|secret)\])[^\r\n;]+(?:;[^\r\n]*)?/gi, replace: '$1[redacted]' },
-  { kind: 'cookie', re: /\b((?:connect\.sid|sessionid|jsessionid|phpsessid|csrftoken|auth_session)\s*=\s*)(?!\[(?:redacted|secret)\])[^\s;,'"&]+/gi, replace: '$1[redacted]' },
-  { kind: 'api_key', re: /\b([A-Za-z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD)\b)(\s*[:=]\s*)(["'`]?)(?!\[secret\])[^\s"'`,;\r\n]{6,}\3/gi, replace: '$1$2$3[secret]$3' },
+  { kind: 'cookie', re: /\b((?:connect\.sid|sessionid|jsessionid|phpsessid|csrftoken|auth_session)\s*=\s*)(?!\[(?:redacted|secret)\](?=$|[\s;,'"&]))[^\s;,'"&]+/gi, replace: '$1[redacted]' },
   { kind: 'email', re: /(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, replace: '[email]' },
   { kind: 'home_path', re: /(?:[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"'`<>|]+|\/(?:home|Users)\/[^/\s"'`<>|]+|\/[a-z]\/Users\/[^/\s"'`<>|]+)/gi, replace: '~' },
   { kind: 'private_ip', re: /(?<![0-9.])(?:10\.(?:\d{1,3}\.){2}\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![0-9.])/g, replace: '[private-ip]' },
@@ -312,6 +311,10 @@ function makeVdpSanitizer({ workspace = '', secrets = [], home = os.homedir() } 
   const sanitize = (value) => {
     let s = String(value == null ? '' : value);
     if (!s) return '';
+    s = redactSecretFields(s, () => {
+      record('api_key');
+      return '[secret]';
+    });
     // Apply workspace & explicit VDP patterns first so redaction counts are tracked per category.
     for (const pat of allPatterns) {
       let hits = 0;
@@ -334,6 +337,7 @@ function makeVdpSanitizer({ workspace = '', secrets = [], home = os.homedir() } 
     const s = String(value == null ? '' : value);
     if (!s) return [];
     const hits = [];
+    if (hasSecretField(s)) hits.push('api_key');
     for (const pat of allPatterns) {
       pat.re.lastIndex = 0;
       if (pat.re.test(s)) hits.push(pat.kind);

@@ -18,6 +18,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { keyShapeIn, holdsKeysIn, KEY_NAMES } from '../keyfiles.js';
+import { hasSecretField, isSecretPlaceholder, redactSecretFields, SECRET_FIELD_NAME } from '../secret-fields.js';
 
 export const PATH_MASK_MODES = ['randomized', 'normalized', 'relative'];
 export const EXCLUDED_FILE_PLACEHOLDER = '[EXCLUDED_SENSITIVE_FILE_CONTENT]';
@@ -507,7 +508,7 @@ function relativeSuffix(normPath, normPrefix) {
 }
 
 // ── Secret detection patterns ───────────────────────────────────────────
-const SECRET_FIELD_KEY_RE = /(?:api[_-]?key|secret|token|password|passwd|pwd|credential|private[_-]?key|access[_-]?key|client[_-]?secret|auth(?:orization)?|cookie|session[_-]?id|webhook|bearer|signing[_-]?key|refresh[_-]?token|id[_-]?token|pat)$/i;
+const EXTRA_TRACE_FIELDS = /(?:auth|session[_-]?id|webhook|bearer|pat)$/i;
 // Top-level trajectory schema identifier keys are structural IDs, not HTTP session cookies
 const SCHEMA_ID_KEYS = new Set(['session_id', 'trajectory_id', 'task_id', 'parent_task_id', 'turn_id', 'project_id', 'tool_call_id']);
 
@@ -526,8 +527,6 @@ const SECRET_RULES = [
   // Auth headers (capture value)
   { kind: 'AUTH_HEADER', re: /(\bAuthorization\s*:\s*(?:Bearer|Basic|Token|ApiKey)\s+)([^\s'"`,;)}\]]{6,})/gi, group: 2 },
   { kind: 'AUTH_HEADER', re: /(\b(?:X-Api-Key|X-Auth-Token|Proxy-Authorization)\s*:\s*)([^\s'"`,;)}\]]{6,})/gi, group: 2 },
-  // Cookies / session headers
-  { kind: 'COOKIE', re: /(\b(?:Set-Cookie|Cookie)\s*:\s*)([^\r\n]+)/gi, group: 2 },
   // Credentialed URLs (https://user:pass@host/...)
   { kind: 'REPO_URL', re: /\bhttps?:\/\/[^\s/@:'"]+:[^\s/@'"]+@[^\s'"`<>)}\]]+/gi },
   // Private git SSH URLs (git@host:org/repo.git)
@@ -538,13 +537,13 @@ const SECRET_RULES = [
   { kind: 'PRIVATE_IP', re: /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/g },
   // Tailnet / internal hostnames
   { kind: 'HOST', re: /\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:ts\.net|internal|corp|lan|localdomain|home\.arpa)\b/gi },
-  // Structured env / assignment secrets: KEY=value or "key": "value"
-  { kind: 'ENV', re: /((?:export\s+)?\b[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|CLIENT_SECRET|COOKIE|SESSION_ID)\b\s*=\s*)(['"]?)([^\s'"`#;,)}\]]{6,})\2/g, group: 3 },
-  { kind: 'PASSWORD', re: /(\b(?:password|passwd|pwd|api_key|apiKey|access_token|accessToken|refresh_token|secret_key|secretKey|client_secret|private_key|auth_token|session_token)\b\s*[:=]\s*['"]?)([^\s'"`,;)}\]]{6,})/gi, group: 2 },
+  // Trace IDs are only secrets in environment assignments, not in the schema.
+  { kind: 'ENV', re: /((?:export\s+)?\b[A-Z0-9_]*SESSION_ID\b\s*=\s*)(['"]?)([^\s'"\x60#;,)}\]]{6,})\2/g, group: 3 },
 ];
 
 // High-confidence patterns used in post-mask leak verification (must NEVER appear after masking)
 const LEAK_CHECK_PATTERNS = [
+  ['secret_field', { test: hasSecretField }],
   ['private_key', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/],
   ['anthropic_key', /\bsk-ant-[A-Za-z0-9_-]{16,}\b/],
   ['openai_key', /\bsk-(?:proj-|or-v1-|live-)?[A-Za-z0-9_-]{24,}\b/],
@@ -558,7 +557,6 @@ const LEAK_CHECK_PATTERNS = [
   ['email', /\b[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b/],
 ];
 
-const PLACEHOLDER_RE = /^<SECRET_[A-Z_]+_\d+>$/;
 const HEX_SHA_RE = /^[0-9a-f]{40}$/i;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -577,7 +575,7 @@ export function shannonEntropy(str) {
 
 function looksLikeHighEntropySecret(tok) {
   if (!tok || tok.length < 28 || tok.length > 256) return false;
-  if (PLACEHOLDER_RE.test(tok) || HEX_SHA_RE.test(tok) || UUID_RE.test(tok)) return false;
+  if (isSecretPlaceholder(tok) || HEX_SHA_RE.test(tok) || UUID_RE.test(tok)) return false;
   if (/^(?:https?:|\/|[A-Za-z]:\\|traj_|call_|toolu_|item_|fc_)/.test(tok)) return false;
   if (/[\\/\s]/.test(tok)) return false;
   let classes = 0;
@@ -1181,6 +1179,8 @@ export class TrajectoryMasker {
         }
       }
 
+      // Handle complete quoted fields before rules that consume partial values.
+      out = redactSecretFields(out, value => this._placeholder('PASSWORD', value));
       // 2. Apply regex-based secret rules
       for (const rule of SECRET_RULES) {
         rule.re.lastIndex = 0;
@@ -1189,7 +1189,7 @@ export class TrajectoryMasker {
             const full = args[0];
             const prefix = args[1];
             const val = args[rule.group];
-            if (!val || PLACEHOLDER_RE.test(val)) return full;
+            if (!val || isSecretPlaceholder(val)) return full;
             const ph = this._placeholder(rule.kind, val);
             if (rule.group === 3) {
               const quote = args[2] || '';
@@ -1199,7 +1199,7 @@ export class TrajectoryMasker {
           });
         } else {
           out = out.replace(rule.re, (match) => {
-            if (PLACEHOLDER_RE.test(match)) return match;
+            if (isSecretPlaceholder(match)) return match;
             return this._placeholder(rule.kind, match);
           });
         }
@@ -1327,23 +1327,19 @@ export class TrajectoryMasker {
   // Fail-closed at MAX_MASK_DEPTH: never returns raw objects/arrays or unmasked strings past the limit.
   maskValue(value, keyHint = '', depth = 0) {
     if (value == null) return value;
-    if (depth > MAX_MASK_DEPTH) {
-      if (typeof value === 'number' || typeof value === 'boolean') return value;
+    if (!this.pathsOnly && (SECRET_FIELD_NAME.test(keyHint) || EXTRA_TRACE_FIELDS.test(keyHint))
+        && !(depth <= 2 && SCHEMA_ID_KEYS.has(keyHint))) {
+      if (typeof value === 'number') return this._placeholder('ENV', String(value));
       if (typeof value === 'string') {
-        if (!this.pathsOnly && keyHint && SECRET_FIELD_KEY_RE.test(keyHint) && value.trim().length >= 4 && !PLACEHOLDER_RE.test(value.trim())) {
-          return this._placeholder('ENV', value.trim());
-        }
-        return this.maskText(value);
+        if (!value || isSecretPlaceholder(value)) return value;
+        return this._placeholder('ENV', value);
       }
-      return REDACTED_MAX_DEPTH;
+    }
+    // Beyond the recursion budget even an ordinary string may encode a subtree.
+    if (depth > MAX_MASK_DEPTH) {
+      return typeof value === 'number' || typeof value === 'boolean' ? value : REDACTED_MAX_DEPTH;
     }
     if (typeof value === 'string') {
-      if (!this.pathsOnly) {
-        const isSchemaId = depth <= 2 && SCHEMA_ID_KEYS.has(keyHint);
-        if (keyHint && !isSchemaId && SECRET_FIELD_KEY_RE.test(keyHint) && value.trim().length >= 4 && !PLACEHOLDER_RE.test(value.trim())) {
-          return this._placeholder('ENV', value.trim());
-        }
-      }
       const trimmed = value.trim();
       if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
         try {
@@ -1356,7 +1352,8 @@ export class TrajectoryMasker {
       return this.maskText(value);
     }
     if (Array.isArray(value)) {
-      return value.map((item) => this.maskValue(item, '', depth + 1));
+      // Array elements inherit the field name. Objects still use their own keys.
+      return value.map((item) => this.maskValue(item, keyHint, depth + 1));
     }
     if (typeof value === 'object') {
       const out = {};

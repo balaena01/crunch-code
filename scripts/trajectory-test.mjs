@@ -2480,6 +2480,181 @@ await test('21aa. Worker review excludes a whole record even for a metadata-only
   }
 });
 
+await test('Audit 275 round 4: property references and calls before secret array elements', () => {
+  const masker = new TrajectoryMasker({ noHostContext: true });
+  const marker = ['unit', 'suffix'].join('');
+  for (const first of ['env.PW', 'process.env.PW', 'getPwd()']) {
+    const raw = 'log: {"password": [' + first + ', "' + marker + '"]}';
+    const out = masker.maskText(raw);
+    assert.ok(!out.includes(marker) && !out.includes(first));
+    assert.ok(!masker.validateMasked(raw).ok && auditTrajectory({ raw }).hasCritical);
+    assert.ok(masker.validateMasked(out).ok && !auditTrajectory({ out }).hasCritical);
+    const { password } = JSON.parse(out.slice('log: '.length));
+    assert.equal(password.length, 2);
+    assert.ok(password.every(item => /^<SECRET_PASSWORD_\d+>$/.test(item)));
+  }
+  const safe = 'password: [secret], "next": "keep"';
+  assert.equal(masker.maskText(safe), safe);
+  assert.ok(masker.validateMasked(safe).ok && !auditTrajectory({ safe }).hasCritical);
+});
+
+await test('Audit 275 round 3: array suffixes, identifier lists and quoted cookie boundaries', () => {
+  const masker = new TrajectoryMasker({ noHostContext: true });
+  const marker = ['unit', 'suffix'].join('');
+  const cookie = 'Cookie: [secret]" ; sid=' + marker;
+  const cases = [
+    ...['[null]', '[123]', '["a"]', '[[null]]', '[envPass, "a"]'].map(prefix => 'password: ' + prefix + marker),
+    ...['envPass', 'bar', 'envPass \t'].map(id => 'log: {"password": [' + id + ', "' + marker + '"]}'),
+    cookie, 'log: ' + JSON.stringify({ x: cookie }),
+  ];
+  for (const [i, raw] of cases.entries()) {
+    const out = masker.maskText(raw);
+    assert.ok(!out.includes(marker) && !out.includes('envPass'), 'mask all parts ' + i);
+    assert.ok(!masker.validateMasked(raw).ok && auditTrajectory({ raw }).hasCritical, 'detect ' + i);
+    assert.ok(masker.validateMasked(out).ok && !auditTrajectory({ out }).hasCritical, 'accept ' + i);
+  }
+  const list = '{"password":[envPass, "' + marker + '"], "next":"keep"}';
+  const masked = JSON.parse(masker.maskText(list));
+  assert.equal(masked.next, 'keep');
+  assert.equal(masked.password.length, 2);
+  assert.ok(masked.password.every(item => /^<SECRET_PASSWORD_\d+>$/.test(item)));
+  for (const safe of ['password: [null]', 'password: [secret]', 'password: ["[secret]"]',
+    '{"x":"Cookie: [secret]" \t, "next":true}', '{"x":"Cookie: [secret]"  }']) {
+    assert.equal(masker.maskText(safe), safe);
+    assert.ok(masker.validateMasked(safe).ok && !auditTrajectory({ safe }).hasCritical);
+  }
+});
+
+await test('Audit 275 round 2: Unicode quote widths, cookie boundaries and secret arrays', () => {
+  const masker = new TrajectoryMasker({ noHostContext: true });
+  const marker = ['unit', 'suffix'].join('');
+  const quote = '\\u0022';
+  const cookie = 'Cookie: [secret]"; sid=' + marker;
+  const cases = [
+    ...[' ', ',', ';', '\n', '\\n'].map(sep => 'log: {"password": ' + quote + 'a\\' + quote + sep + marker + quote + '}'),
+    cookie, 'log: ' + JSON.stringify({ x: cookie }),
+    'log: {"password"\\u0009: "' + marker + '"}',
+    'log: {"password"\\u000a:\\u000a"' + marker + '"}',
+    'log: {"password":\\u000d\\u000a"' + marker + '"}',
+    'log: {"password": ["' + marker + '"]}', "log: {'password': ['" + marker + "']}",
+    'log: {"password": [123456, "' + marker + '"]}',
+  ];
+  for (const [i, raw] of cases.entries()) {
+    const out = masker.maskText(raw);
+    assert.ok(!out.includes(marker) && !out.includes('123456'), 'mask ' + i);
+    assert.ok(!masker.validateMasked(raw).ok && auditTrajectory({ raw }).hasCritical, 'reject ' + i);
+    assert.ok(masker.validateMasked(out).ok && !auditTrajectory({ out }).hasCritical, 'accept ' + i);
+  }
+  const safe = { password: [null, true, false, '', '[secret]', '<SECRET_ENV_1>', [], { type: 'string' }] };
+  assert.deepEqual(masker.maskValue(safe), safe);
+  for (const text of [JSON.stringify(safe), '{"password":[]}', '{"password":[{"type":"string"}]}',
+    'Cookie: [secret]\n'.repeat(10000), JSON.stringify({ x: 'Cookie: [secret]', next: true })]) {
+    assert.ok(masker.maskText(text) === text && masker.validateMasked(text).ok);
+  }
+  const mixed = { password: [marker, 123456, { label: 'keep', token: marker }, [marker], ...safe.password], next: 'keep' };
+  assert.ok(!masker.validateMasked(mixed).ok);
+  const json = JSON.stringify(mixed);
+  for (const masked of [masker.maskValue(mixed), JSON.parse(masker.maskText(json)),
+    JSON.parse(JSON.parse(masker.maskText(JSON.stringify(json))))]) {
+    const text = JSON.stringify(masked);
+    assert.ok(!text.includes(marker) && !text.includes('123456') && masker.validateMasked(masked).ok);
+    assert.equal(masked.next, 'keep');
+    assert.equal(masked.password[2].label, 'keep');
+    assert.deepEqual(masked.password.slice(4), safe.password);
+  }
+});
+
+await test('Audit 275: field boundaries survive serialization and partial redactions', () => {
+  const masker = new TrajectoryMasker({ noHostContext: true });
+  const marker = ['unit', 'tail'].join('');
+  const cases = [
+    ...['[secret]', '[REDACTED_PASSWORD]', '[foo]', '<SECRET_ENV_1>'].map(p => 'password: ' + p + marker),
+    'PASSWORD=[REDACTED_PASSWORD]' + marker, 'password: [REDACTED_' + marker + ']',
+    'Cookie: [secret]; sid=' + marker, 'Cookie: "a=b"; sid=' + marker,
+    'log: {"\\u0070assword": "' + marker + '"}', 'log: {"password"\\u003a "' + marker + '"}',
+    'password\\u003d' + marker, 'secret: ' + marker, 'clientSecret: ' + marker, 'signing_key=' + marker,
+  ];
+  for (const q of ['"', "'", '\x60']) {
+    const escaped = '\\u00' + q.charCodeAt(0).toString(16);
+    cases.push('log: {"password": ' + escaped + marker + escaped + '}');
+    cases.push('password = ' + q.repeat(3) + 'line\n' + marker + q.repeat(3));
+    cases.push('password=' + q + '<SECRET_PASSWORD_1>' + q + marker + q);
+    const cmd = 'echo password=' + q + 'a\\' + q + marker + q;
+    cases.push('log: ' + JSON.stringify({ cmd }), JSON.stringify(JSON.stringify({ cmd })));
+  }
+  for (const [index, raw] of cases.entries()) {
+    const out = masker.maskText(raw);
+    assert.ok(!out.includes(marker), 'field ' + index);
+    assert.ok(!masker.validateMasked(raw).ok && auditTrajectory({ raw }).hasCritical, 'detect ' + index);
+    assert.ok(masker.validateMasked(out).ok && !auditTrajectory({ out }).hasCritical, 'clean ' + index);
+  }
+  for (const raw of ['password=ab', 'pwd: 12', 'log: {"password": 123456}']) {
+    assert.ok(!masker.validateMasked(raw).ok && masker.maskText(raw).includes('<SECRET_'));
+  }
+  const numeric = JSON.stringify({ password: 123456, count: 7 });
+  assert.equal(JSON.parse(masker.maskText(numeric)).count, 7);
+  for (let depth = 0; depth <= MAX_MASK_DEPTH; depth++) {
+    assert.match(masker.maskValue({ password: 123456 }, '', depth).password, /^<SECRET_ENV_\d+>$/);
+  }
+  for (const key of ['passphrase', 'passcode', 'db_pass', 'dbPass', 'master_key', 'masterKey',
+    'encryption_key', 'encryptionKey', 'service_key', 'serviceKey', 'password_hash', 'passwordHash']) {
+    const raw = { [key]: marker };
+    assert.ok(!masker.validateMasked(raw).ok && !masker.maskText(JSON.stringify(raw)).includes(marker), key);
+    assert.match(masker.maskValue(raw)[key], /^<SECRET_ENV_\d+>$/);
+  }
+  for (const value of [null, false, true, '', undefined]) {
+    assert.deepEqual(masker.maskValue({ password: value }), { password: value });
+    const safe = 'password: ' + (JSON.stringify(value) ?? 'undefined');
+    assert.equal(masker.maskText(safe), safe);
+    assert.ok(masker.validateMasked(safe).ok && !auditTrajectory({ safe }).hasCritical);
+  }
+});
+
+await test('Nested and embedded JSON credentials are masked and independently audited', () => {
+  const masker = new TrajectoryMasker({ noHostContext: true });
+  const marker = ['boundary', 'fixture'].join('');
+  for (let depth = MAX_MASK_DEPTH - 2; depth <= MAX_MASK_DEPTH + 3; depth++) {
+    let payload = { password: marker, secret: marker + ' tail' };
+    for (let layers = 1; layers <= 3; layers++) {
+      payload = JSON.stringify(payload);
+      let raw = payload;
+      for (let i = 0; i < depth; i++) raw = { payload: raw };
+      const label = 'depth ' + depth + ', layers ' + layers;
+      assert.ok(!masker.validateMasked(raw).ok, label);
+      const masked = masker.maskValue(raw);
+      assert.ok(!JSON.stringify(masked).includes(marker), label);
+      assert.ok(masker.validateMasked(masked).ok, label);
+    }
+  }
+  assert.equal(masker.maskValue('opaque', 'payload', MAX_MASK_DEPTH + 1), REDACTED_MAX_DEPTH);
+  for (const key of ['password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'clientSecret', 'access_token', 'secret_key', 'authKey', 'jwt']) {
+    for (const value of [marker.slice(0, 2), marker.slice(0, 4), marker.slice(0, 5), 'a "quoted" ' + marker + '\\']) {
+      const json = JSON.stringify({ [key]: value, next: 'keep' });
+      const escaped = JSON.stringify(json).slice(1, -1);
+      for (const raw of [json, 'log: ' + json, 'body=' + escaped, JSON.stringify(escaped), "{'" + key + "':'" + value.slice(0, 2) + "'}"]) {
+        const masked = masker.maskText(raw);
+        assert.ok(!masker.validateMasked(raw).ok && auditTrajectory({ raw }).hasCritical, key);
+        assert.ok(masker.validateMasked(masked).ok && !auditTrajectory({ masked }).hasCritical, key);
+        assert.ok(masked.includes('<SECRET_') && !masked.includes('quoted'), key);
+        assert.equal(masker.maskText(masked), masked);
+      }
+      assert.equal(JSON.parse(masker.maskText(json)).next, 'keep');
+      assert.match(masker.maskValue({ [key]: value })[key], /^<SECRET_ENV_\d+>$/);
+    }
+  }
+  for (const safe of ['PASSWORD=[secret]', 'password: [REDACTED_PASSWORD]', 'count the tokens', 'token: string']) {
+    assert.equal(masker.maskText(safe), safe);
+    assert.ok(masker.validateMasked(safe).ok);
+  }
+  for (const safe of [{ password: '[REDACTED_PASSWORD]', token: '[secret]' },
+    { properties: { password: { type: 'string' }, token: { type: 'string' } }, required: ['password'] }]) {
+    const text = JSON.stringify(safe);
+    assert.equal(masker.maskText(text), text);
+    assert.deepEqual(masker.maskValue(safe), safe);
+    assert.ok(masker.validateMasked(text).ok && !auditTrajectory(safe).hasCritical);
+  }
+});
+
 // ── Test 22: maskValue() fail-closed past MAX_MASK_DEPTH (33+ levels) ───
 await test('22. maskValue() fails closed past MAX_MASK_DEPTH: never leaks nested secrets or raw paths', async () => {
   const m = new TrajectoryMasker({

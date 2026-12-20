@@ -12,6 +12,7 @@
 // ms, cached? } | { id, state: 'failed' }.
 
 import { resolveJob, askBackstage } from './backstage.js';
+import { isSecretPlaceholder, redactSecretFields } from './secret-fields.js';
 
 export const TIMEOUT_MS = 20 * 1000;
 const CACHE_MAX = 300;
@@ -31,12 +32,8 @@ const SYSTEM = [
 
 // values that can be told by their shape are taken out before a command leaves this computer
 export function redactSecrets(cmd) {
-  return String(cmd ?? '')
+  return redactSecretFields(String(cmd ?? ''))
     .replace(/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|$)/g, '[secret]')
-    // Keep the delimiters and the following fields of one-line JSON intact.
-    .replace(/\b((?:Set-Cookie|Cookie|X-Api-Key|X-Auth-Token|Proxy-Authorization)["']?[ \t]*:[ \t]*)(["'`])(?:\\.|(?!\2)[^\\\r\n])*\2/gi, '$1$2[secret]$2')
-    .replace(/\b((?:Set-Cookie|Cookie)["']?[ \t]*:[ \t]*)(?![ \t])[^\r\n"'`]+/gi, '$1[secret]')
-    .replace(/\b((?:X-Api-Key|X-Auth-Token|Proxy-Authorization)["']?[ \t]*:[ \t]*)(?:(?:Basic|Bearer|Token|Digest|Negotiate|NTLM)[ \t]+)?[^\s'"`,;)}\]]+/gi, '$1[secret]')
     .replace(/\b(?:AIza|xai-|github_pat_|ya29\.|glpat-)[A-Za-z0-9._~-]{8,}=*/g, '[secret]')
     .replace(/\b(?:npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{32,})/g, '[secret]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[secret]')
@@ -47,8 +44,10 @@ export function redactSecrets(cmd) {
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [secret]')
     // "token <value>" only when the value has a digit: prose such as "two token sequences" stays (a skill's text was refused for it)
     .replace(/\b(token)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [secret]')
-    .replace(/\b([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|\S+)/gi, '$1=[secret]')
-    .replace(/(--?(?:token|api-?key|key|secret|password|passwd|pass|auth)(?:=|\s+))("[^"]*"|'[^']*'|\S+)/gi, '$1[secret]');
+    // Do not let the fallback consume JSON delimiters after a masked command argument.
+    .replace(/\b((?=\w*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD))\w+)=(?!\[secret\](?=$|[\s"'\x60,;)}\]]))("[^"]*"|'[^']*'|\S+)/gi,
+      (full, key, value) => isSecretPlaceholder(value) || /^(?:null|true|false|undefined|""|'')$/.test(value) ? full : key + '=[secret]')
+    .replace(/(--?(?:token|api-?key|key|secret|password|passwd|pass|auth)(?:=|\s+))(?!\[secret\](?=$|[\s"'\x60,;)}\]]))("[^"]*"|'[^']*'|\S+)/gi, '$1[secret]');
 }
 
 const keyOf = (lang, command) => `${lang}\0${command}`;
