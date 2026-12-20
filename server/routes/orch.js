@@ -1,7 +1,7 @@
 // /api/orchestrator/…: the orchestrator's settings, stats and runs (Issue #8: moved from server/index.js as it was).
 // server/index.js calls orchRoute with deps (store, settings, orchestrator, readJson, sendJson, wrap, backstageView);
 // this file does not import server/index.js.
-import path from 'node:path';
+import { allowedWorkflowWorkspace } from '../orchestrator/store.js';
 import { httpError } from '../sessions.js';
 import { msg, reqLang } from '../i18n.js';
 import { RUN_ID } from '../orchestrator/runlog.js';
@@ -34,9 +34,15 @@ export async function orchRoute(req, res, url, p, m, { store, settings, orchestr
     const b = await body();
     return sendJson(res, 200, wrap(() => o.setPolicy(b)));
   }
+  const workflowWorkspace = () => {
+    const values = url.searchParams.getAll('workspace');
+    if (!values.length) return null;
+    const ws = values.length === 1 && allowedWorkflowWorkspace(values[0], settings);
+    if (!ws) throw httpError(403, 'err.orch.workflowReadOnly');
+    return ws;
+  };
   if (sub === 'workflows' && m === 'GET') {
-    const ws = url.searchParams.get('workspace');
-    const list = o.store.workflows(ws ? path.resolve(ws) : null).map((w) => ({
+    const list = o.store.workflows(workflowWorkspace()).map((w) => ({
       kind: w.kind || 'raid',
       requires: Array.isArray(w.requires) ? w.requires : [],
       ...w,
@@ -51,13 +57,14 @@ export async function orchRoute(req, res, url, p, m, { store, settings, orchestr
   }
   // PUT / DELETE workflows/:id; a "project:<id>" one is the file in the repository of ?workspace= (the session's folder)
   const wm = sub.match(/^workflows\/([^/]{1,60})$/);
-  const wfWs = url.searchParams.get('workspace');
   if (wm && m === 'PUT') {
+    const workspace = workflowWorkspace();
     const b = await body();
-    return sendJson(res, 200, wrap(() => o.store.setWorkflow(decodeURIComponent(wm[1]), b, { workspace: wfWs ? path.resolve(wfWs) : null })));
+    return sendJson(res, 200, wrap(() => o.store.setWorkflow(decodeURIComponent(wm[1]), b, { workspace })));
   }
   if (wm && m === 'DELETE') {
-    const gone = wrap(() => o.store.removeWorkflow(decodeURIComponent(wm[1]), { workspace: wfWs ? path.resolve(wfWs) : null }));
+    const workspace = workflowWorkspace();
+    const gone = wrap(() => o.store.removeWorkflow(decodeURIComponent(wm[1]), { workspace }));
     return sendJson(res, gone ? 200 : 404, gone ? { ok: true } : { error: msg(lang, 'err.orch.workflowUnknown', { id: wm[1] }) });
   }
   if (sub === 'roster' && m === 'GET') {

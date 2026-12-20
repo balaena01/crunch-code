@@ -140,17 +140,32 @@ pub fn generate_boot_secret() -> Result<String, String> {
 
 /// Redacts common bearer/token/key patterns before writing server output to the log file.
 pub fn redact_log_line(line: &str) -> String {
-    let lower = line.to_ascii_lowercase();
-    if lower.contains("authorization:")
-        || lower.contains("bearer ")
-        || lower.contains("sk-ant-")
-        || lower.contains("sk-proj-")
-        || lower.contains("ghp_")
-        || lower.contains("x-crunch-pass")
-    {
+    static SENSITIVE: std::sync::OnceLock<regex::RegexSet> = std::sync::OnceLock::new();
+    let sensitive = SENSITIVE.get_or_init(|| {
+        regex::RegexSet::new([
+            r"(?i)bearer\s|sk-ant-|sk-proj-|ghp_|x-crunch-pass",
+            r#"(?i)(?:authorization|cookie|x-api-key|x-auth-token)["']?\s*:"#,
+            r"(?i)(?:secret|password|token|api_key)\s*=",
+            r"\bsk-[A-Za-z0-9_-]{16,}",
+            r"\b(?:xai-|github_pat_|glpat-|AIza)[A-Za-z0-9_-]{8,}",
+            r"\b(?:AKIA|ASIA)[A-Z0-9]{16}",
+            r"\b(?:npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{32,})",
+            r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+            r"-----(?:BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----",
+        ]).expect("valid log redaction patterns")
+    });
+    if sensitive.is_match(line) {
         return "[redacted sensitive line]".to_string();
     }
     line.to_string()
+}
+
+// Each pipe has its own state. Never retain the contents of a multiline PEM.
+pub fn filter_pem_line<'a>(line: &'a str, inside: &mut bool) -> &'a str {
+    let marker = line.contains("PRIVATE KEY-----");
+    let hide = *inside || (marker && line.contains("-----BEGIN "));
+    *inside = hide && !(marker && line.contains("-----END "));
+    if hide { "[redacted sensitive line]" } else { line }
 }
 
 #[cfg(test)]
@@ -232,10 +247,41 @@ mod tests {
 
     #[test]
     fn redacts_sensitive_log_lines() {
+        for (prefix, length) in [
+            ("sk-", 16), ("xai-", 32), ("AIza", 35), ("AKIA", 16), ("ASIA", 16),
+            ("github_pat_", 40), ("glpat-", 20), ("npm_", 36), ("pypi-", 40),
+        ] {
+            assert_eq!(redact_log_line(&format!("{prefix}{}", "A".repeat(length))), "[redacted sensitive line]");
+        }
+        for line in ["eyJabc.abc.def", "Cookie: a", "Set-Cookie: b", "X-Api-Key: c",
+            "X-Auth-Token: d", "Proxy-Authorization: e", "SECRET=x", "PASSWORD=x",
+            "TOKEN=x", "API_KEY=x", concat!("-----BEGIN ", "RSA PRIVATE KEY-----")] {
+            assert_eq!(redact_log_line(line), "[redacted sensitive line]");
+        }
         assert_eq!(
             redact_log_line("Authorization: Bearer secret123"),
             "[redacted sensitive line]"
         );
         assert_eq!(redact_log_line("server listening on 3939"), "server listening on 3939");
+    }
+
+    #[test]
+    fn keeps_ordinary_package_terms() {
+        for line in ["npm-run-all", "npm_package_version", "npm_config_registry", "pypi-publish"] {
+            assert_eq!(redact_log_line(line), line);
+        }
+        for (prefix, length) in [("npm_", 29), ("pypi-", 31)] {
+            let line = format!("{prefix}{}", "a".repeat(length));
+            assert_eq!(redact_log_line(&line), line);
+        }
+    }
+
+    #[test]
+    fn hides_private_key_body_until_end_marker() {
+        let mut inside = false;
+        for line in [concat!("-----BEGIN ", "PRIVATE KEY-----"), "body", "-----END PRIVATE KEY-----"] {
+            assert_eq!(filter_pem_line(line, &mut inside), "[redacted sensitive line]");
+        }
+        assert_eq!(filter_pem_line("ok", &mut inside), "ok");
     }
 }

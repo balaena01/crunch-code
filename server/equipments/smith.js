@@ -20,7 +20,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { askJson } from '../orchestrator/structured.js';
 import { DATA_DIR } from '../settings.js';
-import { McpClient } from './mcp.js';
+import { cleanEquipmentText, McpClient } from './mcp.js';
 import { cleanManifest } from './index.js';
 
 export const FORGE_DIR = path.join(DATA_DIR, 'forge');
@@ -297,10 +297,11 @@ export async function designEquipment({ want, previous = null, fix = '', results
 
 // write, check, start (no secrets: only the values typed for this test), list, call each test, stop
 export async function testEquipment({ spec: raw, values = {} }) {
+  const clean = (text) => cleanEquipmentText(text, values).slice(0, 2000);
   const spec = cleanSpec(raw);
   const file = writeServer(spec, testFile(spec.id));
   const syntax = await syntaxCheck(file);
-  if (syntax) return { ok: false, stage: 'syntax', error: syntax, results: [] };
+  if (syntax) return { ok: false, stage: 'syntax', error: clean(syntax), results: [] };
   const env = {};
   for (const n of spec.env) if (typeof values[n] === 'string' && values[n]) env[n] = values[n].slice(0, 4096);
   const client = new McpClient({ command: 'node', args: [file], env, cwd: path.dirname(file), label: `forge-${spec.id}` });
@@ -317,11 +318,12 @@ export async function testEquipment({ spec: raw, values = {} }) {
         r = { ok: false, output: String(e.message || e) };
       }
       const met = !tc.expect || String(r.output).toLowerCase().includes(tc.expect.toLowerCase());
-      results.push({ tool: tc.tool, args: tc.args, ok: r.ok && met, output: String(r.output).slice(0, 2000), ...(tc.expect ? { expect: tc.expect, met } : {}) });
+      const args = JSON.parse(JSON.stringify(tc.args, (_, v) => typeof v === 'string' ? clean(v) : v));
+      results.push({ tool: tc.tool, args, ok: r.ok && met, output: clean(r.output), ...(tc.expect ? { expect: clean(tc.expect), met } : {}) });
     }
     return { ok: !missing.length && results.every((x) => x.ok), stage: 'run', tools: tools.map((t) => t.name), missing, results };
   } catch (e) {
-    return { ok: false, stage: 'start', error: `${String(e.message || e)}${client.stderr ? `\n${client.stderr.trim().split('\n').slice(-4).join('\n')}` : ''}`.slice(0, 2000), results };
+    return { ok: false, stage: 'start', error: clean([e.message || e, client.stderr].filter(Boolean).join('\n')), results };
   } finally {
     client.stop();
   }

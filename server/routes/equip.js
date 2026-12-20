@@ -6,6 +6,7 @@ import { HttpError } from '../sessions.js';
 import { msg, reqLang } from '../i18n.js';
 import { DEFAULT_WORKSPACE } from '../settings.js';
 import { findEquipment } from '../equipments/forge.js';
+import { cleanEquipmentText } from '../equipments/mcp.js';
 import { designEquipment, testEquipment, installEquipment, shareForged, unpackForged, writeForged } from '../equipments/smith.js';
 
 // ── equipment: install (after a preview the user confirms), take off, variables, tool list, share file ──
@@ -112,8 +113,11 @@ export async function equipRoute(req, res, url, p, m, { store, settings, harness
       try {
         await equipments.refreshTools(id, { workspace: settings.lastWorkspace });
       } catch (e) {
-        if (e.status) throw e;
-        return sendJson(res, 502, { error: String(e.message || e).slice(0, 400), equipment: equipments.summary(id) });
+        if (e.status && e.status !== 502) throw e;
+        const values = equipments.envOf(id);
+        const equipment = equipments.summary(id);
+        return sendJson(res, 502, { error: cleanEquipmentText(e.message || e, values).slice(0, 400),
+          equipment: { ...equipment, error: cleanEquipmentText(equipment.error, values) } });
       }
       return sendJson(res, 200, { equipment: equipments.summary(id) });
     }

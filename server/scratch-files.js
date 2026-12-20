@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IMAGE_TYPES, VIDEO_TYPES } from './media.js';
 import { redactText } from './skills/digest.js';
+import { isPrivateFileName } from './keyfiles.js';
 
 export const TEXT_MAX = 256 * 1024; // the part of a text file the screen gets
 const LIST_MAX = 200; // files in the list (the newest)
@@ -31,6 +32,7 @@ export function listFiles(dir) {
   const walk = (d, rel, depth) => {
     let entries;
     try {
+      if (!fs.lstatSync(d).isDirectory()) return;
       entries = fs.readdirSync(d, { withFileTypes: true });
     } catch {
       return;
@@ -39,7 +41,7 @@ export function listFiles(dir) {
       if (++seen > WALK_MAX) return;
       const r = rel ? `${rel}/${e.name}` : e.name;
       const abs = path.join(d, e.name);
-      if (e.isSymbolicLink()) continue; // a link or a junction can point out of the folder
+      if (e.isSymbolicLink() || isPrivateFileName(e.name)) continue;
       if (e.isDirectory()) {
         if (depth < DEPTH) walk(abs, r, depth + 1);
         continue;
@@ -47,7 +49,8 @@ export function listFiles(dir) {
       if (!e.isFile()) continue;
       let st;
       try {
-        st = fs.statSync(abs);
+        st = fs.lstatSync(abs);
+        if (!st.isFile() || st.nlink !== 1) continue;
       } catch {
         continue;
       }
@@ -66,23 +69,32 @@ export function readTextFile(dir, requested) {
   if (!want || want.includes('\0') || want.length > 1024) return { status: 400, error: 'bad path' };
   const root = real(dir);
   if (!root) return { status: 404, error: 'no such folder' };
-  const file = real(path.resolve(dir, want));
-  if (!file) return { status: 404, error: 'no such file' };
-  if (!inside(file, root)) return { status: 403, error: 'outside the folder' };
-  let st;
+  const denied = { status: 403, error: 'file not allowed' };
+  const parts = want.split(/[\\/]/);
+  if (path.isAbsolute(want) || parts.some(isPrivateFileName)) return denied;
+  let file = dir;
+  let fd;
   try {
-    st = fs.statSync(file);
+    if (!fs.lstatSync(dir).isDirectory()) return denied;
+    for (const part of parts) {
+      file = path.join(file, part);
+      if (fs.lstatSync(file).isSymbolicLink()) return denied;
+    }
+    const target = real(file);
+    if (!target || !inside(target, root) || path.relative(root, target).split(path.sep).some(isPrivateFileName)) return denied;
+    const before = fs.lstatSync(file, { bigint: true });
+    if (!before.isFile() || before.nlink !== 1n) return denied;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (opened.dev !== before.dev || opened.ino !== before.ino || real(file) !== target) return denied;
+    const size = Number(opened.size);
+    const buf = Buffer.alloc(Math.min(size, TEXT_MAX));
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (buf.subarray(0, n).includes(0)) return { path: want, size, binary: true };
+    return { path: want, size, text: redactText(buf.toString('utf8', 0, n)), cut: size > TEXT_MAX };
   } catch {
     return { status: 404, error: 'no such file' };
-  }
-  if (!st.isFile()) return { status: 404, error: 'no such file' };
-  const buf = Buffer.alloc(Math.min(st.size, TEXT_MAX));
-  const fd = fs.openSync(file, 'r');
-  try {
-    fs.readSync(fd, buf, 0, buf.length, 0);
   } finally {
-    fs.closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
-  if (buf.includes(0)) return { path: want, size: st.size, binary: true };
-  return { path: want, size: st.size, text: redactText(buf.toString('utf8')), cut: st.size > TEXT_MAX };
 }

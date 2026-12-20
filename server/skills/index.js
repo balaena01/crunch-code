@@ -22,6 +22,7 @@
 // are moved over by migrateHome / shown as 'claude'. Nothing here calls a model.
 
 import fs from 'node:fs';
+import { isPrivateFileName } from '../keyfiles.js';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -177,16 +178,18 @@ function filesOf(dir) {
     names.sort((a, b) => (a.name === 'SKILL.md' ? -1 : b.name === 'SKILL.md' ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const e of names) {
       if (out.length >= LIMITS.files) return;
-      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      if (e.name.startsWith('.') || e.name === 'node_modules' || isPrivateFileName(e.name)) continue;
       const abs = path.join(d, e.name);
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(abs, r, depth + 1);
       else if (e.isFile()) {
         let size = 0;
         try {
-          size = fs.statSync(abs).size;
+          const st = fs.lstatSync(abs);
+          if (!st.isFile() || st.nlink !== 1) continue;
+          size = st.size;
         } catch {
-          size = 0;
+          continue;
         }
         out.push({ path: r, size });
       }
@@ -221,7 +224,8 @@ export function readSkill(dir, { place, base = '', where = '' } = {}) {
   const skill = { key, name: folder, place, where: where || null, dir, file, description: '', whenToUse: '', look: lookOf(null), userInvocable: true, modelInvocation: true, files: [], hash: '', problems: [] };
   let text = '';
   try {
-    const st = fs.statSync(file);
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.nlink !== 1 || !fs.lstatSync(dir).isDirectory()) throw new Error('Unsafe skill path');
     if (st.size > LIMITS.file) skill.problems.push('tooLarge');
     text = fs.readFileSync(file, 'utf8').slice(0, LIMITS.file);
   } catch {

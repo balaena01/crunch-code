@@ -136,7 +136,7 @@ export class GmDeferred {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, this.text());
+      fs.writeFileSync(tmp, this.text(), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
     } catch (err) {
       console.warn(`  ! GameMaster's deferred approvals could not be saved: ${clip(err && err.message, 160)}`);
@@ -162,7 +162,7 @@ export class GmDeferred {
       }
     };
     fs.mkdir(path.dirname(this.file), { recursive: true }, () => {
-      fs.writeFile(tmp, this.text(), (err) => (err ? end(err) : fs.rename(tmp, this.file, end)));
+      fs.writeFile(tmp, this.text(), { mode: 0o600 }, (err) => (err ? end(err) : fs.rename(tmp, this.file, end)));
     });
   }
 }

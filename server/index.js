@@ -648,7 +648,7 @@ swarms.turnOf = (s, row) => store.turnOf(s, row); // (a stored turn whole: its e
 // a LAB run (server/lab/host.js): one session turn of diverging branches, the harness's own verification and a refuter
 // from another provider; started by POST /api/sessions/:id/lab (server/routes/sessions.js). A run cut off by a stop
 // of this server leaves no worktree: recover() removes them at the start
-const labs = new LabHost({ settings, harnesses, runner: runTurn, tasterConfig: () => orchestrator.store.labTasterRuntime(), mouse: computerUseHost });
+const labs = new LabHost({ settings, harnesses, runner: runTurn, secrets: collectKnownSecrets, tasterConfig: () => orchestrator.store.labTasterRuntime(), mouse: computerUseHost });
 store.lab = labs;
 labs
   .recover()
@@ -712,7 +712,6 @@ const workflows = new WorkflowRunner({
   secrets: collectKnownSecrets,
 });
 store.workflows = workflows;
-workflows.restore();
 // the shared battle of every session: one multiplier, combo, POWER and colour stage for the PC and the phone alike
 // (server/battle.js; its arithmetic is web/js/battle-core.js). Saved in DATA_DIR/battle.json
 const battle = new Battle({ file: path.join(DATA_DIR, 'battle.json'), tell: (ev) => store.tell(ev), runs: () => store.battleRuns() });
@@ -1256,6 +1255,8 @@ const SIGNIN_PATHS = (p) => p === '/signin' || p === '/api/signout' || p === '/a
 // the page pass (server/pass.js): every change through the API comes from Crunch Code's own page, never from another
 // program on this PC (a command an AI runs answering its own BOSS)
 const pagePass = new PagePass({ dataDir: DATA_DIR });
+// Restoring interrupted workflows saves their logs and calls collectKnownSecrets.
+workflows.restore();
 
 const handleRequest = async (req, res) => {
   const blocked = guard(req) || (await tailnet.check(req).catch(() => [503, 'could not check the Tailscale user']));

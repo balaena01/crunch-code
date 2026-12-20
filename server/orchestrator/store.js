@@ -12,7 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, gitRoot } from '../settings.js';
+import { DATA_DIR, DEFAULT_WORKSPACE, gitRoot } from '../settings.js';
 import { keyed } from '../i18n.js';
 import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
 import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js';
@@ -22,6 +22,28 @@ import { DEFAULT_TASTER_CONFIG, PERSONA_MODES, stripWrappingQuotes, checkPersona
 
 export const ORCH_DIR = path.join(DATA_DIR, 'orchestrator');
 const WF_DIR = path.join(ORCH_DIR, 'workflows');
+
+// Match registered local folders before any filesystem access (including gitRoot).
+export function allowedWorkflowWorkspace(raw, settings) {
+  const local = (p) => typeof p === 'string' && path.isAbsolute(p) && !p.includes('\0') && !/^[\\/]{2}/.test(p);
+  if (!local(raw)) return null;
+  const folders = [DEFAULT_WORKSPACE, ...(settings?.workspaces || [])];
+  const registered = folders.filter(local);
+  const workspace = registered.find(folder => path.relative(folder, raw) === '');
+  if (!workspace) return null;
+  // Project files live at the git root. Registering a subfolder alone must
+  // not grant access to a workflow directory above the registered folder.
+  const project = gitRoot(workspace) || workspace;
+  return registered.some(folder => {
+    const rel = path.relative(folder, project);
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+  }) ? workspace : null;
+}
+
+function safeWorkflowFile(file) {
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  return !st || (st.isFile() && st.nlink === 1);
+}
 const file = (name) => path.join(ORCH_DIR, name);
 
 export const PROFILE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -460,7 +482,12 @@ export class OrchStore {
 
   // the folder of a workspace's project workflows: <repo>/.crunch-code/workflows (the workspace itself outside git)
   projectWorkflowDir(workspace) {
-    return path.join(gitRoot(workspace) || workspace, '.crunch-code', 'workflows');
+    const parent = path.join(gitRoot(workspace) || workspace, '.crunch-code');
+    const dir = path.join(parent, 'workflows');
+    for (const p of [parent, dir]) {
+      if (fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw keyed('err.orch.workflowReadOnly');
+    }
+    return dir;
   }
 
   // global + project workflows for a workspace. file: where each one is
@@ -516,6 +543,7 @@ export class OrchStore {
     if (place.project) {
       // a file in the user's repository: one JSON with a line break at the end, like a hand-written one
       fs.mkdirSync(place.dir, { recursive: true });
+      if (!safeWorkflowFile(p)) throw keyed('err.orch.workflowReadOnly');
       fs.writeFileSync(p, `${JSON.stringify(wf, null, 2)}\n`);
       return { ...wf, id: `project:${place.id}`, source: 'project', readOnly: false, file: p };
     }
@@ -528,7 +556,7 @@ export class OrchStore {
     const place = this.workflowPlace(id, workspace);
     if (!place.project) this.seedWorkflows();
     const p = path.join(place.dir, `${place.id}.json`);
-    if (!fs.existsSync(p)) return false;
+    if (!safeWorkflowFile(p) || !fs.existsSync(p)) return false;
     fs.rmSync(p, { force: true });
     return true;
   }
@@ -646,7 +674,7 @@ function previewLegacyPhases(wf, objective, catalog, maxTasks) {
 
 function safeList(dir) {
   try {
-    return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    return fs.readdirSync(dir).filter((f) => f.endsWith('.json') && safeWorkflowFile(path.join(dir, f))).sort();
   } catch {
     return [];
   }

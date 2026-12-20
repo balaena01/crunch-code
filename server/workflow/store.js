@@ -4,6 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from '../settings.js';
+import { cleanText } from '../diagnostics.js';
+
+export function cleanWorkflowText(text, secrets) {
+  return cleanText(text, { secrets, home: '', user: '' });
+}
+
+// Scrub result trees, including batch jobs, gate findings and CI runs. Keep
+// workflow definitions and the identifiers used to resume a run intact.
+export function cleanResult(value, secrets) {
+  if (typeof value === 'string') return cleanWorkflowText(value, secrets);
+  if (Array.isArray(value)) return value.map((v) => cleanResult(v, secrets));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [
+    k, /^(?:id|status|kind|type|verdict|errorCode|.*Id)$/.test(k) ? v : cleanResult(v, secrets),
+  ]));
+}
 
 export const RUN_ID_RE = /^wr-[a-z0-9]{4,24}(?:-[a-z0-9]{2,12})?$/;
 export const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled']);
@@ -19,7 +35,7 @@ function writeAtomicJson(filePath, value) {
   const data = `${JSON.stringify(value, null, 2)}\n`;
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, data, 'utf8');
+    fs.writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' });
   } catch (err) {
     try {
       fs.rmSync(tmp, { force: true });
@@ -35,7 +51,7 @@ function writeAtomicJson(filePath, value) {
     const code = err && err.code;
     if (code === 'EPERM' || code === 'EEXIST' || code === 'EBUSY' || code === 'EACCES') {
       try {
-        fs.copyFileSync(tmp, filePath);
+        fs.writeFileSync(filePath, data, { mode: 0o600 });
         return;
       } finally {
         try {
@@ -55,7 +71,8 @@ function writeAtomicJson(filePath, value) {
 }
 
 export class WorkflowRunStore {
-  constructor({ dir = path.join(DATA_DIR, 'workflow-runs'), maxTerminal = DEFAULT_MAX_TERMINAL_RUNS } = {}) {
+  constructor({ dir = path.join(DATA_DIR, 'workflow-runs'), maxTerminal = DEFAULT_MAX_TERMINAL_RUNS, secrets = () => [] } = {}) {
+    this.secrets = secrets;
     this.dir = dir;
     this.maxTerminal = Math.max(1, Number(maxTerminal) || DEFAULT_MAX_TERMINAL_RUNS);
   }
@@ -69,7 +86,9 @@ export class WorkflowRunStore {
   save(run) {
     const p = this.fileOf(run && run.id);
     if (!p) throw new Error(`Invalid workflow run id: ${run && run.id}`);
-    writeAtomicJson(p, run);
+    const secrets = this.secrets();
+    const outputs = run.outputs && Object.fromEntries(Object.entries(run.outputs).map(([id, v]) => [id, cleanResult(v, secrets)]));
+    writeAtomicJson(p, { ...run, outputs, steps: cleanResult(run.steps, secrets), error: cleanResult(run.error, secrets) });
     if (TERMINAL_STATUSES.has(run && run.status)) {
       try {
         this.prune();

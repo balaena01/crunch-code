@@ -14,6 +14,13 @@
 import path from 'node:path';
 import { dataPath, isShortName } from './data-root.js';
 
+// A single path component in a file viewer, including Windows aliases and streams.
+export function isPrivateFileName(name) {
+  const base = name.replace(/[. ]+$/, '');
+  return !base || base.includes(':') || isShortName(base) || KEY_NAMES.test(base) ||
+    /\.(?:env|pem|key|p12|pfx|jks|ppk|npmrc|netrc)(?:\.|$)|^(?:credentials|id_rsa|id_dsa|id_ed25519|id_ecdsa)(?:\.|$)/i.test(base);
+}
+
 const WIN = process.platform === 'win32';
 // relative to a data folder, / separated; * = one folder name (not one that starts with a dot); a trailing / = the
 // folder and everything in it

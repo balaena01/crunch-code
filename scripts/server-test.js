@@ -3064,6 +3064,7 @@ async function orchestratorChecks() {
   const wfPut = await putJson('/api/orchestrator/workflows/my-flow', { title: 'Mine', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research' }] }, { id: 'b', title: 'B', tasks: [{ key: 'y', type: 'implement', count: 2 }, { key: 'z', type: 'review', dependsOn: ['y'] }] }] });
   const wfBad = await putJson('/api/orchestrator/workflows/bad-flow', { title: 'Bad', phases: [{ id: 'a', title: 'A', tasks: [{ key: 'x', type: 'research', dependsOn: ['nope'] }] }] });
   const wfRepo = makeRepoOrPlain('wf-repo');
+  await request('POST', '/api/workspaces', { path: wfRepo });
   fs.mkdirSync(path.join(wfRepo, '.crunch-code', 'workflows'), { recursive: true });
   fs.writeFileSync(path.join(wfRepo, '.crunch-code', 'workflows', 'team.json'), JSON.stringify({ title: 'Team flow', phases: [{ id: 'p', title: 'P', tasks: [{ key: 'r', type: 'research' }] }] }));
   const wfs = (await request('GET', `/api/orchestrator/workflows?workspace=${encodeURIComponent(wfRepo)}`)).json.workflows;

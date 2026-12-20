@@ -19,7 +19,7 @@ export function isLocalRequest(req) {
   if (!LOOPBACK_IP.test(remote)) return false;
   const h = (req && req.headers) || {};
   if (h['tailscale-user-login'] || h['tailscale-headers-info']) return false;
-  if (String(h['x-forwarded-for'] || '').trim()) return false;
+  if (['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'].some(name => Object.hasOwn(h, name))) return false;
   const host = String(h.host || '').toLowerCase();
   if (!LOOPBACK_HOST.test(host)) return false;
   return true;

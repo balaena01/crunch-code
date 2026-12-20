@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use crunch_proc::{AppJob, SessionStdin};
 
 use crate::paths::{normalize_runtime_path, RuntimePaths};
-use crate::protocol::{generate_boot_secret, parse_supervisor_line, redact_log_line, SupervisorEvent};
+use crate::protocol::{filter_pem_line, generate_boot_secret, parse_supervisor_line, redact_log_line, SupervisorEvent};
 
 const LOG_ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 const STDERR_TAIL_LINES: usize = 8;
@@ -111,6 +111,7 @@ impl SidecarSupervisor {
             thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 let mut line_acc = String::new();
+                let mut in_pem = false;
                 let dispatch = |ev: SupervisorEvent| {
                     let start_watcher = handle_supervisor_event(&shared_c, &ev);
                     if start_watcher {
@@ -134,7 +135,7 @@ impl SidecarSupervisor {
                         if let Some(ev) = parse_supervisor_line(trimmed) {
                             dispatch(ev);
                         } else if !trimmed.is_empty() {
-                            append_log_line(&log_file_c, &log_lock_c, "OUT", trimmed);
+                            append_log_line(&log_file_c, &log_lock_c, "OUT", filter_pem_line(trimmed, &mut in_pem));
                         }
                     }
                 }
@@ -143,7 +144,7 @@ impl SidecarSupervisor {
                     if let Some(ev) = parse_supervisor_line(rem) {
                         dispatch(ev);
                     } else {
-                        append_log_line(&log_file_c, &log_lock_c, "OUT", rem);
+                        append_log_line(&log_file_c, &log_lock_c, "OUT", filter_pem_line(rem, &mut in_pem));
                     }
                 }
             });
@@ -160,6 +161,7 @@ impl SidecarSupervisor {
             thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 let mut line_acc = String::new();
+                let mut in_pem = false;
                 loop {
                     let n = stderr.read_chunk(&mut buf);
                     if n == 0 {
@@ -170,6 +172,7 @@ impl SidecarSupervisor {
                         let line: String = line_acc.drain(..=pos).collect();
                         let trimmed = line.trim_end_matches(['\r', '\n']);
                         if !trimmed.is_empty() {
+                            let trimmed = filter_pem_line(trimmed, &mut in_pem);
                             append_log_line(&log_file_c, &log_lock_c, "ERR", trimmed);
                             record_stderr_tail(&tail_c, trimmed);
                         }
@@ -177,6 +180,7 @@ impl SidecarSupervisor {
                 }
                 let rem = line_acc.trim();
                 if !rem.is_empty() {
+                    let rem = filter_pem_line(rem, &mut in_pem);
                     append_log_line(&log_file_c, &log_lock_c, "ERR", rem);
                     record_stderr_tail(&tail_c, rem);
                 }
@@ -701,7 +705,14 @@ fn append_log_line(log_file: &Path, lock: &Mutex<()>, tag: &str, raw_line: &str)
         }
     }
     let clean = redact_log_line(raw_line);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_file) {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut f) = options.open(log_file) {
         let _ = writeln!(f, "[{tag}] {clean}");
     }
 }

@@ -286,7 +286,7 @@ export class GmInbox {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, this.text());
+      fs.writeFileSync(tmp, this.text(), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
       return true;
     } catch (err) {
@@ -315,7 +315,7 @@ export class GmInbox {
       }
     };
     fs.mkdir(path.dirname(this.file), { recursive: true }, () => {
-      fs.writeFile(tmp, this.text(), (err) => {
+      fs.writeFile(tmp, this.text(), { mode: 0o600 }, (err) => {
         if (err) return end(err);
         try {
           if (version === this.writeVersion) fs.renameSync(tmp, this.file);

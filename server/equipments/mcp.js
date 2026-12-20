@@ -13,8 +13,17 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { safeEnv, killTree } from '../tools.js';
 import { onPath, readJsonLines, unshim } from '../harness/bin.js';
+import { cleanText } from '../diagnostics.js';
 
 const IS_WIN = process.platform === 'win32';
+
+// Mask before clipping. Even short equipment values are write-only.
+export function cleanEquipmentText(text, env) {
+  const secrets = Object.values(env || {}).filter(v => typeof v === 'string' && v);
+  let out = String(text ?? '');
+  for (const value of secrets.sort((a, b) => b.length - a.length)) out = out.split(value).join('[secret]');
+  return cleanText(out, { secrets });
+}
 
 // ${NAME} in an HTTP equipment's header value → the equipment's value for NAME
 export const fillHeaders = (headers, env) => Object.fromEntries(Object.entries(headers || {}).map(([k, v]) => [k, String(v).replace(/\$\{([A-Za-z_][A-Za-z0-9_]{0,63})\}/g, (_, n) => String(env[n] || ''))]));
@@ -88,6 +97,9 @@ export function resultText(result) {
 }
 
 export class McpClient {
+  #stderrTail = '';
+  #discardPartialLine = false;
+
   // root: the folder this server works in (roots/list answers with it), or null for a shared server
   constructor({ command, args = [], env = {}, cwd, root = null, label = 'mcp' }) {
     this.spec = { command, args, env, cwd, root };
@@ -95,12 +107,31 @@ export class McpClient {
     this.child = null;
     this.nextId = 1;
     this.waiting = new Map();
-    this.stderr = '';
     this.alive = false;
     this.busy = 0; // calls in flight (the pool never stops a busy server)
     this.lastUsed = Date.now();
     this.server = null; // the server's name / version from initialize
     this.onExit = null;
+  }
+
+  get stderr() {
+    return cleanEquipmentText(this.#stderrTail, this.spec.env).slice(-4000);
+  }
+
+  appendStderr(chunk) {
+    // A credential can span multiple chunks. Never retain a suffix of a dropped line.
+    if (this.#discardPartialLine) {
+      const end = chunk.indexOf('\n');
+      if (end < 0) return;
+      this.#discardPartialLine = false;
+      chunk = chunk.slice(end + 1);
+    }
+    this.#stderrTail += chunk;
+    if (this.#stderrTail.length > 16384) {
+      const end = this.#stderrTail.indexOf('\n', this.#stderrTail.length - 16384);
+      this.#discardPartialLine = end < 0;
+      this.#stderrTail = end < 0 ? '' : this.#stderrTail.slice(end + 1);
+    }
   }
 
   async start({ timeout = 30000 } = {}) {
@@ -110,8 +141,8 @@ export class McpClient {
     this.child = child;
     this.alive = true;
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (s) => (this.stderr = (this.stderr + s).slice(-4000)));
-    child.on('error', (err) => this.closed(err));
+    child.stderr.on('data', (s) => this.appendStderr(s));
+    child.on('error', (err) => this.closed(new Error(cleanEquipmentText(err.message, this.spec.env))));
     child.on('exit', (code, sig) => this.closed(new Error(`the server stopped (${sig || `exit ${code}`})${this.stderr ? `: ${this.stderr.trim().split('\n').slice(-3).join(' / ')}` : ''}`)));
     child.stdin.on('error', () => {});
     readJsonLines(child.stdout, (msg) => this.receive(msg));
@@ -177,7 +208,7 @@ export class McpClient {
     // an answer to one of ours
     if (msg.id != null && !msg.method && this.waiting.has(msg.id)) {
       const w = this.waiting.get(msg.id);
-      if (msg.error) w.reject(new Error(`${msg.error.message || 'error'}${msg.error.code != null ? ` (${msg.error.code})` : ''}`));
+      if (msg.error) w.reject(new Error(cleanEquipmentText(`${msg.error.message || 'error'}${msg.error.code != null ? ` (${msg.error.code})` : ''}`, this.spec.env)));
       else w.resolve(msg.result);
       return;
     }
@@ -250,9 +281,10 @@ export class McpClient {
 const MAX_HTTP_BODY = 8 * 1024 * 1024;
 
 export class McpHttpClient {
-  constructor({ url, headers = {}, label = 'mcp' }) {
+  constructor({ url, headers = {}, env = {}, label = 'mcp' }) {
     this.url = new URL(url);
     this.headers = headers;
+    this.errorValues = [...Object.values(env), ...Object.values(headers).map(v => String(v).replace(/^Bearer\s+/i, ''))];
     this.label = label;
     this.nextId = 1;
     this.sessionId = null;
@@ -355,7 +387,7 @@ export class McpHttpClient {
               return;
             }
           }
-          finish(resolve, { status: res.statusCode, type, text: sse || type.includes('json') ? '' : buf.trim().slice(0, 200) });
+          finish(resolve, { status: res.statusCode, type, text: sse || type.includes('json') ? '' : buf.trim() });
         });
         res.on('error', (e) => finish(reject, e));
       });
@@ -410,16 +442,19 @@ export class McpHttpClient {
       r = await this.post({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }, { timeout, signal, onMessage });
     } catch (e) {
       if (e.message === 'aborted') this.notify('notifications/cancelled', { requestId: id, reason: 'stopped by the user' });
-      throw e;
+      throw new Error(cleanEquipmentText(e.message, this.errorValues));
     }
     if (r.status === 404 && this.sessionId) {
       this.closed(new Error('the server ended the session'));
       throw new Error('the server ended the session (a new one starts on the next call)');
     }
     if (r.status === 401 || r.status === 403) throw new Error(`the server refused the request (HTTP ${r.status}): check this equipment's values`);
-    if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status} from ${this.url.host}${r.text ? `: ${r.text}` : ''}`);
+    if (r.status < 200 || r.status >= 300) {
+      const reason = cleanEquipmentText(r.text, this.errorValues).slice(0, 200);
+      throw new Error(`HTTP ${r.status} from ${this.url.host}${reason ? `: ${reason}` : ''}`);
+    }
     if (!answer) throw new Error(`no answer to ${method} in the server's reply`);
-    if (answer.error) throw new Error(`${answer.error.message || 'error'}${answer.error.code != null ? ` (${answer.error.code})` : ''}`);
+    if (answer.error) throw new Error(cleanEquipmentText(`${answer.error.message || 'error'}${answer.error.code != null ? ` (${answer.error.code})` : ''}`, this.errorValues));
     return answer.result;
   }
 

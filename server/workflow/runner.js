@@ -11,7 +11,7 @@ import { describeForApproval, executeTool, scratchDirOf } from '../tools.js';
 import { runGuarded as defaultRunGuarded, runBatchGuarded as defaultRunBatchGuarded } from '../sh/gate.js';
 import { resolveBin, runBin } from '../harness/bin.js';
 import { githubOf, scrub } from '../gm/ci.js';
-import { WorkflowRunStore, newRunId, DEFAULT_MAX_TERMINAL_RUNS } from './store.js';
+import { WorkflowRunStore, newRunId, DEFAULT_MAX_TERMINAL_RUNS, cleanResult, cleanWorkflowText } from './store.js';
 import { isPipelineWorkflow, isPartnerRef, cleanPipelineWorkflow, clampAgentPermission, renderTemplate, shellQuoteValue, buildWorkflowEnv, STEP_ID } from './schema.js';
 import { pickReviewModel, buildWorkflowReviewPrompt, parseReviewVerdict } from '../gm/review-session.js';
 
@@ -245,7 +245,7 @@ export class WorkflowRunner {
     ciPollMs = 15000,
     ciMaxErrors = 3,
   } = {}) {
-    this.store = new WorkflowRunStore({ dir: runsDir, maxTerminal });
+    this.store = new WorkflowRunStore({ dir: runsDir, maxTerminal, secrets });
     this.orchStore = orchStore;
     this.sessionStore = sessionStore;
     this.shHost = shHost;
@@ -292,10 +292,14 @@ export class WorkflowRunner {
     return (s && s.permission) || (this.settings && this.settings.defaultPermission) || 'ask';
   }
 
+  cleanOutput(text) {
+    return cleanWorkflowText(text, this.secrets());
+  }
+
   emitSession(run, ev) {
     const ss = this.sessionStore;
     if (!ss || !run.sessionId) return;
-    const payload = { t: this.now(), ...ev, sessionId: run.sessionId, runId: run.id };
+    const payload = { t: this.now(), ...cleanResult(ev, this.secrets()), sessionId: run.sessionId, runId: run.id };
     const s = this.sessionOf(run.sessionId);
     if (s && ss.runs && typeof ss.runs.get === 'function') {
       const liveTurn = ss.runs.get(s.id);
@@ -491,10 +495,11 @@ export class WorkflowRunner {
     const map = {};
     try {
       fs.mkdirSync(outDir, { recursive: true });
+      const secrets = this.secrets();
       for (const [id, entry] of entries) {
         const text = typeof entry === 'string' ? entry : String((entry && entry.out) ?? '');
         const filePath = path.join(outDir, `${id}.out.txt`);
-        fs.writeFileSync(filePath, text, 'utf8');
+        fs.writeFileSync(filePath, cleanWorkflowText(text, secrets), { mode: 0o600 });
         map[id] = filePath;
       }
     } catch {
@@ -1108,6 +1113,7 @@ export class WorkflowRunner {
       const endAt = this.now();
       stepState.endedAt = endAt;
       stepState.durationMs = Math.max(0, endAt - (stepState.startedAt || endAt));
+      outcome = cleanResult(outcome, this.secrets());
       stepState.out = clipOut(outcome.out || '');
       stepState.summary = short(outcome.summary || (outcome.ok ? 'ok' : outcome.error || 'failed'), 160);
       if (outcome.note) stepState.note = String(outcome.note);
@@ -1190,7 +1196,7 @@ export class WorkflowRunner {
   failRun(run, error, { errorCode = null, requiredExtension = null } = {}) {
     this.closeReviewSessionsFor(run, error || 'Workflow failed', { verdict: 'aborted' });
     run.status = 'failed';
-    run.error = short(error || 'Workflow failed', 400);
+    run.error = short(this.cleanOutput(error || 'Workflow failed'), 400);
     run.errorCode = errorCode;
     run.requiredExtension = requiredExtension;
     run.endedAt = this.now();
@@ -1277,7 +1283,7 @@ export class WorkflowRunner {
         ...(cwdCheck.relCwd ? { cwd: cwdCheck.relCwd } : {}),
         timeout_ms: timeoutMs,
       });
-      let out = String(res.output || '');
+      let out = this.cleanOutput(res.output);
       if (step.digest && out.length > DIGEST_THRESHOLD) {
         out = await this.digestWithSh(shCtx, out, res.spill_path || null, signal);
       }
@@ -1293,7 +1299,7 @@ export class WorkflowRunner {
     const cwd = cwdCheck.cwd;
     if (typeof this.runCommandFn === 'function') {
       const res = await this.runCommandFn({ cmd, cwd, timeoutMs, signal, approve, run, step });
-      let out = String((res && res.output) || '');
+      let out = this.cleanOutput(res?.output);
       if (step.digest && out.length > DIGEST_THRESHOLD) out = clipDigest(out);
       return {
         ok: !!(res && res.ok),
@@ -1324,7 +1330,7 @@ export class WorkflowRunner {
       roots: scratch ? [scratch] : [],
       ...(scratch ? { env: { CRUNCH_SCRATCH: scratch } } : {}),
     });
-    let out = String((res && res.output) || '');
+    let out = this.cleanOutput(res?.output);
     if (step.digest && out.length > DIGEST_THRESHOLD) out = clipDigest(out);
     return {
       ok: !!(res && res.ok),
@@ -1474,6 +1480,7 @@ export class WorkflowRunner {
     const rawResults = Array.isArray(res.results) ? res.results : [];
     const runTargets = rerunIds ? allJobs.filter((j) => rerunIds.has(j.canonicalId)) : allJobs;
     const freshById = new Map();
+    const secrets = this.secrets();
     let failedSeen = false;
     for (let i = 0; i < runTargets.length; i++) {
       const jt = runTargets[i];
@@ -1491,7 +1498,7 @@ export class WorkflowRunner {
       }
       const ok = r.exit_code === 0 && !r.timed_out;
       if (!ok) failedSeen = true;
-      const jobOut = clipOut(String(r.text || [r.stdout, r.stderr].filter(Boolean).join('\n') || ''), 4000);
+      const jobOut = clipOut(cleanWorkflowText(r.text || [r.stdout, r.stderr].filter(Boolean).join('\n'), secrets), 4000);
       freshById.set(jt.canonicalId, {
         id: jt.canonicalId,
         ok,
@@ -1666,7 +1673,8 @@ export class WorkflowRunner {
         error: (errEv && errEv.message) || `Agent turn ended with ${outcome}`,
       };
     }
-    return { ok: true, out: answer, turnId, summary: short(answer, 80) || 'done' };
+    const out = this.cleanOutput(answer);
+    return { ok: true, out, turnId, summary: short(out, 80) || 'done' };
   }
 
   // ── Step 4b: review (independent READ ONLY kind:'review' session) ──────
@@ -1886,6 +1894,7 @@ export class WorkflowRunner {
     }
 
     // onBlocker === 'gate': pause at explicit review gate for user decision
+    answer = this.cleanOutput(answer);
     stepState.status = 'waiting_gate';
     stepState.verdict = 'blocker';
     stepState.out = clipOut(answer);
@@ -2035,6 +2044,7 @@ export class WorkflowRunner {
         }
         if (this.active.get(run.id) !== slot || run.status !== 'waiting' || slot.ac.signal.aborted) return;
 
+        res = cleanResult(res, this.secrets());
         const runsList = Array.isArray(res && res.runs) ? res.runs : [];
         const prevSig = stepState.wait ? JSON.stringify(stepState.wait.runs || []) : '';
         const nextSig = JSON.stringify(runsList);
@@ -2161,7 +2171,7 @@ export class WorkflowRunner {
     }
 
     const chosen = choice == null ? '' : String(choice).trim();
-    const noteText = note == null ? '' : String(note).trim().slice(0, 1000);
+    const noteText = note == null ? '' : this.cleanOutput(note).trim().slice(0, 1000);
     if (stepDef.mode === 'choice' && Array.isArray(stepDef.options) && stepDef.options.length) {
       if (!chosen || !stepDef.options.includes(chosen)) {
         throw httpErr(400, `choice must be one of: ${stepDef.options.join(', ')}`, {

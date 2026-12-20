@@ -17,7 +17,7 @@ import { DATA_DIR } from '../settings.js';
 import { estimateTokens } from '../tokens.js';
 import { decodePNG } from '../characters/png.js';
 import { McpPool } from './pool.js';
-import { resolveCommand, fillHeaders, PICTURE_TYPES } from './mcp.js';
+import { cleanEquipmentText, resolveCommand, fillHeaders, PICTURE_TYPES } from './mcp.js';
 
 const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
 const VAR_REF = /\$\{([A-Za-z_][A-Za-z0-9_]{0,63})\}/g;
@@ -389,8 +389,8 @@ export class Equipments {
       writeJson(path.join(this.dir, id, 'tools.json'), { at: it.toolsAt, tools: it.tools });
       return it.tools;
     } catch (e) {
-      it.error = String(e.message || e).slice(0, 300);
-      throw e;
+      it.error = cleanEquipmentText(e.message || e, this.envOf(id)).slice(0, 300);
+      throw new Error(it.error);
     } finally {
       this.pool.release(lease.key);
     }
@@ -408,8 +408,8 @@ export class Equipments {
       it.error = '';
       return lease;
     } catch (e) {
-      it.error = String(e.message || e).slice(0, 300);
-      throw e;
+      it.error = cleanEquipmentText(e.message || e, env).slice(0, 300);
+      throw new Error(it.error);
     }
   }
 
@@ -555,6 +555,8 @@ class Kit {
       }
       ids.push(id);
     }
+    // Only MCP needs these values, never the shell spawned by Codex.
+    for (const n of Object.keys(env)) args.push('-c', `shell_environment_policy.set.${n}=""`);
     return ids.length ? { args, env, ids } : null;
   }
 

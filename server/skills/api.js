@@ -23,6 +23,8 @@ import path from 'node:path';
 import { listSkills, givenSkills, publicSkill, parseFrontmatter, readSkill, HOME_SKILLS, SKILLS_DIR, REPO_DIR, NAME, LIMITS } from './index.js';
 import { slashCommands } from './command.js';
 import { usage } from './usage.js';
+import { readTextFile } from '../scratch-files.js';
+import { redactText } from './digest.js';
 import { HttpError } from '../sessions.js';
 import { msg, reqLang } from '../i18n.js';
 
@@ -33,12 +35,17 @@ const inside = (dir, p) => {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 };
 
+function viewerSkill(s, root) {
+  const skill = publicSkill(s, root);
+  return { ...skill, description: redactText(skill.description), whenToUse: redactText(skill.whenToUse), card: usage.cardOf(s.key) };
+}
+
 // the deck for a work folder
 export function deckOf(workspace, { harnesses = null, commands = null } = {}) {
   const list = listSkills(workspace);
   // given: the one skill of its name that is handed over (repo, home, claude, agents: the first)
   const given = new Set(givenSkills(list).map((s) => s.key));
-  const skills = list.skills.map((s) => ({ ...publicSkill(s, list.root), given: given.has(s.key), card: usage.cardOf(s.key) }));
+  const skills = list.skills.map((s) => ({ ...viewerSkill(s, list.root), given: given.has(s.key) }));
   const known = new Set(skills.map((s) => s.key));
   // a CLI's own skill used by name that is not in its folder (a plugin's skill): counted, shown read only
   const standIns = usage.standIns(known).map((x) => ({ ...x, rel: '', description: '', look: { icon: '🃏', color: '#ffe14f' }, files: [], problems: [], editable: false, standIn: true, card: usage.cardOf(x.key) }));
@@ -70,13 +77,8 @@ export function checkSkillText(name, text) {
 
 export function readItem(workspace, key) {
   const { s, list } = find(workspace, key);
-  let text = '';
-  try {
-    text = fs.readFileSync(s.file, 'utf8').slice(0, LIMITS.file);
-  } catch {
-    text = '';
-  }
-  return { skill: { ...publicSkill(s, list.root), card: usage.cardOf(s.key) }, text };
+  const { text = '' } = readTextFile(s.dir, 'SKILL.md');
+  return { skill: viewerSkill(s, list.root), text };
 }
 
 export function readFile(workspace, key, rel) {
@@ -84,13 +86,11 @@ export function readFile(workspace, key, rel) {
   const want = slashes(String(rel || '')).replace(/^\.?\//, '');
   const f = s.files.find((x) => x.path === want);
   if (!f) throw keyed(404, 'err.skills.noFile');
-  const abs = path.join(s.dir, f.path);
-  if (!inside(s.dir, abs)) throw keyed(404, 'err.skills.noFile');
-  const buf = fs.readFileSync(abs);
-  if (buf.length > LIMITS.file) return { path: f.path, size: buf.length, text: '', tooLarge: true };
-  // a binary file (a NUL byte in the first 8 KB) is not shown
-  if (buf.subarray(0, 8192).includes(0)) return { path: f.path, size: buf.length, text: '', binary: true };
-  return { path: f.path, size: buf.length, text: buf.toString('utf8') };
+  const result = readTextFile(s.dir, f.path);
+  if (result.status) throw keyed(404, 'err.skills.noFile');
+  if (result.size > LIMITS.file) return { path: f.path, size: result.size, text: '', tooLarge: true };
+  if (result.binary) return { path: f.path, size: result.size, text: '', binary: true };
+  return { path: f.path, size: result.size, text: result.text };
 }
 
 export function writeItem(workspace, key, text, { sessionId = null } = {}) {

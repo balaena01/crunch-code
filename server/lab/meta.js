@@ -59,7 +59,7 @@ export function repoKeyOf(workspace) {
   return crypto.createHash('sha256').update(norm).digest('hex').slice(0, 16);
 }
 
-function readPrivatePersonaForRedaction(dataDir = DATA_DIR) {
+export function readPrivatePersonaForRedaction(dataDir = DATA_DIR) {
   const file = personaTextFilePath(dataDir);
   try {
     const st = fs.statSync(file);

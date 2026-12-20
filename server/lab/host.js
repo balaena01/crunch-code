@@ -19,10 +19,10 @@ import { Gate } from '../kernel/gate.js';
 import { familyOf, tierOf } from './refuter.js';
 import { modelDriver, cleanupLabPlaces } from './branch.js';
 import { mockLabDriver } from './mocklab.js';
-import { auditReport, vdpBundle, optimizeSummary, readPatch, applyPatch, maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
+import { auditReport, vdpBundle, readPatch, applyPatch, maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
 import { readGuiEvidenceImage } from './mouse.js';
 import { formatTastingRecord } from './taster.js';
-import { buildMetaReflection, LAB_META_DIR } from './meta.js';
+import { buildMetaReflection, LAB_META_DIR, readPrivatePersonaForRedaction } from './meta.js';
 
 const GOAL_MAX = 4000;
 const MODELS_MAX = 6;
@@ -45,7 +45,8 @@ const readJson = (file) => {
 export class LabHost {
   // settings: the model registry; runner: index.js runTurn; harnesses: for the refuter's JSON (structured.js);
   // runsDir: where runs are kept (tests: a temp folder); driverFor(spec, ctx): a driver for a run (tests: the mock)
-  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null, tasterConfig = null, mouse = null, kernelProbe = null, openKernel = null, proxyLookup = null } = {}) {
+  constructor({ settings = null, runner = null, harnesses = null, runsDir = LAB_RUNS_DIR, driverFor = null, searchProvider = null, tasterConfig = null, mouse = null, kernelProbe = null, openKernel = null, proxyLookup = null, secrets = () => [] } = {}) {
+    this.secrets = secrets;
     this.settings = settings;
     this.runner = runner;
     this.harnesses = harnesses;
@@ -390,19 +391,19 @@ export class LabHost {
     if (!hit) throw new LabError('runGone', {}, 404);
     const state = hit.lab ? hit.lab.state() : this.stateFromDisk(hit.rec, hit.dir);
     if (hit.lab && !hit.lab.over) throw new LabError('stillRunning', {}, 409);
+    const secrets = [...this.secrets(), ...readPrivatePersonaForRedaction()];
     if (format === 'vdp') {
-      return { format: 'vdp', runId: state.id, body: vdpBundle(state) };
+      return { format: 'vdp', runId: state.id, body: vdpBundle(state, { secrets }) };
     }
     const fmt = format === 'json' ? 'json' : 'md';
     if (fmt === 'json') {
       const withMeta = state.meta
         ? state
-        : { ...state, meta: buildMetaReflection(state, { workspace: state.workspace, evaluator: state.evaluator }) };
-      const body = auditReport(withMeta, 'json');
-      if (state.track === 'optimize') body.optimize = optimizeSummary(state);
+        : { ...state, meta: buildMetaReflection(state, { workspace: state.workspace, evaluator: state.evaluator, secrets }) };
+      const body = auditReport(withMeta, 'json', { secrets });
       return { format: 'json', runId: state.id, body };
     }
-    return { format: 'md', runId: state.id, body: auditReport(state, 'md') };
+    return { format: 'md', runId: state.id, body: auditReport(state, 'md', { secrets }) };
   }
 
   // GET /api/sessions/:id/lab/meta → meta.json (or built on demand when missing)

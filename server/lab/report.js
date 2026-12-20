@@ -91,8 +91,6 @@ export function generationSummary(g) {
   };
 }
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
-const mdCell = (s) => maskText(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-const fence = (s) => maskText(s).replace(/```/g, "'''");
 
 const SEVERITY = ['critical', 'high', 'medium', 'low', ''];
 const sevRank = (s) => {
@@ -165,7 +163,20 @@ function findingJson(f, evidence) {
 }
 
 // state: { id, goal, track, findings: [...], evidence: Map | {id→e}, closedDoors: [...], generations: [...], proxy? }
-export function auditReport(state, format = 'md') {
+export function auditReport(state, format = 'md', { secrets = [] } = {}) {
+  const clean = text => cleanText(text, { secrets });
+  const report = renderReport(state, format, clean);
+  if (format === 'json' && state.track === 'optimize') report.optimize = optimizeSummary(state);
+  if (!secrets.length) return report;
+  // Nested metadata may be shared with the live run. Only change the export.
+  if (typeof report === 'string') return clean(report);
+  return JSON.parse(JSON.stringify(report, (_, value) => typeof value === 'string' ? clean(value) : value));
+}
+
+function renderReport(state, format, clean) {
+  // Escape Markdown and trim excerpts only after matching complete secret values.
+  const mdCell = s => clean(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  const fence = s => clean(s).replace(/```/g, "'''");
   const evidence = state.evidence instanceof Map ? state.evidence : new Map(Object.entries(state.evidence || {}));
   const verified = (state.findings || []).filter((f) => f.state === 'verified').sort((a, b) => sevRank(a.severity) - sevRank(b.severity));
   const disputed = (state.findings || []).filter((f) => f.state === 'disputed');
@@ -256,7 +267,7 @@ const VDP_PATTERNS = [
   { kind: 'api_key', re: /\bAKIA[0-9A-Z]{16}\b/g, replace: '[secret]' },
   { kind: 'api_key', re: /\bAIza[0-9A-Za-z_-]{20,}\b/g, replace: '[secret]' },
   { kind: 'api_key', re: /\bya29\.[0-9A-Za-z._-]{16,}\b/g, replace: '[secret]' },
-  { kind: 'api_key', re: /\b(?:glpat|npm|pypi)-[A-Za-z0-9_-]{16,}\b/g, replace: '[secret]' },
+  { kind: 'api_key', re: /\b(?:(?:glpat-|xai-|github_pat_)[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{32,})/g, replace: '[secret]' },
   { kind: 'bearer', re: /\b(Bearer|Basic)\s+(?!\[secret\])[A-Za-z0-9._~+/=-]{8,}/gi, replace: '$1 [secret]' },
   { kind: 'cookie', re: /\b((?:Set-)?Cookie\s*:\s*)(?!\[redacted\])[^\r\n;]+(?:;[^\r\n]*)?/gi, replace: '$1[redacted]' },
   { kind: 'cookie', re: /\b((?:connect\.sid|sessionid|jsessionid|phpsessid|csrftoken|auth_session)\s*=\s*)(?!\[redacted\])[^\s;,'"&]+/gi, replace: '$1[redacted]' },

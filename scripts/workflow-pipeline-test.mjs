@@ -554,7 +554,7 @@ try {
 
   await orchRoute({}, {}, new URL(`http://localhost/api/orchestrator/workflows?workspace=${encodeURIComponent(ROOT)}`), '/api/orchestrator/workflows', 'GET', {
     store: ssRes,
-    settings: { crunchSh: true },
+    settings: { crunchSh: true, workspaces: [ROOT] },
     orchestrator: { store: orchStore },
     shHost: { isAvailable: () => true },
     readJson: async () => ({}),

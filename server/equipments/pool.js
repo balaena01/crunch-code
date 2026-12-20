@@ -50,7 +50,7 @@ export class McpPool {
       const root = equip.mcp.scope === 'folder' ? path.resolve(workspace || '.') : null;
       const client =
         equip.mcp.transport === 'http'
-          ? new McpHttpClient({ url: equip.mcp.url, headers: fillHeaders(equip.mcp.headers, env), label: equip.id })
+          ? new McpHttpClient({ url: equip.mcp.url, env, headers: fillHeaders(equip.mcp.headers, env), label: equip.id })
           : new McpClient({ command: equip.mcp.command, args: equip.mcp.args.map((a) => (root ? a.split('${workspace}').join(root) : a)), env, cwd: root || cwd, root, label: equip.id });
       const entry = { client, equipId: equip.id, root, starting: null };
       client.onExit = () => {

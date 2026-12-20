@@ -27,6 +27,7 @@
 
 import http from 'node:http';
 import https from 'node:https';
+import { isLoopbackBindHost } from './security.js';
 import { envOf } from './env.js';
 import { messageTokens, contentText } from './tokens.js';
 import { reminder } from './prompt.js';
@@ -119,7 +120,13 @@ function request(url, { method = 'GET', body = null, headers = {}, timeout = LOO
 }
 
 const ollamaName = (n) => (String(n || '').includes(':') ? String(n) : `${n}:latest`);
+export function allowedOllamaUrl(url) {
+  return url.protocol === 'https:' || (url.protocol === 'http:' &&
+    (isLoopbackBindHost(url.hostname) || url.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(url.hostname)));
+}
+
 async function ollamaLimit(c, root, cloud) {
+  if (!allowedOllamaUrl(new URL(root))) return null;
   const auth = cloud && c.apiKey ? { Authorization: `Bearer ${c.apiKey}` } : {};
   if (!cloud) {
     try {
