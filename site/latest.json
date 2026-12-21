@@ -13,5 +13,12 @@
       "Unified redaction across UI, logs, LAB, and desktop: extended the same secret redaction to BOSS approval summaries, session views, GUI automation arguments, LAB evaluator/VDP outputs, and Windows desktop app logs"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.1"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.1",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.7.1/CrunchCode_0.7.1_x64-setup.exe",
+      "sha256": "92468cfd95fd6be1295d23d30e7552831491c14b539800af653fdf07a3493897",
+      "size": 40568822
+    }
+  }
 }
