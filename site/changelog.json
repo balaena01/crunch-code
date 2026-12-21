@@ -1,5 +1,17 @@
 [
   {
+    "date": "2026-12-21",
+    "tag": "v0.7.1",
+    "items": [
+      {
+        "type": "start",
+        "release": "v0.7.1",
+        "ja": "Crunch Code v0.7.1 を公開した（機密マスクの抜け穴を修正したセキュリティ更新）",
+        "en": "Crunch Code v0.7.1 is out (security patch hardening secret masking)"
+      }
+    ]
+  },
+  {
     "date": "2026-12-20",
     "tag": "v0.7.0",
     "items": [

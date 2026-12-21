@@ -1,42 +1,17 @@
 {
-  "version": "0.7.0",
-  "date": "2026-12-20",
+  "version": "0.7.1",
+  "date": "2026-12-21",
   "notes": {
     "ja": [
-      "LAB モード（試用）: 複数視点と異なる提供元の AI を何世代も動かし、手元実測と別モデル反証を通った不具合発見（監査）や性能改善（最適化）だけを残せる新モード",
-      "LAB の安全境界と提出出力: 開始前の Scope Contract 承認・保護ファイル改ざん検知・通信制限プロキシ・Crunch Mouse GUI 証跡・自動機密スキャン付き VDP バンドルを備える",
-      "LAB の進化・振り返りと連携: 問いの自動進化（Problem Swarm）・仕様参照（Reference Vault）・毎世代末の Chef → Taster・振り返り提案・途中介入・GameMaster 連携に対応",
-      "Antigravity の試用解除（OPTIONS → MODELS）: Antigravity を通常対応の連携ハーネスへ昇格し、Claude Code・Codex・Grok Build と同じく使えるようになった",
-      "Lean 4 カーネル v0.5.0（GUILD → KERNEL）: LAB 向け 6 定理（契約不変・証跡必須・別系統反証・保護パス・予算上限・対象許可）を追加し、37 定理で検証できるようになった",
-      "Crunch Mouse v0.4.1: スクリーンショット送信前にパスワード欄を自動黒塗り（確認できない画面は送信停止）し、macOS の誤停止対策と対象アプリ指定入力に対応できるようになった",
-      "Crunch Sh v0.1.8 と機密保護: 破損バックアップ・一時ファイル・LAB ペルソナ・Windows 短縮名の保護を本体と統一し、Codex 装備の環境分離と各ログの機密自動マスクを強化した",
-      "LOG の Mermaid 図: グループ枠（subgraph）・7 種の図形・ラベル付きや点線の矢印・状態遷移図（stateDiagram）を描画できるようになった",
-      "TRACE（OPTIONS → TRACE）: 結果状態の複数選択フィルタと一覧読み込みの高速化に対応し、会話履歴とツール定義を保ったまま書き出せるようになった",
-      "GameMaster と PARTY 整理: 起動時に GameMaster を初期表示し、予定削除の確認を追加。PARTY は OFF・SWARM・LAB の 3 択になり、旧 RAID は過去 LOG 閲覧のみになった",
-      "キャラ作り（GUILD → CHARACTERS）: ULTIMATE 受付キャラ（3 ポーズ）のまばたき用両目を自動検出し、画面上で開閉プレビューを確認できるようになった",
-      "2D ARENA の LAB ボード: 検証突破・世代進化・Chef → Taster ブーストの専用演出を見られ、枝クリックでログ確認、PARTY メニューの DEMO で実モデルなし再生ができる"
+      "TRACE の機密マスク強化（OPTIONS → TRACE）: 深く入れ子になった JSON 文字列に含まれるパスワードや秘密値が、深さ上限を超えた場合でもそのまま残らず安全に伏せられるようになった",
+      "エスケープ・配列・Cookie を含む機密値の保護強化: 多重エスケープ、Unicode エスケープ、三重引用符、数値パスワード、配列に入った秘密値、伏せ字の直後に別の秘密値が続く入力、Cookie ヘッダーの後半もまとめて伏せられるようになった",
+      "画面・ログ・LAB・デスクトップ側の機密マスク統一: 承認画面（BOSS）・セッション表示・GUI 操作引数・LAB の評価出力や VDP 出力・Windows デスクトップアプリのログにも同じ機密保護を広げた"
     ],
     "en": [
-      "LAB Mode (Preview): runs multiple perspectives and mixed providers across generations, keeping only reproducible Audit findings or measured Optimize gains",
-      "LAB safeguards & VDP export: includes Scope Contract approval, protected-file tamper checks, Allowlist Proxy, Crunch Mouse GUI evidence, and secret-scanned VDP bundles",
-      "LAB evolution, Meta & GM: supports Problem Swarm, Reference Vault, per-generation Chef → Taster feedback, Reflection / Meta suggestions, mid-run steering, and GameMaster control",
-      "Antigravity out of trial (OPTIONS → MODELS): graduated Antigravity to a standard linked harness alongside Claude Code, Codex, and Grok Build",
-      "Lean 4 Kernel v0.5.0 (GUILD → KERNEL): added 6 LAB theorems (contract lock, evidence, distinct refuter, protected paths, budgets, allowed targets) for 37 proved theorems total",
-      "Crunch Mouse v0.4.1: auto-blacks out password fields before sending screenshots (fail-closed) and improves macOS input with self-event filtering, remapper stability, and PID targeting",
-      "Crunch Sh v0.1.8 & security: unified key-file protection (broken backups, temp files, LAB persona, Windows 8.3 names), isolated Codex equipment env, and expanded secret redaction",
-      "LOG Mermaid diagrams: can now render subgraphs (up to 3 nested levels), 7 more node shapes, labeled/styled arrows, and stateDiagram / stateDiagram-v2",
-      "TRACE (OPTIONS → TRACE): added multi-select outcome filters, faster overview loading, and complete prior history and tool definitions on export",
-      "GameMaster & PARTY cleanup: opens GameMaster on startup, confirms schedule removal, moves PARTY to OFF/SWARM/LAB, and retires new legacy RAID runs (past LOGs stay readable)",
-      "Character Studio (GUILD → CHARACTERS): automatically checks 3-pose ULTIMATE hosts for blink-ready eyes and adds an in-studio blink preview",
-      "2D ARENA LAB board: shows live Verification Cascade progress, evolution, and Chef → Taster boosts, with branch log clicks and a no-model DEMO in the PARTY menu"
+      "TRACE secret masking (OPTIONS → TRACE): deeply nested JSON strings past the masking depth limit now fail closed instead of leaving passwords or secrets in plain text",
+      "Stronger secret detection for escapes, arrays, and cookies: now masks multi-escaped strings, Unicode escapes, triple-quoted values, numeric secrets, secret arrays, values appended right after placeholder tags, and trailing Cookie header entries",
+      "Unified redaction across UI, logs, LAB, and desktop: extended the same secret redaction to BOSS approval summaries, session views, GUI automation arguments, LAB evaluator/VDP outputs, and Windows desktop app logs"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.0",
-  "desktop": {
-    "win32_x64": {
-      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.7.0/CrunchCode_0.7.0_x64-setup.exe",
-      "sha256": "97a9c6da404930bfa84ed8077aea16d84a33b556b8b2a9b5364efb203d7d47f7",
-      "size": 40555565
-    }
-  }
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.1"
 }
