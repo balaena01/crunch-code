@@ -11,6 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=M+PLUS+1+Code:wght@400;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/legacy/style.css">
+  <link rel="stylesheet" href="/design.css">
 </head>
 <body>
   <div class="crt" aria-hidden="true"></div>
@@ -20,7 +21,14 @@
       <span class="brand-text">CRUNCH CODE<small>code · combo · crunch</small></span>
     </a>
     <div class="tools">
-      <a id="design-switch" class="tbtn design-switch" href="/404"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 5h13m-4-4 4 4-4 4M15 11H2m4-4-4 4 4 4"/></svg><span>New design</span></a>
+      <details id="design-switch" class="ds" data-design="v1">
+        <summary class="tbtn design-switch"><span class="ds-word">Design</span><b>v1</b></summary>
+        <div class="ds-menu">
+          <a href="/404" data-v="v3"><b>v3</b><span class="ds-name">Latest</span><small>2026-12</small></a>
+          <a href="/v2/404" data-v="v2"><b>v2</b><span class="ds-name">Previous</span><small>2026-12</small></a>
+          <a href="/legacy/404" data-v="v1" aria-current="page"><b>v1</b><span class="ds-name">Original</span><small>2026-11</small></a>
+        </div>
+      </details>
       <button class="tbtn" id="lang" type="button" aria-label="Language">JA / EN</button>
     </div>
   </header>
@@ -33,6 +41,6 @@
       <a class="btn primary" href="/legacy/">RETRY ▶</a>
     </div>
   </main>
-  <script src="/design.js" defer></script>
+  <script src="/design.js?v=3" defer></script>
 </body>
 </html>

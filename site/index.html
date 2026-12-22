@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Crunch Code — Build with a party of AI agents</title>
-  <meta name="description" content="Split a coding task between Claude Code, Codex, Grok Build, Antigravity and other agents. Review changes, approve commands and run saved workflows on your PC.">
-  <meta name="theme-color" content="#08090a">
+  <title>Crunch Code — Turn AI coding into play</title>
+  <meta name="description" content="Run Claude Code, Codex, Grok Build and Antigravity from one browser screen. Approvals are boss fights, several AIs share one goal, and GameMaster runs your sessions. Free, open source, on your own PC.">
+  <meta name="theme-color" content="#ffffff">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Crunch Code — Build with a party of AI agents">
-  <meta property="og:description" content="Split a coding task between Claude Code, Codex, Grok Build, Antigravity and other agents. Review changes, approve commands and run saved workflows on your PC.">
+  <meta property="og:title" content="Crunch Code — Turn AI coding into play">
+  <meta property="og:description" content="Run Claude Code, Codex, Grok Build and Antigravity from one browser screen. Approvals are boss fights, several AIs share one goal, and GameMaster runs your sessions.">
   <meta property="og:url" content="https://crunchcode.app/">
   <meta property="og:image" content="https://crunchcode.app/assets/img/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -18,497 +18,558 @@
   <link rel="icon" href="/assets/img/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/img/icon-32.png">
   <link rel="apple-touch-icon" href="/assets/img/apple-touch-icon.png">
-  <link rel="stylesheet" href="/style.css">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DotGothic16&amp;family=M+PLUS+1+Code:wght@400;700&amp;display=swap">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&amp;family=DotGothic16&amp;family=M+PLUS+1+Code:wght@400;700&amp;family=Zen+Kaku+Gothic+New:wght@500;700;900&amp;display=swap">
+  <link rel="stylesheet" href="/style.css?v=3">
+  <link rel="stylesheet" href="/design.css">
+  <link rel="modulepreload" href="/copy.js">
+  <link rel="modulepreload" href="/icons.js">
+  <link rel="modulepreload" href="/sprites.js">
 </head>
 <body>
   <a class="skip" href="#main" data-i18n="skip">Skip to content</a>
-  <canvas id="fx" aria-hidden="true"></canvas>
   <svg width="0" height="0" class="sr" aria-hidden="true" focusable="false">
     <defs>
-      <!-- Read the red and cyan strokes at similar brightness on black glass. -->
+      <!-- Before the colour is earned: the logo's red and cyan strokes at a similar brightness. -->
       <filter id="logo-mono" color-interpolation-filters="linearRGB">
         <feColorMatrix type="matrix" values=".46 .40 .14 0 0  .46 .40 .14 0 0  .46 .40 .14 0 0  0 0 0 1 0"/>
       </filter>
     </defs>
   </svg>
-  <div id="colorwash" aria-hidden="true"><span class="cw-label"></span></div>
-  <div id="cutin" aria-hidden="true"><div class="ci-band"></div><img class="ci-face" alt=""><span class="ci-text"></span></div>
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="cutin" aria-hidden="true"><div class="ci-band"><i class="ci-lines"></i><span class="ci-text"></span></div><img class="ci-face" src="/assets/img/cutin-go.png" width="392" height="415" alt=""></div>
+
   <header class="top">
-    <div class="wrap bar">
-      <a class="brand" href="#top" aria-label="Crunch Code">
-        <img src="/assets/img/icon-32.png" width="32" height="32" alt="">
-        <span class="brand-text"><b>CRUNCH</b> CODE<small>code · combo · crunch</small></span>
-      </a>
+    <div class="bar">
+      <a class="brand" href="#top" aria-label="Crunch Code"><img src="/assets/img/icon-32.png" width="32" height="32" alt=""><span>CRUNCH CODE</span></a>
       <nav class="nav" id="nav" aria-label="Main" data-i18n-attr="aria-label:nav.main">
-        <a href="#features" data-i18n="nav.features">Features</a>
-        <a href="/changelog" data-i18n="nav.log">Changelog</a>
+        <a href="#boss" data-i18n="nav.boss">Boss fights</a>
+        <a href="#party">SWARM / LAB</a>
+        <a href="#gm">GameMaster</a>
+        <a href="#tools" data-i18n="nav.tools">Tools</a>
+        <a href="#arena">ULTIMATE</a>
         <a href="#faq" data-i18n="nav.faq">FAQ</a>
-        <a class="nav-source" href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener">GitHub ↗</a>
+        <a href="/changelog" data-i18n="nav.log">Changelog</a>
+        <a href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener">GitHub</a>
         <span class="foot-sup" hidden><a href="#support" data-i18n="foot.support">Support</a></span>
       </nav>
       <div class="tools">
-        <a id="design-switch" class="tbtn design-switch" href="/legacy/"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M1 5h13m-4-4 4 4-4 4M15 11H2m4-4-4 4 4 4"/></svg><span>Legacy</span></a>
+        <details id="design-switch" class="ds" data-design="v3">
+          <summary class="tbtn"><span class="ds-word">Design</span><b>v3</b></summary>
+          <div class="ds-menu">
+            <a href="/" data-v="v3" aria-current="page"><b>v3</b><span class="ds-name">Latest</span><small>2026-12</small></a>
+            <a href="/v2/" data-v="v2"><b>v2</b><span class="ds-name">Previous</span><small>2026-12</small></a>
+            <a href="/legacy/" data-v="v1"><b>v1</b><span class="ds-name">Original</span><small>2026-11</small></a>
+          </div>
+        </details>
         <button class="tbtn" id="sound" type="button" aria-pressed="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path class="off" d="m16 9 6 6m0-6-6 6"/><path class="on" d="M15 8q4 4 0 8m3-11q7 7 0 14"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path class="off" d="m16 9 6 6m0-6-6 6"/><path class="on" d="M15 8q4 4 0 8m3-11q7 7 0 14"/></svg>
           <span class="sr" data-i18n="sound.off">Sound off</span>
         </button>
         <button class="tbtn" id="lang" type="button" aria-label="Switch to Japanese">JA / EN</button>
-        <a class="tbtn github" href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.8 11.8 0 0 0-3.7 23c.6.1.8-.25.8-.56v-2.26c-3.3.72-4-1.39-4-1.39-.54-1.36-1.32-1.73-1.32-1.73-1.08-.74.08-.72.08-.72 1.19.08 1.82 1.23 1.82 1.23 1.06 1.82 2.78 1.3 3.46 1 .11-.77.42-1.29.76-1.59-2.64-.3-5.41-1.31-5.41-5.85 0-1.29.46-2.35 1.22-3.18-.12-.3-.53-1.5.12-3.13 0 0 1-.32 3.26 1.21a11.24 11.24 0 0 1 5.94 0c2.26-1.53 3.26-1.21 3.26-1.21.65 1.63.24 2.83.12 3.13a4.61 4.61 0 0 1 1.22 3.18c0 4.55-2.78 5.54-5.42 5.84.43.37.81 1.09.81 2.2v3.27c0 .31.22.67.81.56A11.8 11.8 0 0 0 12 .5Z"/></svg><span>GitHub</span><i aria-hidden="true">↗</i></a>
-        <a class="tbtn get" href="#get" data-i18n="nav.get">Get started</a>
+        <a class="tbtn get" href="#get" data-i18n="nav.get">Get it</a>
         <button type="button" class="tbtn" id="menu" aria-expanded="false" aria-controls="nav" aria-label="Menu" data-i18n-attr="aria-label:nav.menu"><span></span></button>
       </div>
     </div>
-    <div class="hud" aria-live="off" hidden><i class="px" data-icon="bolt"></i>COMBO <b id="hud-combo">0</b> ×<b id="hud-mult">1.00</b><span class="heat"><i id="hud-heat"></i></span><b id="hud-stage">MONO</b></div>
   </header>
 
   <main id="main">
+    <!-- ── the first page: the logo, and an ARENA to play in ── -->
     <section class="hero" id="top">
-      <div class="wrap">
-        <div class="hero-copy">
-          <a class="release" href="/changelog"><span><i></i><b data-version>v0.4.3</b></span><span data-i18n="hero.new">What's new</span><i aria-hidden="true">→</i></a>
-          <h1><img class="logo" src="/assets/img/crunch-logo.webp" width="1086" height="362" fetchpriority="high" alt="Crunch Code"></h1>
-          <p class="tagline" data-i18n="hero.tag">One prompt. A party of AI agents.</p>
-          <p class="lede"><span data-i18n="hero.lede">Claude Code and Codex split coding and testing.</span> <span data-i18n="hero.review">Review changes and approve merges in one place.</span></p>
-          <div class="ctas">
-            <a class="btn primary" href="#get"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M9 1h2v9h2V8h2V6h2v4h-2v2h-2v2h-2v2H9v-2H7v-2H5v-2H3V6h2v2h2v2h2ZM2 14h2v3h12v-3h2v5H2Z"/></svg><span data-i18n="cta.get">Get started free</span></a>
-            <a class="btn" id="cta-trailer" href="#trailer" hidden><i class="px" data-icon="play"></i><span data-i18n="cta.trailer">Watch trailer</span></a>
-          </div>
-          <div class="platforms">Windows <i></i> macOS <i></i> Linux <span>MIT</span></div>
+      <div class="cover">
+        <h1><img class="logo" src="/assets/img/crunch-logo.webp" width="1086" height="362" fetchpriority="high" alt="Crunch Code"></h1>
+        <p class="tagline"><span data-i18n="hero.tag1">Turn AI coding</span> <span data-i18n="hero.tag2">into play.</span></p>
+        <p class="lede" data-i18n="hero.lede">Run Claude Code, Codex, Grok Build and Antigravity from one browser screen. Typing, AI work and approvals build a combo, and the screen gains color.</p>
+        <div class="ctas">
+          <a class="btn primary" href="#get" data-i18n="cta.get">Get it free</a>
+          <a class="btn" id="cta-trailer" href="#trailer" hidden><i class="px" data-icon="play"></i><span data-i18n="cta.trailer">Trailer</span></a>
         </div>
-        <div class="console arena">
-          <div class="cap"><span>ARENA</span><span class="demo" id="color-tip" data-i18n="play.colors">Type or tap to add color</span></div>
-          <div class="world">
-            <canvas id="coast" aria-hidden="true"></canvas>
-            <div class="sky" aria-hidden="true"></div>
-            <button class="stage" type="button" id="stage" aria-label="Tap Yaseki Kujira to build a combo" data-i18n-attr="aria-label:play.arena">
-              <span class="motes" aria-hidden="true"></span>
-              <span class="crew" aria-hidden="true">
-                <img src="/assets/img/implement.svg" alt="">
-                <img src="/assets/img/test.svg" alt="">
-                <img src="/assets/img/review.svg" alt="">
-              </span>
-              <span class="shadow"></span>
-              <canvas id="kujira" width="88" height="88" aria-hidden="true"></canvas>
-              <span class="tap-hint" data-i18n="play.tap">Tap me!</span>
-              <span class="pops" id="pops" aria-hidden="true"></span>
-              <span class="rush" id="rush" hidden><b class="rush-n"></b><span class="rush-m"></span><span class="rush-bar"><i></i></span><small class="rush-next"></small></span>
+        <p class="meta"><a class="release" href="/changelog"><b data-version>v0.7.1</b><span data-i18n="hero.new">: what changed</span></a><span>Windows / macOS / Linux</span><span>MIT</span></p>
+      </div>
+      <div class="arena" id="play">
+        <button class="stage" type="button" id="stage" aria-label="Tap Yaseki Kujira to build a combo" data-i18n-attr="aria-label:play.arena">
+          <span class="rays" aria-hidden="true"></span>
+          <span class="tone" aria-hidden="true"></span>
+          <span class="faces" id="faces" data-face="go" aria-hidden="true">
+            <img data-f="go" src="/assets/img/cutin-go.png" width="392" height="415" alt="">
+            <img data-f="peak" src="/assets/img/cutin-peak.png" width="384" height="416" alt="">
+            <img data-f="win" src="/assets/img/cutin-win.png" width="384" height="416" alt="">
+            <img data-f="oops" src="/assets/img/cutin-oops.png" width="384" height="416" alt="">
+          </span>
+          <span class="balloon" aria-hidden="true"><span data-i18n="play.tap">Tap!</span></span>
+          <span class="pops" id="pops" aria-hidden="true"></span>
+          <span class="rush" id="rush" hidden><b class="rush-n"></b><span class="rush-m"></span><span class="rush-bar"><i></i></span><small class="rush-next"></small></span>
+        </button>
+      </div>
+      <div class="strip">
+        <label class="prompt">
+          <span aria-hidden="true">&gt;</span>
+          <span class="sr" data-i18n="play.note">Type here to build a combo. Nothing you type is sent.</span>
+          <textarea id="typebox" rows="1" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Type here" data-i18n-attr="placeholder:play.ph"></textarea>
+        </label>
+        <div class="score">
+          <span class="combo">COMBO <b id="combo">0</b></span>
+          <span class="times">×<b id="mult">1.00</b></span>
+        </div>
+        <div class="plates">
+          <ol id="ladder" aria-label="Color stages" data-i18n-attr="aria-label:play.steps"><li data-t="0"></li><li data-t="1"></li><li data-t="2"></li><li data-t="3"></li><li data-t="4"></li><li data-t="5"></li><li data-t="6"></li></ol>
+          <p><b id="stagename" role="status">MONO</b><span id="color-tip" data-i18n="play.start">Tap or type to add color</span></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="trailer" id="trailer" aria-labelledby="movie" hidden>
+      <div class="wrap">
+        <div class="tv">
+          <div class="tv-frame" id="tv-frame">
+            <button type="button" class="tv-play" id="tv-play" aria-label="Play the trailer (YouTube)" data-i18n-attr="aria-label:trailer.play">
+              <img src="/assets/img/trailer-poster.webp" width="1280" height="720" alt="" loading="lazy" decoding="async">
+              <span class="tv-btn" aria-hidden="true"><i class="px" data-icon="play"></i></span>
             </button>
           </div>
-          <div class="battle">
-            <label class="prompt">
-              <span aria-hidden="true">&gt;</span>
-              <span class="sr" data-i18n="play.note">Type here to build a combo. Nothing is sent.</span>
-              <textarea id="typebox" rows="1" spellcheck="false" autocomplete="off" data-i18n-attr="placeholder:play.ph" placeholder="Type to charge"></textarea>
-              <i class="px" data-icon="keyboard"></i>
-            </label>
-            <div class="score">
-              <div class="b-combo"><span>COMBO</span><b id="combo">0</b></div>
-              <div class="gauge">
-                <div class="times">×<b id="mult">1.00</b></div>
-                <div class="heat"><i id="heat"></i></div>
+        </div>
+        <div class="tv-copy">
+          <h2 id="movie" data-i18n="tv.h">See it move.</h2>
+          <p data-i18n="tv.p">Keystrokes build the combo. The ARENA changes with the AI's work. A BOSS appears when you need to approve something.</p>
+          <p class="fine" data-i18n="trailer.yt">Plays on YouTube</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="agents" id="agents" aria-labelledby="agent-list">
+      <h2 class="sr" id="agent-list" data-i18n="agents.h">Agents it runs</h2>
+      <ul>
+        <li>Claude Code</li><li>Codex</li><li>Grok Build</li><li>Antigravity</li>
+        <li class="lo"><a href="#models" data-i18n="agents.trial">10 more on trial</a></li>
+        <li class="lo"><a href="#models" data-i18n="agents.api">API and local models</a></li>
+      </ul>
+    </section>
+
+    <!-- ── approvals ── -->
+    <span id="features" class="anchor"></span>
+    <section class="sec boss" id="boss" data-floor="1">
+      <div class="wrap boss-top">
+        <div class="copy">
+          <h2 class="big"><span data-i18n="boss.h1">Every approval</span> <span data-i18n="boss.h2">is a boss fight.</span></h2>
+          <p data-i18n="boss.p1">File writes and commands wait until you allow them. Read what the request does, then answer. There is no time limit.</p>
+          <p data-i18n="boss.p2">PARRY allows it once. ALWAYS allows commands that start the same way in this session. DODGE refuses.</p>
+        </div>
+        <div class="koma boss-koma">
+          <div class="koma-in">
+            <div class="boss-stage">
+              <span class="rays" aria-hidden="true"></span>
+              <canvas id="bosscv" width="640" height="320" aria-hidden="true"></canvas>
+              <b class="boss-name" id="boss-name">SHELL DRAGON</b>
+              <div class="pops" id="bosspops" aria-hidden="true"></div>
+              <span id="decision" role="status"></span>
+            </div>
+            <div class="appr">
+              <div class="appr-h"><b data-i18n="boss.need">Approval needed</b><span class="risk" id="boss-risk">RISK MEDIUM</span><span class="appr-time" data-i18n="boss.time">No time limit</span></div>
+              <p class="appr-t"><span id="boss-title" aria-live="polite">run_command</span></p>
+              <pre class="appr-c" id="boss-cmd">$ npm test</pre>
+              <p class="appr-x" id="boss-line" aria-live="polite"></p>
+              <div class="appr-b">
+                <button type="button" class="ab parry" data-d="allow"><b>PARRY</b><small data-i18n="boss.allow">Allow</small></button>
+                <button type="button" class="ab" data-d="always"><b>ALWAYS</b><small data-i18n="boss.always">Always allow</small></button>
+                <button type="button" class="ab dodge" data-d="deny"><b>DODGE</b><small data-i18n="boss.deny">Refuse</small></button>
               </div>
-              <div class="meter">
-                <span>POWER <b id="power">0</b></span>
-                <span id="stagename" role="status">MONO</span>
-                <ol id="ladder" aria-label="Colour stages" data-i18n-attr="aria-label:play.steps"><li data-t="0"></li><li data-t="1"></li><li data-t="2"></li><li data-t="3"></li><li data-t="4"></li><li data-t="5"></li><li data-t="6"></li></ol>
-              </div>
+              <p class="fine" data-i18n="demo">Demo. Nothing is sent to an AI.</p>
             </div>
           </div>
         </div>
       </div>
-    </section>
-
-    <section class="partners" id="agents" aria-labelledby="agent-list">
-      <div class="wrap agent-line">
-        <h2 id="agent-list" data-i18n="agents.k">Works with</h2>
-        <ul>
-          <li><svg class="claude" viewBox="0 0 32 32" aria-hidden="true"><path d="M14 16 15 2h3l.5 14Z" transform="rotate(0 16 16)"/><path d="M14 16 15 0h3l.5 14Z" transform="rotate(30 16 16)"/><path d="M14 16 15 2h3l.5 14Z" transform="rotate(60 16 16)"/><path d="M14 16 15 0h3l.5 14Z" transform="rotate(90 16 16)"/><path d="M14 16 15 2h3l.5 14Z" transform="rotate(120 16 16)"/><path d="M14 16 15 0h3l.5 14Z" transform="rotate(150 16 16)"/><path d="M14 16 15 2h3l.5 14Z" transform="rotate(180 16 16)"/><path d="M14 16 15 0h3l.5 14Z" transform="rotate(210 16 16)"/><path d="M14 16 15 2h3l.5 14Z" transform="rotate(240 16 16)"/><path d="M14 16 15 0h3l.5 14Z" transform="rotate(270 16 16)"/><path d="M14 16 15 2h3l.5 14Z" transform="rotate(300 16 16)"/><path d="M14 16 15 0h3l.5 14Z" transform="rotate(330 16 16)"/></svg>Claude Code</li>
-          <li><svg class="codex" viewBox="0 0 32 32" aria-hidden="true"><path d="M15 3c4 0 8 2 10 7a9 9 0 0 1 4 15c-2 2-5 3-8 3H10C0 28-3 14 6 10 7 5 11 3 15 3Z"/><path d="m9 13 4 4-4 4m7 0h6" stroke="#0b1121" fill="none" stroke-width="2.5" stroke-linecap="round"/></svg>Codex</li>
-          <li><svg viewBox="0 0 32 32" aria-hidden="true"><path d="m11 22 4-7L32 0 19 18l-8 4ZM26 9a13 13 0 0 1-16 19l-9 4 7-7a10 10 0 0 0 16-13ZM6 24A13 13 0 0 1 22 4l-3 3A10 10 0 0 0 8 21Z"/></svg>Grok Build</li>
-          <li><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="arc" gradientTransform="rotate(30)"><stop stop-color="#5becb0"/><stop offset=".42" stop-color="#5eb1ff"/><stop offset=".75" stop-color="#ae8aff"/><stop offset="1" stop-color="#ff807e"/></linearGradient></defs><path d="M2 26C10 23 9 6 16 6s6 17 14 20" fill="none" stroke="url(#arc)" stroke-width="5" stroke-linecap="round"/></svg>Antigravity<small data-i18n="agents.mark">trial</small></li>
-        </ul>
-        <a href="#models"><span data-i18n="agents.all">More agents</span> ↘</a>
-      </div>
-    </section>
-
-    <section class="screens" id="phone">
-      <div class="wrap">
-        <div class="screens-copy">
-          <p class="eyebrow"><i class="px" data-icon="bell"></i> PC + MOBILE</p>
-          <h2 data-i18n="phone.h">Start on your PC. Check in from your phone.</h2>
-          <p data-i18n="phone.p1">Assign agents on your PC, then open Crunch Code on your phone over Tailscale. Enable push notifications to answer a boss away from your desk.</p>
-          <p data-i18n="phone.p2">You can also sign in over your LAN. Both devices share the same battle, Cr and SHOP purchases.</p>
-          <a class="inline" data-i18n="phone.link" data-i18n-attr="href:badge.startHref" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener">Set up mobile access ↗</a>
-        </div>
-        <div>
-          <div class="captures">
-            <button type="button" class="capture" aria-haspopup="dialog">
-              <img src="/assets/img/board-en.svg" data-screen="board" alt="Enlarge the desktop PARTY SELECT screen" data-i18n-attr="alt:phone.board" width="1344" height="840" loading="lazy">
-              <i class="px" data-icon="search"></i>
-            </button>
-            <button type="button" class="capture" aria-haspopup="dialog">
-              <img src="/assets/img/phone-en.svg" data-screen="phone" alt="Enlarge the mobile RAID report" data-i18n-attr="alt:phone.report" width="780" height="1688" loading="lazy">
-              <i class="px" data-icon="search"></i>
-            </button>
+      <div class="wrap modes">
+        <div class="modes-l">
+          <h3 data-i18n="mode.h">Four modes set what asks first.</h3>
+          <p data-i18n="mode.p">Pick a mode to see what happens to each action.</p>
+          <div class="seg" id="mode" role="radiogroup" aria-label="Permission mode" data-i18n-attr="aria-label:mode.label">
+            <button type="button" role="radio" data-m="read" data-i18n="mode.read">Read-only</button>
+            <button type="button" role="radio" data-m="ask" data-i18n="mode.ask">Ask</button>
+            <button type="button" role="radio" data-m="auto" data-i18n="mode.auto">Auto edit</button>
+            <button type="button" role="radio" data-m="full" data-i18n="mode.full">Full access</button>
           </div>
-          <p class="fine" data-i18n="phone.img">App screenshots with sample data. Select either screen to enlarge it.</p>
+          <dl class="matrix" id="matrix" aria-live="polite">
+            <div><dt><span data-i18n="mode.edit">Edit a file</span><code>src/login.ts</code></dt><dd></dd></div>
+            <div><dt><span data-i18n="mode.cmd">Run a command</span><code>npm test</code></dt><dd></dd></div>
+            <div><dt><span data-i18n="mode.risk">Risky command</span><code>rm -rf build</code></dt><dd></dd></div>
+            <div><dt><span data-i18n="mode.rule">Your own prohibition</span><code>git add -A</code></dt><dd></dd></div>
+          </dl>
+          <a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/approvals.md" target="_blank" rel="noopener" data-i18n="mode.link" data-i18n-attr="href:approvals.url">Permissions and approvals ↗</a>
         </div>
-      </div>
-      <dialog id="viewer" aria-labelledby="screen-name">
-        <div class="viewer-bar">
-          <b id="screen-name"></b>
-          <button type="button" id="zoom" aria-pressed="false" data-i18n="phone.zoom">Zoom</button>
-          <button type="button" id="dismiss" data-i18n="gm.close" autofocus>Close</button>
-        </div>
-        <div class="viewer-body" tabindex="0"><img alt=""></div>
-      </dialog>
-    </section>
-
-
-    <section class="trailer wrap" id="trailer" aria-labelledby="movie" hidden>
-      <div class="tv-copy">
-        <p class="eyebrow"><i class="px" data-icon="play"></i> TRAILER</p>
-        <h2 id="movie" data-i18n="tv.h">Code like a combo.</h2>
-        <p data-i18n="tv.p">Keystrokes build your combo. One battle spans all your sessions. Watch the arena change as agents work.</p>
-        <a class="inline" href="#top" data-i18n="tv.link">Play in the arena ↑</a>
-      </div>
-      <div class="tv">
-        <div class="tv-frame" id="tv-frame">
-          <button type="button" class="tv-play" id="tv-play" aria-label="Play the trailer (YouTube)" data-i18n-attr="aria-label:trailer.play">
-            <img src="/assets/img/trailer-poster.webp" width="1280" height="720" alt="" loading="lazy" decoding="async">
-            <span class="tv-cta"><span class="tv-btn" aria-hidden="true"><i class="px" data-icon="play"></i></span><span class="tv-yt" data-i18n="trailer.yt">Plays on YouTube</span></span>
-          </button>
-        </div>
+        <figure class="rule-shot">
+          <div class="hz">
+            <p class="hz-t"><b>PROHIBITED</b><span data-i18n="hz.sub">Matched a prohibition</span></p>
+            <p class="hz-r"><b data-i18n="hz.rule">Do not use git add -A. Name the files one by one.</b><small><span data-i18n="hz.src">Defined in:</span> AGENTS.md</small></p>
+            <p class="hz-p"><small data-i18n="hz.part">Matched part</small><code>$ cd web &amp;&amp; <mark>git add -A</mark> &amp;&amp; git commit</code></p>
+            <p class="hz-b"><span><span data-i18n="hz.allow">Allow this once</span><small data-i18n="hz.hold">Hold 2 s</small></span><span><span data-i18n="hz.fix">Edit prohibition</span><small data-i18n="hz.hold">Hold 2 s</small></span><span><span data-i18n="hz.stop">Stop</span><small data-i18n="hz.hold">Hold 2 s</small></span></p>
+          </div>
+          <figcaption data-i18n="mode.rulep">Write prohibitions in .crunch-code/ in your repository. They stop the AI even with full access.</figcaption>
+        </figure>
       </div>
     </section>
 
-    <section class="feature-nav" id="features">
+    <!-- ── several AIs ── -->
+    <section class="sec party" id="party" data-floor="2">
       <div class="wrap">
-        <p class="eyebrow"><i class="px" data-icon="star"></i> FEATURES</p>
-        <h2 data-i18n="features.h">Inside Crunch Code</h2>
-        <nav class="jump" aria-label="Features" data-i18n-attr="aria-label:nav.features">
-          <a href="#workflows"><i class="px" data-icon="flow"></i><span>WORKFLOWS</span></a>
-          <a href="#gm"><i class="px" data-icon="crown"></i><span>GameMaster</span></a>
-          <a href="#mouse"><i class="px" data-icon="cross"></i><span>Crunch Mouse</span></a>
-          <a href="#boss"><i class="px" data-icon="skull"></i><span data-i18n="nav.boss">Boss fights</span></a>
-          <a href="#equip"><i class="px" data-icon="chest"></i><span data-i18n="nav.gear">Gear & skills</span></a>
-          <a href="#kernel"><i class="px" data-icon="shield"></i><span data-i18n="nav.kernel">Kernel</span></a>
-          <a href="#phone"><i class="px" data-icon="bell"></i><span data-i18n="nav.phone">Mobile</span></a>
-          <a href="#more"><i class="px" data-icon="trophy"></i><span data-i18n="nav.more">More</span></a>
-        </nav>
-      </div>
-    </section>
-
-    <section class="wrap feat" id="workflows" data-floor="2">
-      <div class="feat-copy">
-        <p class="eyebrow"><i class="px" data-icon="flow"></i> WORKFLOWS</p>
-        <h2 data-i18n="wf.h">Save the steps you repeat.</h2>
-        <p data-i18n="wf.p1">Build a pipeline in GUILD → WORKFLOWS. Run tests in parallel, ask another AI to review the diff, then pause for approval.</p>
-        <p data-i18n="wf.p2">Preview with Dry Run. Start from the editor, type /workflow or ask GameMaster. If a check fails, retry just that job and resume.</p>
-        <p class="fine" data-i18n="wf.sh">Parallel shell jobs and connection checks require Crunch Sh.</p>
-      </div>
-      <div class="console pipeline">
-        <div class="cap"><span><i class="px" data-icon="flow"></i> /workflow</span><span class="demo" data-i18n="wf.demo">Example</span></div>
-        <div class="pipeline-body">
-          <div class="wf-title"><b data-i18n="wf.title">Pre-release checks</b><span>PIPELINE</span></div>
-          <ol class="steps">
-            <li><i class="px" data-icon="bolt"></i><div><b data-i18n="wf.batch">Run in parallel</b><code>lint</code><code>test</code><code>build</code></div></li>
-            <li><i class="px" data-icon="eye"></i><div><b data-i18n="wf.review">Review the changes</b><small>Crunch Agent · READ ONLY</small></div></li>
-            <li><i class="px" data-icon="lock"></i><div><b data-i18n="wf.gate">Wait for approval</b><small data-i18n="wf.confirm">Continue to the next step?</small></div></li>
-          </ol>
-          <details class="dry"><summary data-i18n="wf.preview">Preview (Dry Run)</summary><p data-i18n="wf.dry">3 jobs, 1 review, 1 approval. The jobs use Crunch Sh. Nothing ran.</p></details>
-        </div>
-      </div>
-    </section>
-
-    <section class="wrap feat flip" id="gm" data-floor="3">
-      <div class="feat-copy">
-        <p class="eyebrow"><i class="px" data-icon="crown"></i> GAMEMASTER</p>
-        <h2 data-i18n="gm.h">Manage multiple sessions from one chat.</h2>
-        <p data-i18n="gm.p1">GameMaster creates sessions, assigns work and reads reports. When a session needs approval, you can answer right in the chat.</p>
-        <h3 data-i18n="gm.review">Get an independent review</h3>
-        <p data-i18n="gm.audit">Have another AI read a diff, plan or release notes in a temporary READ ONLY session. GameMaster prefers a different provider. Fix the issues and close the review. The log stays.</p>
-        <a class="inline" data-i18n="gm.guide" data-i18n-attr="href:gm.url" target="_blank" rel="noopener" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/gamemaster.md">GameMaster guide ↗</a>
-      </div>
-      <div class="console gmchat">
-        <div class="cap"><span><i class="px" data-icon="crown"></i> GAMEMASTER</span><span class="demo" data-i18n="demo">Demo · No AI calls</span></div>
-        <div class="gm-body">
-          <p class="prompt-line"><span class="you">YOU</span><span data-i18n="gm.you">Fix the login bug and add tests for it. Use two sessions.</span></p>
-          <ul class="gm-rows">
-            <li><b>GM</b><span data-i18n="gm.r1">created a session · #2 login-fix</span></li>
-            <li><b>GM</b><span data-i18n="gm.r3">created a session · #3 login-tests</span></li>
-          </ul>
-          <div class="gmc" id="gmc" data-state="wait">
-            <div class="gmc-h"><b>SHELL DRAGON · run_command</b><span class="risk">RISK MEDIUM</span><span class="gmc-st" id="gmc-st" role="status" data-i18n="gm.wait">Waiting for you</span></div>
-            <p class="gmc-ses"><b>#2 login-fix</b><span>Crunch Agent</span></p>
-            <pre class="appr-c">$ npm test -- login</pre>
-            <div class="gmc-note"><small data-i18n="gm.noteH">GameMaster's reading</small><span data-i18n="gm.note1">Runs the login tests in its own folder.</span><span data-i18n="gm.note2">The test checks an empty password.</span></div>
-            <div class="gmc-b">
-              <button type="button" class="ab parry" data-d="allow"><b data-i18n="gm.allow">Allow</b></button>
-              <button type="button" class="ab" data-d="deny"><b data-i18n="gm.deny">Deny</b></button>
-              <button type="button" class="ab" data-d="open"><b data-i18n="gm.open">Open</b></button>
+        <div class="party-head">
+          <h2 class="big"><span data-i18n="party.h1">One goal.</span> <span data-i18n="party.h2">Several AIs.</span></h2>
+          <div class="lever-box">
+            <p data-i18n="party.p">Switch with the PARTY lever under the input box.</p>
+            <div class="lever" id="lever" role="tablist" aria-label="PARTY lever" data-i18n-attr="aria-label:party.lever" data-at="swarm">
+              <button type="button" role="tab" id="tab-off" aria-controls="p-off" data-p="off">OFF</button>
+              <button type="button" role="tab" id="tab-swarm" aria-controls="p-swarm" data-p="swarm">SWARM</button>
+              <button type="button" role="tab" id="tab-lab" aria-controls="p-lab" data-p="lab">LAB</button>
+              <i class="knob" aria-hidden="true"></i>
             </div>
+          </div>
         </div>
+        <div class="pane" id="p-off" role="tabpanel" aria-labelledby="tab-off" hidden>
+          <div class="pane-copy">
+            <h3 data-i18n="off.h">Work with one AI in a chat.</h3>
+            <p data-i18n="off.p">Use this mode for everyday work. Move the lever to SWARM or LAB to bring in more AIs.</p>
+          </div>
+          <div class="koma pane-shot"><div class="koma-in"><img data-shot="app" src="/assets/img/v3/app-en.webp" width="1440" height="960" loading="lazy" alt=""></div></div>
+        </div>
+        <div class="pane" id="p-swarm" role="tabpanel" aria-labelledby="tab-swarm">
+          <div class="pane-copy">
+            <h3 data-i18n="swarm.h">2 to 5 AIs share one board.</h3>
+            <ul class="ticks">
+              <li data-i18n="swarm.1">There is no planner. Each AI posts, takes and finishes tasks on its own.</li>
+              <li data-i18n="swarm.2">Mix Claude Code, Codex, Grok Build and API models.</li>
+              <li data-i18n="swarm.3">The kernel checks every operation. It refuses early starts and file conflicts.</li>
+              <li data-i18n="swarm.4">You can write on the board too. Start with @B and only B gets it.</li>
+            </ul>
+          </div>
+          <div class="koma swarm-koma"><div class="koma-in">
+            <div class="swarm" id="swarm">
+              <p class="crew"><span data-a="A"><b>A</b>Claude Code</span><span data-a="B"><b>B</b>Codex</span><span data-a="C"><b>C</b>Grok Build</span></p>
+              <div class="lanes">
+                <div><h4 data-i18n="swarm.open">Open</h4><ul data-lane="open"></ul></div>
+                <div><h4 data-i18n="swarm.doing">Working</h4><ul data-lane="doing"></ul></div>
+                <div><h4 data-i18n="swarm.done">Done</h4><ul data-lane="done"></ul></div>
+              </div>
+              <p class="verdict" id="verdict"><b>KERNEL</b><span></span><em></em></p>
+            </div>
+          </div></div>
+          <figure class="live"><img data-shot="swarm" data-i18n-attr="alt:swarm.alt" src="/assets/img/v3/swarm-en.webp" width="616" height="307" loading="lazy" alt="The ARENA during a SWARM: five AIs and the links between their tasks."><figcaption data-i18n="party.app">App screen with sample data</figcaption></figure>
+        </div>
+        <div class="pane" id="p-lab" role="tabpanel" aria-labelledby="tab-lab" hidden>
+          <div class="pane-copy">
+            <h3><span data-i18n="lab.h">Only tested results survive.</span> <small class="tag" data-i18n="party.preview">Preview</small></h3>
+            <ul class="ticks">
+              <li data-i18n="lab.1">Audit looks for bugs and security flaws. Optimize improves speed or a score.</li>
+              <li data-i18n="lab.2">Problem Swarm picks and mixes the next questions from the last generation's results.</li>
+              <li data-i18n="lab.3">An AI from another provider tries to disprove each finding. Crunch Code reruns the test itself.</li>
+              <li data-i18n="lab.4">Chef condenses each generation. Taster turns that into advice for the next one.</li>
+              <li data-i18n="lab.5">If you allow search, Reference Vault collects specs and known facts.</li>
+              <li data-i18n="lab.6">Nothing starts until you accept the Scope Contract: the target, protected files and budget.</li>
+            </ul>
+          </div>
+          <div class="koma lab-koma"><div class="koma-in">
+            <div class="lab" id="lab">
+              <p class="lab-h"><b data-i18n="lab.cascade">7-stage Verification Cascade</b><span><span data-i18n="lab.gen">GEN</span> <b id="lab-gen">1/5</b></span><span>VERIFIED <b id="lab-ok">0</b></span><span><span data-i18n="lab.closed">CLOSED DOORS</span> <b id="lab-no">0</b></span></p>
+              <canvas id="labcv" width="700" height="220" aria-hidden="true"></canvas>
+              <ol class="gates">
+                <li data-i18n="lab.g1">Evidence and duplicates</li><li data-i18n="lab.g2">Another provider's AI refutes</li><li data-i18n="lab.g3">Confirm in minimal conditions</li><li data-i18n="lab.g4">Crunch Code runs it</li><li data-i18n="lab.g5">Lean 4 kernel</li><li data-i18n="lab.g6">Recorded in the ledger</li><li data-i18n="lab.g7">Report or apply</li>
+              </ol>
+            </div>
+          </div></div>
+          <figure class="live"><img data-shot="lab" data-i18n-attr="alt:lab.alt" src="/assets/img/v3/lab-en.webp" width="616" height="307" loading="lazy" alt="The ARENA during a LAB run: a candidate passed and VERIFIED appears."><figcaption data-i18n="party.app">App screen with sample data</figcaption></figure>
+        </div>
+        <a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/party.md" target="_blank" rel="noopener" data-i18n="party.link" data-i18n-attr="href:party.url">SWARM and LAB guide ↗</a>
+      </div>
+    </section>
+
+    <section class="sec wf" id="workflows" data-floor="2">
+      <div class="wrap wf-in">
+        <div class="copy">
+          <h2 data-i18n="wf.h">Save the steps you repeat.</h2>
+          <p data-i18n="wf.p">Build a pipeline workflow in GUILD → WORKFLOWS. Run tests in parallel, have another AI review the diff, then wait for you. If a step fails, rerun only that step.</p>
+          <p data-i18n="wf.p2">Dry Run shows the steps without running them. Start it with /workflow or ask GameMaster.</p>
+        </div>
+        <ol class="pipe" id="pipe" data-step="0">
+          <li><h3 data-i18n="wf.jobs">Run in parallel</h3><p class="jobs"><span>lint<i></i></span><span>test<i></i></span><span>build<i></i></span></p></li>
+          <li><h3 data-i18n="wf.review">Another AI reviews</h3><p data-i18n="wf.ro">Read-only</p></li>
+          <li class="gate"><h3 data-i18n="wf.gate">Approval gate</h3><p data-i18n="wf.wait">Stops until you answer</p><button type="button" class="btn sm" id="gate" data-i18n="wf.go">Continue</button></li>
+          <li><h3 data-i18n="wf.end">Write release notes</h3><button type="button" class="link" id="again" data-i18n="wf.again">Run again</button></li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ── GameMaster and the phone ── -->
+    <section class="sec gm" id="gm" data-floor="3">
+      <div class="wrap">
+        <h2 class="big"><span data-i18n="gm.h1">Ask GameMaster.</span> <span data-i18n="gm.h2">It runs the other sessions.</span></h2>
+        <div class="gm-in">
+          <div class="koma gm-koma"><div class="koma-in gmchat">
+            <p class="you"><b>YOU</b><span data-i18n="gm.you">Fix the login bug and add tests for it. Use two sessions.</span></p>
+            <ul class="gm-rows">
+              <li><b>GM</b><span data-i18n="gm.r1">created a session · #2 login-fix</span></li>
+              <li><b>GM</b><span data-i18n="gm.r2">created a session · #3 login-tests</span></li>
+              <li><b>GM</b><span data-i18n="gm.r3">sent a task · #2 #3</span></li>
+            </ul>
+            <div class="gmc" id="gmc" data-state="wait">
+              <p class="gmc-h"><b>SHELL DRAGON · run_command</b><span id="gmc-st" role="status" data-i18n="gm.wait">Waiting for you</span></p>
+              <p class="gmc-ses">#2 login-fix</p>
+              <pre class="appr-c">$ npm test -- login</pre>
+              <p class="gmc-note"><small data-i18n="gm.noteH">GameMaster's reading</small><span data-i18n="gm.note1">Runs only the login tests, in its own folder.</span><span data-i18n="gm.note2">Checks what happens with an empty password.</span></p>
+              <p class="gm-sample" id="gm-log" data-i18n="gm.log" hidden></p>
+              <div class="gmc-b">
+                <button type="button" class="ab parry" data-d="allow" data-i18n="gm.allow">Allow</button>
+                <button type="button" class="ab" data-d="deny" data-i18n="gm.deny">Deny</button>
+                <button type="button" class="ab" data-d="open" aria-expanded="false" aria-controls="gm-log" data-i18n="gm.open">Open</button>
+              </div>
+            </div>
+            <p class="fine" data-i18n="demo">Demo. Nothing is sent to an AI.</p>
+          </div></div>
+          <div class="gm-copy">
+            <p class="lead" data-i18n="gm.p">Say what you want done. It creates sessions, sends them work, watches them and reads their reports.</p>
+            <dl class="facts">
+              <div><dt data-i18n="gm.f1h">Wakes by itself</dt><dd data-i18n="gm.f1">It starts when a session ends, fails or waits for an answer.</dd></div>
+              <div><dt data-i18n="gm.f2h">Independent review</dt><dd data-i18n="gm.f2">gm_review has an AI from another provider read a diff or plan. It works read-only.</dd></div>
+              <div><dt data-i18n="gm.f3h">Shared TODO</dt><dd data-i18n="gm.f3">One list for what waits for you, what is running and what comes later.</dd></div>
+              <div><dt data-i18n="gm.f4h">Timers</dt><dd data-i18n="gm.f4">It checks things at the time you set. It can also write a daily report.</dd></div>
+              <div><dt data-i18n="gm.f5h">You decide</dt><dd data-i18n="gm.f5">Deleting sessions and starting SWARM or LAB always ask you. Cards include its reading.</dd></div>
+            </dl>
+            <a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/gamemaster.md" target="_blank" rel="noopener" data-i18n="gm.link" data-i18n-attr="href:gm.url">GameMaster guide ↗</a>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="wrap feat" id="mouse" data-floor="3">
-      <div class="feat-copy">
-        <p class="eyebrow"><i class="px" data-icon="cross"></i> CRUNCH MOUSE</p>
-        <h2 data-i18n="mouse.h">Give each agent its own cursor.</h2>
-        <p data-i18n="mouse.p1">Assign an app window to a session. The agent can inspect controls and operate supported apps without moving your mouse.</p>
-        <p data-i18n="mouse.p2">Install this optional extension on the host PC in SETUP or OPTIONS → EXTENSIONS. Automatic connection to AI sessions starts off.</p>
-        <div class="pointer-demo" aria-hidden="true">
-          <div class="window"><b>● ● ●</b><i></i><i></i><i></i><span>01</span></div>
-          <div class="window"><b>● ● ●</b><i></i><i></i><i></i><span>02</span></div>
+    <section class="phone" id="phone" data-floor="3">
+      <div class="wrap phone-in">
+        <div class="handset"><img data-shot="phone" src="/assets/img/v3/phone-en.webp" width="585" height="1266" loading="lazy" alt="The LOG on a phone, with the AI's tool lines and the input box." data-i18n-attr="alt:phone.alt"></div>
+        <div class="copy">
+          <h2 data-i18n="phone.h">Step away. Answer from your phone.</h2>
+          <p data-i18n="phone.p">Connect with Tailscale to open the same sessions on your phone. Nothing is open to the internet. Approvals and finished work arrive as notifications.</p>
+          <p data-i18n="phone.p2">Your PC and phone share the same battle and Cr.</p>
+          <a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener" data-i18n="phone.link" data-i18n-attr="href:start.url">Set up your phone ↗</a>
         </div>
       </div>
-      <div class="console systems">
-        <div class="cap"><span><i class="px" data-icon="chip"></i><span data-i18n="mouse.cap">System support</span></span><b>mouse-v0.2.0</b></div>
-        <dl>
-          <dt>Windows <small>x64</small></dt>
-          <dd data-i18n="mouse.win">Use standard app windows. Elevated windows and UAC prompts are off limits.</dd>
-          <dt>macOS <small>Apple silicon</small></dt>
-          <dd data-i18n="mouse.mac">Allow Accessibility for controls and Screen Recording for captures. Input cannot be isolated on a virtual display.</dd>
-          <dt>Linux <small>x64</small></dt>
-          <dd data-i18n="mouse.linux">X11 and AT-SPI2 support window and control access. XTest input requires an isolated Xvfb or Xephyr display. On pure Wayland, use a compatible browser connection (CDP) or an isolated display.</dd>
+    </section>
+
+    <!-- ── the three tools ── -->
+    <section class="sec kit" id="tools" data-floor="4">
+      <div class="wrap">
+        <h2 class="big"><span data-i18n="tools.h1">Three tools</span> <span data-i18n="tools.h2">made for AI agents.</span></h2>
+        <div class="trio">
+          <article class="tool sh" id="sh">
+            <div class="demo-box term" aria-hidden="true">
+              <p><b>run_batch</b></p>
+              <p class="j j1">lint<i></i><em>ok</em></p><p class="j j2">test<i></i><em>ok</em></p><p class="j j3">build<i></i><em>ok</em></p>
+              <p class="cut"><s>git add -A</s></p>
+              <p class="cut2" data-i18n="sh.stop">Stopped: matches a prohibition</p>
+            </div>
+            <p class="tname">Crunch Sh</p>
+            <h3 data-i18n="sh.h">A shell for AI, written in Rust.</h3>
+            <p data-i18n="sh.p">Runs batches of commands in parallel and keeps long jobs going in the background. It checks each command against your prohibitions first.</p>
+            <p class="fine" data-i18n="sh.f">Optional. Without it, Crunch Code uses Node.js.</p>
+          </article>
+          <article class="tool mouse" id="mouse">
+            <div class="demo-box desk" aria-hidden="true">
+              <div class="app w1"><i></i><i></i><i></i><span class="cur ca"><svg viewBox="0 0 16 20"><path d="M1 1v15l4-3.5L8 19l3-1.3-3-6h5z"/></svg><b>A</b></span></div>
+              <div class="app w2"><i></i><i></i><i></i><span class="cur cb"><svg viewBox="0 0 16 20"><path d="M1 1v15l4-3.5L8 19l3-1.3-3-6h5z"/></svg><b>B</b></span></div>
+              <span class="cur me"><svg viewBox="0 0 16 20"><path d="M1 1v15l4-3.5L8 19l3-1.3-3-6h5z"/></svg><b data-i18n="mouse.you">You</b></span>
+            </div>
+            <p class="tname">Crunch Mouse</p>
+            <h3 data-i18n="mouse.h">A separate cursor for each AI.</h3>
+            <p data-i18n="mouse.p">Each AI operates only the window assigned to it. Your mouse and focus stay yours. A kernel verified in Lean 4 watches the actions.</p>
+            <p class="fine" data-i18n="mouse.f">Mainly for Windows. Off by default. Add it in OPTIONS → EXTENSIONS.</p>
+          </article>
+          <article class="tool search" id="search-tool">
+            <div class="demo-box find">
+              <div class="seg sm" id="smode" role="radiogroup" aria-label="Search permission mode" data-i18n-attr="aria-label:search.mode">
+                <button type="button" role="radio" data-m="read" data-i18n="mode.read">Read-only</button><button type="button" role="radio" data-m="ask" data-i18n="mode.ask">Ask</button><button type="button" role="radio" data-m="auto" data-i18n="mode.auto">Auto edit</button>
+              </div>
+              <p class="q"><i class="px" data-icon="search"></i><code>AbortController timeout</code></p>
+              <ol id="sout" aria-live="polite"><li></li><li></li></ol>
+              <span hidden data-i18n="search.read1">Sends nothing outside</span><span hidden data-i18n="search.read2">Searches only the offline docs</span>
+            </div>
+            <p class="tname">Crunch Search</p>
+            <h3 data-i18n="search.h">Web search with no setup.</h3>
+            <p data-i18n="search.p">The AI searches the web, reads pages and looks up offline developer docs. Your permission mode decides what may be sent.</p>
+            <p class="fine" data-i18n="search.f">No API key needed.</p>
+          </article>
+        </div>
+        <div class="equip" id="equip">
+          <h3 data-i18n="equip.h">Equipment and skills</h3>
+          <p data-i18n="equip.p">Add MCP servers as equipment. Write steps you repeat in SKILL.md and call them with /. A skill's card levels up as AIs use it.</p>
+          <a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/extensions.md" target="_blank" rel="noopener" data-i18n="equip.link" data-i18n-attr="href:ext.url">Equipment and skills guide ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── ULTIMATE and play ── -->
+    <section class="ult" id="arena" data-floor="5">
+      <figure class="tavern"><img data-shot="ultimate" src="/assets/img/v3/ultimate-en.webp" width="1600" height="900" loading="lazy" alt="The ULTIMATE tavern: Yaseki Kujira stands at the counter, with a rainy city outside the round window." data-i18n-attr="alt:ult.alt"></figure>
+      <div class="wrap">
+        <div class="ult-copy">
+          <h2 class="big"><span data-i18n="ult.h1">ULTIMATE.</span> <span data-i18n="ult.h2">Work in a 3D tavern.</span></h2>
+          <div>
+            <p data-i18n="ult.p">Talk to the host, pick sessions from the board and put on a record. Switch any time in OPTIONS → VISUAL. The default is 2D.</p>
+            <p><small class="tag" data-i18n="party.preview">Preview</small> <span class="cap" data-i18n="ult.cap">The picture is the app's screen.</span></p>
+          </div>
+        </div>
+        <dl class="fun">
+          <div><dt data-i18n="fun.1h">Character studio</dt><dd data-i18n="fun.1">Have an AI draw your character, or use your own images. It appears in cut-ins, the ARENA and the tavern.</dd></div>
+          <div><dt data-i18n="fun.2h">Record player</dt><dd data-i18n="fun.2">Plays the music folder on your PC. The ARENA and the tavern lights move with the bass.</dd></div>
+          <div><dt data-i18n="fun.3h">TAP RUSH</dt><dd data-i18n="fun.3">Keep tapping the ARENA. The multiplier climbs from RUSH ×1.5 to GOD HAND ×6.</dd></div>
+          <div><dt data-i18n="fun.4h">Cr games</dt><dd data-i18n="fun.4">DOUBLE UP, HOLD'EM and the slot game SHIP IT. Real money buys nothing.</dd></div>
         </dl>
       </div>
     </section>
 
-    <section class="wrap feat flip" id="boss" data-floor="4">
-      <div class="feat-copy">
-        <p class="eyebrow"><i class="px" data-icon="skull"></i> BOSS ENCOUNTER</p>
-        <h2 data-i18n="boss.h">Every approval is a boss fight.</h2>
-        <p data-i18n="boss.p1">A boss appears when a command, edit or tool needs your permission. Inspect the request and decide in your own time.</p>
-        <p data-i18n="boss.p2">PARRY to allow it once. DODGE to refuse. ALWAYS saves a rule for matching requests.</p>
-        <details class="more-info">
-          <summary data-i18n="boss.hazards">Set rules for actions you want to stop</summary>
-          <p data-i18n="boss.hz">At a new session's first prompt, Crunch Code can suggest prohibitions from AGENTS.md or CLAUDE.md. Choose the ones to keep.</p>
-          <img class="warning" src="/assets/img/prohibited.webp" width="768" height="418" loading="lazy" alt="In-app warning showing the command that matched a prohibition" data-i18n-attr="alt:boss.img">
-        </details>
-      </div>
-      <div class="console boss">
-        <div class="cap"><span><i class="px" data-icon="skull"></i><span id="boss-name">SHELL DRAGON</span></span><span class="demo" data-i18n="demo">Demo · No AI calls</span></div>
-        <div class="boss-stage">
-          <canvas id="bosscv" width="360" height="190" aria-hidden="true"></canvas>
-          <div class="pops" id="bosspops" aria-hidden="true"></div>
-          <span id="decision" role="status"></span>
-          <span id="boss-time" data-i18n="boss.time">Take your time. No countdown.</span>
+    <!-- ── local, checked ── -->
+    <section class="sec safe" id="kernel" data-floor="6">
+      <div class="wrap">
+        <h2 class="big"><span data-i18n="safe.h1">Runs on your PC.</span> <span data-i18n="safe.h2">Its rules are proved.</span></h2>
+        <div class="nums">
+          <div class="n37"><b>37</b><h3 data-i18n="safe.n1">theorems proved in Lean 4</h3><p data-i18n="safe.n1p">Kernel v0.5.0 proves the rules for tasks, resources and LAB contracts.</p></div>
+          <div><b>0</b><h3 data-i18n="safe.n2">telemetry</h3><p data-i18n="safe.n2p">Crunch Code itself collects nothing. There are no accounts.</p></div>
+          <div><b>0</b><h3 data-i18n="safe.n3">dependencies</h3><p data-i18n="safe.n3p">No npm install.</p></div>
         </div>
-        <div class="appr">
-          <div class="appr-h"><span class="warn"><i class="px" data-icon="skull"></i><span data-i18n="boss.need">APPROVAL NEEDED</span></span><span class="risk" id="boss-risk">RISK MEDIUM</span></div>
-          <p class="appr-t"><b>Crunch Agent</b><span id="boss-title" aria-live="polite">run_command</span></p>
-          <pre class="appr-c" id="boss-cmd">$ npm test</pre>
-          <p class="appr-x" id="boss-line" aria-live="polite"><i class="px" data-icon="chip"></i><span></span></p>
-          <div class="appr-b">
-            <button type="button" class="ab parry" data-d="allow"><b>PARRY</b><small data-i18n="boss.allow">Allow once</small></button>
-            <button type="button" class="ab" data-d="always"><b>ALWAYS</b><small data-i18n="boss.always">Always allow</small></button>
-            <button type="button" class="ab dodge" data-d="deny"><b>DODGE</b><small data-i18n="boss.deny">Refuse</small></button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="wrap toolkit" id="tools" data-floor="5">
-      <article id="equip">
-        <i class="px big" data-icon="chest"></i>
-        <h2 data-i18n="equip.h">Gear and skills</h2>
-        <p data-i18n="equip.p1">Give agents tools like GitHub by adding MCP servers as equipment. Ask the AI to find or build a server, then inspect the code before installing.</p>
-        <p data-i18n="equip.p4">Save a routine in SKILL.md and call it with / by name. After repeated tasks, Crunch Code can suggest a new skill.</p>
-        <a class="inline" data-i18n="equip.link" data-i18n-attr="href:equip.url" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/extensions.md" target="_blank" rel="noopener">Equip an agent ↗</a>
-      </article>
-      <article id="kernel">
-        <i class="px big" data-icon="shield"></i>
-        <h2 data-i18n="kernel.h">Verified kernel</h2>
-        <p data-i18n="kernel.p1">A small kernel with rules proved in Lean 4 checks task dependencies and conflicting file access. RAID records its decisions by default. You can turn enforcement on.</p>
-        <p data-i18n="kernel.p2">In Swarm, agents post and take tasks on a shared board. The kernel must approve each operation.</p>
-        <a class="inline" data-i18n="kernel.link" data-i18n-attr="href:kernel.url" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/party.md" target="_blank" rel="noopener">How Swarm works ↗</a>
-      </article>
-      <details id="term" class="more-info proof">
-        <summary data-i18n="kernel.details">Which rules does the kernel check?</summary>
-        <div class="proof-body">
+        <dl class="facts three">
+          <div><dt data-i18n="safe.a">Hides secrets</dt><dd data-i18n="safe.ap">Passwords and tokens are masked in approvals, sessions, logs and TRACE. v0.7.1 also covers deeply nested JSON and cookies.</dd></div>
+          <div><dt data-i18n="safe.b">Watches protected files</dt><dd data-i18n="safe.bp">It records the files an AI changes. If a protected file changes, work stops and you choose whether to put it back.</dd></div>
+          <div><dt data-i18n="safe.c">What leaves your PC</dt><dd><span data-i18n="safe.cp">A remote AI receives your prompts and file contents. Every place it connects to is documented.</span> <a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/privacy.md" target="_blank" rel="noopener" data-i18n="safe.privacy" data-i18n-attr="href:privacy.url">See the full list ↗</a></dd></div>
+        </dl>
+        <details class="proof" id="term">
+          <summary data-i18n="kernel.details">See the rules the kernel keeps</summary>
           <dl>
-            <dt>SAFETY</dt>
-            <dd data-i18n="kernel.s">Two tasks cannot hold the same file at once. If a task is taken back, its old worker’s result is refused.</dd>
-            <dt>DEADLOCK FREE</dt>
-            <dd data-i18n="kernel.d">Following who waits for whom never leads back to the same task.</dd>
-            <dt>PROGRESS</dt>
-            <dd data-i18n="kernel.p">Unfinished work can advance unless attempts run out or a dependency can no longer be met.</dd>
-            <dt>CONCURRENCY</dt>
-            <dd data-i18n="kernel.c">Independent operations can run in either order with the same result.</dd>
+            <div><dt>SAFETY</dt><dd data-i18n="kernel.s">Two tasks never hold conflicting files at once. Late results from a task that was taken back are refused.</dd></div>
+            <div><dt>DEADLOCK FREE</dt><dd data-i18n="kernel.d">Following who waits for whom never leads back to the same task.</dd></div>
+            <div><dt>PROGRESS</dt><dd data-i18n="kernel.p">While work remains, there is always a task that can move next.</dd></div>
+            <div><dt>CONCURRENCY</dt><dd data-i18n="kernel.c">Operations that do not wait for each other give the same result in either order.</dd></div>
+            <div><dt>LAB</dt><dd data-i18n="kernel.l">A LAB contract cannot change after the start. Results without evidence never enter the ledger.</dd></div>
           </dl>
-          <div class="audit">
-            <div><span data-i18n="kernel.audit">Lean 4 audit · example</span> <b>VERIFIED</b></div>
-            <code>Kernel.Proofs.Safety <span>reachable_inv</span></code>
-            <code>Kernel.Proofs.Graph <span>no_wait_cycle · someone_free</span></code>
-            <code>Kernel.Proofs.Concurrency <span>independent_comm · acquire_comm</span></code>
-            <code>Kernel.Proofs.Fencing <span>stale_refused · claims_bounded</span></code>
-            <code>Kernel.Proofs.Progress <span>progress · merge_ok</span></code>
-            <a class="inline" href="https://github.com/balaena01/crunch-code/blob/main/kernel/Kernel/Audit.lean" target="_blank" rel="noopener" data-i18n="kernel.source">See all 31 checks ↗</a>
-          </div>
-        </div>
-      </details>
-    </section>
-
-    <section class="wrap more" id="more" data-floor="6">
-      <div class="more-head">
-        <img src="/assets/img/cutin-win.png" width="150" height="170" alt="" loading="lazy">
-        <div>
-          <p class="eyebrow"><i class="px" data-icon="spark"></i> EXTRAS</p>
-          <h2 data-i18n="more.h">More ways to work and play</h2>
-        </div>
-      </div>
-      <div class="details-grid">
-        <details>
-          <summary data-i18n="more.work">Coding tools</summary>
-          <div class="grid">
-            <article><i class="px big" data-icon="flow"></i><h3>SESSIONS</h3><p data-i18n="more.sess">Many sessions side by side, each with its folder, model and state in plain sight.</p></article>
-            <article><i class="px big" data-icon="queue"></i><h3>QUEUE · TELL NOW</h3><p data-i18n="more.queue">Use QUEUE to send a follow-up after this turn. TELL NOW adds an instruction to the current turn on supported agents.</p></article>
-            <article><i class="px big" data-icon="file"></i><h3>± DIFF</h3><p data-i18n="more.diff">A tool row that changed a file gets ± DIFF. Press it and the changed lines show in the side column; on a phone, on the STATUS page.</p></article>
-            <article><i class="px big" data-icon="timer"></i><h3>USAGE</h3><p data-i18n="more.usage">Track supported providers' limits on a seven-day chart and see when you may run out.</p></article>
-            <article><i class="px big" data-icon="scroll"></i><h3>GRIMOIRE</h3><p data-i18n="more.grim">See exactly what the AI reads: system prompt, AGENTS.md, the environment.</p></article>
-            <article><i class="px big" data-icon="merge"></i><h3>CRUNCH</h3><p data-i18n="more.crunch">With your own models, a conversation near the model's limit is crunched: the old turns become one summary and the turn goes on. /compact does it at once. When a harness compacts on its own, the LOG shows the same line.</p></article>
-            <article><i class="px big" data-icon="pencil"></i><h3>LaTeX</h3><p data-i18n="more.math">Maths in a reply ($$ … $$, $ … $) shows as maths in the LOG, drawn by the browser on a PC and on a phone. $5 and $HOME stay as text.</p></article>
-            <article><i class="px big" data-icon="mic"></i><h3 data-i18n="more.voiceH">Voice input</h3><p data-i18n="more.voice">Talk instead of typing, with VOICE or Alt+V. Files and images go in by dropping or pasting them into the input.</p></article>
-            <article><i class="px big" data-icon="globe"></i><h3>日本語 / English</h3><p data-i18n="more.lang">The whole app in both languages, the AI replies in yours.</p></article>
-          </div>
-        </details>
-        <details>
-          <summary data-i18n="more.play">Arena and rewards</summary>
-          <div class="grid">
-            <article><i class="px big" data-icon="spark"></i><h3>COLOR UP</h3><p data-i18n="more.color">Seven stages, from black and white to rainbow. Colour is earned, never given.</p></article>
-            <article><i class="px big" data-icon="star"></i><h3>Cr · SHOP</h3><p data-i18n="more.shop">AI output, tool successes and taps become Cr. Spend them on upgrades in the SHOP: incremental game rules, real work.</p></article>
-            <article><i class="px big" data-icon="crown"></i><h3 data-i18n="more.kujiraH">Yaseki Kujira</h3><p data-i18n="more.kujira">The mascot cuts in at the big moments. Or bring your own character.</p></article>
-            <article><i class="px big" data-icon="bolt"></i><h3>TAP RUSH</h3><p data-i18n="more.tap">A tap on the arena pays Cr in every scene. Keep tapping and the multiplier climbs from RUSH ×1.5 to GOD HAND ×6. Try it in the arena up top.</p></article>
-            <article><i class="px big" data-icon="orb"></i><h3>GRAND CAST</h3><p data-i18n="more.grand">A long tool call builds a magic circle that gets a stage bigger at 4, 10, 20 … 200 s, and pays out by stage when the tool is done.</p></article>
-            <article><i class="px big" data-icon="medal"></i><h3>BOSS BONUS</h3><p data-i18n="more.bonus">The battle cools while a boss waits. Answer it and what cooled comes back in steps: BOSS DEFEAT BONUS, or DODGE BONUS when you refuse.</p></article>
-            <article><i class="px big" data-icon="bag"></i><h3>DOUBLE UP · HOLD'EM · SHIP IT</h3><p data-i18n="more.casino">When agents are idle, play with Cr in the arena. You can’t buy Cr with real money.</p></article>
-          </div>
+          <a class="more" href="https://github.com/balaena01/crunch-code/tree/main/kernel" target="_blank" rel="noopener" data-i18n="kernel.source">Read the proofs ↗</a>
         </details>
       </div>
     </section>
 
-    <section class="wrap models" id="models">
-      <div>
-        <p class="eyebrow"><i class="px" data-icon="chip"></i> AGENTS</p>
-        <h2 data-i18n="models.h">Bring your own agents.</h2>
-        <p data-i18n="models.p">Use the logins you already have for Claude Code, Codex and Grok Build. Connect an OpenAI-compatible API or a local model with Ollama.</p>
-        <a class="inline" data-i18n="models.link" data-i18n-attr="href:models.url" target="_blank" rel="noopener" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/sessions.md">Connect your AI ↗</a>
-      </div>
-      <div class="extra-agents">
-        <h3 data-i18n="agents.trialK">11 agents on trial (ACP)</h3>
-        <ul><li>Antigravity</li><li>OpenCode</li><li>Kilo Code</li><li>Mistral Vibe</li><li>GitHub Copilot</li><li>Command Code</li><li>Cline</li><li>Goose</li><li>Kimi Code</li><li>oh-my-pi</li><li>Qwen Code</li></ul>
-        <p class="fine" data-i18n="agents.more">Of these 11, only Antigravity has been tested with its real CLI.</p>
-      </div>
-    </section>
-
-    <section class="wrap faq" id="faq">
-      <div>
-        <p class="eyebrow"><i class="px" data-icon="scroll"></i> FAQ</p>
-        <h2 data-i18n="faq.h">Questions</h2>
-        <a class="inline" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/README.md" target="_blank" rel="noopener" data-i18n="faq.guide" data-i18n-attr="href:guide.url">Read the guide ↗</a>
-      </div>
-      <div class="questions">
-        <details><summary data-i18n="faq.q1">Is it free?</summary><p data-i18n="faq.a1">Crunch Code is free and open source under the MIT license. Your AI provider may charge for usage.</p></details>
-        <details><summary data-i18n="faq.q2">What do I need?</summary><p data-i18n="faq.a2">Use the Windows x64 installer, or run the source with Git, Node.js 16.17 or newer, and a browser. No npm install is needed.</p></details>
-        <details><summary data-i18n="faq.q3">Which agents and models work?</summary><p data-i18n="faq.a3">Claude Code, Codex and Grok Build work with their own logins. You can also connect an OpenAI-compatible API or try Antigravity and ten other ACP agents.</p><a class="inline" href="#models" data-i18n="agents.all">More agents</a></details>
-        <details><summary data-i18n="faq.q4">Does my code leave my machine?</summary><p data-i18n="faq.a4">The server runs on your PC. A remote AI receives prompts and context, which can include files and command output. Tools may also make network requests.</p><a class="inline" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/privacy.md" data-i18n-attr="href:badge.privacyHref" target="_blank" rel="noopener" data-i18n="faq.privacy">What gets sent ↗</a></details>
-        <details><summary data-i18n="faq.q5">Do I need Lean for the kernel?</summary><p data-i18n="faq.a5">No. Crunch Code can fetch a prebuilt kernel and verify its hash. Swarm and enforced RAID require the kernel.</p></details>
-        <details><summary data-i18n="faq.q7">Can I restrict what agents do?</summary><p data-i18n="faq.a7">Choose a permission mode and add prohibitions for commands or paths. Matching requests trigger a warning. Some agents can read files without asking Crunch Code.</p><a class="inline" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/approvals.md" data-i18n-attr="href:boss.url" target="_blank" rel="noopener" data-i18n="faq.rules">Read about permissions ↗</a></details>
-        <details><summary data-i18n="faq.q6">Can I turn off the effects?</summary><p data-i18n="faq.a6">Yes. Choose LITE for fewer effects or CALM for sound and banners. You can turn sound off separately.</p></details>
+    <section class="sec rest" id="more" data-floor="6">
+      <div class="wrap rest-in">
+        <h2 data-i18n="more.h">Also inside</h2>
+        <dl class="index">
+          <div><dt>QUEUE / TELL NOW</dt><dd data-i18n="more.queue">Line up the next instruction while the AI works, or add it to the current turn.</dd></div>
+          <div><dt>SESSIONS</dt><dd data-i18n="more.sess">Sessions run on the server and continue after you close the browser. Sort tabs into groups.</dd></div>
+          <div><dt>USAGE</dt><dd data-i18n="more.usage">See usage and limits for each service on one screen, and when each will run out.</dd></div>
+          <div><dt>MONITOR</dt><dd data-i18n="more.monitor">See output speed and CPU, GPU and memory use.</dd></div>
+          <div><dt>GRIMOIRE</dt><dd data-i18n="more.grim">Read the exact system prompt, AGENTS.md and environment the AI gets.</dd></div>
+          <div><dt>CRUNCH</dt><dd data-i18n="more.crunch">When a conversation gets long, old turns become one summary and the turn goes on.</dd></div>
+          <div><dt>TRACE</dt><dd data-i18n="more.trace">Record what the AI does on your PC. Secrets are masked and checked before export. Off by default.</dd></div>
+          <div><dt>LOG</dt><dd data-i18n="more.preview">View Mermaid diagrams, HTML, maths, images and videos in the LOG.</dd></div>
+          <div><dt>SHOP / RECORDS</dt><dd data-i18n="more.shop">AI output and taps earn Cr. Buy upgrades in the SHOP and see your stats in RECORDS.</dd></div>
+          <div><dt data-i18n="more.voiceH">Voice input</dt><dd data-i18n="more.voice">Talk instead of typing, with VOICE or Alt+V.</dd></div>
+          <div><dt data-i18n="more.langH">日本語 / English</dt><dd data-i18n="more.lang">The screen has two languages. Choose the AI's reply language from 20.</dd></div>
+          <div><dt data-i18n="more.calmH">CALM / LITE</dt><dd data-i18n="more.calm">Turn the effects down. Sound has its own switch.</dd></div>
+        </dl>
       </div>
     </section>
 
-    <section class="wrap getsec" id="get">
-      <div class="intro">
-        <p class="eyebrow"><i class="px" data-icon="rocket"></i> GET CRUNCH CODE</p>
-        <h2 data-i18n="get.h">Start on your PC.</h2>
-        <p data-i18n="get.note">SETUP helps you connect an agent, pick a model and choose extensions and effects. You can skip any step and try the demo without an API key.</p>
+    <section class="sec models" id="models" data-floor="6">
+      <div class="wrap">
+        <div class="models-h"><h2 data-i18n="models.h">Use the AI you already have.</h2><p><span data-i18n="models.p">Installed CLIs run with the login you already use.</span> <a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/sessions.md" target="_blank" rel="noopener" data-i18n="models.link" data-i18n-attr="href:sessions.url">Connect an AI ↗</a></p></div>
+        <dl class="bench">
+          <div class="hot"><dt><b data-i18n="models.k1">Linked harnesses</b><span data-i18n="models.d1">Installed on your PC and logged in</span></dt><dd><ul><li>Claude Code</li><li>Codex</li><li>Grok Build</li><li>Antigravity</li></ul></dd></div>
+          <div><dt><b data-i18n="models.k2">API</b><span data-i18n="models.d2">With your key. Other OpenAI-compatible APIs work too</span></dt><dd><ul><li>DeepSeek</li><li>OpenAI</li><li>OpenRouter</li></ul></dd></div>
+          <div><dt><b data-i18n="models.k3">Local</b><span data-i18n="models.d3">No key needed</span></dt><dd><ul><li>Ollama</li></ul></dd></div>
+          <div class="trial"><dt><b data-i18n="models.k4">On trial (ACP)</b><span data-i18n="models.d4">Not yet tested with the real CLIs</span></dt><dd><ul><li>OpenCode</li><li>Kilo Code</li><li>Mistral Vibe</li><li>GitHub Copilot</li><li>Command Code</li><li>Cline</li><li>Goose</li><li>Kimi Code</li><li>oh-my-pi</li><li>Qwen Code</li></ul></dd></div>
+        </dl>
       </div>
-      <div class="installers">
-        <div class="desktop">
+    </section>
+
+    <section class="sec faq" id="faq">
+      <div class="wrap faq-in">
+        <div><h2 data-i18n="faq.h">Questions</h2><a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/README.md" target="_blank" rel="noopener" data-i18n="faq.guide" data-i18n-attr="href:guide.url">Read the guide ↗</a></div>
+        <div class="qs">
+          <details><summary data-i18n="faq.q1">Is it free?</summary><p data-i18n="faq.a1">Yes. The source is public under the MIT license. Your AI provider may charge for usage.</p></details>
+          <details><summary data-i18n="faq.q2">What do I need?</summary><p data-i18n="faq.a2">On Windows, only the installer. To run from source, Git and Node.js 16.17 or newer.</p></details>
+          <details><summary data-i18n="faq.q3">Can I try it without an API key?</summary><p data-i18n="faq.a3">Yes. A mock AI returns fixed replies, so you can see the screens and effects. CLIs like Claude Code work with your login and need no key.</p></details>
+          <details><summary data-i18n="faq.q4">Does my code leave my PC?</summary><p data-i18n="faq.a4">The server runs on your PC. If you choose a remote AI, prompts, file contents and command output can be sent to that AI.</p></details>
+          <details><summary data-i18n="faq.q5">Do I need to install Lean?</summary><p data-i18n="faq.a5">No. Crunch Code downloads a prebuilt kernel and checks it with SHA-256. SWARM needs the kernel.</p></details>
+          <details><summary data-i18n="faq.q6">Can I turn the effects down?</summary><p data-i18n="faq.a6">Yes. LITE has fewer effects. CALM leaves only sounds and banners. Sound can be turned off separately.</p></details>
+          <details><summary data-i18n="faq.q7">Can I forbid certain actions?</summary><p data-i18n="faq.a7">Yes. Write commands or paths as prohibitions, and matching actions stop with a warning. Some AIs can read files without asking Crunch Code.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec getsec" id="get" data-floor="6">
+      <div class="wrap get-in">
+        <img class="get-face" src="/assets/img/cutin-win.png" width="384" height="416" loading="lazy" alt="">
+        <div class="get-head">
+          <h2 class="big" data-i18n="get.h">Start on your PC.</h2>
+          <p data-i18n="get.p">SETUP opens the first time. Choose an AI, a model and the effects. You can skip every step.</p>
+        </div>
+        <div class="dl win">
           <h3>Windows <small>x64</small></h3>
-          <p data-i18n="get.win">The installer includes Node.js. Open the .exe to install Crunch Code.</p>
-          <a class="btn primary" id="download" href="https://github.com/balaena01/crunch-code/releases/latest"><i class="px" data-icon="rocket"></i><span data-i18n="get.releases">Find the installer ↗</span></a>
-          <p class="fine" id="package"></p>
+          <p data-i18n="get.win">The installer includes Node.js. Just open the .exe.</p>
+          <a class="btn primary" id="download" href="https://github.com/balaena01/crunch-code/releases/latest"><span data-i18n="get.releases">Open the download page ↗</span></a>
+          <p class="pack" id="package">v0.7.1</p>
+          <details class="sha" id="sha" hidden><summary data-i18n="get.sha">Check the SHA-256</summary><code id="sha-v"></code><button type="button" class="link" id="sha-copy" data-i18n="get.shacopy">Copy the hash</button></details>
         </div>
-        <div class="source">
-          <h3>macOS / Linux / Windows</h3>
-          <p data-i18n="get.source">With Git and Node.js 16.17+, run these three lines.</p>
-          <div class="code">
-            <pre id="install"><span>git clone https://github.com/balaena01/crunch-code</span>
-<span>cd crunch-code</span>
-<span>npm start</span></pre>
-            <button type="button" class="copy" id="copy" data-i18n="get.copy">Copy</button>
-          </div>
-          <p class="fine" id="copy-status" role="status"></p>
+        <div class="dl src">
+          <h3>Windows / macOS / Linux</h3>
+          <p data-i18n="get.src">Git, Node.js 16.17 or newer, and these three lines.</p>
+          <div class="code"><pre id="install">git clone https://github.com/balaena01/crunch-code
+cd crunch-code
+npm start</pre><button type="button" class="copy" id="copy" data-i18n="get.copy">Copy</button></div>
+          <p class="links"><a class="more" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener" data-i18n="get.guide" data-i18n-attr="href:start.url">Setup guide ↗</a> <a class="more" href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener" data-i18n="get.gh">Source on GitHub ↗</a></p>
         </div>
-      </div>
-      <div class="get-links">
-        <a class="inline" data-i18n="get.guide" data-i18n-attr="href:badge.startHref" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener">Setup guide ↗</a>
-        <a class="inline" href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.8 11.8 0 0 0-3.7 23c.6.1.8-.25.8-.56v-2.26c-3.3.72-4-1.39-4-1.39-.54-1.36-1.32-1.73-1.32-1.73-1.08-.74.08-.72.08-.72 1.19.08 1.82 1.23 1.82 1.23 1.06 1.82 2.78 1.3 3.46 1 .11-.77.42-1.29.76-1.59-2.64-.3-5.41-1.31-5.41-5.85 0-1.29.46-2.35 1.22-3.18-.12-.3-.53-1.5.12-3.13 0 0 1-.32 3.26 1.21a11.24 11.24 0 0 1 5.94 0c2.26-1.53 3.26-1.21 3.26-1.21.65 1.63.24 2.83.12 3.13a4.61 4.61 0 0 1 1.22 3.18c0 4.55-2.78 5.54-5.42 5.84.43.37.81 1.09.81 2.2v3.27c0 .31.22.67.81.56A11.8 11.8 0 0 0 12 .5Z"/></svg><span data-i18n="get.gh">Source on GitHub</span> ↗</a>
-      </div>
-      <details class="more-info project">
-        <summary data-i18n="get.project">Project badges and license</summary>
+        <p class="sr" id="copy-status" role="status"></p>
         <div class="badges">
-          <p class="badges-row">
-            <a class="badge-link" href="https://github.com/balaena01/crunch-code/blob/main/LICENSE" target="_blank" rel="noopener"><img src="/assets/img/badges/license.svg" width="78" height="20" loading="lazy" alt="License: MIT" data-i18n-attr="alt:badge.license"></a>
-            <a class="badge-link" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener" data-i18n-attr="href:badge.startHref"><img src="/assets/img/badges/node.svg" width="105" height="20" loading="lazy" alt="Node 16.17 or newer" data-i18n-attr="alt:badge.node"></a>
-            <a class="badge-link" href="https://github.com/balaena01/crunch-code/blob/main/package.json" target="_blank" rel="noopener"><img src="/assets/img/badges/dependencies.svg" width="102" height="20" loading="lazy" alt="No dependencies" data-i18n-attr="alt:badge.deps"></a>
-            <a class="badge-link" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/privacy.md" target="_blank" rel="noopener" data-i18n-attr="href:badge.privacyHref"><img src="/assets/img/badges/telemetry.svg" width="100" height="20" loading="lazy" alt="No telemetry" data-i18n-attr="alt:badge.telemetry"></a>
-            <img src="/assets/img/badges/agents.svg" width="360" height="20" loading="lazy" alt="Claude Code, Codex, Grok Build and Antigravity plus 10 more on trial" data-i18n-attr="alt:badge.agents">
-            <a class="badge-link" href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener" data-i18n-attr="href:badge.startHref"><img src="/assets/img/badges/runs-on.svg" width="122" height="20" loading="lazy" alt="Runs in the browser on a PC or a phone" data-i18n-attr="alt:badge.runs"></a>
-          </p>
-          <p class="badges-row"><a class="badge-big" href="https://narusenia.github.io/ai-slop-badge/" target="_blank" rel="noopener"><img src="/assets/img/badges/ai-slop-deluxe.svg" width="356" height="52" loading="lazy" alt="Certified AI Slop Pro Max"></a></p>
+          <a href="https://github.com/balaena01/crunch-code/blob/main/LICENSE" target="_blank" rel="noopener"><img src="/assets/img/badges/license.svg" width="78" height="20" loading="lazy" alt="License: MIT" data-i18n-attr="alt:badge.license"></a>
+          <a href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener" data-i18n-attr="href:start.url"><img src="/assets/img/badges/node.svg" width="105" height="20" loading="lazy" alt="Node 16.17 or newer" data-i18n-attr="alt:badge.node"></a>
+          <a href="https://github.com/balaena01/crunch-code/blob/main/package.json" target="_blank" rel="noopener"><img src="/assets/img/badges/dependencies.svg" width="102" height="20" loading="lazy" alt="No dependencies" data-i18n-attr="alt:badge.deps"></a>
+          <a href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/privacy.md" target="_blank" rel="noopener" data-i18n-attr="href:privacy.url"><img src="/assets/img/badges/telemetry.svg" width="100" height="20" loading="lazy" alt="No telemetry" data-i18n-attr="alt:badge.telemetry"></a>
+          <img src="/assets/img/badges/agents.svg" width="360" height="20" loading="lazy" alt="Claude Code, Codex, Grok Build and Antigravity plus 10 more on trial" data-i18n-attr="alt:badge.agents">
+          <a href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/start.md" target="_blank" rel="noopener" data-i18n-attr="href:start.url"><img src="/assets/img/badges/runs-on.svg" width="122" height="20" loading="lazy" alt="Runs in the browser on a PC or a phone" data-i18n-attr="alt:badge.runs"></a>
+          <a href="https://narusenia.github.io/ai-slop-badge/" target="_blank" rel="noopener"><img src="/assets/img/badges/ai-slop-deluxe.svg" width="356" height="52" loading="lazy" alt="Certified AI Slop Pro Max"></a>
         </div>
-      </details>
+      </div>
     </section>
 
-    <!-- ── support: GitHub Sponsors (SPONSOR_URL at the top of main.js; hidden while it is empty) ── -->
-    <section class="support wrap" id="support" aria-labelledby="sup-h" hidden>
-      <div class="sup-copy">
-        <p class="eyebrow"><span>♥</span> SUPPORT CRUNCH CODE</p>
-        <h2 id="sup-h" data-i18n="sup.h">Fund the dev, not the casino.</h2>
-        <p data-i18n="sup.p1">Crunch Code is free, and it stays free. If it helps you, you can support its development on GitHub Sponsors.</p>
-        <p class="sup-play"><i class="px" data-icon="star"></i><span data-i18n="sup.play">Cr is play money: real money buys nothing in the game.</span></p>
-        <p data-i18n="sup.p2">A sponsor gets honour and a name, nothing else. The app never checks who is a sponsor: there are no accounts and no telemetry.</p>
-        <p class="sup-cta"><a class="btn primary" id="sponsor-btn" href="#support" target="_blank" rel="noopener"><i class="px" data-icon="heart"></i><span data-i18n="sup.btn">Sponsor on GitHub</span></a></p>
-        <p class="sup-pay" data-i18n="sup.pay">You pay on GitHub. This site handles no money.</p>
-      </div>
-      <div class="console sup-tiers">
-        <h3 class="ptitle" data-i18n="sup.plans">MONTHLY PLANS</h3>
-        <ol class="tiers">
-          <li><span class="t-name"><b>Adventurer</b><span class="rar">★</span></span><span class="t-price">$5<small data-i18n="sup.mo">/ month</small></span><span class="t-get" data-i18n="sup.t1">A sponsor badge on GitHub</span></li>
-          <li><span class="t-name"><b>Guild Member</b><span class="rar">★★</span></span><span class="t-price">$10<small data-i18n="sup.mo">/ month</small></span><span class="t-get"><span data-i18n="sup.t2">Your name in the app's credits</span></span></li>
-          <li><span class="t-name"><b>Guild Master</b><span class="rar">★★★</span></span><span class="t-price">$25<small data-i18n="sup.mo">/ month</small></span><span class="t-get"><span data-i18n="sup.t3">Your name on a monster in the ARENA</span></span></li>
-          <li><span class="t-name"><b>Legendary Patron</b><span class="rar">★★★★</span></span><span class="t-price">$100<small data-i18n="sup.mo">/ month</small></span><span class="t-get" data-i18n="sup.t4">Your name or logo on this site</span></li>
-          <li><span class="t-name"><b>Corporate Sponsor</b><span class="rar">★★★★★</span></span><span class="t-price">$500<small data-i18n="sup.mo">/ month</small></span><span class="t-get" data-i18n="sup.t5">Your logo on this site and in the README</span></li>
-        </ol>
+    <!-- ── GitHub Sponsors (SPONSOR_URL at the top of main.js; hidden while it is empty) ── -->
+    <section class="sec support" id="support" aria-labelledby="sup-h" hidden>
+      <div class="wrap sup-in">
+        <div class="copy">
+          <h2 id="sup-h" data-i18n="sup.h">Fund the dev, not the casino.</h2>
+          <p data-i18n="sup.p1">Crunch Code is free, and it stays free. If it helps you, you can support its development on GitHub Sponsors.</p>
+          <p class="sup-play" data-i18n="sup.play">Cr is play money: real money buys nothing in the game.</p>
+          <p data-i18n="sup.p2">A sponsor gets honour and a name, nothing else. The app never checks who is a sponsor: there are no accounts and no telemetry.</p>
+          <a class="btn primary" id="sponsor-btn" href="#support" target="_blank" rel="noopener"><i class="px" data-icon="heart"></i><span data-i18n="sup.btn">Sponsor on GitHub</span></a>
+          <p class="fine" data-i18n="sup.pay">You pay on GitHub. This site handles no money.</p>
+        </div>
+        <div>
+          <h3 data-i18n="sup.plans">Monthly plans</h3>
+          <ol class="tiers">
+            <li><b>Adventurer</b><span>$5<small data-i18n="sup.mo">/ month</small></span><em data-i18n="sup.t1">A sponsor badge on GitHub</em></li>
+            <li><b>Guild Member</b><span>$10<small data-i18n="sup.mo">/ month</small></span><em data-i18n="sup.t2">Your name in the app's credits</em></li>
+            <li><b>Guild Master</b><span>$25<small data-i18n="sup.mo">/ month</small></span><em data-i18n="sup.t3">Your name on a monster in the ARENA</em></li>
+            <li><b>Legendary Patron</b><span>$100<small data-i18n="sup.mo">/ month</small></span><em data-i18n="sup.t4">Your name or logo on this site</em></li>
+            <li><b>Corporate Sponsor</b><span>$500<small data-i18n="sup.mo">/ month</small></span><em data-i18n="sup.t5">Your logo on this site and in the README</em></li>
+          </ol>
+        </div>
       </div>
     </section>
   </main>
 
-  <footer class="foot wrap">
-    <a class="foot-brand" href="#top"><img src="/assets/img/crunch-logo.webp" loading="lazy" width="225" height="75" alt="Crunch Code"></a>
-    <div class="foot-c">
-      <a href="#get" data-i18n="nav.get">Get started</a>
-      <a href="/changelog" data-i18n="nav.log">Changelog</a>
-      <a href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/README.md" target="_blank" rel="noopener" data-i18n="nav.guide" data-i18n-attr="href:guide.url">Guide</a>
-      <span class="foot-sup" hidden><a href="/#support" data-i18n="foot.support">Support</a></span>
-      <a href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://x.com/crunchcode_" target="_blank" rel="noopener">X @crunchcode_</a>
-    </div>
-    <div class="credits">
-      <span>© 2026 Crunch Code</span>
-      <span><span data-i18n="foot.dev">Made by</span> <a href="https://x.com/balaena01" target="_blank" rel="noopener">@balaena01</a></span>
-      <span><span data-i18n="foot.mascot">Mascot</span> <a href="https://www.youtube.com/@YasekiKujira" target="_blank" rel="noopener" data-i18n="more.kujiraH">Yaseki Kujira</a></span>
+  <a class="hud" id="hud" href="#play" aria-label="Color stage. Back to the ARENA." data-i18n-attr="aria-label:hud.label">
+    <canvas id="kujira" width="88" height="88" aria-hidden="true"></canvas>
+    <span class="hud-t"><b id="hud-stage">MONO</b><span id="hud-combo"></span></span>
+    <span class="wells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+  </a>
+
+  <footer class="foot">
+    <div class="wrap foot-in">
+      <a class="foot-brand" href="#top"><img class="logo" src="/assets/img/crunch-logo.webp" loading="lazy" width="270" height="90" alt="Crunch Code"></a>
+      <p class="foot-c"><a href="/changelog" data-i18n="nav.log">Changelog</a> · <a href="https://github.com/balaena01/crunch-code" target="_blank" rel="noopener">GitHub</a><span class="foot-sup" hidden> · <a href="/#support" data-i18n="foot.support">Support</a></span> · <a href="https://github.com/balaena01/crunch-code/blob/main/docs/en/guide/README.md" target="_blank" rel="noopener" data-i18n="nav.guide" data-i18n-attr="href:guide.url">Guide</a> · <a href="https://x.com/crunchcode_" target="_blank" rel="noopener">X @crunchcode_</a></p>
+      <p class="credits"><span>© 2026 Crunch Code</span><span><span data-i18n="foot.dev">Made by</span> <a href="https://x.com/balaena01" target="_blank" rel="noopener">@balaena01</a></span><span><span data-i18n="foot.mascot">Mascot</span> <a href="https://www.youtube.com/@YasekiKujira" target="_blank" rel="noopener" data-i18n="kujira">Yaseki Kujira</a></span></p>
     </div>
   </footer>
-  <script src="/coast.js" defer></script>
-  <script src="/main.js" defer></script>
-  <script src="/design.js" defer></script>
+  <script type="module" src="/main.js?v=3"></script>
+  <script src="/design.js?v=3" defer></script>
 </body>
 </html>

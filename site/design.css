@@ -1,0 +1,32 @@
+/* The menu that switches between the three site designs (design.js). It takes its colours from the page it is on. */
+.ds { position: relative; flex: none; }
+.ds > summary { list-style: none; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.ds > summary::-webkit-details-marker { display: none; }
+.ds > summary::after {
+  content: ""; width: 0; height: 0; border: 4px solid transparent; border-top: 5px solid currentColor;
+  margin: 3px 0 0 1px; flex: none;
+}
+.ds[open] > summary::after { transform: rotate(180deg); margin: -5px 0 0 1px; }
+.ds-menu {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 70; min-width: 224px;
+  background: var(--ds-bg, var(--bg, #08090a)); color: var(--ds-ink, var(--ink, #f1f1ea));
+  border: 2px solid var(--ds-line, var(--ink2, #c4c4bc)); padding: 4px; text-align: left;
+}
+.ds-menu a {
+  display: grid; grid-template-columns: 2.2em 1fr auto; align-items: center; gap: 8px; min-height: 44px;
+  padding: 6px 12px; color: inherit; text-decoration: none; white-space: nowrap; letter-spacing: 0;
+  font: 14px/1.3 var(--body, monospace);
+}
+.ds-menu a small { font-size: 12px; opacity: .78; }
+.ds-menu a:hover, .ds-menu a:focus-visible {
+  background: var(--ds-ink, var(--ink, #f1f1ea)); color: var(--ds-bg, var(--bg, #08090a)); outline-offset: -3px;
+}
+.ds-menu a[aria-current] { font-weight: 700; }
+.ds-menu a[aria-current] .ds-name::after {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 8px; background: currentColor;
+}
+@media (max-width: 1120px) { .ds-word { display: none; } }
+@media (max-width: 480px) {
+  .ds { position: static; }
+  .ds-menu { right: 12px; top: calc(100% + 4px); }
+}

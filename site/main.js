@@ -1,380 +1,111 @@
-// The arena earns seven colour levels. Reading the page unlocks them too.
-(() => {
-  'use strict';
-  const ICONS = {
-    skull: ["................","................","................",".....######.....","....#......#....","...#........#...","...#.##..##.#...","...#.##..##.#...","...#........#...","....#..##..#....",".....#....#.....",".....#.##.#.....",".....######.....","................","................","................"],
-    sword: ["................",".......##.......","......#++#......","......#++#......","......#++#......","......#++#......","......#++#......","......#++#......","......#++#......","...##########...","...##########...",".......##.......",".......##.......","......####......","................","................"],
-    shield: ["................","................","...##########...","...#........#...","...#.++++++.#...","...#.++++++.#...","...#.++++++.#...","...#.++++++.#...","...#..++++..#...","....#.++++.#....",".....#.++.#.....","......#..#......",".......##.......","................","................","................"],
-    merge: ["................","................","...##......##...","...##......##...","...##......##...","....##....##....",".....##..##.....","......####......",".......##.......",".......##.......",".......##.......",".......##.......",".......##.......","................","................","................"],
-    crown: ["................","................","................","..#....##....#..","..##..####..##..","..###.####.###..","..############..","..############..","..############..","................","..############..","................","................","................","................","................"],
-    bag: ["................",".....######.....","....#......#....","....#......#....","..############..","..#++++++++++#..","..#++++++++++#..","..############..","..#..........#..","..#...####...#..","..#...#..#...#..","..#...####...#..","..#..........#..","..############..","................","................"],
-    check: ["................","................","................","................",".............##.","............###.","...........###..",".##.......###...",".###.....###....","..###...###.....","...###.###......","....#####.......",".....###........","................","................","................"],
-    lock: ["................","................","......####......",".....#....#.....",".....#....#.....",".....#....#.....","...##########...","...#++++++++#...","...#+++##+++#...","...#+++##+++#...","...#++++#+++#...","...#++++++++#...","...##########...","................","................","................"],
-    keyboard: ["................","................","................",".##############.",".#............#.",".#.#.#.#.#.#..#.",".#............#.",".#.#.#.#.#.#..#.",".#............#.",".#..########..#.",".#............#.",".##############.","................","................","................","................"],
-    bell: ["................","................",".......##.......",".....######.....","....#......#....","....#......#....","....#......#....","...#........#...","...#........#...","..#..........#..","..############..",".......##.......","................","................","................","................"],
-    scroll: ["................","................","..###########...",".#...........#..","..###########...","...#.......#....","...#.#####.#....","...#.......#....","...#.#####.#....","...#.......#....","...#.####..#....","..###########...",".#...........#..","..###########...","................","................"],
-    spark: ["................",".......#........",".......#........","......###.......","...#########....","......###.......",".......#........",".......#.....#..","............###.",".............#..","...#............","..###...........","...#............","................","................","................"],
-    chest: ["................","................","...##########...","..#++++++++++#..","..#++++++++++#..","..############..","..#....##....#..","..#...####...#..","..#....##....#..","..#..........#..","..#..........#..","..############..","................","................","................","................"],
-    eye: ["................","................","................","................",".....######.....","...##......##...","..#....##....#..",".#....####....#.",".#....####....#.","..#....##....#..","...##......##...",".....######.....","................","................","................","................"],
-    mic: ["................","......####......",".....#....#.....",".....#.++.#.....",".....#.++.#.....",".....#.++.#.....","...#.#....#.#...","...#..####..#...","....#......#....",".....######.....",".......##.......",".......##.......",".....######.....","................","................","................"],
-    flow: ["................","................","..######........","..#....#........","..######........",".....#..........",".....#..........",".....#####......",".........#......",".......######...",".......#....#...",".......######...","................","................","................","................"],
-    star: ["................","................",".......##.......","......####......","......####......",".##############.","..############..","...##########...","....########....","....########....","...####..####...","...###....###...","..##........##..","................","................","................"],
-    chip: ["................","....#.#..#.#....","....#.#..#.#....","..############..","..#..........#..","###.########.###","..#.#++++++#.#..","..#.#++++++#.#..","..#.#++++++#.#..","..#.#++++++#.#..","###.########.###","..#..........#..","..############..","....#.#..#.#....","....#.#..#.#....","................"],
-    globe: ["................","................",".....######.....","...##..##..##...","..#...#..#...#..","..############..",".#....#..#....#.",".#....#..#....#.",".#....#..#....#.","..############..","..#...#..#...#..","...##..##..##...",".....######.....","................","................","................"],
-    rocket: ["................",".......##.......","......####......",".....##..##.....",".....#.##.#.....",".....#.##.#.....",".....#....#.....","....##....##....","...###....###...","...#.######.#...","......#..#......",".....#.##.#.....","................","................","................","................"],
-    pencil: ["................","............##..","...........#..#.","..........#..#..",".........#++#...","........#++#....",".......#++#.....","......#++#......",".....#++#.......","....#++#........","...#++#.........","..##.#..........","..###...........","..##............","................","................"],
-    search: ["................","................","....####........","...#....#.......","..#......#......","..#......#......","..#......#......","..#......#......","...#....#.......","....####.##.....",".........###....","..........###...","...........###..","............##..","................","................"],
-    bolt: ["................","................",".......#####....","......#####.....",".....#####......","....#####.......","...##########...","......#####.....",".....#####......","....#####.......","...####.........","..###...........","..#.............","................","................","................"],
-    flag: ["................","................","..##............","..###########...","..##++++++++....","..##+++++++.....","..##++++++++....","..###########...","..##............","..##............","..##............","..##............","..##............","..##............","................","................"],
-    orb: ["................","................",".....######.....","....#......#....","...#..##....#...","...#.#......#...","...#........#...","...#........#...","....#......#....",".....######.....","....########....","...##########...","................","................","................","................"],
-    cross: ["................","................","................","..##........##..","..###......###..","...###....###...","....###..###....",".....######.....","......####......",".....######.....","....###..###....","...###....###...","..###......###..","..##........##..","................","................"],
-    timer: ["................","......####......",".......##.......",".....######.....","....#......#....","...#...#....#...","...#...#....#...","...#...###..#...","...#........#...","...#........#...","....#......#....",".....######.....","................","................","................","................"],
-    card: ["................","...##########...","...#........#...","...#.+......#...","...#........#...","...#...##...#...","...#..####..#...","...#.######.#...","...#..####..#...","...#...##...#...","...#........#...","...#......+.#...","...#........#...","...##########...","................","................"],
-    trophy: ["................","...##########...",".###++++++++###.",".#.#++++++++#.#.",".#.#++++++++#.#.","..##++++++++##..","....#++++++#....",".....#++++#.....","......####......",".......##.......",".......##.......",".....######.....","....########....","....########....","................","................"],
-    queue: ["................","................","................","..############..","..############..","................","..########......","..########......","................","..####..........","..####..........","................","................","................","................","................"],
-    medal: ["................","....#......#....","....##....##....",".....##..##.....","......####......",".....######.....","....#......#....","...#..####..#...","...#.#++++#.#...","...#.#++++#.#...","...#..####..#...","....#......#....",".....######.....","................","................","................"],
-    file: ["................","................","....######......","....#....##.....","....#....#.#....","....#....####...","....#.......#...","....#.###...#...","....#.......#...","....#.#####.#...","....#.......#...","....#.####..#...","....#.......#...","....#########...","................","................"],
-  };
-  ICONS.heart = ['................', '................', '...###....###...', '..#####..#####..', '.##++##########.', '.#++###########.', '.##############.', '..############..', '...##########...', '....########....', '.....######.....', '......####......', '.......##.......', '................', '................', '................'];
-  ICONS.play = ['................', '................', '....#...........', '....###.........', '....#####.......', '....#######.....', '....#########...', '....##########..', '....##########..', '....#########...', '....#######.....', '....#####.......', '....###.........', '....#...........', '................', '................'];
+// Crunch Code site, v3: the page starts in black and white. A combo in the ARENA, or reading on, adds the colours.
+import { JA, EN } from '/copy.js';
+import { ICONS } from '/icons.js';
+import { TILES, SKINS } from '/sprites.js';
 
-  // ── the trailer's YouTube video ids: set both IDs here (docs/website.md) ──
-  // en / ja: the id for each language of the page (the part after "v=" in a YouTube URL). One alone is used for both.
-  // Both empty: the trailer section and its button stay hidden. To try the section: ?trailer=<id>
-  const TRAILER = { en: 'B6iIaIlOc2I', ja: 'rmmU75nCOUE' };
+// ── the trailer's YouTube video ids: set both IDs here (docs/website.md) ──
+// en / ja: the id for each language of the page (the part after "v=" in a YouTube URL). One alone is used for both.
+// Both empty: the trailer section and its button stay hidden. To try the section: ?trailer=<id>
+const TRAILER = { en: 'B6iIaIlOc2I', ja: 'rmmU75nCOUE' };
 
-  // ── GitHub Sponsors: set the profile URL here (docs/website.md) ──
-  // Put the page's URL here once GitHub has approved it (https://github.com/sponsors/<name>).
-  // Empty: the SUPPORT section and the footer's "Support" link stay hidden. To try them: ?sponsor=1
-  const SPONSOR_URL = 'https://github.com/sponsors/balaena01';
+// ── GitHub Sponsors: set the profile URL here (docs/website.md) ──
+// Put the page's URL here once GitHub has approved it (https://github.com/sponsors/<name>).
+// Empty: the SUPPORT section and the footer's "Support" link stay hidden. To try them: ?sponsor=1
+const SPONSOR_URL = 'https://github.com/sponsors/balaena01';
 
-  const $ = (s, r = document) => r.querySelector(s);
-  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-  const root = document.documentElement;
-  const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  let reduce = motion.matches;
-  const store = {
-    get(k) {
-      try {
-        return localStorage.getItem(k);
-      } catch {
-        return null;
-      }
-    },
-    set(k, v) {
-      try {
-        localStorage.setItem(k, v);
-      } catch {
-        /* private mode: no memory, still works */
-      }
-    },
-  };
-  const css = (name) => getComputedStyle(root).getPropertyValue(name).trim() || '#f1f1ea';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const root = document.documentElement;
+const params = new URLSearchParams(location.search);
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+let reduce = motion.matches;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode: no memory, still works */ } },
+};
+const put = (el, v) => { if (el && el.textContent !== String(v)) el.textContent = v; };
+// restart a CSS animation that a class starts
+const replay = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
 
-  // ── pixel icons (the app's own 16×16 set) ─────────────────────────────
-  function iconSVG(name) {
-    const rows = ICONS[name];
-    if (!rows) return '';
-    let rects = '';
-    rows.forEach((row, y) => {
-      for (let x = 0; x < row.length; x++) {
-        const ch = row[x];
-        if (ch !== '#' && ch !== '+') continue;
-        let w = 1;
-        while (row[x + w] === ch) w++;
-        rects += `<rect x="${x}" y="${y}" width="${w}" height="1"${ch === '+' ? ' opacity=".45"' : ''}/>`;
-        x += w - 1;
-      }
-    });
-    return `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">${rects}</svg>`;
-  }
-  $$('.px[data-icon]').forEach((el) => (el.innerHTML = iconSVG(el.dataset.icon)));
-
-  // ── words ─────────────────────────────────────────────────────────────
-  // game words stay English in the Japanese page too, as in the app's COMBO box
-  const STAGE_NAMES = ['MONO', '4 COLORS', '16 COLORS', '256 COLORS', 'FULL COLOR', 'RAINBOW', 'RAINBOW MAX'];
-  const STAGES = { en: STAGE_NAMES, ja: STAGE_NAMES };
-  const JA = {
-    'cl.workflows': "テスト、レビュー、承認の手順を保存。",
-    'cl.gm': "独立レビューを依頼。",
-    'cl.mouse': "Windows、macOS、Linux に対応。",
-
-    'boss.time': "時間制限なし。ゆっくり選べる。",
-    'kernel.s': "同じファイルを2つのタスクが同時に持つことはない。取り上げられたあとのタスクから届いた結果は断る。",
-    'kernel.d': "「だれがだれを待つか」をたどって、あるタスクから同じタスクに戻ることはない。",
-    'kernel.p': "終わっていない仕事があれば、タスクの状態を進める操作がすぐ通る。通らないのは、試す回数の上限に達したときと、待つものがもう来ないときだけ。",
-    'kernel.c': "互いを待たない2つのタスクへの操作は、どちらを先にしても通り、同じ状態になる。",
-    'kernel.details': "カーネルはどんなルールを確かめる？",
-    'kernel.audit': "Lean 4 での検証例",
-    'kernel.source': "31 件の検証を見る ↗",
-
-    'phone.p2': "サインイン付きの LAN 接続も設定できる。バトルや Cr、SHOP で買ったものは PC とスマホで共通。",
-    'phone.board': "PC の PARTY SELECT を拡大",
-    'phone.report': "スマホの RAID REPORT を拡大",
-    'phone.img': "サンプルデータを使ったアプリの画面。画像を選ぶと拡大できる。",
-    'phone.zoom': "拡大",
-    'hero.review': "レビューもマージの承認も、ひとつの画面で。",
-    'demo': "デモ · AI への送信なし",
-    'kernel.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/party.md",
-    'tv.h': "打つほど、COMBO。",
-    'tv.p': "打つほど COMBO がたまる。バトルは全部のセッションでひとつ。AI が何をしているかで、ARENA の演出が変わる。",
-    'tv.link': "上の ARENA で遊ぶ ↑",
-    'features.h': "Crunch Code の機能",
-    'nav.gear': "装備とスキル",
-    'nav.phone': "スマホ",
-    'nav.more': "ほかの機能",
-    'wf.h': "いつもの手順を保存する。",
-    'wf.p1': "GUILD → WORKFLOWS で手順を組める。たとえば、テストを並列で動かし、別の AI に差分のレビューを頼んで、承認を待つ。",
-    'wf.p2': "Dry Run で実行前に確認できる。画面のボタンや /workflow で実行でき、GameMaster にも頼める。失敗した項目だけやり直して、続きから再開できる。",
-    'wf.sh': "コマンドの並列実行と接続確認には Crunch Sh が必要。",
-    'wf.demo': "手順の例",
-    'wf.title': "リリース前の確認",
-    'wf.batch': "並列実行",
-    'wf.review': "変更差分をレビュー",
-    'wf.gate': "承認待ち",
-    'wf.confirm': "次の手順に進みますか？",
-    'wf.preview': "プレビュー（Dry Run）",
-    'wf.dry': "並列実行 3 件、レビュー 1 件、承認 1 件。並列実行には Crunch Sh を使う。まだ実行していません。",
-    'gm.review': "別の AI に独立レビューを頼む",
-    'gm.audit': "差分・設計案・リリースノートなどを、読み取り専用の一時セッションで確認する。別の提供元の AI を優先する。指摘を直してレビューを閉じても、記録は残る。",
-    'gm.guide': "GameMaster の使い方 ↗",
-    'gm.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/gamemaster.md",
-    'mouse.h': "AI ごとにカーソルを持てる。",
-    'mouse.p1': "セッションにウィンドウを割り当てると、AI がボタンなどを調べて操作できる。自分のマウスはそのまま使える。",
-    'mouse.p2': "使う PC で、SETUP または OPTIONS → EXTENSIONS から追加できる。AI セッションへの自動接続は、初めはオフ。",
-    'mouse.cap': "対応環境",
-    'mouse.win': "通常のアプリが対象。管理者権限のウィンドウや、権限を求める UAC の画面は操作できない。",
-    'mouse.mac': "操作には「アクセシビリティ」、撮影には「画面収録」の許可が必要。仮想画面に入力を隔離する機能は使えない。",
-    'mouse.linux': "X11 と AT-SPI2 に対応。XTest で座標を指定できるのは、隔離した Xvfb・Xephyr の画面だけ。Wayland のみの環境では、対応ブラウザへの接続（CDP）や隔離画面を使う。",
-    'boss.hazards': "止めたい操作を禁則事項にする",
-    'boss.img': "アプリの警告画面。禁則事項に当たったコマンドが黄色く示されている。",
-    'boss.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/approvals.md",
-    'equip.link': "装備を追加する ↗",
-    'equip.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/extensions.md",
-    'kernel.link': "Swarm のしくみ ↗",
-    'phone.link': "スマホから使う ↗",
-    'more.work': "開発に使う機能",
-    'more.play': "ARENA と報酬",
-    'models.h': "いつもの AI を、そのまま。",
-    'models.p': "Claude Code・Codex・Grok Build は、今のログインのまま動かせる。OpenAI 互換の API や、Ollama で動くローカルモデルも使える。",
-    'models.link': "AI を接続する ↗",
-    'models.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/sessions.md",
-    'faq.guide': "ガイドを読む ↗",
-    'faq.privacy': "外部に送るもの ↗",
-    'faq.rules': "許可と承認について ↗",
-    'get.win': "インストーラーに Node.js が含まれる。ダウンロードした .exe を開くと、インストールが始まる。",
-    'get.releases': "配布ページを開く ↗",
-    'get.source': "Git と Node.js 16.17 以上を用意して、次の 3 行を実行する。",
-    'get.guide': "起動ガイド ↗",
-    'get.project': "プロジェクトのバッジとライセンス",
-    'cl.search': "更新履歴を検索",
-    'cl.hint': "バージョンや機能名",
-    'lost.h': "ページが見つかりません。",
-    'lost.p': "ページが移動した可能性があります。トップや更新履歴から探せます。",
-    'lost.home': "トップに戻る",
-    'get.download': "Windows 版をダウンロード",
-    'get.copyOk': "コマンド 3 行をコピーしました。",
-    'get.copyFail': "選択した 3 行を手動でコピーしてください。",
-    'boss.allowed': "今回のみ許可済み",
-    'boss.trusted': "同じ条件の操作を許可済み",
-    'boss.denied': "拒否済み",
-    'gm.log': "入力の確認漏れを見つけました。テストの実行は承認待ちです。",
-    'gm.close': "閉じる",
-    'cl.error': "読み込めませんでした。GitHub Releases からも確認できます。",
-    'cl.loading': "読み込み中…",
-    'cl.matches': "該当する日付は {n} 件です。",
-    'cl.single': "該当する日付は 1 件です。",
-    'cl.empty': "一致する更新はありません。",
-    'cl.notes': "リリースノート全文",
-    'nav.main': "メインナビゲーション",
-    'nav.menu': "メニュー",
-    'nav.guide': "ガイド",
-    'guide.url': "https://github.com/balaena01/crunch-code/blob/main/docs/guide/README.md",
-    'nav.features': "機能",
-    'hero.new': "新機能を見る",
-    'hero.tag': "ひとつの指示で、複数のAIが動く。",
-    'play.arena': "夜汐くじらをタップして COMBO をためる",
-    'play.colors': "タップや入力で色が増える",
-    'play.next': "次の色まであと {n} COMBO",
-    'play.max': "全7段階クリア！",
-    'play.steps': "色の段階",
-    'agents.all': "ほかの AI も見る",
-    skip: '本文へ',
-    'nav.boss': 'ボス戦',
-    'nav.kernel': 'カーネル',
-    'nav.faq': 'FAQ',
-    'nav.get': "始める",
-    'sound.off': '音 OFF',
-    'sound.on': '音 ON',
-    'badge.license': 'ライセンス: MIT',
-    'badge.node': 'Node 16.17 以上',
-    'badge.deps': '依存パッケージなし',
-    'badge.telemetry': '利用状況の送信なし',
-    'badge.agents': "Claude Code、Codex、Grok Build、Antigravity とほか 10 個（試用）",
-    'badge.runs': 'PC とスマホのブラウザで使える',
-    'hero.lede': "Claude Code や Codex が実装とテストを分担。",
-    'cta.get': "無料で始める",
-    'cta.trailer': 'トレーラー',
-    'trailer.yt': 'YouTube で再生されます',
-    'trailer.play': 'トレーラーを再生する（YouTube）',
-    'trailer.title': 'Crunch Code のトレーラー',
-    'play.note': "ここに入力して COMBO をためる。入力内容は送信されません。",
-    'play.ph': "打つほど COMBO",
-    'play.tap': "タップ！",
-    'agents.k': "使える AI",
-    'agents.more': "この 11 種類のうち、本物の CLI で確かめたのは、今は Antigravity だけ。",
-    'agents.trialK': "試用の AI（ACP）11 種類",
-    'agents.mark': '試用',
-    'nav.log': '更新履歴',
-    'cl.h': '更新履歴',
-    'cl.p': "新機能や修正、リリースを新しい順に。",
-    'boss.h': "承認が必要なときは、ボスが出てくる。",
-    'boss.p1': "コマンドの実行やファイルの編集、ツールの使用に承認が必要なとき、ボスが現れる。時間制限はないので、ゆっくり決めていい。",
-    'boss.p2': "PARRY で今回だけ許可、DODGE で拒否。ALWAYS なら、同じ条件の操作を次から自動で許可する。",
-    'boss.hz': '新しいセッションの最初の指示で、CLAUDE.md と AGENTS.md から禁則事項の候補を作る。どれを入れるかは自分で選ぶ。',
-    'boss.writing': "コマンドの説明を作成中…",
-    'boss.need': '承認が必要です',
-    'boss.allow': "今回だけ許可",
-    'boss.always': '常に許可',
-    'boss.deny': "拒否",
-    'gm.h': "ひとつのチャットで、セッションを管理。",
-    'gm.p1': "GameMaster がセッションを作り、指示を送り、報告を読む。承認を求められたら、GameMaster のチャットで答えられる。",
-    'gm.you': 'ログインのバグを直して、テストも足して。セッションは2つで',
-    'gm.r1': 'セッションを作った · #2 login-fix',
-    'gm.r3': 'セッションを作った · #3 login-tests',
-    'gm.wait': '答えを待っている',
-    'gm.noteH': 'GameMaster の見立て',
-    'gm.note1': '自分のフォルダで、ログインのテストを動かすだけ。',
-    'gm.note2': "パスワードが空のときを確かめる。",
-    'gm.allow': '許可',
-    'gm.deny': 'やめる',
-    'gm.open': '開く',
-    'gm.allowed': "許可済み",
-    'gm.denied': "拒否済み",
-    'gm.opened': "#2 login-fix の作業内容を表示中",
-    'equip.h': "装備とスキル",
-    'equip.p1': "GitHub などの MCP サーバーを「装備」として追加し、AI にツールを渡せる。AI に探してもらったり、作ってもらったりして、コードを読んでから入れられる。",
-    'equip.p4': "よく使う手順は SKILL.md に保存して、/ で名前を指定して呼び出せる。くり返した手順からスキルの候補も出る。",
-    'kernel.h': "検証済みのカーネル",
-    'kernel.p1': "Lean 4 でルールを証明したカーネルが、タスクの依存関係やファイルの取り合いを確認する。RAID の既定は記録のみ。ルールを強制する設定もある。",
-    'kernel.p2': "Swarm では、複数の AI がひとつの盤面にタスクを出し、引き受ける。操作には毎回カーネルの許可が必要。",
-    'phone.h': "PC で指示して、スマホで確認。",
-    'phone.p1': "PC で担当を決めたら、スマホから Tailscale で接続。通知をオンにすれば、PC から離れていてもボスに答えられる。",
-    'more.h': "作業中も、待ち時間も。",
-    'more.color': '白黒から虹まで7段階。COMBO を重ねるほど色鮮やかになる。',
-    'more.shop': 'AI の出力・ツールの成功・タップが Cr になって、SHOP で強化に使える。遊んでいるうちに、ちゃんと仕事が進む。',
-    'more.kujiraH': '夜汐くじら',
-    'more.kujira': '大事な場面でカットインしてくれるマスコット。自分のキャラも作れる。',
-    'more.grim': 'AI が読むもの（system prompt・AGENTS.md・環境）を、そのまま見られる。',
-    'more.sess': 'たくさんのセッションを並べて使える。フォルダ・モデル・状態がひと目で分かる。',
-    'more.voiceH': '音声入力',
-    'more.voice': '打つ代わりに話せる（VOICE か Alt+V）。ファイルと画像は、入力欄にドロップするか貼り付けて渡す。',
-    'more.lang': 'アプリは全部2言語。AI もあなたの言葉で答える。',
-    'more.tap': 'どの場面でも、ARENA を叩くと Cr が入る。続けて叩くと、倍率が RUSH ×1.5 から GOD HAND ×6 まで上がる。上の ARENA でも試せる。',
-    'more.grand': '長いツールの呼び出しでは魔法陣が出て、4・10・20…200 秒と時間がたつごとに1段階ずつ大きくなる。ツールが終わると、段階に応じて Cr が入る。',
-    'more.usage': "対応するサービスの使用量と上限を、直近 7 日間のグラフで確認できる。使い切る時刻の予測も出る。",
-    'more.queue': "「次に回す」は今のターンのあとに送る。対応する AI には「今伝える」で作業中のターンに指示を足せる。",
-    'more.diff': 'ファイルを変えたツールの行に「± DIFF」が付く。押すと、変わった行が横の列に出る（スマホでは STATUS のページ）。',
-    'more.bonus': 'ボスが待っている間、バトルは冷めていく。答えると、冷めた分が段階的に戻る。許可なら BOSS DEFEAT BONUS、拒否なら DODGE BONUS。',
-    'more.crunch': '自前のモデルで、会話がモデルの上限に近づくと、古いターンを要約1つにまとめ（CRUNCH）、ターンはそのまま続く。/compact ですぐにもできる。連携ハーネスが自分で圧縮したときも、LOG に同じ1行が出る。',
-    'more.math': '返事の数式（$$ … $$、$ … $）は、LOG に数式で出る。PC でもスマホでも、ブラウザが描く。$5 や $HOME は文字のまま。',
-    'more.casino': "AI が動いていないとき、ARENA で Cr のゲームができる。本物のお金で Cr は買えない。",
-    'faq.h': 'よくある質問',
-    'faq.q1': '無料？',
-    'faq.a1': "Crunch Code は無料。MIT ライセンスでソースを公開している。使う AI によっては料金がかかる。",
-    'faq.q2': '何が要る？',
-    'faq.a2': "Windows x64 ならインストーラーを使える。ソースから動かす場合は、Git と Node.js 16.17 以上、ブラウザが必要。npm install は要らない。",
-    'faq.q3': 'どのエージェントやモデルが使える？',
-    'faq.a3': "Claude Code・Codex・Grok Build はログインしたまま使える。OpenAI 互換の API にも対応。Antigravity など 11 種類の AI は試用。",
-    'faq.q4': 'コードは外に出る？',
-    'faq.a4': "サーバーは自分の PC で動く。外部の AI を選ぶと、指示とともにファイルの中身やコマンドの出力を送ることがある。ツールも外部と通信することがある。",
-    'faq.q5': 'カーネルのために Lean は要る？',
-    'faq.a5': "要らない。ビルド済みのカーネルを取得して、ハッシュを確認する。Swarm と、ルールを強制する設定の RAID にはカーネルが必要。",
-    'faq.q6': "演出を少なくできる？",
-    'faq.a6': "できる。LITE は演出が少なめ。CALM なら音とバナーだけ。音は別にオフにできる。",
-    'faq.q7': 'AI にさせたくない操作を、決めておける？',
-    'faq.a7': "できる。許可モードを選び、止めたいコマンドや場所を禁則事項にする。条件に当たる依頼には警告が出る。AI によっては Crunch Code に聞かずにファイルを読むことがある。",
-    'get.gh': 'GitHub でソースを見る',
-    'badge.startHref': 'https://github.com/balaena01/crunch-code/blob/main/docs/guide/start.md',
-    'badge.privacyHref': 'https://github.com/balaena01/crunch-code/blob/main/docs/guide/privacy.md',
-    'get.h': "PC で始める。",
-    'get.copy': "コピー",
-    'get.copied': "コピー済み",
-    'get.note': "初めて開くと、SETUP で AI の接続、モデル、拡張機能、演出を選べる。どれも飛ばせる。API キーがなくても、デモで動きを試せる。",
-    'foot.mascot': "マスコット",
-    'foot.dev': '開発',
-    'foot.support': '支援',
-    'sup.h': 'カジノより、開発者に課金を。',
-    'sup.p1': 'Crunch Code は無料で、これからも無料。役に立ったら、GitHub Sponsors で開発を応援できる。',
-    'sup.play': 'ゲームの Cr は遊びのお金で、本物のお金では何も買えない。',
-    'sup.p2': '見返りは、名誉と名前の掲載だけ。アプリは、支援者かどうかを確かめない。アカウントもテレメトリーもない。',
-    'sup.btn': 'GitHub で支援する',
-    'sup.pay': '支払いは GitHub で行う。このサイトはお金を扱わない。',
-    'sup.plans': '月額のプラン',
-    'sup.mo': '/ 月',
-    'sup.t1': 'GitHub のスポンサーバッジ',
-    'sup.t2': 'アプリのクレジットに名前',
-    'sup.t3': 'ARENA のモンスターに名前',
-    'sup.t4': 'このサイトに名前かロゴ',
-    'sup.t5': 'このサイトと README にロゴ',
-  };
-  const EN = {
-    'play.next': '{n} more to the next color',
-    'play.max': 'All 7 stages unlocked!',
-    'sound.on': "Sound on",
-    'get.copied': "Copied",
-    'get.download': "Download for Windows",
-    'get.copyOk': "All three commands copied.",
-    'get.copyFail': "Copy the selected commands manually.",
-    'boss.writing': "Preparing command summary…",
-    'boss.allowed': "Allowed once",
-    'boss.trusted': "Rule saved for matching requests",
-    'boss.denied': "Request denied",
-    'gm.allowed': "Allowed",
-    'gm.denied': "Denied",
-    'gm.opened': "Viewing #2 login-fix",
-    'gm.log': "Found a missing check. Waiting to run the test.",
-    'gm.close': "Close",
-    'trailer.title': "Crunch Code trailer",
-    'cl.error': "Could not load the log. Try GitHub Releases.",
-    'cl.loading': "Loading…",
-    'cl.matches': "{n} matching dates",
-    'cl.single': "1 matching date",
-    'cl.empty': "No matching entries.",
-    'cl.notes': "Full release notes",
-    'cl.workflows': "Save test, review and approval steps.",
-    'cl.gm': "Ask for an independent review.",
-    'cl.mouse': "Use it on Windows, macOS and Linux.",
-  };
-  $$('[data-i18n]').forEach((el) => {
-    if (!(el.dataset.i18n in EN)) EN[el.dataset.i18n] = el.textContent;
+// ── pixel icons ───────────────────────────────────────────────────────
+function iconSVG(name) {
+  let rects = '';
+  (ICONS[name] || []).forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      if (ch !== '#' && ch !== '+') continue;
+      let w = 1;
+      while (row[x + w] === ch) w++;
+      rects += `<rect x="${x}" y="${y}" width="${w}" height="1"${ch === '+' ? ' opacity=".45"' : ''}/>`;
+      x += w - 1;
+    }
   });
+  return `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">${rects}</svg>`;
+}
+const icon = (name) => {
+  const i = document.createElement('i');
+  i.className = 'px';
+  i.innerHTML = iconSVG(name);
+  return i;
+};
+$$('.px[data-icon]').forEach((el) => { el.innerHTML = iconSVG(el.dataset.icon); });
+
+// ── words ─────────────────────────────────────────────────────────────
+// game words stay English in the Japanese page too, as in the app's COMBO box
+const STAGES = ['MONO', '4 COLORS', '16 COLORS', '256 COLORS', 'FULL COLOR', 'RAINBOW', 'RAINBOW MAX'];
+const attrOf = (el) => {
+  const i = el.dataset.i18nAttr.indexOf(':');
+  return [el.dataset.i18nAttr.slice(0, i), el.dataset.i18nAttr.slice(i + 1)];
+};
+$$('[data-i18n]').forEach((el) => { EN[el.dataset.i18n] ??= el.textContent; });
+$$('[data-i18n-attr]').forEach((el) => {
+  const [attr, key] = attrOf(el);
+  EN[key] ??= el.getAttribute(attr);
+});
+const onLang = [];
+const wanted = params.get('lang') || store.get('lang');
+let lang = ['ja', 'en'].includes(wanted) ? wanted : (navigator.language || '').toLowerCase().startsWith('ja') ? 'ja' : 'en';
+const tr = (key) => (lang === 'ja' && JA[key]) || EN[key] || key;
+const say = (el, key) => { el.dataset.i18n = key; put(el, tr(key)); };
+
+function applyLang() {
+  root.lang = lang;
+  $$('[data-i18n]').forEach((el) => put(el, tr(el.dataset.i18n)));
   $$('[data-i18n-attr]').forEach((el) => {
-    const [attr, key] = el.dataset.i18nAttr.split(':');
-    EN[key] = el.getAttribute(attr);
+    const [attr, key] = attrOf(el);
+    el.setAttribute(attr, tr(key));
   });
-  const onLang = [];
-  const stored = new URLSearchParams(location.search).get('lang') || store.get('lang');
-  let lang = ['ja', 'en'].includes(stored) ? stored : ((navigator.language || '').toLowerCase().startsWith('ja') ? 'ja' : 'en');
-  const tr = (key) => (lang === 'ja' && JA[key]) || EN[key] || key;
+  // app screens taken in both languages
+  $$('[data-shot]').forEach((img) => {
+    const src = `/assets/img/v3/${img.dataset.shot}-${lang}.webp`;
+    if (img.getAttribute('src') !== src) img.src = src;
+  });
+  const ja = lang === 'ja';
+  $('#lang').innerHTML = ja ? '<b>JA</b> / EN' : 'JA / <b>EN</b>';
+  $('#lang').setAttribute('aria-label', ja ? 'Switch to English' : '日本語に切り替える');
+  document.title = root.dataset.page === 'changelog' ? `${tr('cl.h')} — Crunch Code`
+    : root.dataset.page === '404' ? '404 — Crunch Code'
+      : ja ? `Crunch Code — ${tr('hero.tag1')}${tr('hero.tag2')}` : 'Crunch Code — Turn AI coding into play';
+  onLang.forEach((fn) => fn());
+}
+$('#lang').addEventListener('click', () => {
+  lang = lang === 'ja' ? 'en' : 'ja';
+  store.set('lang', lang);
+  // keep the same section (or date) in place when the line lengths change
+  const mark = innerHeight / 3;
+  const current = $$('main > section, .cl-day, .foot').find((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top <= mark && r.bottom > mark;
+  });
+  const before = current?.getBoundingClientRect().top;
+  applyLang();
+  if (!current || !scrollY) return;
+  const after = current.isConnected ? current : $$('.cl-day').find((el) => el.dataset.date === current.dataset.date);
+  if (after) scrollBy({ top: after.getBoundingClientRect().top - before, behavior: 'instant' });
+});
 
-  function applyLang() {
-    root.lang = lang;
-    $$('[data-i18n]').forEach((el) => (el.textContent = tr(el.dataset.i18n)));
-    $$('[data-i18n-attr]').forEach((el) => {
-      const [attr, key] = el.dataset.i18nAttr.split(':');
-      el.setAttribute(attr, tr(key));
-    });
-    $$('#ladder li').forEach((li) => (li.textContent = STAGES[lang][+li.dataset.t]));
-    const ja = lang === 'ja';
-    $('#lang').innerHTML = ja ? '<b>JA</b> / EN' : 'JA / <b>EN</b>';
-    $('#lang').setAttribute('aria-label', ja ? 'Switch to English' : '日本語に切り替える');
-    document.title = root.dataset.page === 'changelog' ? tr('cl.h') + ' — Crunch Code'
-      : root.dataset.page === '404' ? '404 — Crunch Code' : 'Crunch Code — ' + tr('hero.tag');
-    showStage();
-    onLang.forEach((fn) => fn());
-  }
-
+// ── header ────────────────────────────────────────────────────────────
+{
   const bar = $('.bar');
   const menu = $('#menu');
   const setMenu = (open) => {
@@ -387,1274 +118,1250 @@
     if (open) $('#nav a').focus();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && bar.classList.contains('open')) {
-      setMenu(false);
-      menu.focus();
-    }
+    if (e.key !== 'Escape' || !bar.classList.contains('open')) return;
+    setMenu(false);
+    menu.focus();
   });
-  document.addEventListener('click', (e) => {
-    if (!menu.contains(e.target)) setMenu(false);
-  });
-  bar.addEventListener('focusout', (e) => {
-    if (e.relatedTarget && !bar.contains(e.relatedTarget)) setMenu(false);
-  });
-  matchMedia('(max-width: 960px)').addEventListener('change', () => setMenu(false));
-  const hero = $('.hero');
-  if (hero) new IntersectionObserver(([entry]) => {
-    root.classList.toggle('past-hero', !entry.isIntersecting);
-  }).observe(hero);
+  document.addEventListener('click', (e) => { if (!menu.contains(e.target)) setMenu(false); });
+  bar.addEventListener('focusout', (e) => { if (e.relatedTarget && !bar.contains(e.relatedTarget)) setMenu(false); });
+  matchMedia('(max-width: 1320px)').addEventListener('change', () => setMenu(false));
+}
 
-  // ── sound (synthesised, off until switched on) ────────────────────────
-  let ac = null;
-  let master = null;
-  let soundOn = store.get('sound') === 'on';
-  function audio() {
-    if (!ac) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      ac = new AC();
-      master = ac.createGain();
-      master.gain.value = 0.5;
-      master.connect(ac.destination);
+// ── sound (synthesised, off until switched on) ────────────────────────
+let ac = null;
+let master = null;
+let soundOn = store.get('sound') === 'on';
+function audio() {
+  if (!ac) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    ac = new AC();
+    master = ac.createGain();
+    master.gain.value = 0.5;
+    master.connect(ac.destination);
+  }
+  if (ac.state === 'suspended') ac.resume();
+  return ac;
+}
+function tone({ f = 440, f2 = null, type = 'square', dur = 0.06, vol = 0.05, t = 0 }) {
+  const a = audio();
+  if (!a) return;
+  const t0 = a.currentTime + t;
+  const o = a.createOscillator();
+  const g = a.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t0);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + dur);
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(vol, t0 + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(master);
+  o.start(t0);
+  o.stop(t0 + dur + 0.02);
+}
+let noiseBuf = null;
+function noise({ dur = 0.03, vol = 0.06, f = 2400, q = 2, t = 0, sweep = null }) {
+  const a = audio();
+  if (!a) return;
+  if (!noiseBuf) {
+    noiseBuf = a.createBuffer(1, a.sampleRate * 0.5, a.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  const t0 = a.currentTime + t;
+  const s = a.createBufferSource();
+  s.buffer = noiseBuf;
+  const bp = a.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(f, t0);
+  if (sweep) bp.frequency.exponentialRampToValueAtTime(sweep, t0 + dur);
+  bp.Q.value = q;
+  const g = a.createGain();
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  s.connect(bp).connect(g).connect(master);
+  s.start(t0);
+  s.stop(t0 + dur + 0.02);
+}
+const SFX = {
+  key(c) {
+    noise({ dur: 0.028, vol: 0.09, f: 1600 + Math.random() * 900, q: 1.4 });
+    tone({ f: 260 + Math.min(c, 80) * 9, f2: 200 + Math.min(c, 80) * 7, dur: 0.04, vol: 0.022 });
+  },
+  // money must jangle: a burst of bright pings, slightly detuned, overlapping
+  coins(n = 6) {
+    for (let i = 0; i < n; i++) {
+      const f = 1900 + Math.random() * 1100;
+      const t = i * 0.042 + Math.random() * 0.02;
+      tone({ f, f2: f * 1.18, type: 'triangle', dur: 0.09, vol: 0.03, t });
+      tone({ f: f * 2.71, type: 'sine', dur: 0.06, vol: 0.012, t });
     }
-    if (ac.state === 'suspended') ac.resume();
-    return ac;
-  }
-  function tone({ f = 440, f2 = null, type = 'square', dur = 0.06, vol = 0.05, t = 0 }) {
-    const a = audio();
-    if (!a) return;
-    const t0 = a.currentTime + t;
-    const o = a.createOscillator();
-    const g = a.createGain();
-    o.type = type;
-    o.frequency.setValueAtTime(f, t0);
-    if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + dur);
-    g.gain.setValueAtTime(0, t0);
-    g.gain.linearRampToValueAtTime(vol, t0 + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g).connect(master);
-    o.start(t0);
-    o.stop(t0 + dur + 0.02);
-  }
-  let noiseBuf = null;
-  function noise({ dur = 0.03, vol = 0.06, f = 2400, q = 2, t = 0, sweep = null }) {
-    const a = audio();
-    if (!a) return;
-    if (!noiseBuf) {
-      noiseBuf = a.createBuffer(1, a.sampleRate * 0.5, a.sampleRate);
-      const d = noiseBuf.getChannelData(0);
-      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  },
+  colorUp(t) {
+    const base = 392 * Math.pow(2, t / 12);
+    [0, 4, 7, 12, 16].forEach((s, i) => tone({ f: base * Math.pow(2, s / 12), dur: 0.16, vol: 0.035, t: i * 0.055 }));
+    noise({ dur: 0.5, vol: 0.05, f: 600, sweep: 6000, q: 0.8 });
+    SFX.coins(8);
+  },
+  boss() {
+    tone({ f: 82, f2: 61, type: 'sawtooth', dur: 0.5, vol: 0.05 });
+    noise({ dur: 0.35, vol: 0.04, f: 300, q: 1 });
+  },
+  parry() {
+    noise({ dur: 0.12, vol: 0.14, f: 3200, q: 0.9 });
+    tone({ f: 1400, f2: 300, dur: 0.14, vol: 0.05 });
+    SFX.coins(5);
+  },
+  dodge() { noise({ dur: 0.28, vol: 0.07, f: 400, sweep: 3200, q: 1.2 }); },
+  stamp() {
+    tone({ f: 120, f2: 60, dur: 0.12, vol: 0.06 });
+    noise({ dur: 0.08, vol: 0.1, f: 900, q: 1 });
+  },
+  chime() { [880, 1320].forEach((f, i) => tone({ f, type: 'triangle', dur: 0.12, vol: 0.04, t: i * 0.07 })); },
+  // a TAP RUSH hit, as in the app: a click, a body (wood / metal / glass, never the same twice in a row), a low
+  // thump, a note that climbs with the rush, then coins
+  tap(n, s, crit, voice) {
+    const W = 0.55 + s * 0.12 + (crit ? 0.4 : 0);
+    const jit = (a) => 1 + (Math.random() - 0.5) * 2 * a;
+    noise({ dur: 0.012, vol: 0.16 * W, f: 3600 + Math.random() * 1500, q: 0.7 });
+    if (voice === 0) noise({ dur: 0.06 + 0.04 * W, vol: 0.22 * W, f: 900 + 200 * s, q: 1.4 });
+    else if (voice === 1) [1, 2.76].forEach((m, i) => tone({ f: 420 * m * jit(0.02), type: 'sine', dur: 0.12 + 0.05 * W, vol: (0.05 - i * 0.02) * W }));
+    else tone({ f: 1760 * jit(0.03), f2: 1320, type: 'sine', dur: 0.12, vol: 0.05 * W });
+    tone({ f: 150, f2: 55, type: 'sine', dur: 0.09 + 0.03 * s, vol: 0.2 * W });
+    if (s >= 2 || crit) tone({ f: 70, f2: 34, type: 'sine', dur: 0.22 + 0.05 * s, vol: 0.12 + 0.04 * s + (crit ? 0.1 : 0) });
+    const step = (n - 1) % 15;
+    const semi = 12 * Math.floor((7 + step) / 5) + [0, 2, 4, 7, 9][(7 + step) % 5] + 12;
+    tone({ f: 261.63 * Math.pow(2, semi / 12), type: 'triangle', dur: 0.16, vol: 0.04, t: 0.005 });
+    for (let i = 0; i < 1 + s + (crit ? 4 : 0); i++) {
+      const f = 2100 + Math.random() * 1400 + step * 60;
+      tone({ f, f2: f * 1.18, type: 'triangle', dur: 0.09, vol: 0.028, t: 0.008 + i * 0.022 + Math.random() * 0.01 });
     }
-    const t0 = a.currentTime + t;
-    const s = a.createBufferSource();
-    s.buffer = noiseBuf;
-    const bp = a.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(f, t0);
-    if (sweep) bp.frequency.exponentialRampToValueAtTime(sweep, t0 + dur);
-    bp.Q.value = q;
-    const g = a.createGain();
-    g.gain.setValueAtTime(vol, t0);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    s.connect(bp).connect(g).connect(master);
-    s.start(t0);
-    s.stop(t0 + dur + 0.02);
-  }
-  const sfx = {
-    key(c) {
-      if (!soundOn) return;
-      noise({ dur: 0.028, vol: 0.09, f: 1600 + Math.random() * 900, q: 1.4 });
-      tone({ f: 260 + Math.min(c, 80) * 9, f2: 200 + Math.min(c, 80) * 7, dur: 0.04, vol: 0.022 });
-    },
-    // money must jangle: a burst of bright pings, slightly detuned, overlapping
-    coins(n = 6) {
-      if (!soundOn) return;
-      for (let i = 0; i < n; i++) {
-        const f = 1900 + Math.random() * 1100;
-        const t = i * 0.042 + Math.random() * 0.02;
-        tone({ f, f2: f * 1.18, type: 'triangle', dur: 0.09, vol: 0.03, t });
-        tone({ f: f * 2.71, type: 'sine', dur: 0.06, vol: 0.012, t });
-      }
-    },
-    colorUp(t) {
-      if (!soundOn) return;
-      const base = 392 * Math.pow(2, t / 12);
-      [0, 4, 7, 12, 16].forEach((s, i) => tone({ f: base * Math.pow(2, s / 12), type: 'square', dur: 0.16, vol: 0.035, t: i * 0.055 }));
-      noise({ dur: 0.5, vol: 0.05, f: 600, sweep: 6000, q: 0.8 });
-      this.coins(8);
-    },
-    boss() {
-      if (!soundOn) return;
-      tone({ f: 82, f2: 61, type: 'sawtooth', dur: 0.5, vol: 0.05 });
-      noise({ dur: 0.35, vol: 0.04, f: 300, q: 1 });
-    },
-    parry() {
-      if (!soundOn) return;
-      noise({ dur: 0.12, vol: 0.14, f: 3200, q: 0.9 });
-      tone({ f: 1400, f2: 300, dur: 0.14, vol: 0.05 });
-      this.coins(5);
-    },
-    dodge() {
-      if (!soundOn) return;
-      noise({ dur: 0.28, vol: 0.07, f: 400, sweep: 3200, q: 1.2 });
-    },
-    stamp() {
-      if (!soundOn) return;
-      tone({ f: 120, f2: 60, type: 'square', dur: 0.12, vol: 0.06 });
-      noise({ dur: 0.08, vol: 0.1, f: 900, q: 1 });
-    },
-    chime() {
-      if (!soundOn) return;
-      [880, 1320].forEach((f, i) => tone({ f, type: 'triangle', dur: 0.12, vol: 0.04, t: i * 0.07 }));
-    },
-    // a TAP RUSH hit, as in the app: a sharp click, a body (wood / metal / glass, never the same twice in a
-    // row), a low thump (and a sub from the second step), a note that climbs with the rush, then coins
-    tap(n, s, crit, voice) {
-      if (!soundOn) return;
-      const W = 0.55 + s * 0.12 + (crit ? 0.4 : 0);
-      const jit = (a) => 1 + (Math.random() - 0.5) * 2 * a;
-      noise({ dur: 0.012, vol: 0.16 * W, f: 3600 + Math.random() * 1500, q: 0.7 });
-      if (voice === 0) noise({ dur: 0.06 + 0.04 * W, vol: 0.22 * W, f: 900 + 200 * s, q: 1.4 });
-      else if (voice === 1) [1, 2.76].forEach((m, i) => tone({ f: 420 * m * jit(0.02), type: 'sine', dur: 0.12 + 0.05 * W, vol: (0.05 - i * 0.02) * W }));
-      else tone({ f: 1760 * jit(0.03), f2: 1320, type: 'sine', dur: 0.12, vol: 0.05 * W });
-      tone({ f: 150, f2: 55, type: 'sine', dur: 0.09 + 0.03 * s, vol: 0.2 * W });
-      if (s >= 2 || crit) tone({ f: 70, f2: 34, type: 'sine', dur: 0.22 + 0.05 * s, vol: 0.12 + 0.04 * s + (crit ? 0.1 : 0) });
-      const step = (n - 1) % 15;
-      const P = [0, 2, 4, 7, 9];
-      const semi = 12 * Math.floor((7 + step) / 5) + P[(7 + step) % 5] + 12;
-      tone({ f: 261.63 * Math.pow(2, semi / 12), type: 'triangle', dur: 0.16, vol: 0.04, t: 0.005 });
-      const coins = 1 + s + (crit ? 4 : 0);
-      for (let i = 0; i < coins; i++) {
-        const f = 2100 + Math.random() * 1400 + step * 60;
-        tone({ f, f2: f * 1.18, type: 'triangle', dur: 0.09, vol: 0.028, t: 0.008 + i * 0.022 + Math.random() * 0.01 });
-      }
-    },
-  };
-  const soundBtn = $('#sound');
-  function showSound() {
-    if (!soundBtn) return;
+  },
+};
+const sfx = (name, ...args) => { if (soundOn) SFX[name](...args); };
+const soundBtn = $('#sound');
+if (soundBtn) {
+  const show = () => {
     soundBtn.setAttribute('aria-pressed', String(soundOn));
-    const span = $('span', soundBtn);
-    span.dataset.i18n = soundOn ? 'sound.on' : 'sound.off';
-    span.textContent = tr(span.dataset.i18n);
-    soundBtn.title = span.textContent;
-  }
-  onLang.push(showSound);
-  if (soundBtn) soundBtn.addEventListener('click', () => {
+    say($('span', soundBtn), soundOn ? 'sound.on' : 'sound.off');
+    soundBtn.title = $('span', soundBtn).textContent;
+  };
+  onLang.push(show);
+  soundBtn.addEventListener('click', () => {
     soundOn = !soundOn;
     store.set('sound', soundOn ? 'on' : 'off');
-    showSound();
+    show();
     if (master) master.gain.value = soundOn ? 0.5 : 0;
-    if (soundOn) sfx.chime();
+    sfx('chime');
   });
+}
 
-  // ── particles ─────────────────────────────────────────────────────────
-  const fx = $('#fx');
-  const g = fx?.getContext('2d');
-  let parts = [];
-  // Leave the frame queue empty while the reader is away from the game.
-  let scheduled = false;
-  function wake() {
-    if (!fx || scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(frame);
-  }
-  motion.addEventListener('change', (event) => {
-    reduce = event.matches;
-    if (reduce) {
-      parts = [];
-      g?.clearRect(0, 0, innerWidth, innerHeight);
-      stage?.getAnimations().forEach((animation) => animation.cancel());
-    }
-    wake();
-  });
-  function sizeFx() {
-    if (!fx) return;
-    const d = Math.min(2, window.devicePixelRatio || 1);
-    fx.width = innerWidth * d;
-    fx.height = innerHeight * d;
-    g.setTransform(d, 0, 0, d, 0, 0);
-  }
-  sizeFx();
-  addEventListener('resize', sizeFx);
-  function spawn(x, y, n, { colors, speed = 220, grav = 600, life = 0.8, size = 3, kind = 'px', up = 0.6 } = {}) {
-    if (reduce) return;
-    const cs = colors || [css('--acc'), css('--ink')];
-    for (let i = 0; i < n && parts.length < 420; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const v = speed * (0.35 + Math.random() * 0.65);
-      parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - speed * up, life, max: life, size: size * (0.7 + Math.random() * 0.6), c: cs[i % cs.length], kind, spin: Math.random() * 6, grav });
-    }
-  }
-  function rain(n) {
-    if (reduce) return;
-    const gold = css('--gold');
-    for (let i = 0; i < n && parts.length < 420; i++) {
-      parts.push({ x: Math.random() * innerWidth, y: -20 - Math.random() * 200, vx: (Math.random() - 0.5) * 60, vy: 120 + Math.random() * 160, life: 2.6, max: 2.6, size: 6 + Math.random() * 3, c: gold, kind: 'coin', spin: Math.random() * 6, grav: 420 });
-    }
-  }
-  function drawParts(dt) {
-    if (!parts.length) return;
-    g.clearRect(0, 0, innerWidth, innerHeight);
-    parts = parts.filter((p) => (p.life -= dt) > 0);
-    for (const p of parts) {
-      p.vy += p.grav * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.spin += dt * 9;
-      g.globalAlpha = Math.min(1, (p.life / p.max) * 1.6);
-      g.fillStyle = p.c;
-      if (p.kind === 'coin') {
-        const w = Math.abs(Math.cos(p.spin)) * p.size + 1;
-        g.fillRect(p.x - w / 2, p.y - p.size / 2, w, p.size);
-        g.fillStyle = '#fff6c0';
-        g.fillRect(p.x - w / 4, p.y - p.size / 2, Math.max(1, w / 4), 2);
-      } else {
-        g.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
-      }
-    }
-    g.globalAlpha = 1;
-  }
+// ── colour stages ─────────────────────────────────────────────────────
+const TH = [0, 8, 20, 36, 56, 80, 110];
+const tierOf = (c) => TH.reduce((t, v, i) => (c >= v ? i : t), 0);
+let combo = 0;
+let tier = 0;
+let lastHit = 0;
+let pal = {};
+function readPalette() {
+  const cs = getComputedStyle(root);
+  for (const n of ['ink', 'hot', 'sun', 'sky', 'leaf', 'pink', 'vio', 'org', 'go', 'stop']) pal[n] = cs.getPropertyValue(`--${n}`).trim() || '#0b0b0e';
+}
+// the changelog and the 404 page start with the colour already earned on the top page
+if (root.hasAttribute('data-keep-tier')) {
+  tier = Math.min(6, Math.max(0, parseInt(store.get('tier'), 10) || 0));
+  root.dataset.tier = String(tier);
+}
+readPalette();
 
-  // ── Yaseki Kujira (the app's arena sprite sheet) ──────────────────────
-  const sheet = new Image();
-  sheet.addEventListener('load', wake);
-  if ($('#kujira')) sheet.src = '/assets/img/arena.png';
-  const ROWS = { idle: [0, 4, 6, true], run: [1, 6, 12, true], attack: [2, 4, 12, false], hit: [5, 2, 10, false], win: [7, 4, 8, false] };
-  const kcv = $('#kujira');
-  const kg = kcv ? kcv.getContext('2d') : null;
-  if (kg) kg.imageSmoothingEnabled = false;
-  let anim = { name: 'idle', t0: performance.now() };
-  let runUntil = 0;
-  const play = (name) => (anim = { name, t0: performance.now() });
-  let lastSprite = -1;
-  function drawKujira(now) {
-    if (!kg || !sheet.complete || !sheet.naturalWidth) return;
-    if (anim.name === 'idle' && now < runUntil) play('run');
-    if (anim.name === 'run' && now >= runUntil) play('idle');
-    const [row, frames, fps, loop] = ROWS[reduce ? 'idle' : anim.name];
-    let f = Math.max(0, Math.floor(((now - anim.t0) / 1000) * fps));
-    if (!loop && f >= frames) {
-      if (f < frames + fps * 0.6) f = frames - 1; // hold the last frame a moment
-      else {
-        play('idle');
-        return drawKujira(now);
-      }
-    }
-    f = loop ? f % frames : Math.min(f, frames - 1);
-    if (reduce) f = 0;
-    if (lastSprite === row * 10 + f) return;
-    lastSprite = row * 10 + f;
-    kg.clearRect(0, 0, 88, 88);
-    kg.drawImage(sheet, f * 88, row * 88, 88, 88, 0, 0, 88, 88);
+const hud = $('#hud');
+const tip = $('#color-tip');
+function showStage() {
+  put($('#stagename'), STAGES[tier]);
+  put($('#hud-stage'), STAGES[tier]);
+  $$('#ladder li').forEach((li, i) => li.classList.toggle('on', i <= tier));
+  $$('.wells i').forEach((w, i) => w.classList.toggle('on', i <= tier));
+  if (tip) {
+    say(tip, tier >= 6 ? 'play.max' : combo > 0 ? 'play.next' : 'play.start');
+    put(tip, tr(tip.dataset.i18n).replace('{n}', Math.max(1, Math.ceil(TH[Math.min(6, tier + 1)] - combo))));
   }
+}
+onLang.push(showStage);
 
-  // ── combo, colour ─────────────────────────────────────────────────────
-  const TH = [0, 8, 20, 36, 56, 80, 110];
-  const tierOf = (c) => TH.reduce((t, v, i) => (c >= v ? i : t), 0);
-  let combo = 0;
-  let power = 0;
-  let tier = 0;
-  let lastKey = 0;
-  function addCombo(n, now = performance.now()) {
-    combo += n;
-    lastKey = now;
-    wake();
-  }
-  // other pages start with the colour already earned on the top page
-  if (root.hasAttribute('data-keep-tier')) {
-    tier = Math.min(6, Math.max(0, parseInt(store.get('tier'), 10) || 0));
+let talkTimer = 0;
+function talk() {
+  if (!hud) return;
+  hud.classList.add('talk');
+  clearTimeout(talkTimer);
+  talkTimer = setTimeout(() => hud.classList.remove('talk'), 2400);
+}
+
+const cutin = $('#cutin');
+let lastCut = -Infinity;
+function showCut(img, text) {
+  const now = performance.now();
+  if (reduce || !cutin || now - lastCut < 1500) return;
+  lastCut = now;
+  $('.ci-face', cutin).src = `/assets/img/cutin-${img}.png`;
+  $('.ci-text', cutin).textContent = text;
+  replay(cutin, 'show');
+  setTimeout(() => { if (performance.now() - lastCut > 1300) cutin.classList.remove('show'); }, 1360);
+}
+// The new colours spread over the page from the tap (View Transitions). Without that API they switch at once.
+function paint(celebrate, at) {
+  const apply = () => {
     root.dataset.tier = String(tier);
-  }
-  const el = {
-    combo: $('#combo'), mult: $('#mult'), heat: $('#heat'), power: $('#power'), stagename: $('#stagename'),
-    tip: $('#color-tip'),
-    hcombo: $('#hud-combo'), hmult: $('#hud-mult'), hheat: $('#hud-heat'), hstage: $('#hud-stage'),
-  };
-  const mult = () => 1 + combo / 25;
-  const put = (e, v) => e && (e.textContent = v);
-  const width = (e, v) => e && (e.style.width = v);
-  function showNextColor() {
-    if (!el.tip) return;
-    const label = tier === TH.length - 1 ? tr('play.max')
-      : combo > 0 ? tr('play.next').replace('{n}', Math.ceil(TH[tier + 1] - combo)) : tr('play.colors');
-    if (el.tip.textContent !== label) put(el.tip, label);
-  }
-  function showStage() {
-    showNextColor();
-    if (el.stagename) root.style.setProperty('--earned', (tier / 6 * 100) + '%');
-    put(el.stagename, STAGES[lang][tier]);
-    put(el.hstage, STAGES[lang][tier]);
-    $$('#ladder li').forEach((li) => {
-      li.classList.toggle('on', +li.dataset.t <= tier);
-      li.classList.toggle('now', +li.dataset.t === tier);
-    });
-  }
-  let shown = '';
-  function showCombo() {
-    const c = Math.round(combo);
-    const m = mult().toFixed(2);
-    const t = tierOf(combo);
-    const heat = t >= TH.length - 1 ? 100 : ((combo - TH[t]) / (TH[t + 1] - TH[t])) * 100;
-    const pastHero = root.classList.contains('past-hero');
-    const key = `${c}|${m}|${Math.round(heat)}|${power}|${pastHero}`;
-    if (key === shown) return;
-    shown = key;
-    const hud = $('.hud');
-    if (hud) hud.hidden = !c || !pastHero;
-    put(el.combo, c);
-    put(el.hcombo, c);
-    put(el.mult, m);
-    put(el.hmult, m);
-    width(el.heat, `${heat}%`);
-    width(el.hheat, `${heat}%`);
-    put(el.power, power);
-    showNextColor();
-  }
-
-  const wash = $('#colorwash');
-  const cutin = $('#cutin');
-  const CUTS = { 1: ['cutin-go', 'GO!'], 4: ['cutin-peak', 'PEAK!'], 6: ['cutin-win', 'RAINBOW MAX!'] };
-  let lastCut = -Infinity;
-  function colorUp(t, celebrate) {
-    root.dataset.tier = String(t);
+    readPalette();
     showStage();
-    if (reduce || !celebrate) return;
-    $('.cw-label', wash).textContent = `COLOR UP · ${STAGES[lang][t]}`;
-    wash.classList.remove('on');
-    void wash.offsetWidth;
-    wash.classList.add('on');
-    sfx.colorUp(t);
-    rain(18 + t * 6);
-    play('win');
-    document.body.classList.remove('shake');
-    void document.body.offsetWidth;
-    document.body.classList.add('shake');
-    const cut = CUTS[t];
-    if (cut) showCut(cut[0], cut[1]);
+  };
+  if (!celebrate || reduce || !document.startViewTransition || document.hidden) return apply();
+  const x = at?.x ?? innerWidth / 2;
+  const y = at?.y ?? innerHeight / 2;
+  const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  const vt = document.startViewTransition(apply);
+  vt.ready.then(() => {
+    root.animate(
+      { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
+      { duration: 480, easing: 'cubic-bezier(.3, .1, .2, 1)', pseudoElement: '::view-transition-new(root)' },
+    );
+  }).catch(() => { /* a newer transition took over; the colours are already applied */ });
+}
+// the colour only goes up: once earned, it stays
+function raise(t, celebrate = true, at = null) {
+  if (t <= tier) return;
+  tier = Math.min(6, t);
+  store.set('tier', String(tier));
+  talk();
+  paint(celebrate, at);
+  if (!celebrate) {
+    if (hud && !reduce) replay(hud, 'up');
+    return;
   }
-  function showCut(img, text) {
-    const now = performance.now();
-    if (reduce || !cutin || now - lastCut < 3400) return;
-    lastCut = now;
-    setTimeout(() => {
-      $('.ci-face', cutin).src = `/assets/img/${img}.png`;
-      $('.ci-text', cutin).textContent = text;
-      cutin.classList.remove('show');
-      void cutin.offsetWidth;
-      cutin.classList.add('show');
-    }, 420);
-  }
-  // the colour only goes up: once earned, it stays
-  function raise(t, celebrate = true) {
-    if (t <= tier) return;
-    tier = Math.min(6, t);
-    store.set('tier', String(tier));
-    colorUp(tier, celebrate);
-  }
+  sfx('colorUp', tier);
+  showCut(tier === 6 ? 'win' : tier >= 4 ? 'peak' : 'go', `${STAGES[tier]}!`);
+  setFace('win', 1300);
+  setTimeout(() => confetti(30 + tier * 8), 140); // after the new palette is on the page
+}
 
-  function pop(host, text, big = false, x = null) {
-    if (reduce) return;
-    const p = document.createElement('span');
-    p.className = big ? 'pop big' : 'pop';
-    p.textContent = text;
-    p.style.left = `${x != null ? x : 30 + Math.random() * 40}%`;
-    p.style.top = `${big ? 30 : 40 + Math.random() * 30}%`;
-    host.appendChild(p);
-    setTimeout(() => p.remove(), 950);
+// ── particles: paper bits and coins ───────────────────────────────────
+const fx = $('#fx');
+const g = fx?.getContext('2d');
+let parts = [];
+let scheduled = false;
+// the frame loop runs only while something on the screen moves
+function wake() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(frame);
+}
+function sizeFx() {
+  if (!fx) return;
+  const d = Math.min(2, window.devicePixelRatio || 1);
+  fx.width = innerWidth * d;
+  fx.height = innerHeight * d;
+  g.setTransform(d, 0, 0, d, 0, 0);
+}
+sizeFx();
+addEventListener('resize', sizeFx);
+const bright = () => [pal.sun, pal.sky, pal.leaf, pal.pink, pal.org];
+function spawn(x, y, n, { colors = bright(), speed = 260, size = 7, life = 0.8 } = {}) {
+  if (reduce || !g) return;
+  for (let i = 0; i < n && parts.length < 320; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const v = speed * (0.35 + Math.random() * 0.65);
+    parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - speed * 0.6, life, max: life, size: size * (0.7 + Math.random() * 0.7), c: colors[i % colors.length], spin: Math.random() * 6, grav: 900 });
   }
+  wake();
+}
+function confetti(n) {
+  if (reduce || !g) return;
+  const colors = bright();
+  for (let i = 0; i < n && parts.length < 320; i++) {
+    parts.push({ x: Math.random() * innerWidth, y: -20 - Math.random() * 240, vx: (Math.random() - 0.5) * 90, vy: 160 + Math.random() * 200, life: 2.6, max: 2.6, size: 9 + Math.random() * 7, c: colors[i % colors.length], spin: Math.random() * 6, grav: 260 });
+  }
+  wake();
+}
+let dirty = false;
+function drawParts(dt) {
+  if (!g || (!parts.length && !dirty)) return;
+  g.clearRect(0, 0, innerWidth, innerHeight);
+  parts = parts.filter((p) => (p.life -= dt) > 0 && p.y < innerHeight + 40);
+  dirty = parts.length > 0;
+  g.strokeStyle = '#0b0b0e';
+  g.lineWidth = 2;
+  for (const p of parts) {
+    p.vy += p.grav * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.spin += dt * 8;
+    g.globalAlpha = Math.min(1, (p.life / p.max) * 2);
+    g.fillStyle = p.c;
+    // a slanted paper bit that turns
+    const w = p.size * (0.25 + Math.abs(Math.cos(p.spin)) * 0.9);
+    const h = p.size;
+    g.beginPath();
+    g.moveTo(p.x - w / 2 + h * 0.3, p.y - h / 2);
+    g.lineTo(p.x + w / 2 + h * 0.3, p.y - h / 2);
+    g.lineTo(p.x + w / 2 - h * 0.3, p.y + h / 2);
+    g.lineTo(p.x - w / 2 - h * 0.3, p.y + h / 2);
+    g.closePath();
+    g.fill();
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+}
 
-  const box = $('#typebox');
-  const stage = $('#stage');
-  const pops = $('#pops');
-  function charge(n = 1) {
-    addCombo(n);
-    runUntil = lastKey + 420;
-    const gain = Math.max(1, Math.round(mult() * n));
-    power += gain;
-    pop(pops, `+${gain}`);
+// ── Yaseki Kujira: the small runner in the stage counter (the app's sprite sheet) ──
+const kcv = $('#kujira');
+const kg = kcv?.getContext('2d');
+const sheet = new Image();
+sheet.addEventListener('load', wake);
+if (kcv) sheet.src = '/assets/img/arena.png';
+const ROWS = { idle: [0, 4, 6], run: [1, 6, 12], win: [7, 4, 8] };
+let runUntil = 0;
+let lastSprite = -1;
+function drawKujira(now) {
+  if (!kg || !sheet.naturalWidth) return;
+  const [row, frames, fps] = ROWS[reduce ? 'idle' : now < runUntil ? 'run' : 'idle'];
+  const f = reduce ? 0 : Math.floor((now / 1000) * fps) % frames;
+  if (lastSprite === row * 10 + f) return;
+  lastSprite = row * 10 + f;
+  kg.clearRect(0, 0, 88, 88);
+  kg.drawImage(sheet, f * 88, row * 88, 88, 88, 0, 0, 88, 88);
+}
+if (kcv) addEventListener('scroll', () => { runUntil = performance.now() + 260; wake(); }, { passive: true });
+
+// ── the ARENA ─────────────────────────────────────────────────────────
+const hero = $('.hero');
+const stage = $('#stage');
+const pops = $('#pops');
+const faces = $('#faces');
+const box = $('#typebox');
+let faceTimer = 0;
+function setFace(name, ms) {
+  if (!faces) return;
+  // a colour-up pose is not cut short by the next tap
+  if (faces.dataset.face === 'win' && name === 'peak') return;
+  faces.dataset.face = name;
+  clearTimeout(faceTimer);
+  faceTimer = setTimeout(() => { faces.dataset.face = 'go'; }, ms);
+}
+function pop(host, text, cls = '', x = 50, y = 50, unit = '%') {
+  if (reduce || !host) return null;
+  const p = document.createElement('span');
+  p.className = `pop ${cls}`;
+  p.textContent = text;
+  p.style.left = x + unit;
+  p.style.top = y + unit;
+  host.append(p);
+  setTimeout(() => p.remove(), 950);
+  return p;
+}
+const mult = () => 1 + combo / 25;
+function hit(n, at) {
+  combo += n;
+  lastHit = performance.now();
+  runUntil = lastHit + 420;
+  $('#play')?.classList.add('played');
+  talk();
+  raise(tierOf(combo), true, at);
+  wake();
+}
+let shown = '';
+function showCombo() {
+  const c = Math.round(combo);
+  if (shown === `${c}|${tier}|${lang}`) return;
+  shown = `${c}|${tier}|${lang}`;
+  put($('#combo'), c);
+  put($('#mult'), mult().toFixed(2));
+  put($('#hud-combo'), c ? `${c} COMBO` : '');
+  showStage();
+}
+function jolt(dx, dy, ms) {
+  if (!reduce) faces.animate([{ transform: `translate(${dx}px, ${dy}px) scale(1.03)` }, { transform: 'none' }], { duration: ms, easing: 'cubic-bezier(.2, .9, .3, 1)' });
+}
+
+if (box) {
+  let turn = 0;
+  box.addEventListener('beforeinput', (e) => {
+    if (!e.inputType?.startsWith('insert')) return;
     const r = stage.getBoundingClientRect();
-    spawn(r.left + r.width / 2 + (Math.random() - 0.5) * 60, r.bottom - 70, 5, { speed: 180, size: 3 });
-    sfx.key(combo);
-    const c = Math.round(combo);
-    if (c > 0 && c % 10 === 0) {
-      pop(pops, `COMBO ${c}!`, true, 50);
-      sfx.coins(4);
+    const spot = { x: r.left + r.width / 2, y: Math.max(80, r.top + r.height / 2) };
+    if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') {
+      e.preventDefault();
+      box.value = '';
+      pop(pops, 'CRUNCH!', 'big k5', 52, 40);
+      sfx('stamp');
+      setFace('peak', 600);
+      hit(1, spot);
+      return;
     }
-    raise(tierOf(combo));
-  }
-  if (box) box.addEventListener('beforeinput', (e) => {
-    if (e.inputType && e.inputType.startsWith('insert')) charge(1);
+    // the typed letter is stamped on the panel
+    const letter = [...(e.data || '')].pop();
+    turn++;
+    if (letter?.trim()) {
+      const p = pop(pops, letter, `key k${turn % 6}`, 22 + Math.random() * 62, 18 + Math.random() * 52);
+      p?.style.setProperty('--r', `${Math.round(Math.random() * 30 - 15)}deg`);
+    }
+    sfx('key', combo);
+    setFace('peak', 340);
+    jolt(0, 7, 130);
+    hit(1, spot);
+    const c = Math.round(combo);
+    if (c % 10 === 0) {
+      pop(pops, `${c} COMBO!`, 'big k0', 52, 34);
+      sfx('coins', 4);
+    }
   });
-  // a letter typed anywhere near the top goes to the arena
+  // a letter typed while the ARENA is on the screen goes to the input box
   addEventListener('keydown', (e) => {
     if (e.key === ' ' || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
-    const t = e.target;
-    if (t && (t.closest('input, textarea, button, a, select, summary, [contenteditable]'))) return;
-    if (box && stage.getBoundingClientRect().bottom > 100) box.focus({ preventScroll: true });
+    if (e.target.closest?.('input, textarea, button, a, select, summary, [contenteditable]')) return;
+    if (stage.getBoundingClientRect().bottom > 100) box.focus({ preventScroll: true });
   });
+}
 
-  // ── TAP RUSH: a tap on the arena pays, as in the app. Taps less than 1 s apart count up; each step multiplies
-  // what a tap is worth and makes the hit heavier (knock-back away from the finger, a flash, more sparks and
-  // coins, a bigger number, a fuller sound). With reduced motion only the number, the sound and the counter stay.
-  const RUSH = [
-    { at: 0, mult: 1, name: '' },
-    { at: 8, mult: 1.5, name: 'RUSH' },
-    { at: 20, mult: 2, name: 'BARRAGE' },
-    { at: 40, mult: 3, name: 'FEVER' },
-    { at: 70, mult: 4, name: 'OVERDRIVE' },
-    { at: 110, mult: 6, name: 'GOD HAND' },
-  ];
-  const rushStep = (n) => RUSH.reduce((s, r, i) => (n >= r.at ? i : s), 0);
-  const STEP_VAR = ['--ink', '--cyan', '--mint', '--red', '--gold'];
-  const stepColor = (s) => (s >= 5 ? `hsl(${Math.round((performance.now() / 4) % 360)},100%,66%)` : css(STEP_VAR[s]));
-  const rushEl = $('#rush');
-  const tapHint = $('.tap-hint');
-  const rush = { n: 0, at: 0, step: 0, voice: -1, shape: -1, hide: 0 };
-  function showRush() {
-    if (!rushEl) return;
-    const ja = lang === 'ja';
-    const st = RUSH[rush.step];
-    const next = RUSH[rush.step + 1];
-    rushEl.hidden = false;
-    rushEl.style.setProperty('--rc', stepColor(rush.step));
-    $('.rush-n', rushEl).textContent = ja ? `${rush.n} 連打` : `${rush.n} HITS`;
-    $('.rush-m', rushEl).textContent = `×${st.mult}${st.name ? ` ${st.name}` : ''}`;
-    $('.rush-next', rushEl).textContent = next ? (ja ? `${next.name} まであと ${next.at - rush.n}` : `${next.at - rush.n} to ${next.name}`) : 'MAX';
-    const bar = $('.rush-bar i', rushEl);
-    bar.style.animation = 'none';
-    void bar.offsetWidth;
-    bar.style.animation = '';
-    clearTimeout(rush.hide);
-    rush.hide = setTimeout(() => {
-      rushEl.hidden = true;
-      rush.step = 0;
-      if (tapHint) tapHint.hidden = false;
-    }, 1000);
+// ── TAP RUSH: taps less than 1 s apart count up; each step multiplies what a tap is worth, as in the app ──
+const RUSH = [
+  { at: 0, mult: 1, name: '' }, { at: 8, mult: 1.5, name: 'RUSH' }, { at: 20, mult: 2, name: 'BARRAGE' },
+  { at: 40, mult: 3, name: 'FEVER' }, { at: 70, mult: 4, name: 'OVERDRIVE' }, { at: 110, mult: 6, name: 'GOD HAND' },
+];
+const rushStep = (n) => RUSH.reduce((s, r, i) => (n >= r.at ? i : s), 0);
+const rushEl = $('#rush');
+const rush = { n: 0, at: 0, step: 0, voice: -1, hide: 0 };
+function showRush() {
+  const ja = lang === 'ja';
+  const st = RUSH[rush.step];
+  const next = RUSH[rush.step + 1];
+  rushEl.hidden = false;
+  put($('.rush-n', rushEl), ja ? `${rush.n} 連打` : `${rush.n} ${rush.n === 1 ? 'HIT' : 'HITS'}`);
+  put($('.rush-m', rushEl), `×${st.mult}${st.name ? ` ${st.name}` : ''}`);
+  put($('.rush-next', rushEl), !next ? 'MAX' : ja ? `${next.name} まで ${next.at - rush.n}` : `${next.at - rush.n} to ${next.name}`);
+  const bar = $('.rush-bar i', rushEl);
+  bar.style.animation = 'none';
+  void bar.offsetWidth;
+  bar.style.animation = '';
+  clearTimeout(rush.hide);
+  rush.hide = setTimeout(() => { rushEl.hidden = true; rush.step = 0; }, 1000);
+}
+function strike(ev) {
+  if (ev.button > 0) return;
+  const now = performance.now();
+  rush.n = now - rush.at <= 1000 ? rush.n + 1 : 1;
+  rush.at = now;
+  const s = rushStep(rush.n);
+  const up = s > rush.step;
+  rush.step = s;
+  const crit = Math.random() < 0.05;
+  const gain = Math.max(1, Math.round(2 * RUSH[s].mult * (crit ? 5 : 1)));
+  const r = stage.getBoundingClientRect();
+  const x = ev.clientX - r.left;
+  const y = ev.clientY - r.top;
+  if (!reduce) {
+    const b = document.createElement('i');
+    b.className = 'burst';
+    b.style.left = `${x}px`;
+    b.style.top = `${y}px`;
+    pops.append(b);
+    setTimeout(() => b.remove(), 300);
+    const p = pop(pops, crit ? `CRIT +${gain}` : `+${gain}`, crit ? 'crit k5' : `k${rush.n % 5}`, Math.min(Math.max(x, 60), r.width - 60), Math.max(40, y - 24), 'px');
+    if (!crit) p.style.fontSize = `${(26 + s * 6) / 16}rem`;
+    spawn(ev.clientX, ev.clientY, 5 + s * 3 + (crit ? 10 : 0), { speed: 240 + s * 50 });
+    const k = crit ? 16 : 6 + s * 3;
+    jolt(-((x / r.width) * 2 - 1) * k, -((y / r.height) * 2 - 1) * k, 120 + s * 25);
   }
-  function hitAt(x, y, text, s, col, crit) {
-    const p = document.createElement('span');
-    p.className = crit ? 'pop hitn crit' : 'pop hitn';
-    p.textContent = text;
-    // kept inside the arena: the number is centred on its x, so it stays clear of the edges
-    const half = Math.min(90, pops.clientWidth / 2 - 4);
-    p.style.left = `${Math.min(Math.max(x, half), pops.clientWidth - half)}px`;
-    p.style.top = `${Math.max(16, y - 18)}px`;
-    p.style.fontSize = `${Math.min(18 + s * 4 + (crit ? 8 : 0), pops.clientWidth / 9)}px`;
-    p.style.color = col;
-    p.style.textShadow = `0 0 10px ${col}`;
-    pops.appendChild(p);
-    setTimeout(() => p.remove(), 950);
-    // the flash: three shapes, never the same twice in a row
-    let shape = Math.floor(Math.random() * 3);
-    if (shape === rush.shape) shape = (shape + 1) % 3;
-    rush.shape = shape;
-    const f = document.createElement('i');
-    f.className = `hit h${shape}`;
-    const size = 34 + s * 12 + (crit ? 30 : 0);
-    f.style.cssText = `left:${x}px;top:${y}px;width:${size}px;height:${size}px;--hc:${col}`;
-    pops.appendChild(f);
-    setTimeout(() => f.remove(), 420);
+  rush.voice = (rush.voice + 1 + Math.floor(Math.random() * 2)) % 3;
+  sfx('tap', rush.n, s, crit, rush.voice);
+  setFace('peak', 380);
+  if (up) {
+    pop(pops, `${RUSH[s].name}!`, 'big k0', 52, 36);
+    sfx('coins', 4 + s * 2);
+    if (s === 5) showCut('peak', 'GOD HAND!');
   }
-  function strike(ev) {
-    if (ev.button > 0) return;
-    const now = performance.now();
-    rush.n = now - rush.at <= 1000 ? rush.n + 1 : 1;
-    rush.at = now;
-    const s = rushStep(rush.n);
-    const up = s > rush.step;
-    rush.step = s;
-    const crit = Math.random() < 0.05;
-    const gain = Math.max(1, Math.round(2 * RUSH[s].mult * (crit ? 5 : 1)));
-    addCombo(1, now);
-    power += gain;
-    if (tapHint) tapHint.hidden = true;
-    const r = stage.getBoundingClientRect();
-    const x = ev.clientX - r.left;
-    const y = ev.clientY - r.top;
-    const col = crit ? css('--gold') : stepColor(s);
-    if (!reduce) hitAt(x, y, crit ? `CRIT +${gain}` : `+${gain}`, s, col, crit);
-    let voice = Math.floor(Math.random() * 3);
-    if (voice === rush.voice) voice = (voice + 1) % 3;
-    rush.voice = voice;
-    sfx.tap(rush.n, s, crit, voice);
-    if (!reduce) {
-      spawn(ev.clientX, ev.clientY, 6 + s * 4 + (crit ? 10 : 0), { colors: [col, css('--ink')], speed: 200 + s * 50, size: 3 + s * 0.4 });
-      // the stage is knocked back, away from where the finger landed
-      const k = crit ? 12 : 3 + s * 1.6;
-      const dx = ((x - r.width / 2) / r.width) * 2;
-      const dy = ((y - r.height / 2) / r.height) * 2;
-      stage.animate([{ transform: `translate(${(-dx * k).toFixed(1)}px, ${(-dy * k).toFixed(1)}px)` }, { transform: 'none' }], { duration: 110 + s * 25, easing: 'cubic-bezier(.2, .9, .3, 1)' });
-    }
-    if (anim.name !== 'attack' || now - anim.t0 > 180) play('attack');
-    if (up) {
-      pop(pops, `${RUSH[s].name} ×${RUSH[s].mult}`, true, 50);
-      sfx.coins(4 + s * 2);
-      if (s >= 3 && !reduce) {
-        document.body.classList.remove('shake');
-        void document.body.offsetWidth;
-        document.body.classList.add('shake');
-      }
-      if (s === 5) showCut('cutin-peak', 'GOD HAND!');
-    }
-    showRush();
-    raise(tierOf(combo));
-  }
-  if (stage) {
-    for (let i = 0; i < 30; i++) {
-      const dot = document.createElement('i');
-      dot.style.left = Math.random() * 100 + '%';
-      dot.style.top = 58 + Math.random() * 41 + '%';
-      dot.style.animationDelay = -Math.random() * 4 + 's';
-      $('.motes').append(dot);
-    }
-    // Scrolling a phone cancels the pointer before release. Only score taps.
-    stage.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'touch') strike(e); });
-    stage.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch') strike(e); });
-    stage.addEventListener('click', (e) => {
-      if (e.detail) return;
+  showRush();
+  hit(1, { x: ev.clientX, y: ev.clientY });
+}
+if (stage) {
+  // scrolling a phone cancels the pointer before release, so touches count on release
+  const count = (e) => { if ((e.type === 'pointerup') === (e.pointerType === 'touch')) strike(e); };
+  for (const type of ['pointerdown', 'pointerup']) {
+    stage.addEventListener(type, count);
+    // while the new colours spread (a view transition), the browser sends every press to <html>: pass it on
+    addEventListener(type, (e) => {
+      if (e.target !== root) return;
       const r = stage.getBoundingClientRect();
-      strike({ clientX: r.left + r.width / 2, clientY: r.top + r.height * .6 });
+      if (e.clientX > r.left && e.clientX < r.right && e.clientY > Math.max(r.top, 64) && e.clientY < r.bottom) count(e);
     });
-    // iPhone: a quick second tap must not zoom (touch-action covers most browsers; this covers the rest)
-    let lastEnd = 0;
-    stage.addEventListener(
-      'touchend',
-      (e) => {
-        // A swipe already owned by the browser must finish as a scroll.
-        if (!e.cancelable) {
-          lastEnd = 0;
-          return;
-        }
-        const now = performance.now();
-        if (lastEnd && now - lastEnd < 350) e.preventDefault();
-        lastEnd = now;
-      },
-      { passive: false },
-    );
   }
+  stage.addEventListener('click', (e) => {
+    if (e.detail) return; // the keyboard only
+    const r = stage.getBoundingClientRect();
+    strike({ clientX: r.left + r.width / 2, clientY: r.top + r.height * 0.5 });
+  });
+  // iPhone: a quick second tap must not zoom
+  let lastEnd = 0;
+  stage.addEventListener('touchend', (e) => {
+    if (!e.cancelable) { lastEnd = 0; return; }
+    const now = performance.now();
+    if (lastEnd && now - lastEnd < 350) e.preventDefault();
+    lastEnd = now;
+  }, { passive: false });
+  new IntersectionObserver(([e]) => stage.classList.toggle('offscreen', !e.isIntersecting)).observe(stage);
+}
 
-  // Keep even a tall first viewport monochrome. Unlock the first palette
-  // while the harbour is still visible, then follow the reader's progress.
-  if (hero) {
-    const floors = $$('[data-floor]');
-    const progress = () => {
-      if (tier >= 6) return;
-      const y = scrollY;
-      if (y < 96) return;
-      const line = Math.min(innerHeight * .66, 620);
-      let floor = 1;
-      for (const section of floors) {
-        if (section.getBoundingClientRect().top > line) break;
-        floor = +section.dataset.floor;
-      }
-      raise(floor, false);
-    };
-    addEventListener('scroll', progress, { passive: true });
-    addEventListener('resize', progress);
-    progress();
-  }
+// reading on raises the colour too, one stage per chapter
+if (hero) {
+  new IntersectionObserver(([e]) => { root.classList.toggle('past-hero', !e.isIntersecting); wake(); }, { rootMargin: '-40% 0px 0px' }).observe(hero);
+  const floors = $$('[data-floor]');
+  const progress = () => {
+    if (tier >= 6) return;
+    const line = innerHeight * 0.6;
+    let floor = 0;
+    for (const s of floors) {
+      if (s.getBoundingClientRect().top > line) break;
+      floor = +s.dataset.floor;
+    }
+    raise(floor, false);
+  };
+  addEventListener('scroll', progress, { passive: true });
+  addEventListener('resize', progress);
+  progress();
+}
 
-  // ── the boss fight ────────────────────────────────────────────────────
-  const BOSSES = [
-    {
-      name: 'SHELL DRAGON', tool: 'run_command', cmd: '$ npm test', risk: 'medium', shape: 'dragon',
-      line: { en: 'Runs the tests named by the test script in package.json.', ja: 'package.json の test スクリプトで、テストを動かす。' },
-    },
-    {
-      name: 'CODE GOLEM', tool: 'write_file', cmd: 'src/login.ts  +42 −3', risk: 'medium', shape: 'golem',
-      hint: { en: 'Updates the login form to check for empty input.', ja: 'ログインフォームに空欄のチェックを追加する。' },
-    },
-    {
-      name: 'RELIC WARDEN', tool: 'github/search_repositories', cmd: '{ "query": "crunch code" }', risk: 'medium', shape: 'warden',
-      hint: { en: 'Searches public repositories on GitHub.', ja: 'GitHub の公開リポジトリを検索する。' },
-    },
-    {
-      name: 'SHELL DRAGON', tool: 'run_command', cmd: '$ rm -rf node_modules && npm ci', risk: 'high', shape: 'dragon',
-      line: { en: 'Deletes node_modules, then installs the exact versions in package-lock.json again.', ja: 'node_modules を消して、package-lock.json に書かれた版で入れ直す。' },
-    },
-  ];
-  // a command's boss gets one line on what it does, a moment after it opens (the app's backstage model)
-  const bossLine = $('#boss-line');
-  let lineTimer = 0;
-  let lineShown = false;
-  function showLine() {
-    if (!bossLine) return;
-    const b = BOSSES[bi];
-    const pending = !!b.line && !lineShown;
-    bossLine.classList.toggle('pending', pending);
-    bossLine.lastElementChild.textContent = pending ? tr('boss.writing') : (b.line || b.hint)[lang];
+// run a demo only while it is on the screen
+const watch = (el, fn) => new IntersectionObserver(([e]) => fn(e.isIntersecting), { threshold: 0.25 }).observe(el);
+// arrow keys inside a radio group or a tab list
+function arrows(group, choose) {
+  group.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const all = $$('button', group);
+    const next = all[(all.indexOf(document.activeElement) + step + all.length) % all.length];
+    next.focus();
+    choose(next);
+  });
+  group.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) choose(b);
+  });
+}
+
+// ── the boss fight ────────────────────────────────────────────────────
+const BOSSES = [
+  { name: 'SHELL DRAGON', tool: 'run_command', cmd: '$ npm test', risk: 'medium', shape: 'dragon', wait: true,
+    line: { en: 'Runs the tests named by the test script in package.json.', ja: 'package.json の test スクリプトでテストを実行する。' } },
+  { name: 'CODE GOLEM', tool: 'write_file', cmd: 'src/login.ts  +42 −3', risk: 'medium', shape: 'golem',
+    line: { en: 'Adds a check for empty input to the login form.', ja: 'ログインフォームに空欄チェックを追加する。' } },
+  { name: 'RELIC WARDEN', tool: 'github/search_repositories', cmd: '{ "query": "crunch code" }', risk: 'medium', shape: 'warden',
+    line: { en: 'Searches public repositories on GitHub.', ja: 'GitHub の公開リポジトリを検索する。' } },
+  { name: 'SHELL DRAGON', tool: 'run_command', cmd: '$ rm -rf node_modules && npm ci', risk: 'high', shape: 'dragon', wait: true,
+    line: { en: 'Deletes node_modules, then installs the versions in package-lock.json again.', ja: 'node_modules を削除して、package-lock.json のバージョンで入れ直す。' } },
+];
+const bcv = $('#bosscv');
+const bg = bcv?.getContext('2d');
+let bi = 0;
+let enc = { state: 'wait', at: 0 };
+let bossSeen = false;
+let writing = false;
+let writeTimer = 0;
+function showLine() {
+  if (!bcv) return;
+  const el = $('#boss-line');
+  el.classList.toggle('pending', writing);
+  put(el, writing ? tr('boss.writing') : BOSSES[bi].line[lang]);
+}
+onLang.push(showLine);
+const cache = new Map();
+function tile(name, skin) {
+  const key = name + skin;
+  if (cache.has(key)) return cache.get(key);
+  const [d, s, m, p, a, e] = SKINS[skin];
+  const inks = { d, s, m, p, a, e, '#': '#070b19', x: '#1b112c', w: '#fffbe3', y: '#ffe26d', g: '#ffa136' };
+  const rows = TILES[name];
+  const image = document.createElement('canvas');
+  image.width = rows[0].length;
+  image.height = rows.length;
+  const ctx = image.getContext('2d');
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      if (!inks[row[x]]) continue;
+      ctx.fillStyle = inks[row[x]];
+      ctx.fillRect(x, y, 1, 1);
+    }
+  });
+  cache.set(key, image);
+  return image;
+}
+let bossW = 0;
+let bossH = 0;
+function sizeBoss() {
+  if (!bcv) return;
+  const d = Math.min(2, window.devicePixelRatio || 1);
+  bossW = bcv.clientWidth;
+  bossH = bcv.clientHeight;
+  bcv.width = Math.max(1, bossW * d);
+  bcv.height = Math.max(1, bossH * d);
+  bg.setTransform(d, 0, 0, d, 0, 0);
+  wake();
+}
+sizeBoss();
+addEventListener('resize', sizeBoss);
+function drawEnemy(b, t) {
+  const skin = b.risk === 'high' ? 'elder' : b.shape;
+  const step = Math.max(1, Math.floor(Math.min(bossW / 60, (bossH - 20) / 31)));
+  const bounce = Math.round(Math.sin(t * (skin === 'elder' ? 5 : 3)) * 1.5);
+  const flap = Math.round(Math.sin(t * 4) * 2);
+  const layer = (name, x, y) => {
+    const img = tile(name, skin);
+    bg.drawImage(img, x * step, (y + bounce) * step, img.width * step, img.height * step);
+  };
+  bg.imageSmoothingEnabled = false;
+  for (let i = 0; i < 2; i++) {
+    if (b.shape === 'dragon') layer('wing', -25, -7 + flap);
+    if (b.shape === 'golem') layer('armor', -22, -7 - flap);
+    layer(b.shape, -TILES[b.shape][0].length, -Math.floor(TILES[b.shape].length / 2));
+    bg.scale(-1, 1);
   }
-  onLang.push(showLine);
-  const bcv = $('#bosscv');
-  const bg = bcv ? bcv.getContext('2d') : null;
-  const bossPops = $('#bosspops');
+  if (b.shape === 'warden') {
+    for (let i = 0; i < 6; i++) {
+      const angle = t * 1.3 + (i * Math.PI) / 3;
+      const px = Math.round(Math.cos(angle) * 21) * step;
+      const py = Math.round(Math.sin(angle) * 12) * step;
+      bg.fillStyle = '#070b19';
+      bg.fillRect(px - 3, py - 3, step + 6, step + 6);
+      bg.fillStyle = i % 2 ? '#b093ff' : '#68fff3';
+      bg.fillRect(px, py, step, step);
+    }
+  }
+}
+function drawBoss(now) {
+  if (!bossW) return;
+  const b = BOSSES[bi];
+  const t = reduce ? 0 : now / 1000;
+  const since = (now - enc.at) / 1000;
+  const cx = Math.round(bossW / 2);
+  const cy = Math.round(bossH * 0.47);
+  bg.clearRect(0, 0, bossW, bossH);
+  const body = (dx, dy, k) => {
+    bg.save();
+    bg.translate(cx + dx, cy + dy);
+    bg.scale(k, k);
+    drawEnemy(b, t);
+    bg.restore();
+  };
+  if (reduce) {
+    bg.globalAlpha = enc.state === 'wait' ? 1 : 0.2;
+    body(0, 0, 1);
+  } else if (enc.state === 'parry') {
+    // cut along a slant: the halves slide apart
+    const go = Math.max(0, since - 0.12);
+    bg.globalAlpha = Math.max(0, 1 - go / 0.8);
+    for (const side of [-1, 1]) {
+      bg.save();
+      bg.translate(side * go * 130, side * go * 60);
+      bg.beginPath();
+      bg.moveTo(cx + bossH * 0.45, -bossH);
+      bg.lineTo(cx - bossH * 0.45, bossH * 2);
+      bg.lineTo(cx + side * bossW, bossH * 2);
+      bg.lineTo(cx + side * bossW, -bossH);
+      bg.closePath();
+      bg.clip();
+      body(0, 0, 1);
+      bg.restore();
+    }
+    const cut = Math.max(0, 1 - since / 0.34);
+    bg.globalAlpha = 1;
+    if (cut > 0) {
+      const w = 26 * cut;
+      bg.fillStyle = '#fff';
+      bg.strokeStyle = '#0b0b0e';
+      bg.lineWidth = 4;
+      bg.beginPath();
+      bg.moveTo(cx + bossH * 0.4, -20);
+      bg.lineTo(cx + w, bossH / 2 + w * 0.3);
+      bg.lineTo(cx - bossH * 0.4, bossH + 20);
+      bg.lineTo(cx - w, bossH / 2 - w * 0.3);
+      bg.closePath();
+      bg.fill();
+      bg.stroke();
+    }
+  } else if (enc.state === 'dodge') {
+    // it lunges past
+    const k = Math.min(1, since / 0.5);
+    bg.globalAlpha = 1 - k;
+    body(-k * bossW * 0.5, k * 30, 1 + k * 0.9);
+  } else {
+    body(0, 0, Math.min(1, 0.2 + since / 0.22));
+  }
+  bg.globalAlpha = 1;
+}
+if (bcv) {
   const buttons = $('.appr-b');
-  let bi = 0;
-  let enc = { state: 'wait', at: 0 };
-  function sizeBoss() {
-    if (!bcv) return;
-    const r = bcv.getBoundingClientRect();
-    const d = Math.min(2, window.devicePixelRatio || 1);
-    bcv.width = Math.max(1, r.width * d);
-    bcv.height = Math.max(1, r.height * d);
-    bg.setTransform(d, 0, 0, d, 0, 0);
-    wake();
-  }
-  sizeBoss();
-  addEventListener('resize', sizeBoss);
-  function showBoss() {
-    if (!bcv) return;
+  const decision = $('#decision');
+  const showBoss = () => {
     const b = BOSSES[bi];
-    const decision = $('#decision');
     delete decision.dataset.i18n;
-    decision.textContent = '';
-    $('#boss-name').textContent = b.name;
-    $('#boss-title').textContent = b.tool;
-    $('#boss-cmd').textContent = b.cmd;
-    $('#boss-risk').textContent = `RISK ${b.risk.toUpperCase()}`;
+    put(decision, '');
+    put($('#boss-name'), b.name);
+    put($('#boss-title'), b.tool);
+    put($('#boss-cmd'), b.cmd);
+    put($('#boss-risk'), `RISK ${b.risk.toUpperCase()}`);
+    $('#boss-risk').classList.toggle('high', b.risk === 'high');
     enc = { state: 'wait', at: performance.now() };
     buttons.removeAttribute('aria-busy');
-    clearTimeout(lineTimer);
-    lineShown = false;
+    // a command gets its description a moment after the boss appears, as in the app
+    clearTimeout(writeTimer);
+    writing = !!b.wait;
+    if (writing) writeTimer = setTimeout(() => { writing = false; showLine(); }, 1500);
     showLine();
     wake();
-    if (b.line) lineTimer = setTimeout(() => {
-      lineShown = true;
-      showLine();
-    }, 1800);
-  }
-  // Each tile is one half of a sprite, from the outer edge to the centre.
-  // Render the mirrored pairs once, then move the layers in whole pixels.
-  const tiles = {
-    dragon: [
-      '#...........',
-      '#w#.........',
-      '#wy#.......#',
-      '#gyw#.....#a',
-      '.#gyw#...#ap',
-      '.#wgyw###apm',
-      '..#ygyw#apmm',
-      '...#dygspmms',
-      '##..#dsmmmsx',
-      '#a###spmmmsm',
-      '.#pmmpsppmmm',
-      '..#asmsxsspm',
-      '...#ss#ex#ss',
-      '..#pms#ew##s',
-      '.#pmsxs#ew##',
-      '..##sxss##sp',
-      '....##s##myy',
-      '.....#smmd#y',
-      '....#smpmmmd',
-      '....#s##xmss',
-      '.....#wg####',
-      '....#x#y#x#s',
-      '....#s###xxx',
-      '.....#sms#ww',
-      '......#mms##',
-      '.......#ssmm',
-      '........####',
-    ],
-    wing: [
-      '..............##',
-      '............##ap',
-      '..........##apmm',
-      '........##apmmms',
-      '......##apmmmsss',
-      '....##apmmsssxx#',
-      '..##apmssxx##xx#',
-      '..#pmsxx###ss#xs',
-      '.#pmsx##xsxxss#x',
-      '.#msx#xxssxxxss#',
-      '.#ms#xxssxxxxssx',
-      '#ps#xxssxx##xssx',
-      '#ps#xssxx#..##sx',
-      '#ms#ssx##.....#x',
-      '#ms##x#........#',
-      '#sx..#..........',
-      '##..............',
-    ],
-    golem: [
-      '.......####',
-      '.....##ppaa',
-      '....#ppammg',
-      '...#pamsmsd',
-      '..##msx##sg',
-      '..#pm##ss#x',
-      '.#pm#gaas#s',
-      '.#pm#ypps#m',
-      '.#mm##ms##s',
-      '##ssms##ssm',
-      '#pm#ssssmss',
-      '#ps#xxmmmss',
-      '#sm#####xxx',
-      '#sm##eee###',
-      '#ss#xewweee',
-      '.#x#xxeeee#',
-      '.#ms#######',
-      '..#smmppmpm',
-      '..#dsm#x#mm',
-      '...#ss#x#sm',
-      '....#s#x#xs',
-      '.....##x#xx',
-      '.......####',
-    ],
-    armor: [
-      '......####',
-      '....##paam',
-      '...#papmmm',
-      '..#pmmsxss',
-      '.#pmx#####',
-      '#pmx#mmssx',
-      '#ss#mmssxx',
-      '###mmsxx##',
-      '..#sxx##..',
-      '...###....',
-      '........##',
-      '.....###pp',
-      '....#pps#p',
-      '...#ps#pm#',
-      '...#m#ps#x',
-      '...#s#ms#x',
-      '....#x#x#x',
-      '.....#####',
-    ],
-    warden: [
-      '.............#',
-      '............#w',
-      '...........#wy',
-      '..........#ygs',
-      '....##...#ggsd',
-      '....#p###sssmm',
-      '....#apmm#pmmd',
-      '.#..#pmm#ammsx',
-      '.#p#.smpmmsx##',
-      '..#am#msxx##ss',
-      '..#ppmsx##xsss',
-      '...#mxx#xssspm',
-      '...#xx##xspmm#',
-      '..#ms#xx##s#ew',
-      '..#ps#xx##s#we',
-      '..#ps#xxxss#ee',
-      '.#pms#xxxxsx##',
-      '.#ms##xxxxx#my',
-      '#pms##mxxxx#pm',
-      '#ms#.##sxxxx#s',
-      '#s#.##m#sxxx##',
-      '.#.#pmm##sxx##',
-      '..#psmsxs#sx#s',
-      '.#pmss###ss#sm',
-      '.#ms#xps#xssmp',
-      '#ms#.#ms#xgsyw',
-      '#s#...#sx#sspm',
-      '.#.....##.#msx',
-      '..........##ss',
-      '............##',
-    ],
   };
-  const skins = {
-    dragon: ['#601e51', '#b12458', '#ef3965', '#ff786f', '#ffb774', '#83fff6'],
-    golem: ['#50254c', '#98503b', '#ce7438', '#ffa949', '#ffda87', '#61ebff'],
-    warden: ['#29184f', '#522ba0', '#8651e5', '#b093ff', '#ece1ff', '#68fff3'],
-    elder: ['#561331', '#97173e', '#db1d48', '#f73250', '#ff7463', '#ffbf40'],
-  };
-  const cache = new Map();
-  function tile(name, skin) {
-    const key = name + skin;
-    if (cache.has(key)) return cache.get(key);
-    const [d, s, m, p, a, e] = skins[skin];
-    const inks = { d, s, m, p, a, e, '#': '#070b19', x: '#1b112c', w: '#fffbe3', y: '#ffe26d', g: '#ffa136' };
-    const rows = tiles[name];
-    const image = document.createElement('canvas');
-    image.width = rows[0].length;
-    image.height = rows.length;
-    const ctx = image.getContext('2d');
-    rows.forEach((row, y) => {
-      for (let x = 0; x < row.length; x++) {
-        if (!inks[row[x]]) continue;
-        ctx.fillStyle = inks[row[x]];
-        ctx.fillRect(x, y, 1, 1);
-      }
-    });
-    cache.set(key, image);
-    return image;
-  }
-  function drawEnemy(b, W, H, t) {
-    const skin = b.risk === 'high' ? 'elder' : b.shape;
-    const step = Math.max(1, Math.floor(Math.min(W / 57, (H - 34) / 30)));
-    const bounce = Math.round(Math.sin(t * (skin === 'elder' ? 5 : 3)) * 1.5);
-    const flap = Math.round(Math.sin(t * 4) * 2);
-    const layer = (name, x, y) => {
-      const img = tile(name, skin);
-      bg.drawImage(img, x * step, (y + bounce) * step, img.width * step, img.height * step);
-    };
-    bg.imageSmoothingEnabled = false;
-    for (let i = 0; i < 2; i++) {
-      if (b.shape === 'dragon') layer('wing', -25, -7 + flap);
-      if (b.shape === 'golem') layer('armor', -22, -7 - flap);
-      layer(b.shape, -tiles[b.shape][0].length, -Math.floor(tiles[b.shape].length / 2));
-      bg.scale(-1, 1);
-    }
-    if (b.shape === 'warden') {
-      for (let i = 0; i < 6; i++) {
-        const angle = t * 1.3 + i * Math.PI / 3;
-        bg.fillStyle = i % 2 ? '#b093ff' : '#68fff3';
-        bg.fillRect(Math.round(Math.cos(angle) * 21) * step, Math.round(Math.sin(angle) * 12) * step, step, step);
-      }
-    }
-  }
-  function drawBoss(now) {
-    if (!bcv) return;
-    const r = bcv.getBoundingClientRect();
-    const W = r.width;
-    const H = r.height;
-    if (!W) return;
-    const b = BOSSES[bi];
-    const t = reduce ? 0 : now / 1000;
-    bg.clearRect(0, 0, W, H);
-    const beat = (Math.sin(t * 4) + 1) / 2;
-    const vg = bg.createRadialGradient(W / 2, H / 2, H * 0.2, W / 2, H / 2, W * 0.7);
-    vg.addColorStop(0, 'rgba(0,0,0,0)');
-    vg.addColorStop(1, `rgba(255,59,92,${(tier >= 2 ? 0.12 : 0.04) + beat * 0.1})`);
-    bg.fillStyle = vg;
-    bg.fillRect(0, 0, W, H);
-    const since = (now - enc.at) / 1000;
-    let k = 1;
-    let dx = 0;
-    let dy = 0;
-    let alpha = 1;
-    if (reduce) {
-      alpha = enc.state === 'wait' ? 1 : 0.2;
-    } else if (enc.state === 'parry') {
-      k = 1 - Math.min(1, since / 0.6) * 0.45;
-      dy = -Math.min(1, since / 0.4) * 30;
-      alpha = Math.max(0, 1 - since / 1.1);
-    } else if (enc.state === 'dodge') {
-      dx = Math.sin(Math.min(1, since / 0.25) * Math.PI) * -50;
-      alpha = Math.max(0, 1 - since / 1.2);
-    } else {
-      k = Math.min(1, since / 0.35);
-    }
-    bg.save();
-    bg.globalAlpha = alpha;
-    bg.translate(Math.round(W / 2 + dx), Math.round(H * .45 + dy));
-    bg.scale(k, k);
-    bg.shadowColor = b.risk === 'high' ? css('--red') : skins[b.shape][2];
-    bg.shadowBlur = 10 + 15 * parseFloat(css('--glow') || 0);
-    drawEnemy(b, W, H, t);
-    bg.restore();
-    if (!reduce && enc.state === 'dodge' && since < 0.5) {
-      bg.strokeStyle = css('--cyan');
-      bg.lineWidth = 5;
-      for (let i = 0; i < 3; i++) {
-        const kk = Math.min(1, Math.max(0, (since - i * 0.04) / 0.22));
-        bg.globalAlpha = 1 - kk;
-        bg.beginPath();
-        bg.moveTo(W * 0.12 + i * 16, H * 0.2 + i * 12);
-        bg.quadraticCurveTo(W * 0.5, H * 0.95, W * (0.12 + 0.76 * kk) + i * 16, H * 0.55 + i * 12);
-        bg.stroke();
-      }
-      bg.globalAlpha = 1;
-    }
-  }
-  if (buttons) buttons.addEventListener('click', (e) => {
+  buttons.addEventListener('click', (e) => {
     const btn = e.target.closest('.ab');
     if (!btn || enc.state !== 'wait') return;
     const d = btn.dataset.d;
     buttons.setAttribute('aria-busy', 'true');
-    const decision = $('#decision');
-    decision.dataset.i18n = d === 'deny' ? 'boss.denied' : d === 'always' ? 'boss.trusted' : 'boss.allowed';
-    put(decision, tr(decision.dataset.i18n));
-    clearTimeout(lineTimer); // answered first: the line is not written
+    say(decision, d === 'deny' ? 'boss.denied' : d === 'always' ? 'boss.trusted' : 'boss.allowed');
+    clearTimeout(writeTimer);
     enc = { state: d === 'deny' ? 'dodge' : 'parry', at: performance.now() };
     const r = bcv.getBoundingClientRect();
+    const at = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     if (d === 'deny') {
-      pop(bossPops, 'DODGE!', true, 50);
-      sfx.dodge();
-      spawn(r.left + r.width / 2, r.top + r.height / 2, 14, { colors: [css('--cyan'), css('--ink')], speed: 260 });
+      pop($('#bosspops'), 'DODGE!', 'big k1', 50, 40);
+      sfx('dodge');
     } else {
-      pop(bossPops, d === 'always' ? 'TRUSTED PARRY!' : 'PARRY!', true, 50);
-      sfx.parry();
-      spawn(r.left + r.width / 2, r.top + r.height / 2, 40, { colors: [css('--lemon'), '#fff', css('--acc')], speed: 380 });
-      spawn(r.left + r.width / 2, r.top + r.height / 2, 10, { colors: [css('--gold')], speed: 260, kind: 'coin', size: 7 });
-      if (!reduce) {
-        document.body.classList.remove('shake');
-        void document.body.offsetWidth;
-        document.body.classList.add('shake');
-      }
+      pop($('#bosspops'), 'PARRY!', 'big k0', 50, 40);
+      sfx('parry');
+      spawn(at.x, at.y, 34, { speed: 420, size: 9 });
+      if (!reduce) $('.boss-koma').animate([{ transform: 'translate(-9px, 5px)' }, { transform: 'translate(8px, -4px)' }, { transform: 'none' }], { duration: 190 });
     }
-    addCombo(6);
-    raise(Math.max(tierOf(combo), 1));
+    hit(6, at);
     setTimeout(() => {
       bi = (bi + 1) % BOSSES.length;
       showBoss();
-      sfx.boss();
+      if (bossSeen) sfx('boss');
     }, 1300);
   });
-  if (buttons) buttons.addEventListener('keydown', (e) => {
+  buttons.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' || (e.key === 'Enter' && e.shiftKey)) {
       e.preventDefault();
       $(e.key === 'Escape' ? '.dodge' : '[data-d="always"]', buttons).click();
     }
   });
+  new IntersectionObserver(([e]) => { bossSeen = e.isIntersecting; if (bossSeen) wake(); }).observe(bcv);
   showBoss();
+}
 
-  // ── GameMaster's chat: a card answered there, as in the app ───────────
-  const gmc = $('#gmc');
-  if (gmc) {
-    const st = $('#gmc-st');
-    let gmTimer = 0;
-    const opener = $('[data-d="open"]', gmc);
-    const log = document.createElement('p');
-    log.hidden = true;
-    log.className = 'gm-sample';
-    log.dataset.i18n = 'gm.log';
-    $('.gmc-b').before(log);
-    const setState = (state, key) => {
-      gmc.dataset.state = state;
-      for (const btn of $$('.ab', gmc)) btn.setAttribute('aria-disabled', String(state === 'allow' || state === 'deny'));
-      st.dataset.i18n = key;
-      st.textContent = tr(key);
-    };
-    gmc.addEventListener('click', (e) => {
-      const btn = e.target.closest('.ab');
-      if (!btn || !['open', 'wait'].includes(gmc.dataset.state)) return;
-      if (btn === opener || !log.hidden) {
-        log.hidden = !log.hidden;
-        const label = $('b', opener);
-        label.dataset.i18n = log.hidden ? 'gm.open' : 'gm.close';
-        label.textContent = tr(label.dataset.i18n);
-        opener.setAttribute('aria-expanded', String(!log.hidden));
-        if (btn === opener) {
-          setState(log.hidden ? 'wait' : 'open', log.hidden ? 'gm.wait' : 'gm.opened');
-          return;
+// ── the four permission modes ─────────────────────────────────────────
+const modeEl = $('#mode');
+if (modeEl) {
+  // rows: edit a file, run a command, a risky command, your own prohibition
+  const RULES = { read: ['no', 'no', 'no', 'no'], ask: ['boss', 'boss', 'boss', 'warn'], auto: ['go', 'go', 'boss', 'warn'], full: ['go', 'go', 'go', 'warn'] };
+  const MARK = { no: 'cross', boss: 'skull', go: 'check', warn: 'lock' };
+  let mode = 'ask';
+  const show = () => {
+    $$('button', modeEl).forEach((b) => {
+      b.setAttribute('aria-checked', String(b.dataset.m === mode));
+      b.tabIndex = b.dataset.m === mode ? 0 : -1;
+    });
+    $$('#matrix dd').forEach((dd, i) => {
+      const r = RULES[mode][i];
+      dd.dataset.r = r;
+      const words = document.createElement('span');
+      words.textContent = tr(`mode.${r}`);
+      dd.replaceChildren(icon(MARK[r]), words);
+    });
+  };
+  arrows(modeEl, (b) => { mode = b.dataset.m; show(); sfx('stamp'); });
+  onLang.push(show);
+}
+
+// ── the PARTY lever ───────────────────────────────────────────────────
+const lever = $('#lever');
+let party = 'swarm';
+const labPart = {};
+if (lever) {
+  const choose = (b, user = true) => {
+    party = b.dataset.p;
+    lever.dataset.at = party;
+    for (const t of $$('button', lever)) {
+      const on = t === b;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      const pane = $(`#p-${t.dataset.p}`);
+      pane.hidden = !on;
+      if (on && user) replay(pane, 'in');
+    }
+    if (user) sfx('stamp');
+    if (party === 'lab') labPart.start?.();
+  };
+  arrows(lever, choose);
+  choose($(`[data-p="${party}"]`, lever), false);
+}
+
+// SWARM: ten operations on one board. The kernel refuses one of them (t2 waits for t1).
+const swarm = $('#swarm');
+if (swarm) {
+  const FILES = { t1: 'read', t2: 'src/login.ts', t3: 'test/login.test.ts', t4: 'README.md' };
+  const STEPS = [
+    { who: 'A', post: true }, { who: 'A', t: 't1', to: 'doing' }, { who: 'B', t: 't4', to: 'doing' }, { who: 'C', t: 't2', no: true },
+    { who: 'A', t: 't1', to: 'done' }, { who: 'C', t: 't2', to: 'doing' }, { who: 'B', t: 't4', to: 'done' }, { who: 'C', t: 't2', to: 'done' },
+    { who: 'B', t: 't3', to: 'doing' }, { who: 'B', t: 't3', to: 'done' },
+  ];
+  const verdict = $('#verdict');
+  let step = -1;
+  let tasks = {};
+  let timer = 0;
+  const draw = (fresh = true) => {
+    const s = STEPS[step];
+    for (const lane of $$('[data-lane]', swarm)) {
+      lane.replaceChildren(...Object.entries(tasks).filter(([, v]) => v.lane === lane.dataset.lane).map(([id, v]) => {
+        const li = document.createElement('li');
+        li.className = `card${fresh && s.t === id ? (s.no ? ' nope' : ' fresh') : ''}`;
+        const name = document.createElement('span');
+        name.textContent = `${id} ${tr(`swarm.${id}`)}`;
+        const file = document.createElement('small');
+        file.textContent = FILES[id];
+        li.append(name, file);
+        if (v.who) {
+          const who = document.createElement('b');
+          who.className = 'who';
+          who.textContent = v.who;
+          li.dataset.a = v.who;
+          li.append(who);
+        }
+        return li;
+      }));
+    }
+    $$('.crew span', swarm).forEach((c) => c.classList.toggle('act', c.dataset.a === s.who));
+    put($('span', verdict), tr(`sw.${step}`));
+    put($('em', verdict), tr(s.no ? 'sw.no' : 'sw.ok'));
+    verdict.classList.toggle('no', !!s.no);
+  };
+  const next = () => {
+    step = (step + 1) % STEPS.length;
+    const s = STEPS[step];
+    if (s.post) tasks = { t1: { lane: 'open' }, t2: { lane: 'open' }, t3: { lane: 'open' }, t4: { lane: 'open' } };
+    else if (!s.no) tasks[s.t] = { lane: s.to, who: s.who };
+  };
+  const run = () => {
+    next();
+    draw();
+    timer = setTimeout(run, step === STEPS.length - 1 ? 4200 : STEPS[step].no ? 2600 : 1500);
+  };
+  const last = () => { do next(); while (step < STEPS.length - 1); draw(false); };
+  next();
+  onLang.push(() => draw(false));
+  watch(swarm, (seen) => {
+    clearTimeout(timer);
+    if (!seen) return;
+    if (reduce) last();
+    else timer = setTimeout(run, 900);
+  });
+}
+
+// LAB: 5 generations of 4 candidates go through the 7 gates. Most stop on the way.
+const labcv = $('#labcv');
+let labSeen = false;
+let drawLab = () => {};
+if (labcv) {
+  const lg = labcv.getContext('2d');
+  // the gate that stops each candidate; 8 means it passes all seven
+  const FATE = [[1, 3, 2, 4], [2, 8, 1, 4], [4, 1, 8, 2], [3, 8, 2, 8], [8, 4, 8, 1]];
+  const GEN = 4.4;
+  let t0 = 0;
+  let W = 0;
+  let H = 0;
+  const size = () => {
+    const d = Math.min(2, window.devicePixelRatio || 1);
+    // drawn in units of 1/16 rem: the marks and numbers grow with the page on a wide window
+    const k = parseFloat(getComputedStyle(root).fontSize) / 16;
+    W = labcv.clientWidth / k;
+    H = labcv.clientHeight / k;
+    if (!W) return;
+    labcv.width = W * k * d;
+    labcv.height = H * k * d;
+    lg.setTransform(d * k, 0, 0, d * k, 0, 0);
+  };
+  labPart.start = () => { size(); t0 = performance.now(); wake(); };
+  addEventListener('resize', () => { size(); wake(); });
+  new IntersectionObserver(([e]) => { labSeen = e.isIntersecting; if (labSeen) { if (!W) labPart.start(); wake(); } }).observe(labcv);
+  drawLab = (now) => {
+    if (!W) return;
+    const total = GEN * FATE.length;
+    let t = reduce ? total : (now - t0) / 1000;
+    if (t > total + 4) { t0 = now; t = 0; }
+    const gen = Math.min(FATE.length - 1, Math.floor(t / GEN));
+    const left = 26;
+    const gx = (i) => left + ((W - left - 60) * i) / 7.6;
+    lg.clearRect(0, 0, W, H);
+    let ok = 0;
+    let no = 0;
+    const live = [];
+    FATE.forEach((row, gi) => row.forEach((fate, i) => {
+      const p = (t - gi * GEN - i * 0.22) / 0.42;
+      if (p < 0) return;
+      const stopped = p >= fate;
+      if (fate === 8 && p >= 7.4) ok++;
+      if (fate < 8 && stopped) no++;
+      if (gi === gen) live.push({ i, fate, p, stopped });
+    }));
+    // the gates
+    for (let k = 1; k <= 7; k++) {
+      const hot = live.some((c) => Math.abs(c.p - k) < 0.3);
+      lg.fillStyle = hot ? '#fff' : '#55555e';
+      lg.fillRect(gx(k) - 2, 14, 4, H - 44);
+      lg.font = '400 14px "Dela Gothic One", sans-serif';
+      lg.textAlign = 'center';
+      lg.fillStyle = hot ? pal.sun : '#c9c9d0';
+      lg.fillText(String(k), gx(k), H - 10);
+    }
+    const lane = (H - 58) / 4;
+    const colors = [pal.org, pal.leaf, pal.vio, pal.pink];
+    for (const c of live) {
+      const y = 14 + lane * (c.i + 0.5);
+      const at = c.stopped ? c.fate : Math.min(c.p, 7.6);
+      const x = gx(at) - (c.stopped ? 14 : 0);
+      lg.fillStyle = colors[c.i];
+      lg.globalAlpha = 0.9;
+      lg.fillRect(left - 10, y - 2, Math.max(0, x - left + 10), 4);
+      lg.globalAlpha = 1;
+      if (c.stopped) {
+        // it breaks into four pieces and falls
+        const fall = reduce ? 0.4 : Math.min(1, (c.p - c.fate) * 0.5);
+        lg.fillStyle = '#8f8f99';
+        for (let q = 0; q < 4; q++) lg.fillRect(x - 11 + (q % 2) * 12 - fall * (6 + q * 4), y - 11 + (q >> 1) * 12 + fall * (6 + q * 3), 9 - fall * 3, 9 - fall * 3);
+        lg.strokeStyle = pal.stop;
+        lg.lineWidth = 4;
+        lg.beginPath();
+        lg.moveTo(gx(c.fate) - 7, y - 7); lg.lineTo(gx(c.fate) + 7, y + 7);
+        lg.moveTo(gx(c.fate) + 7, y - 7); lg.lineTo(gx(c.fate) - 7, y + 7);
+        lg.stroke();
+      } else {
+        const done = c.p >= 7.4;
+        const r = done ? 15 : 11;
+        lg.fillStyle = done ? '#fff' : colors[c.i];
+        lg.save();
+        lg.translate(x, y);
+        lg.rotate(done || reduce ? Math.PI / 4 : c.p * 1.6);
+        lg.fillRect(-r, -r, r * 2, r * 2);
+        lg.restore();
+        if (done) {
+          lg.strokeStyle = '#0b0b0e';
+          lg.lineWidth = 5;
+          lg.beginPath();
+          lg.moveTo(x - 8, y); lg.lineTo(x - 2, y + 6); lg.lineTo(x + 8, y - 6);
+          lg.stroke();
         }
       }
-      const d = btn.dataset.d;
-      setState(d, d === 'allow' ? 'gm.allowed' : 'gm.denied');
-      if (d === 'allow') {
-        const r = gmc.getBoundingClientRect();
-        sfx.parry();
-        spawn(r.left + r.width / 2, r.top + r.height / 2, 24, { colors: [css('--lemon'), '#fff', css('--acc')], speed: 300 });
-      } else if (d === 'deny') sfx.dodge();
-      addCombo(4);
-      raise(Math.max(tierOf(combo), 1));
-      clearTimeout(gmTimer);
-      gmTimer = setTimeout(() => setState('wait', 'gm.wait'), 2400);
-    });
-  }
+    }
+    put($('#lab-gen'), `${gen + 1}/${FATE.length}`);
+    put($('#lab-ok'), ok);
+    put($('#lab-no'), no);
+  };
+}
 
-  // Keep shared #term links pointed at the expanded proof example.
-  const proof = $('#term');
-  if (proof) {
-    const openProof = () => { if (location.hash === '#term') proof.open = true; };
-    openProof();
-    addEventListener('hashchange', openProof);
-    $('summary', proof).addEventListener('click', () => {
-      if (!proof.open) setTimeout(() => { if (proof.open) sfx.stamp(); }, reduce ? 0 : 530);
-    });
-  }
+// ── a pipeline workflow that stops at a gate ──────────────────────────
+const pipe = $('#pipe');
+if (pipe) {
+  let timer = 0;
+  const to = (n) => {
+    clearTimeout(timer);
+    pipe.dataset.step = String(n);
+    if (n === 1) timer = setTimeout(() => to(2), 1900);
+    if (n === 2) timer = setTimeout(() => to(3), 1700);
+  };
+  $('#gate').addEventListener('click', () => { sfx('stamp'); to(4); $('#again').focus({ preventScroll: true }); });
+  $('#again').addEventListener('click', () => { to(0); timer = setTimeout(() => to(1), 60); });
+  watch(pipe, (seen) => { if (seen && pipe.dataset.step === '0') to(reduce ? 3 : 1); });
+}
 
-  // Report clipboard success only when the browser confirms the write.
-  const copy = $('#copy');
-  let copyTimer;
-  if (copy) copy.addEventListener('click', async () => {
-    copy.dataset.i18n = 'get.copy';
-    const source = $('#install');
+// ── GameMaster's chat: a card answered there, as in the app ───────────
+const gmc = $('#gmc');
+if (gmc) {
+  const st = $('#gmc-st');
+  const log = $('#gm-log');
+  const opener = $('[data-d="open"]', gmc);
+  let timer = 0;
+  const setState = (state, key) => {
+    gmc.dataset.state = state;
+    for (const b of $$('.ab', gmc)) b.setAttribute('aria-disabled', String(state === 'allow' || state === 'deny'));
+    say(st, key);
+  };
+  const openLog = (on) => {
+    log.hidden = !on;
+    say(opener, on ? 'gm.close' : 'gm.open');
+    opener.setAttribute('aria-expanded', String(on));
+  };
+  gmc.addEventListener('click', (e) => {
+    const b = e.target.closest('.ab');
+    if (!b || !['open', 'wait'].includes(gmc.dataset.state)) return;
+    const d = b.dataset.d;
+    if (d === 'open') {
+      openLog(log.hidden);
+      setState(log.hidden ? 'wait' : 'open', log.hidden ? 'gm.wait' : 'gm.opened');
+      return;
+    }
+    openLog(false);
+    setState(d, d === 'allow' ? 'gm.allowed' : 'gm.denied');
+    const r = b.getBoundingClientRect();
+    const at = { x: r.left + r.width / 2, y: r.top };
+    if (d === 'allow') { sfx('parry'); spawn(at.x, at.y, 22, { speed: 320 }); } else sfx('dodge');
+    hit(4, at);
+    clearTimeout(timer);
+    timer = setTimeout(() => setState('wait', 'gm.wait'), 3000);
+  });
+}
+
+// ── Crunch Search follows the permission mode ─────────────────────────
+const smode = $('#smode');
+if (smode) {
+  let mode = 'ask';
+  const show = () => {
+    $$('button', smode).forEach((b) => {
+      b.setAttribute('aria-checked', String(b.dataset.m === mode));
+      b.tabIndex = b.dataset.m === mode ? 0 : -1;
+    });
+    $$('#sout li').forEach((li, i) => put(li, tr(`search.${mode}${i + 1}`)));
+  };
+  arrows(smode, (b) => { mode = b.dataset.m; show(); sfx('stamp'); });
+  onLang.push(show);
+}
+
+// links to #term open the kernel's rules
+const proof = $('#term');
+if (proof) {
+  const open = () => { if (location.hash === '#term') proof.open = true; };
+  open();
+  addEventListener('hashchange', open);
+}
+
+// ── copy buttons: success is shown only when the browser confirms the write ──
+function copier(btn, source, idle) {
+  if (!btn) return;
+  let timer = 0;
+  btn.addEventListener('click', async () => {
     const status = $('#copy-status');
-    clearTimeout(copyTimer);
+    clearTimeout(timer);
     try {
       await navigator.clipboard.writeText(source.textContent);
-      status.dataset.i18n = 'get.copyOk';
-      copy.dataset.i18n = 'get.copied';
-      sfx.coins(4);
+      say(btn, 'get.copied');
+      say(status, 'get.copyOk');
+      sfx('coins', 4);
     } catch {
       const range = document.createRange();
       range.selectNodeContents(source);
-      const selection = getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      status.dataset.i18n = 'get.copyFail';
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      say(status, 'get.copyFail');
     }
-    put(status, tr(status.dataset.i18n));
-    put(copy, tr(copy.dataset.i18n));
-    copyTimer = setTimeout(() => {
-      copy.dataset.i18n = 'get.copy';
-      put(copy, tr('get.copy'));
-      if (status.dataset.i18n === 'get.copyOk') {
-        delete status.dataset.i18n;
-        put(status, '');
-      }
-    }, 2800);
+    timer = setTimeout(() => { say(btn, idle); delete status.dataset.i18n; put(status, ''); }, 2800);
   });
+}
+copier($('#copy'), $('#install'), 'get.copy');
+copier($('#sha-copy'), $('#sha-v'), 'get.shacopy');
 
-  $('#lang').addEventListener('click', () => {
-    lang = lang === 'ja' ? 'en' : 'ja';
-    store.set('lang', lang);
-    // Preserve the current chapter or date when line lengths change.
-    const reference = innerHeight / 3;
-    const current = $$('main > section, .cl-day, .foot').find((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.top <= reference && rect.bottom > reference;
-    });
-    const before = current?.getBoundingClientRect().top;
-    applyLang();
-    if (!current || !scrollY) return;
-    const after = current.isConnected ? current : $$('.cl-day').find((el) => el.dataset.date === current.dataset.date);
-    if (after) scrollBy({ top: after.getBoundingClientRect().top - before, behavior: 'instant' });
+// ── the trailer (TRAILER at the top): a poster and a play button until it is pressed ──
+// Nothing of YouTube (no iframe, no picture, no script) loads before the press; then the poster becomes a
+// youtube-nocookie.com iframe that plays at once. No id: the section and its button stay hidden.
+const trailerSec = $('#trailer');
+if (trailerSec) {
+  const idOk = (id) => /^[A-Za-z0-9_-]{6,20}$/.test(id || '');
+  const tried = params.get('trailer');
+  const trailerId = () => {
+    if (idOk(tried)) return tried;
+    const id = TRAILER[lang] || TRAILER.en || TRAILER.ja;
+    return idOk(id) ? id : '';
+  };
+  const holder = $('#tv-frame');
+  const poster = $('#tv-play');
+  onLang.push(() => {
+    const id = trailerId();
+    trailerSec.hidden = !id;
+    $('#cta-trailer').hidden = !id;
+    // the language changed while one plays, and the other language has its own video: back to the poster
+    if (trailerSec.dataset.playing && trailerSec.dataset.playing !== id) {
+      delete trailerSec.dataset.playing;
+      holder.replaceChildren(poster);
+    }
   });
+  poster.addEventListener('click', () => {
+    const id = trailerId();
+    if (!id) return;
+    const f = document.createElement('iframe');
+    f.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0&playsinline=1&hl=${lang}`;
+    f.title = tr('trailer.title');
+    f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    f.allowFullscreen = true;
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    trailerSec.dataset.playing = id;
+    holder.replaceChildren(f);
+    f.focus();
+  });
+}
 
-  // Localised screenshots captured in the app's demo mode.
-  const viewer = $('#viewer');
-  if (viewer) {
-    const captures = $$('[data-screen]');
-    const picture = $('img', viewer);
-    const zoom = $('#zoom');
-    onLang.push(() => {
-      for (const shot of captures) shot.src = '/assets/img/' + shot.dataset.screen + '-' + lang + '.svg';
-    });
-    for (const shot of captures) {
-      shot.parentElement.addEventListener('click', () => {
-        put($('#screen-name'), shot.dataset.screen === 'phone' ? 'RAID REPORT' : 'PARTY SELECT');
-        picture.src = shot.src;
-        picture.alt = $('#screen-name').textContent;
-        viewer.classList.remove('zoom');
-        zoom.setAttribute('aria-pressed', 'false');
-        viewer.showModal();
-        $('.viewer-body').scrollTo(0, 0);
-      });
+// ── GitHub Sponsors (SPONSOR_URL at the top): the SUPPORT section and the "Support" links ──
+// A plain link to GitHub: nothing of GitHub (no button iframe, no picture, no script) loads on this page.
+// No URL: they stay hidden. ?sponsor=1 shows them with the expected URL, to try the layout before approval.
+{
+  const urlOk = (u) => /^https:\/\/github\.com\/sponsors\/[A-Za-z0-9-]+\/?$/.test(u || '');
+  const tried = !urlOk(SPONSOR_URL) && params.get('sponsor') === '1';
+  const url = urlOk(SPONSOR_URL) ? SPONSOR_URL : tried ? 'https://github.com/sponsors/balaena01' : '';
+  if (url) {
+    const sec = $('#support');
+    if (sec) {
+      $('#sponsor-btn').href = url;
+      sec.hidden = false;
     }
-    $('#dismiss').addEventListener('click', () => viewer.close());
-    viewer.addEventListener('click', (e) => {
-      if (e.target === viewer) viewer.close();
-    });
-    zoom.addEventListener('click', () => {
-      zoom.setAttribute('aria-pressed', String(viewer.classList.toggle('zoom')));
-      $('.viewer-body').focus({ preventScroll: true });
-    });
-    picture.addEventListener('click', () => zoom.click());
-  }
-
-  // ── the trailer (TRAILER at the top): a poster and ▶ until it is pressed ──
-  // Nothing of YouTube (no iframe, no picture, no script) loads before the press; then the poster becomes a
-  // youtube-nocookie.com iframe that plays at once. No id: the section and its button stay hidden.
-  const trailerSec = $('#trailer');
-  if (trailerSec) {
-    const idOk = (id) => /^[A-Za-z0-9_-]{6,20}$/.test(id || '');
-    const tried = new URLSearchParams(location.search).get('trailer');
-    const trailerId = () => {
-      if (idOk(tried)) return tried;
-      const id = TRAILER[lang] || TRAILER.en || TRAILER.ja;
-      return idOk(id) ? id : '';
-    };
-    const frame = $('#tv-frame');
-    const poster = $('#tv-play');
-    const showTrailer = () => {
-      const id = trailerId();
-      trailerSec.hidden = !id;
-      const cta = $('#cta-trailer');
-      if (cta) cta.hidden = !id;
-      // the language changed while one plays, and the other language has its own video: back to the poster
-      if (trailerSec.dataset.playing && trailerSec.dataset.playing !== id) {
-        delete trailerSec.dataset.playing;
-        frame.replaceChildren(poster);
-      }
-    };
-    onLang.push(showTrailer);
-    poster.addEventListener('click', () => {
-      const id = trailerId();
-      if (!id) return;
-      const f = document.createElement('iframe');
-      f.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?autoplay=1&rel=0&playsinline=1&hl=${lang}`;
-      f.title = tr('trailer.title');
-      f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
-      f.allowFullscreen = true;
-      f.referrerPolicy = 'strict-origin-when-cross-origin';
-      trailerSec.dataset.playing = id;
-      frame.replaceChildren(f);
-      f.focus();
+    $$('.foot-sup').forEach((s) => {
+      // on the changelog page, keep the trial flag so the link lands on a visible section
+      if (tried) $('a', s).href = '/?sponsor=1#support';
+      s.hidden = false;
     });
   }
+}
 
-  // ── GitHub Sponsors (SPONSOR_URL at the top): the SUPPORT section and the footer's "Support" link ──
-  // A plain link to GitHub: nothing of GitHub (no button iframe, no picture, no script) loads on this page.
-  // No URL: both stay hidden. ?sponsor=1 shows them with the expected URL, to try the layout before approval.
-  {
-    const urlOk = (u) => /^https:\/\/github\.com\/sponsors\/[A-Za-z0-9-]+\/?$/.test(u || '');
-    const tried = !urlOk(SPONSOR_URL) && new URLSearchParams(location.search).get('sponsor') === '1';
-    const url = urlOk(SPONSOR_URL) ? SPONSOR_URL : tried ? 'https://github.com/sponsors/balaena01' : '';
-    if (url) {
-      const sec = $('#support');
-      if (sec) {
-        $('#sponsor-btn').href = url;
-        sec.hidden = false;
-      }
-      $$('.foot-sup').forEach((s) => {
-        // on the changelog page, keep the trial flag so the link lands on a visible section
-        if (tried) s.querySelector('a').href = '/?sponsor=1#support';
-        s.hidden = false;
-      });
-    }
+// ── the release feeds. Only the release number can affect a download destination ──
+const repo = 'https://github.com/balaena01/crunch-code';
+const tagOK = (s) => /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(s);
+async function readFeed(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Release data unavailable');
+  return res.json();
+}
+const download = $('#download');
+const cl = $('#changelog');
+const latest = download || cl ? readFeed('/latest.json').catch(() => null) : null;
+if (download) latest.then((info) => {
+  const tag = `v${info?.version}`;
+  if (!tagOK(tag)) return;
+  $$('b[data-version]').forEach((el) => put(el, tag));
+  const exe = info.desktop?.win32_x64;
+  const path = `${repo}/releases/download/${tag}/CrunchCode_${info.version}_x64-setup.exe`;
+  if (exe?.url !== path) return;
+  download.href = path;
+  say($('span', download), 'get.download');
+  put($('#package'), `${tag} · .exe${Number.isFinite(exe.size) ? ` · ${(exe.size / 1000000).toFixed(1)} MB` : ''}`);
+  if (/^[0-9a-f]{64}$/i.test(exe.sha256 || '')) {
+    put($('#sha-v'), exe.sha256);
+    $('#sha').hidden = false;
   }
+});
 
-  // Read both feeds locally. Only the release number can affect a download destination.
-  const repo = 'https://github.com/balaena01/crunch-code';
-  const tagOK = (s) => /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(s);
-  async function readFeed(url) {
-    const response = await fetch(url);
-    if (!response.ok) throw new Error('Release data unavailable');
-    return response.json();
-  }
-  const download = $('#download');
-  const cl = $('#changelog');
-  const latest = download || cl ? readFeed('/latest.json').catch(() => null) : null;
-  if (download) latest.then((info) => {
-    const tag = 'v' + info?.version;
-    if (!tagOK(tag)) {
-      $('[data-version]').hidden = true;
+if (cl) {
+  const TYPES = { swarm: 'flow', kernel: 'shield', boss: 'skull', equip: 'chest', skill: 'card', raid: 'sword', gm: 'crown', game: 'trophy', phone: 'bell', ui: 'spark', fix: 'check', speed: 'bolt', start: 'star' };
+  const search = $('#search');
+  const status = $('#cl-status');
+  const node = (tag, cls = '', value = '') => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    el.textContent = value;
+    return el;
+  };
+  let days;
+  let release;
+  const renderLog = () => {
+    const q = search.value.trim().toLowerCase();
+    const match = (v) => String(v || '').toLowerCase().includes(q);
+    const closed = $('.newest details:not([open])', cl);
+    cl.replaceChildren();
+    if (!days) {
+      put(status, tr(days === null ? 'cl.error' : 'cl.loading'));
       return;
     }
-    $$('[data-version]').forEach((el) => put(el, tag));
-    const exe = info.desktop?.win32_x64;
-    const path = repo + '/releases/download/' + tag + '/CrunchCode_' + info.version + '_x64-setup.exe';
-    if (exe?.url !== path) return;
-    download.href = path;
-    $('span', download).dataset.i18n = 'get.download';
-    put($('span', download), tr('get.download'));
-    put($('#package'), tag + ' · .exe' + (Number.isFinite(exe.size) ? ' · ' + (exe.size / 1000000).toFixed(1) + ' MB' : ''));
-  });
+    for (const d of days) {
+      const newest = release && d.items.some((it) => it.release === `v${release.version}`);
+      const tags = [...new Set([...d.items.map((it) => it.release), d.tag].filter(Boolean))];
+      const byDay = match(d.date) || (tags.length === 1 && match(d.tag));
+      const entries = d.items.filter((it) => byDay || match(it[lang]) || match(it.release));
+      const notes = (newest ? release.notes?.[lang] || [] : []).filter((note) => byDay || match(note));
+      if (!entries.length && !notes.length) continue;
+      const day = node('section', newest ? 'cl-day newest' : 'cl-day');
+      day.id = `day-${d.date}`;
+      day.dataset.date = d.date;
+      const h = node('h2');
+      const time = node('time', '', d.date);
+      time.dateTime = d.date;
+      h.append(time);
+      for (const tag of tags) if (byDay || tags.length === 1 || match(tag)) h.append(node('span', 'version', tag));
+      day.append(h);
+      const list = node('ul');
+      for (const it of entries) {
+        const li = node('li');
+        const text = it[lang] || it.en;
+        let words = node('span', '', text);
+        if (tagOK(it.release)) {
+          words = node('a', '', `${text} ↗`);
+          words.href = `${repo}/releases/tag/${it.release}`;
+        }
+        li.append(icon(TYPES[it.type] || 'star'), words);
+        list.append(li);
+      }
+      if (entries.length) day.append(list);
+      if (notes.length) {
+        const more = node('details');
+        more.open = !closed || !!q;
+        const ul = node('ul');
+        for (const note of notes) {
+          const li = node('li');
+          li.append(icon('spark'), node('span', '', note));
+          ul.append(li);
+        }
+        more.append(node('summary', '', tr('cl.notes')), ul);
+        day.append(more);
+      }
+      cl.append(day);
+    }
+    const n = cl.childElementCount;
+    put(status, !q ? '' : n ? tr(n === 1 ? 'cl.single' : 'cl.matches').replace('{n}', n) : tr('cl.empty'));
+  };
+  search.addEventListener('input', renderLog);
+  onLang.push(renderLog);
+  Promise.all([readFeed('/changelog.json'), latest])
+    .then(([log, last]) => {
+      if (!Array.isArray(log) || !log.length) throw new Error('Missing release log');
+      days = log;
+      release = last;
+    })
+    .catch(() => { days = null; })
+    .finally(() => { renderLog(); cl.setAttribute('aria-busy', 'false'); });
+}
 
-  if (cl) {
-    const icons = { swarm: 'flow', kernel: 'shield', boss: 'skull', equip: 'chest', skill: 'card', raid: 'sword', gm: 'crown', game: 'trophy', phone: 'bell', ui: 'spark', fix: 'check', speed: 'bolt', start: 'star' };
-    const search = $('#search');
-    const status = $('#cl-status');
-    const node = (tag, cls, value = '') => {
-      const el = document.createElement(tag);
-      if (cls) el.className = cls;
-      el.textContent = value;
-      return el;
-    };
-    const item = (icon, txt) => {
-      const li = node('li');
-      const mark = node('i', 'px');
-      mark.innerHTML = iconSVG(icon);
-      li.append(mark, node('span', '', txt));
-      return li;
-    };
-    let days;
-    let release;
-    function renderLog() {
-      const q = search.value.trim().toLowerCase();
-      const match = (value) => String(value || '').toLowerCase().includes(q);
-      const expanded = !!$('details[open]', cl);
-      cl.replaceChildren();
-      if (!days) {
-        put(status, tr(days === null ? 'cl.error' : 'cl.loading'));
-        return;
-      }
-      for (const d of days) {
-        const newest = release && d.items.some((it) => it.release === 'v' + release.version);
-        const notes = newest ? release.notes?.[lang] || [] : [];
-        const tags = [...new Set([...d.items.map((it) => it.release), d.tag].filter(Boolean))];
-        const byDay = match(d.date) || (tags.length === 1 && match(d.tag));
-        const entries = d.items.filter((it) => byDay || match(it[lang]) || match(it.release));
-        const foundNotes = notes.filter((note) => byDay || match(note));
-        if (!entries.length && !foundNotes.length) continue;
-        const section = node('section', newest ? 'cl-day newest' : 'cl-day');
-        section.id = 'day-' + d.date;
-        section.dataset.date = d.date;
-        const heading = node('h2');
-        const date = node('time', '', d.date);
-        date.dateTime = d.date;
-        heading.append(date);
-        for (const tag of tags) {
-          if (byDay || tags.length === 1 || match(tag)) heading.append(node('span', 'version', tag));
-        }
-        section.append(heading);
-        const list = node('ul');
-        for (const it of entries) {
-          const li = item(icons[it.type] || 'star', it[lang] || it.en);
-          if (tagOK(it.release)) {
-            const link = node('a', '', li.lastChild.textContent + ' ↗');
-            link.href = repo + '/releases/tag/' + it.release;
-            li.lastChild.replaceWith(link);
-          }
-          list.append(li);
-        }
-        if (list.childElementCount) section.append(list);
-        if (!q && entries.some((it) => it.release === 'v0.4.3')) {
-          const links = node('div', 'cl-links');
-          for (const [target, title] of [['workflows', 'WORKFLOWS'], ['gm', 'GameMaster'], ['mouse', 'Crunch Mouse']]) {
-            const a = node('a');
-            a.href = '/#' + target;
-            a.append(node('b', '', title + ' ↗'), node('span', '', tr('cl.' + target)));
-            links.append(a);
-          }
-          section.append(links);
-        }
-        if (foundNotes.length) {
-          const notesList = node('ul');
-          foundNotes.forEach((note) => notesList.append(item('spark', note)));
-          const details = node('details');
-          details.open = expanded || !!q;
-          details.append(node('summary', '', tr('cl.notes')), notesList);
-          section.append(details);
-        }
-        cl.append(section);
-      }
-      const count = cl.childElementCount;
-      put(status, !q ? '' : count ? tr(count === 1 ? 'cl.single' : 'cl.matches').replace('{n}', count) : tr('cl.empty'));
-    }
-    search.addEventListener('input', renderLog);
-    onLang.push(renderLog);
-    Promise.all([readFeed('/changelog.json'), latest])
-      .then(([log, last]) => {
-        if (!Array.isArray(log) || !log.length) throw new Error('Missing release log');
-        days = log;
-        release = last;
-        renderLog();
-      })
-      .catch(() => {
-        days = null;
-        renderLog();
-      })
-      .finally(() => cl.setAttribute('aria-busy', 'false'));
-  }
-
-  // ── the loop ──────────────────────────────────────────────────────────
-  let showSprite = false;
-  let showEncounter = false;
-  const inView = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      if (entry.target === stage) {
-        showSprite = entry.isIntersecting;
-        stage.classList.toggle('offscreen', !showSprite);
-      }
-      if (entry.target === bcv) showEncounter = entry.isIntersecting;
-    }
-    wake();
-  });
-  if (stage) inView.observe(stage);
-  if (bcv) inView.observe(bcv);
-  let prev = performance.now();
-  let cyc = 190;
-  function frame(now) {
-    scheduled = false;
-    if (now - prev < (reduce ? 90 : 1000 / 36)) return wake();
-    const dt = Math.min(0.12, (now - prev) / 1000);
-    prev = now;
-    if (combo > 0 && now - lastKey > 2200) combo = Math.max(0, combo - dt * 9);
-    if (!reduce && tier >= 5 && (showSprite || showEncounter || combo > 0)) {
-      cyc = (cyc + dt * (tier === 6 ? 70 : 40)) % 360;
-      root.style.setProperty('--cyc', cyc.toFixed(1));
-    }
-    showCombo();
-    if (showSprite) drawKujira(now);
-    if (showEncounter) drawBoss(now);
-    drawParts(dt);
-    if (parts.length || combo > 0 || (!reduce && (showSprite || showEncounter))) wake();
-  }
-  applyLang();
+// ── the loop ──────────────────────────────────────────────────────────
+motion.addEventListener('change', (e) => {
+  reduce = e.matches;
+  if (reduce) parts = [];
   wake();
-})();
+});
+let prev = performance.now();
+let peak = 0;
+function frame(now) {
+  scheduled = false;
+  if (now - prev < 1000 / 40) return wake();
+  const dt = Math.min(0.12, (now - prev) / 1000);
+  prev = now;
+  peak = Math.max(peak, combo);
+  if (combo > 0 && now - lastHit > 2200) {
+    combo = Math.max(0, combo - dt * 9);
+    if (!combo) {
+      if (peak >= 12) {
+        setFace('oops', 1400);
+        pop(pops, 'COMBO BREAK', 'big', 52, 40);
+      }
+      peak = 0;
+    }
+  }
+  if (stage) showCombo();
+  const past = root.classList.contains('past-hero');
+  if (past) drawKujira(now);
+  if (bossSeen) drawBoss(now);
+  const lab = labSeen && party === 'lab';
+  if (lab) drawLab(now);
+  drawParts(dt);
+  if (parts.length || dirty || combo > 0 || (!reduce && (past || bossSeen || lab))) wake();
+}
+
+for (const type of ['pointerdown', 'keydown']) addEventListener(type, () => root.classList.add('smooth'), { once: true });
+applyLang();
+wake();
