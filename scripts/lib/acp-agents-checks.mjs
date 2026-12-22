@@ -42,7 +42,7 @@ async function checkAgyEnv(check, ag) {
     await ag.status();
     await ag.listModels();
     await ag.usage();
-    await ag.runTurn({ workspace: dir, messages: [{ role: 'user', content: 'hello' }], emit: () => {}, approve: async () => false,
+    await ag.runTurn({ workspace: os.tmpdir(), messages: [{ role: 'user', content: 'hello' }], emit: () => {}, approve: async () => false,
       signal: new AbortController().signal, skills: false, env: { FAKE_TURN: 'yes' } });
     check(fs.existsSync(log) && fs.readFileSync(log, 'utf8').trim() === '--version acp models usage acp',
       'agy receives AGY_CLI_DISABLE_AUTO_UPDATE=true for version, status ACP, models, usage and turn ACP');
@@ -51,7 +51,7 @@ async function checkAgyEnv(check, ag) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
