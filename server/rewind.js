@@ -65,6 +65,28 @@ export async function rewindConflictOf(store, sessionId, { needsFiles = true } =
   return busy.length ? { code: 'otherRunning', sessions: busy } : null;
 }
 
+function isRewindEntryUndoable(s, entry) {
+  if (entry.undone) return false;
+  if (entry.mode === 'files') return true;
+  if ('afterTurnId' in entry && (s.turns.at(-1)?.id ?? null) !== entry.afterTurnId) return false;
+  if (entry.turnCount != null) {
+    if (s.turns.length !== entry.turnCount) return false;
+  } else if (s.turns.some(t => t.startedAt > entry.at)) return false;
+
+  // The log is in insertion order, even for two rewinds in the same millisecond.
+  const log = Array.isArray(s.rewinds) ? s.rewinds : [];
+  const index = log.findIndex(r => r.id === entry.id);
+  return !log.some((r, i) => !r.undone && (r.mode === 'both' || r.mode === 'conversation') &&
+    (index < 0 ? r.at > entry.at : i > index));
+}
+
+export function rewindViews(s) {
+  if (!Array.isArray(s.rewinds)) return [];
+  return s.rewinds.slice(-MAX_REWIND_LOG).map(entry => ({
+    ...entry, undoable: isRewindEntryUndoable(s, entry),
+  }));
+}
+
 // List turns available as rewind targets (oldest first, with checkpoint metadata) + recent rewind records.
 export function listSessionRewinds(store, sessionId) {
   const s = store.get(sessionId);
@@ -95,7 +117,7 @@ export function listSessionRewinds(store, sessionId) {
   });
   return {
     turns,
-    rewinds: Array.isArray(s.rewinds) ? s.rewinds.slice(-MAX_REWIND_LOG) : [],
+    rewinds: rewindViews(s),
   };
 }
 
@@ -316,6 +338,7 @@ export async function executeSessionRewind(store, sessionId, { turnId, mode = 'b
     filesFailed: fileRes.failed.length,
     skippedExternal: fileRes.skippedExternal.length,
     afterTurnId: s.turns.length ? s.turns[s.turns.length - 1].id : null,
+    turnCount: s.turns.length,
     undone: false,
     undoneAt: null,
     harnessActions,
@@ -362,24 +385,12 @@ export async function undoSessionRewind(store, sessionId, { rewindId, allowExter
   if (store.disk && typeof store.disk.idle === 'function') await store.disk.idle(s.id);
 
   // Guard against conversation divergence: refuse Undo if new turns or another conversation rewind happened afterward.
-  if (needsConvo) {
-    const curIds = s.turns.map((t) => t.id);
-    let diverged = false;
-    if (Array.isArray(backup.postRewindTurnIds)) {
-      const expected = backup.postRewindTurnIds;
-      diverged = curIds.length !== expected.length || curIds.some((id, i) => id !== expected[i]);
-    } else {
-      const row = Array.isArray(s.rewinds) ? s.rewinds.find((r) => r.id === backup.id) : null;
-      const lastId = curIds.length ? curIds[curIds.length - 1] : null;
-      const hasNewerTurn = s.turns.some((t) => (t.startedAt || 0) > (backup.at || 0));
-      const hasNewerConvoRewind = Array.isArray(s.rewinds) && s.rewinds.some(
-        (r) => r.id !== backup.id && !r.undone && (r.at || 0) > (backup.at || 0) && (r.mode === 'both' || r.mode === 'conversation'),
-      );
-      diverged = hasNewerTurn || hasNewerConvoRewind || (row != null && 'afterTurnId' in row && lastId !== row.afterTurnId);
-    }
-    if (diverged) {
-      throw makeHttpError(409, 'Cannot undo this rewind because new turns or another rewind changed the conversation afterward.', { code: 'turnsChanged' });
-    }
+  const row = Array.isArray(s.rewinds) && s.rewinds.find(r => r.id === backup.id);
+  const expected = backup.postRewindTurnIds;
+  // Keep the full backup check for damaged histories and entries evicted from the log.
+  if (!isRewindEntryUndoable(s, row || backup) || (needsConvo && Array.isArray(expected) &&
+      (s.turns.length !== expected.length || s.turns.some((t, i) => t.id !== expected[i])))) {
+    throw makeHttpError(409, 'Cannot undo this rewind because new turns or another rewind changed the conversation afterward.', { code: 'turnsChanged' });
   }
 
   let fileRes = { ok: true, restored: [], failed: [], skippedExternal: [] };
@@ -418,12 +429,9 @@ export async function undoSessionRewind(store, sessionId, { rewindId, allowExter
   backup.undoneAt = now;
   writeRewindBackup(store.dir, s.id, backup);
 
-  if (Array.isArray(s.rewinds)) {
-    const row = s.rewinds.find((r) => r.id === backup.id);
-    if (row) {
-      row.undone = true;
-      row.undoneAt = now;
-    }
+  if (row) {
+    row.undone = true;
+    row.undoneAt = now;
   }
   s.rewindSeq = (s.rewindSeq || 0) + 1;
   s.updatedAt = now;

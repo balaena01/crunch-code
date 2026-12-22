@@ -256,6 +256,7 @@ try {
   // Execute mode:'conversation' to before t3 → drops t3 only, leaves files completely untouched
   const appBeforeConvo = fs.readFileSync(path.join(gitRepo, 'app.txt'), 'utf8');
   const rwConvo = await store.executeRewind(s.id, { turnId: t3, mode: 'conversation' });
+  check(store.meta(s).rewinds.at(-1).undoable === true, 'conversation rewind starts undoable');
   check(
     s.turns.length === 2 &&
       fs.readFileSync(path.join(gitRepo, 'app.txt'), 'utf8') === appBeforeConvo &&
@@ -323,6 +324,7 @@ try {
 
   // Conversation-only rewind still works while peer session runs
   const rwConvoBusy = await store.executeRewind(s.id, { turnId: t2, mode: 'conversation' });
+  check(store.meta(s).rewinds.at(-2).undoable === false, 'another conversation rewind disables the previous Undo');
   check(rwConvoBusy.ok && s.turns.length === 1, 'mode=conversation still succeeds while another session runs in same folder');
 
   releasePeer();
@@ -434,10 +436,22 @@ try {
   await waitIdle(store, sReg1.id);
 
   const rwReg1 = await store.executeRewind(sReg1.id, { turnId: regT2, mode: 'both' });
+  const fresh = store.meta(sReg1).rewinds.at(-1);
+  check(fresh.undoable === true && fresh.turnCount === 1 && !('undoable' in sReg1.rewinds.at(-1)),
+    'both rewind starts undoable without mutating the stored entry');
   // Start a new turn after rewind -> conversation has diverged
   store.startTurn(sReg1.id, { content: 'new-after-rewind', display: { text: 'new-after-rewind' } });
   await waitIdle(store, sReg1.id);
   const msgsBeforeUndoFail = sReg1.messages.length;
+  const stale = store.meta(sReg1).rewinds.at(-1);
+  check(stale.undoable === false && store.rewindTurns(sReg1.id).rewinds.at(-1).undoable === false,
+    'meta and rewind list disable Undo after a new turn');
+  const undoPath = `/api/sessions/${sReg1.id}/rewind/undo`;
+  await rewindRoute({}, {}, new URL(undoPath, 'http://localhost'), undoPath, 'POST', {
+    store,
+    readJson: async () => ({ rewindId: fresh.id }),
+    sendJson: (_res, code, data) => check(code === 409 && data.code === 'turnsChanged', 'POST rewind/undo rejects a stale rewind'),
+  });
   const turnsBeforeUndoFail = sReg1.turns.map((t) => t.id);
   const appBeforeUndoFail = fs.readFileSync(path.join(regRepo1, 'app.txt'), 'utf8');
 
@@ -460,6 +474,8 @@ try {
   // Legacy backup without postRewindTurnIds: still rejects when a new turn was added, succeeds when unchanged
   const legacyBackup = readRewindBackup(sessionsDir, sReg1.id, rwReg1.rewind.id);
   delete legacyBackup.postRewindTurnIds;
+  delete sReg1.rewinds.at(-1).turnCount;
+  check(store.meta(sReg1).rewinds.at(-1).undoable === false, 'legacy entry without turnCount detects a new turn');
   writeRewindBackup(sessionsDir, sReg1.id, legacyBackup);
   let legacyDivergedErr = null;
   try {
@@ -494,11 +510,16 @@ try {
 
   // Rewind files to before extT2: app.txt -> after-t1, keep.txt -> keep0
   const rwExt = await store.executeRewind(sReg2.id, { turnId: extT2, mode: 'files' });
+  store.startTurn(sReg2.id, { content: 'no edits', display: { text: 'no edits' } });
+  await waitIdle(store, sReg2.id);
+  check(store.meta(sReg2).rewinds.at(-1).undoable === true, 'files rewind stays undoable after a new turn');
   // User manually edits keep.txt and creates a new file user-note.txt AFTER the rewind
   fs.writeFileSync(path.join(regRepo2, 'keep.txt'), 'manual-after-rewind\n');
   fs.writeFileSync(path.join(regRepo2, 'user-note.txt'), 'mine\n');
 
   const undoExt = await store.undoRewind(sReg2.id, { rewindId: rwExt.rewind.id });
+  const undone = store.meta(sReg2).rewinds.at(-1);
+  check(undoExt.ok && undone.undone && undone.undoable === false, 'undone files rewind cannot be undone again');
   check(
     undoExt.ok &&
       fs.readFileSync(path.join(regRepo2, 'app.txt'), 'utf8') === 'after-t2\n' &&
@@ -629,6 +650,29 @@ try {
     !set5.has('hash_b1') && set5.has('hash_c1') && st5.misses === st4.misses && st5.hits - st4.hits === 2,
     'collectPinnedHashes drops deleted rewind JSON hashes immediately',
   );
+  const { rewindBanner, syncRewindBanners } = await import('../web/js/rewind.js');
+  globalThis.document = {
+    createElement: () => ({
+      dataset: {}, children: [],
+      append(...nodes) {
+        for (const node of nodes) {
+          this.children.push(node);
+          node.remove = () => this.children.splice(this.children.indexOf(node), 1);
+        }
+      },
+      querySelector(sel) { return this.children.find(node => node.className.split(' ').includes(sel.slice(1))); },
+    }),
+  };
+  try {
+    const banner = rewindBanner(fresh);
+    const button = '.rw-undo-btn';
+    check(banner.querySelector(button) && !rewindBanner(stale).querySelector(button) && !rewindBanner(undone).querySelector(button),
+      'only an undoable banner renders Undo');
+    syncRewindBanners({ querySelectorAll: () => [banner] }, [stale]);
+    check(!banner.querySelector(button), 'live metadata removes Undo from the existing banner');
+  } finally {
+    delete globalThis.document;
+  }
 } finally {
   fs.rmSync(tmpBase, { recursive: true, force: true });
   fs.rmSync(testPath(TEST_DATA_DIR), { recursive: true, force: true });

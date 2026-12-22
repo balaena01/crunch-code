@@ -39,13 +39,28 @@ export function rewindBanner(entry) {
   }
   div.append(icon, text);
   if (entry.at) div.append(el('small', 'rw-banner-at', when(entry.undone && entry.undoneAt ? entry.undoneAt : entry.at)));
-  if (!entry.undone) {
+  if (!entry.undone && entry.undoable !== false) {
     const btn = el('button', 'chip mini rw-undo-btn', t('tr.rewind.undo'));
     btn.type = 'button';
     btn.dataset.rewindUndo = entry.id;
     div.append(btn);
   }
   return div;
+}
+
+export function syncRewindBanners(container, rewinds) {
+  if (!Array.isArray(rewinds) || !rewinds.length) return;
+  for (const banner of container.querySelectorAll('.rw-banner[data-rewind-id]')) {
+    const entry = rewinds.find(r => r.id === banner.dataset.rewindId);
+    if (!entry) continue;
+    if (entry.undone && !banner.classList.contains('undone')) {
+      banner.replaceWith(rewindBanner(entry));
+    } else if (entry.undone || entry.undoable === false) {
+      banner.querySelector('.rw-undo-btn')?.remove();
+    } else if (!banner.querySelector('.rw-undo-btn')) {
+      banner.replaceWith(rewindBanner(entry));
+    }
+  }
 }
 
 // Click delegation on the LOG container → true when handled

@@ -43,7 +43,7 @@ import { refusalText } from './relics.js';
 import { SwarmBoard, swarmRecoveryCard } from './swarm.js';
 import { LabBoard, buildLabDemoScript } from './lab-board.js';
 import { onLogClick as onSavePointClick } from './savepoint.js';
-import { openRewindModal, onRewindClick, rewindBanner } from './rewind.js';
+import { openRewindModal, onRewindClick, rewindBanner, syncRewindBanners } from './rewind.js';
 import { openWorkflowPicker, parseWorkflowCommand } from './workflow-ui.js';
 import { ReviewLockBar } from './review-lock.js';
 import { lightbox } from './media.js';
@@ -3582,7 +3582,10 @@ function refreshSessionViews({ boardChanged, initial = false, meta, prev }) {
   gmCards.sync({ quiet: initial }); // GameMaster's chat on screen: its sessions' waiting items as cards there
   gmTodo.sync(); // its TODO tab: what waits, what runs, what is put off
   if (!meta) return;
-  if (meta.id === focusId) applySessionIdentity(meta);
+  if (meta.id === focusId) {
+    syncRewindBanners(transcript.el, meta.rewinds);
+    applySessionIdentity(meta);
+  }
   if (meta.id === focusId) smithUI.sync(meta); // a skill session waiting on "install it?"
   if (meta.id === focusId) paintGmNote(); // GameMaster's lines on this session's BOSS (boss_note)
   // the model changed: the skill candidates' "made by" line follows, and an empty session's hint clears any stale no-key warning

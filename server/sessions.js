@@ -50,7 +50,7 @@ import { rulesCheck } from './rules-suggest.js';
 import { turnSkills } from './skills/turn.js';
 import { skillPrompt, compactCommand, reviewCommand } from './skills/command.js';
 import { captureBefore, captureAfter, watchSessionsDir } from './checkpoints.js';
-import { listSessionRewinds, planSessionRewind, executeSessionRewind, undoSessionRewind } from './rewind.js';
+import { listSessionRewinds, planSessionRewind, executeSessionRewind, undoSessionRewind, rewindViews } from './rewind.js';
 import { crunchSession, crunchDeps } from './crunch.js';
 import { prohibitionRules } from './prompt.js';
 import { gitBranch, retiredModel } from './settings.js';
@@ -751,7 +751,7 @@ export class SessionStore {
       // RAID works: askDesk), board (a message on a Swarm's board: "@B …" for B, server/swarm/host.js post), or
       // lab (a steering note injected into the next generation's Problem Swarm / Diverge prompt, server/lab/host.js note)
       steerKind: run && run.kind === 'orch' ? 'desk' : run && run.kind === 'swarm' ? 'board' : run && run.kind === 'lab' ? 'lab' : 'steer',
-      rewinds: Array.isArray(s.rewinds) ? s.rewinds.slice(-15) : [],
+      rewinds: rewindViews(s),
       rewindSeq: s.rewindSeq || 0,
     };
   }
