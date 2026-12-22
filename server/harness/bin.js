@@ -120,9 +120,9 @@ export function spawnBin(bin, args, opts = {}) {
 }
 
 // run to completion → { code, stdout, stderr } (never rejects)
-export function runBin(bin, args, { cwd, timeout = 20000, input } = {}) {
+export function runBin(bin, args, { cwd, timeout = 20000, input, env } = {}) {
   return new Promise((resolve) => {
-    const child = execFile(bin.command, [...bin.prefix, ...args], { cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: safeEnv(bin.keep) }, (err, stdout, stderr) => {
+    const child = execFile(bin.command, [...bin.prefix, ...args], { cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: env ? { ...safeEnv(bin.keep), ...env } : safeEnv(bin.keep) }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') + (err && !stderr ? err.message : '') });
     });
     if (input != null) child.stdin.end(input);

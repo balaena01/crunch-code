@@ -174,7 +174,7 @@ export function acpHarness(def) {
     if (!b) return { installed: false };
     let version = '';
     if (def.version !== null) {
-      const v = await runBin(b, def.version || ['--version'], { timeout: 20000 });
+      const v = await runBin(b, def.version || ['--version'], { timeout: 20000, env: def.env || null });
       version = (`${v.stdout} ${v.stderr}`.match(/\d+\.\d+\.\d+/) || [''])[0];
     }
     const peer = new AcpPeer(b, def.args, { cwd: os.tmpdir(), label: LABEL, env: def.env || null });
@@ -203,7 +203,7 @@ export function acpHarness(def) {
     const own = { id: 'default', label: `${LABEL} (default)`, description: '', efforts: null, vision: true, isDefault: true };
     const b = def.models ? bin() : null;
     if (!b) return [own];
-    const r = await runBin(b, def.models, { timeout: 30000 });
+    const r = await runBin(b, def.models, { timeout: 30000, env: def.env || null });
     if (r.code !== 0) return [own];
     return [own, ...modelLines(r.stdout).filter((m) => m.id !== 'default').map((m) => ({ id: m.id, label: m.label, description: '', efforts: null, vision: true, isDefault: false }))];
   }
@@ -229,7 +229,7 @@ export function acpHarness(def) {
   async function usage() {
     const b = bin();
     if (!b) return { state: 'notInstalled' };
-    const r = await runBin(b, def.usage, { timeout: 30000 });
+    const r = await runBin(b, def.usage, { timeout: 30000, env: def.env || null });
     const src = `${def.bin} ${def.usage.join(' ')}`;
     if (r.code !== 0) return { state: 'error', error: short(r.stderr || r.stdout || `exit ${r.code}`, 300), source: src };
     let j = null;

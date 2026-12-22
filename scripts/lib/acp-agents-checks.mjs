@@ -13,10 +13,47 @@
 // No real model or CLI is called. Server modules are imported inside the functions: CRUNCH_DATA_DIR is set first.
 
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import os from 'node:os';
 
 const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'fake-acp.mjs');
 const J = (v) => JSON.stringify(v);
+
+async function checkAgyEnv(check, ag) {
+  const { runBin } = await import('../../server/harness/bin.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-env-'));
+  const wrapper = path.join(dir, 'agy.mjs');
+  const log = path.join(dir, 'calls');
+  const overrides = { CRUNCH_ANTIGRAVITY_BIN: wrapper, AGY_CLI_DISABLE_AUTO_UPDATE: '1', FAKE_KEEP_SECRET: 'test', FAKE_DROP_SECRET: 'test' };
+  const saved = Object.entries(overrides).map(([key]) => [key, process.env[key]]);
+  try {
+    fs.writeFileSync(wrapper, `
+      import { appendFileSync } from 'node:fs';
+      if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE === 'true') appendFileSync(${J(log)}, process.argv[2] + ' ');
+      await import(${J(pathToFileURL(FAKE).href)});
+    `);
+    Object.assign(process.env, overrides);
+    const probe = await runBin({ command: process.execPath, prefix: [], keep: /^FAKE_KEEP_SECRET$/ }, ['-e', `
+      const e = process.env;
+      process.exit(e.FAKE_KEEP_SECRET === 'test' && !('FAKE_DROP_SECRET' in e) && e.AGY_CLI_DISABLE_AUTO_UPDATE === 'true' ? 0 : 1);
+    `], { env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } });
+    check(probe.code === 0, 'runBin merges overrides with the filtered environment and keeps only the allowed test secret');
+    await ag.status();
+    await ag.listModels();
+    await ag.usage();
+    await ag.runTurn({ workspace: dir, messages: [{ role: 'user', content: 'hello' }], emit: () => {}, approve: async () => false,
+      signal: new AbortController().signal, skills: false, env: { FAKE_TURN: 'yes' } });
+    check(fs.existsSync(log) && fs.readFileSync(log, 'utf8').trim() === '--version acp models usage acp',
+      'agy receives AGY_CLI_DISABLE_AUTO_UPDATE=true for version, status ACP, models, usage and turn ACP');
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
 
 // ── in-process ──────────────────────────────────────────────────────────
 export async function acpAgentsUnitChecks({ check }) {
@@ -107,6 +144,8 @@ export async function acpAgentsUnitChecks({ check }) {
     delete process.env.FAKE_ACP_NEW_SIGNOUT;
     check(out.every((s) => s.installed && !s.loggedIn), `an agent that answers -32000 to session/list is "not signed in" (${out.filter((s) => s.loggedIn).length} said signed in)`);
     const ag = ax.acpHarnessOf('antigravity');
+    check(ACP_AGENTS.find((a) => a.id === 'antigravity').env?.AGY_CLI_DISABLE_AUTO_UPDATE === 'true', 'agy requires the literal string true to disable updates');
+    await checkAgyEnv(check, ag);
     const models = await ag.listModels();
     check(J(models.map((m) => m.id)) === J(['default', 'grok-fake-1', 'grok-fake-mini']) && models[0].isDefault, `Antigravity's models: its own default first, then \`agy models\` (${J(models.map((m) => m.id))})`);
     const copilot = await ax.acpHarnessOf('copilot').listModels();

@@ -46,6 +46,8 @@ export const ACP_AGENTS = [
     trial: false,
     bin: 'agy',
     binEnv: 'ANTIGRAVITY_BIN',
+    // agy requires 'true', not '1', to stop --bg-updater from briefly opening a terminal on Windows.
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
     dirs: ['%LOCALAPPDATA%/agy/bin'],
     // --process-per-session: an HTTP MCP server given in session/new (GameMaster's tools) needs it (docs/ide/extensions/acp)
     args: ['acp', '--process-per-session'],
