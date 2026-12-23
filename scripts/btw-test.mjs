@@ -169,6 +169,7 @@ function makeStubEl() {
   return { root: mk(), createElement: () => mk() };
 }
 
+let store = null;
 try {
   // ── 1. slashCommands & parseBtwCommand ────────────────────────────────
   check(
@@ -226,7 +227,7 @@ try {
   };
 
   let runnerHook = null;
-  const store = new SessionStore({
+  store = new SessionStore({
     dir: sessionsDir,
     settings: fakeSettings,
     runner: async (opts) => {
@@ -874,8 +875,9 @@ try {
   const rMiss = await callBtw(deps, 'deadbeef1234', { question: 'hello?' });
   check(rMiss.res.statusCode === 404, 'unknown session id returns HTTP 404');
 } finally {
-  fs.rmSync(tmpBase, { recursive: true, force: true });
-  fs.rmSync(testPath(TEST_DATA_DIR), { recursive: true, force: true });
+  if (store) await store.savedAll();
+  await fs.promises.rm(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await fs.promises.rm(testPath(TEST_DATA_DIR), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 console.log(`\nbtw-test: ${pass} passed, ${fail} failed`);
