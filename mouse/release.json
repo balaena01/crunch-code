@@ -1,18 +1,18 @@
 {
   "repo": "balaena01/crunch-mouse",
-  "tag": "mouse-v0.4.1",
+  "tag": "mouse-v0.4.2",
   "files": {
     "win32-x64": {
       "name": "crunch-mouse-win32-x64.exe",
-      "sha256": "52167af5682618e967f1a2159c4bfcc0b58aa072009b9b0da609480c5ab9a9ef"
+      "sha256": "e0533095311098e86529594312e63a665e579a59ce617d5421c4f7bc58b3c981"
     },
     "linux-x64": {
       "name": "crunch-mouse-linux-x64",
-      "sha256": "9068a5fd3edfc7ad12a2f464dbbe3f5c1d1486d8b449638c59beca721e57fa1a"
+      "sha256": "82079ce30683e1461f92ea9e168773682afc4ee6f7077eae36a072235b22f804"
     },
     "darwin-arm64": {
       "name": "crunch-mouse-darwin-arm64",
-      "sha256": "c801c244f8da53d1f61efd91cf8181be7b368d0dbeddc0b22d8269b3ff88470c"
+      "sha256": "6a5fe52c504ea22ff80a910810f6609514793e4f2a500f7a7f0bfbd3719e7ad4"
     }
   }
 }
