@@ -419,6 +419,29 @@ function handleToolCall(name, args = {}) {
       }
       return { content };
     }
+    case 'wait_until': {
+      const fail = error_code => ({ ...textResult({ error_code, message: 'private diagnostic' }), isError: true });
+      const { agent_id, cursor_id, condition, timeout_ms = 5000 } = args;
+      const window_id = [...windowOwners.keys()].find(id => id.toLowerCase() === args.window_id?.toLowerCase());
+      if (!agent_id || !window_id || windowOwners.get(window_id) !== agent_id) return fail('window_not_owned');
+      if (!cursor_id || cursorsByAgent.get(agent_id)?.cursor_id !== cursor_id || 'sensitive' in args ||
+          !['text_appears', 'text_disappears'].includes(condition?.kind) ||
+          typeof condition.text !== 'string' || !condition.text.trim() || [...condition.text].length > 256) {
+        return fail('invalid_argument');
+      }
+      if (condition.text === 'limit') return fail('wait_limit_exceeded');
+      if (condition.text === 'legacy') {
+        return { ...textResult({ error: "unknown tool 'wait_until'", error_code: 'invalid_argument' }), isError: true };
+      }
+      if (condition.text === 'failure') return errResult('private diagnostic');
+      const met = (condition.text === 'Done') === (condition.kind === 'text_appears');
+      return textResult({
+        untrusted_external_data: true, status: met ? 'met' : 'timeout', stop_required: false,
+        window_id, condition_kind: condition.kind, elapsed_ms: met ? 0 : timeout_ms,
+        polls: 1, incomplete_polls: 0, timeout_reason: met ? null : 'condition_not_met',
+        error_code: null, pause_reason: null, last_error: 'private diagnostic', extra: 'private diagnostic',
+      });
+    }
     case 'get_ui_tree': {
       const agentId = String(args.agent_id || '');
       const windowId = String(args.window_id || '');
@@ -592,10 +615,14 @@ rl.on('line', async (raw) => {
   } else if (msg.method === 'ping') {
     response = { jsonrpc: '2.0', id: msg.id, result: {} };
   } else if (msg.method === 'tools/list') {
-    response = { jsonrpc: '2.0', id: msg.id, result: { tools: [] } };
+    response = { jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'wait_until', inputSchema: { type: 'object' } }] } };
   } else if (msg.method === 'tools/call') {
     const p = msg.params || {};
-    response = { jsonrpc: '2.0', id: msg.id, result: handleToolCall(p.name, p.arguments || {}) };
+    if (p.name === 'wait_until' && p.arguments?.condition?.text === 'legacy-rpc') {
+      response = { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'unknown tool: wait_until private diagnostic' } };
+    } else {
+      response = { jsonrpc: '2.0', id: msg.id, result: handleToolCall(p.name, p.arguments || {}) };
+    }
     if (p.name === 'screenshot' && p.arguments?.mock_delay_ms) {
       await new Promise((resolve) => setTimeout(resolve, p.arguments.mock_delay_ms));
     }

@@ -629,6 +629,31 @@ function handleToolCall(name, args = {}) {
       table.actionLog.push({ tool: 'unassign_window', agent_id: agentId, window_id: windowId });
       return textResult({ unassigned: true, agent_id: agentId, window_id: windowId });
     }
+    case 'wait_until': {
+      const { agent_id, window_id, cursor_id, condition, timeout_ms = 5000 } = args;
+      const cursor = cursorsByAgent.get(agent_id)?.get(window_id);
+      if (!cursor || cursor.cursor_id !== cursor_id || windowOwners.get(window_id)?.agentId !== agent_id) {
+        return { ...textResult({ error_code: 'window_not_owned', message: 'Invalid owner or cursor' }), isError: true };
+      }
+      if ('sensitive' in args || !['text_appears', 'text_disappears'].includes(condition?.kind) ||
+          typeof condition.text !== 'string' || !condition.text.trim() || [...condition.text].length > 256) {
+        return errResult('Invalid wait arguments');
+      }
+      const normalize = text => condition.case_sensitive ? text : text.toLowerCase();
+      const needle = normalize(condition.text);
+      const found = node => {
+        const name = normalize(node.name || '');
+        return (condition.match_mode === 'exact' ? name === needle : name.includes(needle)) ||
+          (node.children || []).some(found);
+      };
+      const met = found(buildUiTreeRoot(window_id)) === (condition.kind === 'text_appears');
+      return textResult({
+        untrusted_external_data: true, window_id, condition_kind: condition.kind,
+        status: met ? 'met' : 'timeout', stop_required: false, error_code: null,
+        timeout_reason: met ? null : 'condition_not_met', pause_reason: null,
+        elapsed_ms: met ? 0 : timeout_ms, polls: 1, incomplete_polls: 0, last_error: null,
+      });
+    }
     case 'get_ui_tree': {
       const agentId = String(args.agent_id || '');
       const windowId = String(args.window_id || '');
@@ -826,10 +851,10 @@ rl.on('line', async (raw) => {
   } else if (msg.method === 'ping') {
     response = { jsonrpc: '2.0', id: msg.id, result: {} };
   } else if (msg.method === 'tools/list') {
-    response = { jsonrpc: '2.0', id: msg.id, result: { tools: [] } };
+    response = { jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'wait_until', inputSchema: { type: 'object' } }] } };
   } else if (msg.method === 'tools/call') {
     const p = msg.params || {};
-    if (observeDelayMs > 0 && (p.name === 'get_ui_tree' || p.name === 'screenshot')) {
+    if (observeDelayMs > 0 && ['get_ui_tree', 'screenshot', 'wait_until'].includes(p.name)) {
       const d = observeDelayMs;
       await new Promise((resolve) => setTimeout(resolve, d));
     }

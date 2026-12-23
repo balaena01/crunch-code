@@ -174,6 +174,20 @@ try {
   check(!cleanLiteral.includes(sample) && !cleanLiteral.includes('tail') && cleanLiteral.includes('keep'), 'escaped key-like identifiers');
   check(maskGuiData({ pwd: sample }).pwd === '[REDACTED]', 'GUI metadata field');
   check(sanitizeToolCallArgs(null, { password: sample }).password === '[REDACTED]', 'early tool metadata field');
+  const waitArgs = { window_id: 'win:100', condition: { kind: 'text_appears', text: 'Done' } };
+  for (const name of ['wait_until', '', null, 'unknown']) {
+    for (const sensitiveWindow of [true, false]) {
+      const masked = sanitizeToolCallArgs(name, { ...waitArgs, sensitive: !sensitiveWindow }, { sensitiveWindow });
+      check(masked.condition !== waitArgs.condition && masked.condition.text === '[REDACTED]', 'private wait condition copied and masked');
+      const malformed = { condition: JSON.stringify(waitArgs.condition), sensitive: !sensitiveWindow };
+      check(sanitizeToolCallArgs(name, malformed, { sensitiveWindow }).condition === '[REDACTED]',
+        'private string condition masked even before the tool name arrives');
+    }
+  }
+  const lazyWait = { ServerName: 'crunch-mouse', ToolName: 'wait_until', Arguments: { ...waitArgs, sensitive: true } };
+  check(sanitizeToolCallArgs('call_mcp_tool', lazyWait).Arguments.condition.text === '[REDACTED]', 'lazy wait condition masked');
+  check(waitArgs.condition.text === 'Done' && sanitizeToolCallArgs('wait_until', waitArgs).condition.text === 'Done',
+    'public wait condition preserved without mutating original');
   const filters = [redactSecrets, redactText, maskText, viewerText, maskGuiData,
     text => sanitizeToolCallArgs('type_text', { text }).text,
     text => sanitizeToolCallArgs('batch_actions', { actions: [{ value: text }] }).actions[0].value,

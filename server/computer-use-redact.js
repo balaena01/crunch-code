@@ -11,7 +11,7 @@ function cleanFields(value, sensitive, depth = 0) {
   const privateInput = sensitive || value.sensitive === true;
   const clean = { ...value };
   for (const [key, item] of Object.entries(value)) {
-    if ((privateInput && ['text', 'key', 'value'].includes(key)) ||
+    if ((privateInput && (['text', 'key', 'value'].includes(key) || (key === 'condition' && typeof item === 'string'))) ||
         (SECRET_FIELD_NAME.test(key) && item != null && typeof item !== 'boolean' && item !== '')) {
       clean[key] = '[REDACTED]';
     } else clean[key] = cleanFields(item, privateInput, depth + 1);
@@ -20,8 +20,9 @@ function cleanFields(value, sensitive, depth = 0) {
 }
 
 export function sanitizeToolCallArgs(name, args, { sensitiveWindow = false } = {}) {
-  const clean = cleanFields(args || {}, sensitiveWindow);
-  const redactAll = clean.sensitive === true || sensitiveWindow;
+  // Propagate privacy through wait_until.condition.text and lazy ACP wrappers even before the name arrives.
+  const redactAll = args?.sensitive === true || sensitiveWindow;
+  const clean = cleanFields(args || {}, redactAll);
   // Early ACP notifications may omit the tool name. Mask every supplied input field.
   if (redactAll) {
     if (name === 'type_text' || clean.text !== undefined) clean.text = '[REDACTED]';

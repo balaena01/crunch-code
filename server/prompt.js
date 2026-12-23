@@ -136,7 +136,8 @@ export function crunchShRules() {
 export function computerUseMcpRules({ swarm = null } = {}) {
   const lines = [
     '# Windows GUI automation (crunch-mouse MCP)',
-    '- Shared `crunch-mouse` MCP tools are connected (`list_windows`, `get_state`, `get_kernel_status`, `screenshot`, `get_ui_tree`, `assign_window`, `unassign_window`, `update_task_progress`, `move`, `click`, `drag`, `scroll`, `type_text`, `press_key`, `invoke_element`, `batch_actions`, `resume`, `emergency_stop`).',
+    '- Shared `crunch-mouse` MCP tools are connected (`list_windows`, `get_state`, `get_kernel_status`, `screenshot`, `get_ui_tree`, `wait_until`, `assign_window`, `unassign_window`, `update_task_progress`, `move`, `click`, `drag`, `scroll`, `type_text`, `press_key`, `invoke_element`, `batch_actions`, `resume`, `emergency_stop`).',
+    "- For UI text changes on an assigned window, prefer `wait_until({ window_id, condition: { kind: 'text_appears' | 'text_disappears', text } })` over manual `get_ui_tree` polling. Stop immediately if `stop_required: true`.",
     '- All actions run in `STRICT_ISOLATED` mode (non-interfering virtual cursors, avoiding physical mouse or focus theft, gated by the shared Lean 4 formal kernel).',
     '- Before interacting with a window, call `assign_window({ window_id, task_id? })`. Your `agent_id`, character cursor avatar, and `cursor_id` are managed automatically by Crunch Code.',
     '- Use `screenshot({ window_id, grid: true, crop_rect? })` for coordinate ticks and fast inspection of a specific board or region (subsequent `click`/`drag`/`scroll`/`batch_actions` `after_image` frames inherit the same `grid` and `crop_rect` until a `screenshot` without them or `unassign_window`), and `duration_ms` / `wait_after_ms` on `move`/`click` for smooth motion or UI settle waits.',

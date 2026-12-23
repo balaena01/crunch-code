@@ -36,14 +36,16 @@ Lean 4 形式検証カーネル（`crunch-mouse-kernel`、Windows は `crunch-mo
 
 全セッションと GameMaster は Crunch Code 本体の単一 `crunch-mouse` 子プロセスを共有するため、Lean 4 カーネル・排他ロック表・仮想カーソルオーバーレイ・緊急停止状態が 1 つに統一されます。
 
-### 公開ツール（17 種・フラット JSON スキーマ）
+### 公開ツール（19 種・フラット JSON スキーマ）
 
 | 区分 | ツール名 |
 | --- | --- |
-| 読み取り（5 種） | `list_windows`（`verbose` 対応）, `get_state`, `get_kernel_status`, `screenshot`（`grid` / `grid_step` 対応）, `get_ui_tree` |
+| 読み取り（6 種） | `list_windows`（`verbose` 対応）, `get_state`, `get_kernel_status`, `screenshot`（`grid` / `grid_step` 対応）, `get_ui_tree`, `wait_until` |
 | 割り当て・進捗（3 種） | `assign_window`, `unassign_window`, `update_task_progress` |
-| 非干渉操作（7 種・`STRICT_ISOLATED`） | `move`（`duration_ms` 対応）, `click`（`duration_ms` / `wait_after_ms` 対応）, `drag`, `scroll`, `type_text`, `press_key`, `invoke_element` |
+| 非干渉操作（8 種・`STRICT_ISOLATED`） | `move`（`duration_ms` 対応）, `click`（`duration_ms` / `wait_after_ms` 対応）, `drag`, `scroll`, `type_text`, `press_key`, `invoke_element`, `batch_actions` |
 | 安全・再開（2 種） | `resume`（自セッションの一時停止解除）, `emergency_stop` |
+
+`wait_until` は割り当て済みのウィンドウで文字の出現（`text_appears`）や消失（`text_disappears`）を待ちます。入力やフォーカス移動は行いません。待ち時間は既定で 5 秒、最長 30 秒です。`timeout_ms: 0` では 1 回だけ確認します。`stop_required: true` が返ったら操作を直ちに止めてください。検索する文字を記録に残さない場合は `sensitive: true` を指定します。
 
 ### セッション紐付け・自動補完・中断クリーンアップ
 
@@ -74,8 +76,8 @@ Codex、Claude Code、ACP では、通常セッションと GameMaster のどち
 
 | 権限モード | 動作 |
 | --- | --- |
-| `read` | 読み取り 5 ツールと `emergency_stop`（`reset: false`）のみ許可。それ以外（`resume` を含む）は即座に拒否 |
-| `ask` / `edit` | 読み取り 5 ツール・`update_task_progress`・`unassign_window`・`emergency_stop`（`reset: false`）はそのまま実行。GUI 操作・`resume`・`emergency_stop`（`reset: true`）は BOSS カードで確認 |
+| `read` | 読み取り 6 ツールと `emergency_stop`（`reset: false`）のみ許可。それ以外（`resume` を含む）は即座に拒否 |
+| `ask` / `edit` | 読み取り 6 ツール・`update_task_progress`・`unassign_window`・`emergency_stop`（`reset: false`）はそのまま実行。GUI 操作・`resume`・`emergency_stop`（`reset: true`）は BOSS カードで確認 |
 | `full` | そのまま実行（Lean 4 カーネル・`STRICT_ISOLATED`・昇格ウィンドウ拒否・緊急停止ホットキーは常に有効） |
 
 ## Chrome などの Chromium 系ブラウザを操作するとき

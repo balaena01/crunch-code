@@ -184,7 +184,7 @@ const blockText = (b) => (b && b.type === 'text' ? String(b.text || '') : '');
 // a /compact typed as the prompt (the same words as server/skills/command.js compactCommand)
 const COMPACT = /^\s*\/compact(?:[ \t]+|\r?\n|$)/;
 // what a crunch-sh or crunch-mouse command its guard refused answers with (server/sh/gate.js, server/computer-use-mcp.js)
-const SH_REFUSED = /The user denied (this action|starting this session)|was denied by the user|Crunch Code stopped this action|Crunch Code refused (this command|crunch-mouse\/)/;
+export const SH_REFUSED = /The user denied (this action|starting this session)|was denied by the user|Crunch Code stopped this action|Crunch Code refused (this command|crunch-mouse\/)/;
 
 // READ (the session's mode at the start of the turn): what an ACP agent can do, said with the prompt. Its permission
 // requests for commands that only read inside these folders are let through (server/approvals.js readsInsideOnly)

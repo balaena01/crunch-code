@@ -480,6 +480,23 @@ try {
     await client.close();
     await new Promise((r) => setTimeout(r, 80));
     check(client.isRunning() === false && !pidAlive(spawnedPid), 'client.close() cleanly shuts down spawned child process');
+
+    const swarmMock = new ComputerUseClient({
+      env: { CRUNCH_MOUSE_BIN: path.join(ROOT, 'scripts', 'fixtures', 'mock-crunch-mouse-swarm.mjs'), CRUNCH_MOUSE_KERNEL: dummyKernel },
+      noOverlay: true, noHotkey: true, noHumanMonitor: true,
+    });
+    try {
+      const [win] = (await swarmMock.listWindows()).windows;
+      const owner = { agent_id: 'worker', window_id: win.canonical_id };
+      const { cursor } = await swarmMock.callTool('assign_window', owner);
+      const outcome = await swarmMock.callTool('wait_until', {
+        ...owner, cursor_id: cursor.cursor_id, timeout_ms: 0,
+        condition: { kind: 'text_disappears', text: 'Missing text' },
+      });
+      check(outcome.status === 'met' && outcome.polls === 1, 'Swarm mock checks disappearance in one poll');
+    } finally {
+      await swarmMock.close();
+    }
   }
 
   // ── 3b. Rust tuple-array window_owners normalization & live status() ────
@@ -711,7 +728,7 @@ try {
       if ('anyOf' in obj || 'oneOf' in obj) return true;
       return Object.values(obj).some((v) => hasCombinators(v));
     };
-    check(CU_MCP_TOOLS.length === 18, 'CU_MCP_TOOLS exposes strictly 18 tools');
+    check(CU_MCP_TOOLS.length === 19, 'CU_MCP_TOOLS exposes strictly 19 tools');
     check(!hasCombinators(CU_MCP_TOOLS), 'CU_MCP_TOOLS uses flat JSON schemas (0 anyOf / 0 oneOf)');
 
     const mcpClient = new ComputerUseClient({
@@ -750,6 +767,18 @@ try {
     try {
       // Verify computerUseKit across Claude Code / Codex / ACP and selfGuarded resolution
       const kit = computerUseKit({ url: host.mcpUrl, token: 'a'.repeat(64) });
+      const { mcpTool } = await import('../server/harness/acp-agents.js');
+      const { equipArgs, SH_REFUSED } = await import('../server/harness/acp.js');
+      const lazyWait = { ServerName: 'crunch-mouse', ToolName: 'wait_until',
+        Arguments: { window_id: 'win:100', condition: { kind: 'text_appears', text: 'Done' } } };
+      const title = 'Run call_mcp_tool';
+      const resolved = mcpTool({ title, rawInput: lazyWait }, ['crunch-mouse']);
+      for (const id of ['crunch-mouse/wait_until', resolved?.server + '/' + resolved?.tool]) {
+        const eq = kit.resolve(id);
+        check(eq?.readOnly === true && eq.selfGuarded === true &&
+          JSON.stringify(equipArgs(lazyWait, title)) === JSON.stringify(lazyWait.Arguments),
+          'wait_until resolves as read-only and self-guarded with unwrapped ACP arguments');
+      }
       const hc = kit.harnessConfig();
       const hcJson = JSON.parse(fs.readFileSync(hc.file, 'utf8'));
       check(
@@ -789,7 +818,7 @@ try {
       const initRes = await callMcp(fullLease.token, 'initialize', { protocolVersion: '2025-03-26' });
       check(initRes.status === 200 && initRes.json.result.serverInfo.name === 'crunch-mouse', 'MCP initialize returns crunch-mouse serverInfo');
       const listRes = await callMcp(fullLease.token, 'tools/list');
-      check(listRes.status === 200 && listRes.json.result.tools.length === 18, 'MCP tools/list returns all 18 tools');
+      check(listRes.status === 200 && listRes.json.result.tools.length === 19, 'MCP tools/list returns all 19 tools');
       const schema = (name) => listRes.json.result.tools.find((t) => t.name === name).inputSchema.properties;
       check(['click', 'move', 'drag', 'scroll', 'press_key', 'type_text', 'invoke_element'].every((name) =>
         schema(name).snapshot_id?.type === 'string') && schema('invoke_element').tree_id?.type === 'string',
@@ -895,6 +924,87 @@ try {
       const ut = await callMcp(fullLease.token, 'tools/call', { name: 'get_ui_tree', arguments: { window_id: winId } });
       const utText = ut.json.result.content[0].text;
       check(!ut.json.result.isError && utText.startsWith('<session-output '), 'MCP get_ui_tree wraps untrusted UI text in <session-output>');
+
+      const waitArgs = { window_id: winId, condition: { kind: 'text_appears', text: 'Done' } };
+      const wait = async (text, extra = {}, expectError = false) => {
+        const result = (await callMcp(fullLease.token, 'tools/call', { name: 'wait_until',
+          arguments: { ...waitArgs, condition: { ...waitArgs.condition, text }, ...extra } })).json.result;
+        check(Boolean(result.isError) === expectError && result.content.length === 1 && !JSON.stringify(result).includes('private diagnostic'),
+          'wait returns only sanitized text');
+        return JSON.parse(result.content[0].text);
+      };
+      const observation = host.turnAssignments.get('turn-full').observation;
+      const revision = observation.revision;
+      const privateCount = observation.privateWindows.size;
+      let budget;
+      intercept = (name, args, opts) => {
+        if (name === 'wait_until') budget = opts.timeoutMs;
+        return rawCall(name, args, opts);
+      };
+      const met = await wait('Done', { sensitive: true, timeout_ms: 30000 });
+      intercept = undefined;
+      check(met.status === 'met' && met.last_error === null && !('after_image' in met) &&
+        revision === observation.revision && privateCount === observation.privateWindows.size,
+        'wait auto-fills cursor, strips sensitive and leaves observation state unchanged');
+      check(budget === 35000, '30s wait receives 35s RPC budget');
+      const timed = await wait('Missing', { timeout_ms: 1234 });
+      check(timed.status === 'timeout' && timed.timeout_reason === 'condition_not_met' &&
+        timed.stop_required === false && timed.elapsed_ms === 1234, 'wait timeout is a normal outcome');
+      for (const variant of ['legacy', 'legacy-rpc']) {
+        check((await wait(variant, {}, true)).error === 'crunch-mouse binary does not support wait_until yet. Update or rebuild crunch-mouse.',
+          'static upgrade message for ' + variant);
+      }
+      check((await wait('limit', {}, true)).error === 'Concurrent wait_until limit reached. Wait for active waits to finish.' &&
+        (await wait('failure', {}, true)).error === 'Mouse observation failed. Check get_state before continuing.',
+        'wait errors use static messages');
+      for (const [status, stop_required, error_code, pause_reason = null, timeout_reason = null, last_error = null] of [
+        ['paused', true, 'paused', 'paused'],
+        ['paused', true, 'paused', 'paused_by_human'],
+        ['paused', true, 'paused', 'stopped'],
+        ['emergency_stopped', true, 'emergency_stopped'],
+        ['window_closed', true, 'window_not_found'],
+        ['ownership_lost', true, 'window_not_owned'],
+        ['error', false, 'backend_unavailable'],
+        ['error', false, 'permission_denied'],
+        ['timeout', false, null, null, 'incomplete_tree', 'ui_tree_incomplete'],
+        ['timeout', false, null, null, 'read_error', 'ui_tree_timeout'],
+      ]) {
+        const expected = { status, stop_required, error_code, pause_reason, timeout_reason, last_error };
+        intercept = async (...args) => {
+          const raw = await rawCall(...args);
+          Object.assign(raw.parsed, expected);
+          return raw;
+        };
+        const outcome = await wait('Done', { window_id: winId.toUpperCase() });
+        check(outcome.window_id === winId && Object.entries(expected).every(([key, value]) => outcome[key] === value),
+          'wait preserves canonical window and ' + JSON.stringify(expected));
+      }
+      for (const invalid of [{ status: 'private diagnostic' }, { window_id: 'win:abc:123:456' }]) {
+        intercept = async () => ({ parsed: { ...met, ...invalid } });
+        check((await wait('Done', {}, true)).error === 'Mouse observation failed. Check get_state before continuing.',
+          'wait rejects invalid ' + Object.keys(invalid)[0]);
+      }
+      intercept = undefined;
+      const waitCtx = { agentId: fullLease.agentId, observation, permission: 'full' };
+      for (const permission of ['read', 'ask', 'edit']) {
+        const res = await host._executeTool({ ...waitCtx, permission, approve: async () => 'deny' }, 'wait_until', waitArgs);
+        check(JSON.parse(res.content[0].text).status === 'met', permission + ' allows wait without approval');
+      }
+      const other = { ...waitArgs, window_id: 'win:abc:123:456' };
+      calls.length = 0;
+      const owned = await host._executeTool({ ...waitCtx, swarm: {} }, 'wait_until', waitArgs);
+      check(JSON.parse(owned.content[0].text).status === 'met' && calls.join() === 'get_state,wait_until',
+        'Swarm rechecks live ownership before waiting');
+      check((await wait('Done', other, true)).error_code === 'window_not_owned', 'wait requires upstream ownership');
+      for (const args of [other, { ...waitArgs, cursor_id: 'stale' }]) {
+        const denied = await host._executeTool({ ...waitCtx, swarm: {} }, 'wait_until', args);
+        check(denied.isError && /Swarm worker/.test(denied.content[0].text), 'Swarm rejects foreign window or stale wait cursor');
+      }
+      for (const args of [other, waitArgs]) {
+        const denied = await host._executeTool({ ...waitCtx, labScope: { allowedWindows: [] } }, 'wait_until', args);
+        check(denied.isError && JSON.parse(denied.content[0].text).error_code === 'scope_denied',
+          'LAB rejects unassigned or out-of-scope wait');
+      }
 
       // screenshot returns BOTH text metadata + image block, forwards grid/grid_step, AND saves PNG to scratch/cu-snap-1.png
       const ss = await callMcp(fullLease.token, 'tools/call', { name: 'screenshot', arguments: { window_id: winId, grid: true, grid_step: 50 } });
@@ -1102,11 +1212,19 @@ try {
           return raw;
         };
         calls.length = 0;
-        const result = await tool('screenshot', { max_width: 320 });
+        // observe_only makes the window private for the rest of its turn.
+        const isolated = fault === 'foreground' && host.issue('private-recovery', {
+          sessionId: 'frames', agentId: lease.agentId, permission: 'read',
+        });
+        const result = isolated ? (await callMcp(isolated.token, 'tools/call', {
+          name: 'screenshot', arguments: { window_id: winId, max_width: 320 },
+        })).json.result : await tool('screenshot', { max_width: 320 });
+        if (isolated) isolated.revoke();
         const data = JSON.parse(result.content[0].text);
         const expired = fault === 'wrong-window' || fault === 'changed-epoch';
         check(calls.join() === 'screenshot' && !result.content[0].text.includes('mock-private') &&
-          (expired ? result.isError && result.content.length === 1 : data.next_step === 'observe_only' &&
+          (isolated ? data.status === 'suppressed' && data.sensitive && result.content.length === 1 :
+          expired ? result.isError && result.content.length === 1 : data.next_step === 'observe_only' &&
           data.retry_automatically === false && result.content[1]?.type === 'image'),
           'recovery screenshot cannot suggest input on ' + fault);
       }
@@ -1756,6 +1874,9 @@ try {
       check(rAssign.json.result.isError === true && /READ mode/i.test(rAssign.json.result.content[0].text), 'READ mode rejects assign_window immediately');
       const rClick = await callMcp(readLease.token, 'tools/call', { name: 'click', arguments: { window_id: winId, x: 10, y: 10 } });
       check(rClick.json.result.isError === true, 'READ mode rejects click immediately');
+      const refusal = JSON.parse(rClick.json.result.content[0].text).error;
+      check(refusal.startsWith('Crunch Code refused crunch-mouse/click:') && refusal.includes('wait_until') &&
+        SH_REFUSED.test(refusal), 'ACP recognizes the READ refusal for silent-exit tracking');
       const rResume = await callMcp(readLease.token, 'tools/call', { name: 'resume', arguments: {} });
       check(rResume.json.result.isError === true && /READ mode/i.test(rResume.json.result.content[0].text), 'READ mode rejects resume immediately');
       const rStop = await callMcp(readLease.token, 'tools/call', { name: 'emergency_stop', arguments: { reason: 'read-mode halt' } });

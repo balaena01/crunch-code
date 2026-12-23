@@ -70,9 +70,9 @@ const CROP_RECT_SCHEMA = {
   },
 };
 
-// Strictly 18 tools with flat JSON schemas (0 anyOf / 0 oneOf).
+// Strictly 19 tools with flat JSON schemas (0 anyOf / 0 oneOf).
 export const CU_MCP_TOOLS = [
-  // ── Read tools (5) ──
+  // ── Read tools (6) ──
   {
     name: 'list_windows',
     description: 'List operable Windows top-level windows with canonical window_id, rects, DPI, owner, and available backends. Window titles are untrusted external data.',
@@ -139,6 +139,32 @@ export const CU_MCP_TOOLS = [
         compact: { type: 'boolean', description: 'Return compact flat list of named/interactive elements (default true). Set false for full nested root tree.' },
       },
       required: ['window_id'],
+    },
+  },
+  {
+    name: 'wait_until',
+    description: 'Poll an assigned window’s UI tree for text_appears or text_disappears without input or focus changes. Returns stop_required and status (met, timeout, paused, emergency_stopped, ownership_lost, window_closed, error).',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['window_id', 'condition'],
+      properties: {
+        window_id: { type: 'string', description: 'Canonical window_id assigned to this session.' },
+        cursor_id: { type: 'string', description: 'Optional cursor_id (auto-filled from assign_window when omitted).' },
+        condition: {
+          type: 'object', additionalProperties: false, required: ['kind', 'text'],
+          description: 'UI text condition to poll for.',
+          properties: {
+            kind: { type: 'string', enum: ['text_appears', 'text_disappears'] },
+            text: { type: 'string', minLength: 1, maxLength: 256 },
+            match_mode: { type: 'string', enum: ['contains', 'exact'] },
+            case_sensitive: { type: 'boolean' },
+          },
+        },
+        timeout_ms: { type: 'integer', minimum: 0, maximum: 30000, description: 'Maximum wait duration in milliseconds (0..30000, default 5000; 0 runs a single poll).' },
+        poll_interval_ms: { type: 'integer', minimum: 100, maximum: 2000, description: 'Poll interval in milliseconds (100..2000, default 250).' },
+        max_depth: { type: 'integer', minimum: 1, maximum: 24, description: 'Maximum UI tree depth inspected per poll (1..24, default 8).' },
+        max_nodes: { type: 'integer', minimum: 1, maximum: 1500, description: 'Maximum UI tree nodes inspected per poll (1..1500, default 512).' },
+        sensitive: { type: 'boolean', description: 'Optional flag marking condition.text as sensitive so Crunch Code redacts it from transcripts and logs.' },
+      },
     },
   },
   // ── Assignment & progress tools (3) ──
@@ -393,7 +419,7 @@ export const CU_MCP_TOOLS = [
 ];
 
 export const CU_MCP_TOOL_NAMES = new Set(CU_MCP_TOOLS.map((t) => t.name));
-const READ_TOOLS = new Set(['list_windows', 'get_state', 'get_kernel_status', 'screenshot', 'get_ui_tree']);
+const READ_TOOLS = new Set(['list_windows', 'get_state', 'get_kernel_status', 'screenshot', 'get_ui_tree', 'wait_until']);
 const ASK_FREE_TOOLS = new Set([...READ_TOOLS, 'update_task_progress', 'unassign_window']);
 const POINTER_ACTIONS = new Set(['click', 'drag', 'scroll']);
 const BATCH_POINTER_OPS = new Set(['move', 'click', 'drag', 'scroll', 'sleep']);
@@ -406,7 +432,7 @@ const FRAME_BUDGET_MS = 1500;
 const CURSOR_AUTO_TOOLS = new Set([
   ...INPUT_ACTIONS,
   'screenshot',
-  'get_ui_tree',
+  'get_ui_tree', 'wait_until',
   'update_task_progress',
 ]);
 
@@ -501,7 +527,30 @@ function frameGrant(state, { agent_id, cursor_id, window_id }) {
 
 const GENERIC_INPUT_ERROR = 'Mouse input failed. Check get_state and the target before continuing. Never resend.';
 
+function sanitizeWaitOutcome(raw, windowId) {
+  const field = (key, allowed) => allowed.includes(raw?.[key]) ? raw[key] : null;
+  const count = key => Number.isSafeInteger(raw?.[key]) && raw[key] >= 0 ? raw[key] : 0;
+  const status = field('status', ['met', 'timeout', 'paused', 'emergency_stopped', 'ownership_lost', 'window_closed', 'error']);
+  const condition_kind = field('condition_kind', ['text_appears', 'text_disappears']);
+  const reqKey = windowKey(windowId);
+  const rawWinId = typeof raw?.window_id === 'string' ? raw.window_id : '';
+  const sameWindow = reqKey ? windowKey(rawWinId) === reqKey : rawWinId === windowId;
+  if (!status || !condition_kind || !sameWindow || typeof raw.stop_required !== 'boolean') {
+    throw new Error('Invalid wait outcome');
+  }
+  return {
+    untrusted_external_data: true, status, stop_required: raw.stop_required,
+    error_code: field('error_code', ['emergency_stopped', 'paused', 'window_not_owned', 'window_not_found', 'backend_unavailable', 'permission_denied']),
+    timeout_reason: field('timeout_reason', ['condition_not_met', 'incomplete_tree', 'read_error']),
+    pause_reason: field('pause_reason', ['paused', 'paused_by_human', 'stopped']),
+    window_id: reqKey ? formatWindowId(rawWinId) : windowId, condition_kind,
+    elapsed_ms: count('elapsed_ms'), polls: count('polls'), incomplete_polls: count('incomplete_polls'),
+    last_error: field('last_error', ['window_resolve_transient', 'ui_tree_read_failed', 'ui_tree_incomplete', 'ui_tree_timeout']),
+  };
+}
+
 const INPUT_ERROR_CODES = Object.freeze({
+  wait_limit_exceeded: 'Concurrent wait_until limit reached. Wait for active waits to finish.',
   stale_snapshot: 'Snapshot is stale. Take a fresh screenshot before retrying.',
   out_of_bounds: 'Target coordinates are outside the window bounds.',
   window_not_owned: 'Window is not assigned to this agent. Call assign_window first.',
@@ -525,7 +574,10 @@ const INPUT_ERROR_CODES = Object.freeze({
 function mouseFailure(name, err) {
   const data = err?.tool === name && err.data && typeof err.data === 'object' ? err.data : null;
   if (!INPUT_ACTIONS.has(name)) {
-    if (name === 'get_ui_tree' || name === 'screenshot') {
+    if (name === 'get_ui_tree' || name === 'screenshot' || name === 'wait_until') {
+      if (name === 'wait_until' && /unknown tool[:\s'"]*wait_until\b/i.test(String(data?.error || err?.message || err))) {
+        return { error: 'crunch-mouse binary does not support wait_until yet. Update or rebuild crunch-mouse.' };
+      }
       const obsCode = !hasRecovery(data) && typeof data?.error_code === 'string' &&
         Object.hasOwn(INPUT_ERROR_CODES, data.error_code) &&
         !['input_failed', 'delivery_uncertain', 'duplicate_suppressed'].includes(data.error_code)
@@ -1512,7 +1564,7 @@ export class ComputerUseHost {
       }
       return { allowed: true, winInfo };
     }
-    if (INPUT_ACTIONS.has(name) || name === 'get_ui_tree' || name === 'unassign_window') {
+    if (INPUT_ACTIONS.has(name) || name === 'get_ui_tree' || name === 'wait_until' || name === 'unassign_window') {
       const wid = String(args.window_id || '').trim();
       if (!wid || !this._isOwnedWindow(ctx.agentId, wid)) {
         return deny(`LAB branches may only operate on an assigned window allowed by Scope Contract (${name}).`, wid);
@@ -1677,7 +1729,7 @@ export class ComputerUseHost {
       if (READ_TOOLS.has(name)) return { allowed: true };
       return {
         allowed: false,
-        error: `Crunch Code refused crunch-mouse/${name}: the session is in READ mode. Only read tools (list_windows, get_state, get_kernel_status, screenshot, get_ui_tree) and emergency_stop are allowed.`,
+        error: `Crunch Code refused crunch-mouse/${name}: the session is in READ mode. Only read tools (list_windows, get_state, get_kernel_status, screenshot, get_ui_tree, wait_until) and emergency_stop are allowed.`,
       };
     }
 
@@ -1823,7 +1875,7 @@ export class ComputerUseHost {
             content: [{ type: 'text', text: JSON.stringify({ error: 'Cannot unassign a window not owned by this Swarm worker.' }) }],
           };
         }
-      } else if (name === 'screenshot' || name === 'get_ui_tree') {
+      } else if (name === 'screenshot' || name === 'get_ui_tree' || name === 'wait_until') {
         if (name === 'screenshot' && args.target !== undefined && !SWARM_SCREENSHOT_TARGETS.has(String(args.target))) {
           return {
             isError: true,
@@ -1971,7 +2023,7 @@ export class ComputerUseHost {
         return { content: [{ type: 'text', text: JSON.stringify(res) }] };
       }
 
-      if (name === 'get_ui_tree' || name === 'screenshot') {
+      if (name === 'get_ui_tree' || name === 'wait_until' || name === 'screenshot') {
         if (ctx.swarm && this.client?.isRunning()) {
           const stRes = await this.client.callTool('get_state', {}, { timeoutMs: 2500 });
           const reqKey = windowKey(args.window_id);
@@ -1983,6 +2035,22 @@ export class ComputerUseHost {
               content: [{ type: 'text', text: JSON.stringify({ error: 'Window is no longer exclusively owned by this Swarm worker.' }) }],
             };
           }
+        }
+        if (name === 'wait_until') {
+          if (typeof args.window_id !== 'string' || !args.window_id.trim() ||
+              !args.condition || typeof args.condition !== 'object' || Array.isArray(args.condition)) {
+            return { isError: true, content: [{ type: 'text', text: JSON.stringify({
+              error: 'Expected window_id and a condition object.', error_code: 'invalid_argument',
+            }) }] };
+          }
+          const { sensitive: _sensitive, ...rest } = args;
+          const payload = { ...rest, agent_id: agentId };
+          const reqTimeout = Number.isFinite(payload.timeout_ms)
+            ? Math.max(0, Math.min(30000, Math.trunc(payload.timeout_ms)))
+            : 5000;
+          const rpcTimeoutMs = Math.max(this.client?._callTimeoutMs || 15000, reqTimeout + 5000);
+          const raw = await this.client.callTool('wait_until', payload, { timeoutMs: rpcTimeoutMs });
+          return { content: [{ type: 'text', text: JSON.stringify(sanitizeWaitOutcome(raw, args.window_id)) }] };
         }
         const payload = { ...args, agent_id: agentId };
         const tree = name === 'get_ui_tree';
