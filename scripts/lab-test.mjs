@@ -204,7 +204,7 @@ console.log('\n[Codex] strict LAB schemas and nullable confirmation');
     check(review.value?.results?.length === 2 && review.value.results.every(item =>
       item.verdict === 'met' && item.evidence === 'fake codex evidence'), 'strict fake Codex validates nested result items and honors minItems');
     const suggestions = (notes, required = ['candidates']) => askJson({
-      ...args, deps: { harnesses }, model, prompt: 'Suggest a rule.', system: 'Reply with JSON.',
+      ...args, deps: { harnesses }, model, prompt: '[codex-optional-nulls] Suggest a rule.', system: 'Reply with JSON.',
       emit: () => {}, approve: async () => 'deny', noTools: true, singleAttempt: true,
       schema: { type: 'object', required, properties: {
         notes,

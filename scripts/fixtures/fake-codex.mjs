@@ -421,7 +421,9 @@ async function runTurn(params, thread, turnId) {
     else if (props.confirmed) value = { confirmed: true, reason: 'fake codex confirmed', narrowedRepro: null, narrowedExpect: null, narrowedExpectExit: null };
     else if (props.candidates) {
       value = {
-        candidates: [{ text: 'no git add -A', commands: null, source: { file: 'AGENTS.md', quote: 'no git add -A' } }],
+        candidates: text.includes('[codex-optional-nulls]')
+          ? [{ text: 'no git add -A', commands: null, source: { file: 'AGENTS.md', quote: 'no git add -A' } }]
+          : [],
         notes: null,
       };
     } else if (props.results) {
