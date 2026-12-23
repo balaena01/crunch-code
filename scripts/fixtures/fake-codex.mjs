@@ -284,6 +284,28 @@ async function outcomeTurn(params, thread, turnId, text) {
   return answer('outcome | unknown marker');
 }
 
+function strictSchemaError(node) {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const error = strictSchemaError(child);
+      if (error) return error;
+    }
+    return null;
+  }
+  if ([].concat(node.type).includes('object') || Object.hasOwn(node, 'properties')) {
+    const props = node.properties;
+    if (node.additionalProperties !== false || !props || typeof props !== 'object' || Array.isArray(props)) {
+      return "Invalid schema for response_format 'codex_output_schema': 'schema.additionalProperties' is required to be supplied and to be false when strict is true.";
+    }
+    if (!Array.isArray(node.required) || Object.keys(props).some(key => !node.required.includes(key))) {
+      return "Invalid schema for response_format 'codex_output_schema': 'required' must include every property.";
+    }
+  }
+  return strictSchemaError(Object.values(node.properties || {})) || strictSchemaError(node.items) ||
+    strictSchemaError(node.anyOf) || strictSchemaError(node.oneOf);
+}
+
 async function runTurn(params, thread, turnId) {
   const threadId = params.threadId;
   current = { threadId, turnId, interrupted: false, steers: [], onSteer: null };
@@ -386,13 +408,29 @@ async function runTurn(params, thread, turnId) {
     return;
   }
   if (params.outputSchema) {
+    const message = strictSchemaError(params.outputSchema);
+    if (message) {
+      notify('turn/completed', { threadId, turn: { id: turnId, status: 'failed', error: { message } } });
+      current = null;
+      return;
+    }
     const props = params.outputSchema.properties || {};
     const ids = [...text.matchAll(/^### (t\d+)/gm)].map((m) => m[1]);
-    const value = props.verdicts
-      ? { verdicts: ids.map((id) => ({ taskId: id, success: true, score: 0.75, reason: 'fake codex says ok' })), report: 'Fake Codex report | schema=yes' }
-      : props.summary
-        ? { summary: 'fake codex plan', ...(props.commitTitle ? { commitTitle: 'Scout with Codex' } : {}), tasks: [{ id: 't1', type: 'research', title: 'Codex scout', ...(props.commitTitle ? { commitTitle: 'Scout the code with Codex' } : {}), spec: 'Look around.' }] }
-        : { tasks: [] };
+    let value = { tasks: [] };
+    if (props.verdict) value = { verdict: 'holds', reason: 'fake codex refuter holds' };
+    else if (props.confirmed) value = { confirmed: true, reason: 'fake codex confirmed', narrowedRepro: null, narrowedExpect: null, narrowedExpectExit: null };
+    else if (props.candidates) {
+      value = {
+        candidates: [{ text: 'no git add -A', commands: null, source: { file: 'AGENTS.md', quote: 'no git add -A' } }],
+        notes: null,
+      };
+    } else if (props.results) {
+      value = { results: Array.from({ length: props.results.minItems || 1 }, () => ({ verdict: 'met', evidence: 'fake codex evidence' })) };
+    } else if (props.verdicts) {
+      value = { verdicts: ids.map((id) => ({ taskId: id, success: true, score: 0.75, reason: 'fake codex says ok' })), report: 'Fake Codex report | schema=yes' };
+    } else if (props.summary) {
+      value = { summary: 'fake codex plan', ...(props.commitTitle ? { commitTitle: 'Scout with Codex' } : {}), tasks: [{ id: 't1', type: 'research', title: 'Codex scout', ...(props.commitTitle ? { commitTitle: 'Scout the code with Codex' } : {}), spec: 'Look around.' }] };
+    }
     const json = JSON.stringify(value);
     notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'a1', text: '' } });
     notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: json });

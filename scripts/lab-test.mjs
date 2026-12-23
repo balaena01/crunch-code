@@ -15,6 +15,9 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runTurn as runCodexTurn, toCodexOutputSchema } from '../server/harness/codex.js';
+import { askJson, validate } from '../server/orchestrator/structured.js';
 import { execFile } from 'node:child_process';
 import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { LabHost } from '../server/lab/host.js';
@@ -40,10 +43,10 @@ import {
   metaSummary,
 } from '../server/lab/meta.js';
 import { ComputerUseHost } from '../server/computer-use-mcp.js';
-import { pickRefuter, familyOf, refutePrompt } from '../server/lab/refuter.js';
+import { pickRefuter, familyOf, refutePrompt, REFUTE_SCHEMA } from '../server/lab/refuter.js';
 import { parseScore, commandRefusal, matchExpect, runCommand } from '../server/lab/evaluator.js';
 import { fenceOf } from '../server/swarm/commands.js';
-import { LAB_WORKTREES, branchApprove, branchPrompt, claimOf, modelDriver } from '../server/lab/branch.js';
+import { LAB_WORKTREES, branchApprove, branchPrompt, claimOf, modelDriver, CONFIRM_SCHEMA } from '../server/lab/branch.js';
 import {
   BASE_TASTER_PROMPT,
   stripWrappingQuotes,
@@ -148,6 +151,108 @@ runLab.host = new LabHost({ settings: fakeSettings });
 
 const optScope = (extra = {}) => ({ immutablePaths: ['test.js', 'bench.js'], evaluator: { test: 'node test.js', bench: 'node bench.js', better: 'lower', runs: 1 }, ...extra });
 const auditScope = (extra = {}) => ({ immutablePaths: ['test.js'], evaluator: { test: 'node test.js' }, ...extra });
+
+console.log('\n[Codex] strict LAB schemas and nullable confirmation');
+{
+  const refute = toCodexOutputSchema(REFUTE_SCHEMA);
+  const confirm = toCodexOutputSchema(CONFIRM_SCHEMA);
+  const optional = ['narrowedRepro', 'narrowedExpect', 'narrowedExpectExit'];
+  check(refute.additionalProperties === false && refute.required.join() === 'verdict,reason',
+    'Codex refuter requires both fields and rejects extra properties');
+  check(confirm.additionalProperties === false && confirm.required.join() === ['confirmed', 'reason', ...optional].join() &&
+    optional.every(key => confirm.properties[key].type.includes('null')), 'Codex confirmation requires five keys with nullable refinements');
+  const minimal = { confirmed: true, reason: 'ok' };
+  const nullable = { ...minimal, narrowedRepro: null, narrowedExpect: null, narrowedExpectExit: null };
+  check(CONFIRM_SCHEMA.required.length === 2 && !validate(CONFIRM_SCHEMA, minimal).length && !validate(CONFIRM_SCHEMA, nullable).length,
+    'shared confirmation schema still accepts omitted or null refinements');
+  check(toCodexOutputSchema({ type: 'object', required: ['cfg'], properties: { cfg: { type: 'object' } } }) === null,
+    'a free dictionary disables outputSchema for the whole turn');
+  check(toCodexOutputSchema({ type: 'array', items: { oneOf: [{ type: 'object', properties: {}, additionalProperties: true }] } }) === null,
+    'an open object inside items and oneOf disables outputSchema');
+  const nested = toCodexOutputSchema({ type: 'object', properties: {
+    rows: { type: 'array', items: { anyOf: [{ type: 'object', properties: {
+      tag: { type: 'string', enum: ['ok'] }, score: { type: 'integer' },
+    } }] } },
+  } });
+  const row = nested.properties.rows.anyOf[0].items.anyOf[0];
+  check(row.additionalProperties === false && row.required.join() === 'tag,score' &&
+    row.properties.tag.anyOf[1].type === 'null' && row.properties.score.type.join() === 'integer,null' &&
+    nested.properties.rows.anyOf[1].type === 'null', 'nested objects, arrays, enums and primitives become strict');
+
+  const previous = process.env.CRUNCH_CODEX_BIN;
+  process.env.CRUNCH_CODEX_BIN = fileURLToPath(new URL('./fixtures/fake-codex.mjs', import.meta.url));
+  try {
+    const ref = 'codex/fake-codex';
+    const model = { ref, provider: 'harness', harness: 'codex', model: 'fake-codex' };
+    const harnesses = { runTurn: (_id, opts) => runCodexTurn(opts) };
+    const driver = modelDriver({ settings: { resolve: () => model }, harnesses });
+    const args = { signal: new AbortController().signal, workspace: BASE };
+    const r = await driver.refute({ ...args, refuter: { ref }, prompt: 'Review the evidence.' });
+    check(r.verdict === 'holds' && r.reason === 'fake codex refuter holds', 'modelDriver refutes through strict fake Codex');
+    const c = await driver.confirm({ ...args, branch: { modelRef: ref }, prompt: 'Confirm the evidence.' });
+    check(c.confirmed === true && c.reason === 'fake codex confirmed' && optional.every(key => c[key] === null),
+      'modelDriver confirms through strict fake Codex');
+    const review = await askJson({
+      ...args, deps: { harnesses }, model, prompt: 'Review two results.', system: 'Reply with JSON.',
+      emit: () => {}, approve: async () => 'deny', noTools: true, singleAttempt: true,
+      schema: { type: 'object', required: ['results'], properties: {
+        results: { type: 'array', minItems: 2, items: { type: 'object', properties: {
+          verdict: { type: 'string' }, evidence: { type: 'string' },
+        } } },
+      } },
+    });
+    check(review.value?.results?.length === 2 && review.value.results.every(item =>
+      item.verdict === 'met' && item.evidence === 'fake codex evidence'), 'strict fake Codex validates nested result items and honors minItems');
+    const suggestions = (notes, required = ['candidates']) => askJson({
+      ...args, deps: { harnesses }, model, prompt: 'Suggest a rule.', system: 'Reply with JSON.',
+      emit: () => {}, approve: async () => 'deny', noTools: true, singleAttempt: true,
+      schema: { type: 'object', required, properties: {
+        notes,
+        candidates: { type: 'array', items: { type: 'object', required: ['text', 'source'], properties: {
+          text: { type: 'string' },
+          commands: { type: 'array', items: { type: 'string' } },
+          source: { type: 'object', required: ['file', 'quote'], properties: {
+            file: { type: 'string' }, quote: { type: 'string' },
+          } },
+        } } },
+      } },
+    });
+    const suggested = await suggestions({ type: 'string' });
+    const candidate = suggested.value?.candidates?.[0];
+    check(suggested.source === 'model' && candidate?.source?.file === 'AGENTS.md' && candidate.text === 'no git add -A' &&
+      !Object.hasOwn(suggested.value, 'notes') && !Object.hasOwn(candidate, 'commands'),
+      'askJson removes optional nulls at the root and inside candidate arrays before validation');
+    const allowed = await suggestions({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+    check(allowed.value?.notes === null, 'askJson keeps optional nulls allowed by anyOf');
+    const invalid = await suggestions({ type: 'string' }, ['candidates', 'notes']);
+    check(invalid.value === null && invalid.errors.includes('$.notes: expected string, got null'),
+      'askJson leaves required nulls for validation');
+  } finally {
+    if (previous === undefined) delete process.env.CRUNCH_CODEX_BIN;
+    else process.env.CRUNCH_CODEX_BIN = previous;
+  }
+
+  for (const narrowedRepro of [null, 'node crash.js']) {
+    const { lab } = await runLab({
+      workspace: makeAuditProject(projDir('nullable-exit')),
+      scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+      models: ['alpha/m1'], refuters: ['beta/m2'],
+      driver: mockLabDriver({
+        diverge: () => ({
+          files: { 'crash.js': "throw new RangeError('Invalid string length');\n" },
+          claim: { title: 'uncaught RangeError', summary: 'repro crashes', severity: 'high', approachTag: 'range-crash',
+            targetSurface: 'app.js:build', repro: 'node crash.js original', expect: 'RangeError: Invalid string length', expectExit: 'nonzero' },
+        }),
+        confirm: () => ({ ...nullable, narrowedRepro }),
+      }),
+    });
+    check(lab.findings.some(f => f.state === 'verified' && f.expectExit === 'nonzero' &&
+      f.reproPath === (narrowedRepro || 'node crash.js original')), 'null exit preserves nonzero for ' + (narrowedRepro || 'original repro'));
+  }
+}
+
+// Run only the schema fixtures without setting up the Git worktree tests.
+if (process.env.CRUNCH_LAB_CODEX_ONLY === '1') finishLabTests();
 
 // ── 1. tampering ────────────────────────────────────────────────────────────────
 console.log('\n[1] a branch that changes a protected file is disqualified (tamper_detected)');
@@ -4437,33 +4542,37 @@ console.log('\n[34] Phase 4B: Meta Layer reflection, cross-run closed loop, GM i
   );
 }
 
-// clean-up: the projects this test made, and the LAB records in the test data folder
-try {
-  fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-} catch {
-  console.log(`  (left for later: ${BASE})`);
-}
-try {
-  fs.rmSync(testPath(path.join(dataDir, 'lab')), { recursive: true, force: true });
-  fs.rmSync(testPath(path.join(dataDir, 'worktrees')), { recursive: true, force: true });
-  fs.rmSync(testPath(path.join(dataDir, 'orchestrator')), { recursive: true, force: true });
-  fs.rmSync(testPath(path.join(dataDir, 'equipments')), { recursive: true, force: true });
-  fs.rmSync(testPath(path.join(dataDir, 'run')), { recursive: true, force: true });
-  fs.rmSync(testPath(path.join(dataDir, 'browser-profiles')), { recursive: true, force: true });
-  for (const kf of ['config.json', 'push.json', 'crunch-server.json', 'signin.json', 'page-pass.json']) {
-    fs.rmSync(testPath(path.join(dataDir, kf)), { force: true });
-  }
-  fs.rmdirSync(testPath(path.join(dataDir, 'scratch')));
-} catch {
-  /* the data folder's own clean-up */
-}
-let leftover = [];
-try {
-  leftover = fs.readdirSync(dataDir);
-} catch {
-  /* gone */
-}
-if (leftover.length) console.log(`  (test data folder ${dataDir} keeps: ${leftover.join(', ')})`);
+finishLabTests();
 
-console.log(`\nLAB: ${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+function finishLabTests() {
+  // clean-up: the projects this test made, and the LAB records in the test data folder
+  try {
+    fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  } catch {
+    console.log(`  (left for later: ${BASE})`);
+  }
+  try {
+    fs.rmSync(testPath(path.join(dataDir, 'lab')), { recursive: true, force: true });
+    fs.rmSync(testPath(path.join(dataDir, 'worktrees')), { recursive: true, force: true });
+    fs.rmSync(testPath(path.join(dataDir, 'orchestrator')), { recursive: true, force: true });
+    fs.rmSync(testPath(path.join(dataDir, 'equipments')), { recursive: true, force: true });
+    fs.rmSync(testPath(path.join(dataDir, 'run')), { recursive: true, force: true });
+    fs.rmSync(testPath(path.join(dataDir, 'browser-profiles')), { recursive: true, force: true });
+    for (const kf of ['config.json', 'push.json', 'crunch-server.json', 'signin.json', 'page-pass.json']) {
+      fs.rmSync(testPath(path.join(dataDir, kf)), { force: true });
+    }
+    fs.rmdirSync(testPath(path.join(dataDir, 'scratch')));
+  } catch {
+    /* the data folder's own clean-up */
+  }
+  let leftover = [];
+  try {
+    leftover = fs.readdirSync(dataDir);
+  } catch {
+    /* gone */
+  }
+  if (leftover.length) console.log(`  (test data folder ${dataDir} keeps: ${leftover.join(', ')})`);
+
+  console.log(`\nLAB: ${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}

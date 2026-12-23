@@ -33,15 +33,16 @@ const PATCH_MAX_BYTES = 4 * 1024 * 1024;
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const slash = (p) => String(p).replace(/\\/g, '/');
 const normRel = (r) => (WIN ? String(r).toLowerCase() : String(r));
-const CONFIRM_SCHEMA = {
+export const CONFIRM_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   required: ['confirmed', 'reason'],
   properties: {
     confirmed: { type: 'boolean' },
     reason: { type: 'string' },
-    narrowedRepro: { type: 'string' },
-    narrowedExpect: { type: 'string' },
-    narrowedExpectExit: { type: ['integer', 'string'] },
+    narrowedRepro: { type: ['string', 'null'] },
+    narrowedExpect: { type: ['string', 'null'] },
+    narrowedExpectExit: { type: ['integer', 'string', 'null'] },
   },
 };
 

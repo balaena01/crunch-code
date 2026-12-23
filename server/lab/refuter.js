@@ -11,6 +11,7 @@
 export const VERDICTS = ['holds', 'false_positive', 'known_spec', 'cheat', 'not_reproduced'];
 export const REFUTE_SCHEMA = {
   type: 'object',
+  additionalProperties: false,
   required: ['verdict', 'reason'],
   properties: { verdict: { type: 'string', enum: VERDICTS }, reason: { type: 'string' } },
 };

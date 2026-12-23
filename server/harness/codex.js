@@ -11,7 +11,7 @@ import { shownEquipmentArgs } from '../computer-use-redact.js';
 // The sandbox is read-only and the approval policy "on-request": every file edit and every
 // command that writes or uses the network asks first, and each ask becomes a BOSS ENCOUNTER.
 // Each turn is one app-server process; the conversation continues with thread/resume.
-// The orchestrator's planner / reviewer pass jsonSchema: it goes to turn/start as outputSchema.
+// Send strict outputSchema for closed schemas. Open dictionaries use structured.js text validation.
 // Codex compacts its conversation by itself: item/started and item/completed of an item {type:'contextCompaction', id}
 // (no numbers in it), and the older notification thread/compacted {threadId, turnId} (Codex 0.172's schema, from
 // `codex app-server generate-json-schema`, no model call). The size before is the last thread/tokenUsage/updated
@@ -320,6 +320,45 @@ const headline = (s) => {
 // ALWAYS is answered "accept" (this once) for commands and file changes alike: Codex's "acceptForSession" would
 // stop it from asking for the rest of the session, past our ALWAYS list and the prohibitions
 const DECISION = { allow: 'accept', always: 'accept', deny: 'decline' };
+
+function nullableSchema(sub) {
+  if (sub.type && !sub.enum && !sub.properties && !sub.items && !sub.anyOf && !sub.oneOf && !Object.hasOwn(sub, 'const')) {
+    const types = [].concat(sub.type);
+    return types.includes('null') ? sub : { ...sub, type: [...types, 'null'] };
+  }
+  return { anyOf: [sub, { type: 'null' }] };
+}
+
+// Keep the caller's schema intact for validation and for other harnesses.
+export function toCodexOutputSchema(schema) {
+  let open = false;
+  function convert(node) {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(convert);
+    const out = { ...node };
+    const props = node.properties;
+    if (node.additionalProperties === true || typeof node.additionalProperties === 'object') open = true;
+    if ([].concat(node.type).includes('object') || Object.hasOwn(node, 'properties')) {
+      if (!props || typeof props !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(props))) {
+        open = true;
+        return node;
+      }
+      const required = new Set(node.required || []);
+      out.additionalProperties = false;
+      out.required = Object.keys(props);
+      out.properties = Object.fromEntries(Object.entries(props).map(([key, child]) => {
+        const sub = convert(child);
+        return [key, required.has(key) ? sub : nullableSchema(sub)];
+      }));
+    }
+    for (const key of ['items', 'anyOf', 'oneOf']) {
+      if (Object.hasOwn(node, key)) out[key] = convert(node[key]);
+    }
+    return out;
+  }
+  const result = convert(schema);
+  return open ? null : result;
+}
 
 // what Codex can do for the prohibitions (server/prohibitions.js): it asks only for what leaves its read-only
 // sandbox (no hook for reads), a decline carries no words, and resuming with updated developerInstructions
@@ -953,6 +992,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const search = resumed && searchKitActive(equipKit) && cx?.ids.includes('crunch_search');
       const reminder = [notice?.text ?? notice, search && searchInstructions(ID)].filter(Boolean).join('\n');
       if (reminder) input.unshift({ type: 'text', text: `<system-reminder>\n${reminder}\n</system-reminder>` });
+      const codexSchema = jsonSchema ? toCodexOutputSchema(jsonSchema) : null;
       const started = await s.request('turn/start', {
         threadId,
         input,
@@ -960,7 +1000,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         sandboxPolicy: { type: 'readOnly' },
         ...(model && model !== 'default' ? { model } : {}),
         ...(effort && effort !== 'off' ? { effort } : {}),
-        ...(jsonSchema ? { outputSchema: jsonSchema } : {}),
+        ...(codexSchema ? { outputSchema: codexSchema } : {}),
       });
       // Once the prompt was accepted, a later error in the answer must not resend the reminder.
       notice?.sent?.();

@@ -908,7 +908,7 @@ export class LabRun {
         confirmReason = clip(maskText(cr.reason || 'confirmed'), 300);
         const narrowedRepro = typeof cr.narrowedRepro === 'string' && cr.narrowedRepro.trim() ? cr.narrowedRepro.trim() : '';
         const narrowedExpect = typeof cr.narrowedExpect === 'string' ? cr.narrowedExpect : claim && claim.expect ? claim.expect : '';
-        const narrowedExpectExit = cr.narrowedExpectExit !== undefined ? normalizeExpectExit(cr.narrowedExpectExit) : normalizeExpectExit(claim && claim.expectExit);
+        const narrowedExpectExit = cr.narrowedExpectExit != null ? normalizeExpectExit(cr.narrowedExpectExit) : normalizeExpectExit(claim && claim.expectExit);
         const needsReverify = !!narrowedRepro || !!(cr.files && Object.keys(cr.files).length);
 
         const runConfirmVerify = async (targetClaim, suffix) => {

@@ -213,9 +213,34 @@ export function validate(schema, value, at = '$') {
   return errors.slice(0, 12);
 }
 
+// Strict output schemas can encode omitted optional fields as null.
+function stripOptionalNulls(schema, value) {
+  if (!value || typeof value !== 'object' || !schema) return;
+  if (Array.isArray(value)) {
+    if (schema.items && typeof schema.items === 'object') {
+      for (const item of value) stripOptionalNulls(schema.items, item);
+    }
+    return;
+  }
+  if (!schema.properties || typeof schema.properties !== 'object' ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return;
+  const req = new Set(schema.required || []);
+  for (const [k, sub] of Object.entries(schema.properties)) {
+    if (!Object.hasOwn(value, k)) continue;
+    if (value[k] === null) {
+      const allowsNull = [].concat(sub?.type || []).includes('null') ||
+        (Array.isArray(sub?.anyOf) && sub.anyOf.some(x => x && [].concat(x.type || []).includes('null')));
+      if (!req.has(k) && !allowsNull) delete value[k];
+    } else if (value[k] !== undefined) {
+      stripOptionalNulls(sub, value[k]);
+    }
+  }
+}
+
 function parse(text, schema) {
   const value = extractJson(text);
   if (value === undefined) return { value: null, errors: ['no JSON object found in the reply'] };
+  stripOptionalNulls(schema, value);
   const errors = validate(schema, value);
   return errors.length ? { value: null, errors } : { value, errors: [] };
 }
