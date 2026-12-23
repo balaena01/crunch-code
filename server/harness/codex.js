@@ -431,7 +431,7 @@ export async function forkThread({ workspace, threadId, beforeTurnId } = {}) {
   }
 }
 
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, onCheckpoint = null, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, forkSession = false, onSession, onCheckpoint = null, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
   const mouse = noTools ? null : equipKit?.mouseHistory?.(emit);
   emit = searchEvents(equipKit, mouse?.emit || emit);
   const b = bin();
@@ -873,12 +873,29 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     // On ordinary resumes Codex keeps the existing history without appending another copy (CLI 0.177.3).
     const developerInstructions = [appendSystemPrompt, noTools ? '' : sandboxWords()].filter(Boolean).join('\n\n');
     const threadOptions = { cwd: workspace, ...POLICY, sandbox: 'read-only', ...(developerInstructions ? { developerInstructions } : {}) };
+    const ephemeralFork = !!(resume && forkSession && noTools);
     let opened = null;
     if (resume) {
-      try {
-        opened = await s.request('thread/resume', { threadId: resume, ...threadOptions, excludeTurns: true });
-      } catch {
-        opened = null; // the old thread is gone: start a new one
+      if (forkSession) {
+        try {
+          const r = await s.request('thread/fork', {
+            threadId: resume,
+            ...threadOptions,
+            ...(model && model !== 'default' ? { model } : {}),
+            ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}),
+            excludeTurns: true,
+          }, 30000);
+          // Never run a forked turn on the original thread id.
+          if (r && r.thread && r.thread.id && r.thread.id !== resume) opened = r;
+        } catch {
+          opened = null; // thread/fork failed or unsupported: fall back to thread/start + carryHistory
+        }
+      } else {
+        try {
+          opened = await s.request('thread/resume', { threadId: resume, ...threadOptions, excludeTurns: true });
+        } catch {
+          opened = null; // the old thread is gone: start a new one
+        }
       }
     }
     const resumed = !!opened;
@@ -920,7 +937,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     threadId = opened.thread && opened.thread.id;
     // fresh: the thread asked for could not be resumed, this one is new (the prompt below is read after this call:
     // GameMaster's turn may still put its earlier conversation in front of it, sessions.js)
-    if (threadId && onSession) onSession(threadId, { fresh: !!resume && !resumed });
+    if (threadId && onSession && !ephemeralFork) onSession(threadId, { fresh: !!resume && !resumed });
     if (reviewAsk) {
       const target = await resolveReviewTarget(reviewAsk.target, { cwd: workspace });
       const started = await s.request('review/start', { threadId, target, delivery: 'inline' }, 60000);

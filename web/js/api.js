@@ -176,16 +176,22 @@ async function readStream(url, { signal, onEvent, onChunk, method, body, connect
     }
     // Headers received: stop the connect timer; stream stays bound to caller/own signal.
     t.clearTimer();
-    if (res.status === 401) {
-      let j = null;
+    let errJson = null;
+    if (!res.ok) {
       try {
-        j = await res.json();
+        errJson = await res.json();
       } catch {
-        j = null;
+        errJson = null;
       }
-      signedOut(401, j);
+      if (res.status === 401) signedOut(401, errJson);
     }
-    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok || !res.body) {
+      const msg = errJson && typeof errJson.error === 'string' && errJson.error.trim() ? errJson.error.trim() : '';
+      const err = new Error(msg || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.body = errJson;
+      throw err;
+    }
     if (onChunk) onChunk();
     const reader = res.body.getReader();
     const dec = new TextDecoder();

@@ -297,6 +297,15 @@ async function runTurn(params, thread, turnId) {
     tree = startTree();
     return; // the turn waits for turn/interrupt
   }
+  if (text.includes('[btw-echo]')) {
+    const answer = `Codex btw-echo | threadId=${threadId} | forkedFrom=${thread.forkedFrom || 'none'} | ephemeral=${thread.ephemeral ? 'yes' : 'no'} | noTools=${thread.noTools ? 'yes' : 'no'} | carry=${text.includes('<earlier-conversation>') ? 'yes' : 'no'} | inProgress=${text.includes('<in-progress-turn>') ? 'yes' : 'no'}`;
+    notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'btw-a1', text: '' } });
+    notify('item/agentMessage/delta', { threadId, turnId, itemId: 'btw-a1', delta: answer });
+    notify('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'btw-a1', text: answer } });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null } });
+    current = null;
+    return;
+  }
   // "[sandbox-test]" (scripts/codex-sandbox-test.mjs): a test run, as the model did it in the Swarm runs of 2026-12-07
   // with and without the sandbox words in its developer instructions (server/harness/codex.js sandboxWords). With
   // them: it asks for escalation on the first try. Without them: `npm test` runs in the read-only sandbox first and
@@ -728,7 +737,14 @@ rl.on('line', (line) => {
   }
   if (method === 'thread/start') {
     const tid = `thr_${Math.random().toString(36).slice(2, 8)}`;
-    threads.set(tid, { instructions: params.developerInstructions || '', model: params.model, resumed: false, sandbox: params.sandbox || null });
+    threads.set(tid, {
+      instructions: params.developerInstructions || '',
+      model: params.model,
+      resumed: false,
+      sandbox: params.sandbox || null,
+      ephemeral: !!params.ephemeral,
+      noTools: !!(params.config && params.config.features && params.config.features.shell_tool === false),
+    });
     return out({ id, result: { thread: { id: tid }, model: params.model || 'fake-codex', cwd: params.cwd, approvalPolicy: params.approvalPolicy, sandbox: { type: 'readOnly' } } });
   }
   if (method === 'thread/resume') {
@@ -738,9 +754,19 @@ rl.on('line', (line) => {
   }
   if (method === 'thread/fork') {
     if (!params.threadId) return out({ id, error: { code: -32600, message: 'threadId required' } });
+    if (process.env.FAKE_CODEX_REJECT_FORK === '1' || params.threadId === 'reject-fork') {
+      return out({ id, error: { code: -32600, message: 'thread/fork rejected' } });
+    }
     const tag = String(params.beforeTurnId || params.lastTurnId || 'tip').replace(/[^a-zA-Z0-9_-]/g, '');
     const forkedId = `fork_${params.threadId}_${tag}`;
-    threads.set(forkedId, { instructions: 'ADHD readers (forked)', resumed: false, forkedFrom: params.threadId, beforeTurnId: params.beforeTurnId || null });
+    threads.set(forkedId, {
+      instructions: params.developerInstructions || 'ADHD readers (forked)',
+      resumed: false,
+      forkedFrom: params.threadId,
+      beforeTurnId: params.beforeTurnId || null,
+      ephemeral: !!params.ephemeral,
+      noTools: !!(params.config && params.config.features && params.config.features.shell_tool === false),
+    });
     return out({ id, result: { thread: { id: forkedId }, model: params.model || 'fake-codex', cwd: params.cwd || process.cwd() } });
   }
   if (method === 'turn/start') {

@@ -40,31 +40,31 @@ check(reviewCommand('/review-other') === null && reviewCommand('please /review')
 
 const ccCmds = slashCommands({ provider: 'harness', harness: 'claude-code' });
 check(
-  ccCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,common:rewind,harness:review' && ccCmds[2].harnessLabel === 'Claude Code',
-  `Claude Code menu lists common /compact, /rewind then harness /review (${ccCmds.map((c) => c.name).join(',')})`,
+  ccCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,common:rewind,common:btw,harness:review' && ccCmds[3].harnessLabel === 'Claude Code',
+  `Claude Code menu lists common /compact, /rewind, /btw then harness /review (${ccCmds.map((c) => c.name).join(',')})`,
 );
 
 const cxCmds = slashCommands({ provider: 'harness', harness: 'codex' });
 check(
-  cxCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,common:rewind,harness:review' && cxCmds[0].descKey === 'skills.slash.cmd.compactCodex' && !cxCmds[0].hintKey && cxCmds[2].harnessLabel === 'Codex',
-  `Codex menu lists common /compact (no focus hint), /rewind then harness /review (${cxCmds.map((c) => c.name).join(',')})`,
+  cxCmds.map((c) => `${c.scope}:${c.name}`).join(',') === 'common:compact,common:rewind,common:btw,harness:review' && cxCmds[0].descKey === 'skills.slash.cmd.compactCodex' && !cxCmds[0].hintKey && cxCmds[3].harnessLabel === 'Codex',
+  `Codex menu lists common /compact (no focus hint), /rewind, /btw then harness /review (${cxCmds.map((c) => c.name).join(',')})`,
 );
 
 const oaiCmds = slashCommands({ provider: 'openai', harness: null });
-check(oaiCmds.map((c) => c.name).join(',') === 'compact,rewind', `OpenAI loop menu lists /compact, /rewind (${oaiCmds.map((c) => c.name).join(',')})`);
+check(oaiCmds.map((c) => c.name).join(',') === 'compact,rewind,btw', `OpenAI loop menu lists /compact, /rewind, /btw (${oaiCmds.map((c) => c.name).join(',')})`);
 
 const agyCmds = slashCommands({ provider: 'harness', harness: 'antigravity' });
-check(agyCmds.map((c) => c.name).join(',') === 'compact,rewind', `Antigravity menu lists /compact, /rewind (${agyCmds.map((c) => c.name).join(',')})`);
+check(agyCmds.map((c) => c.name).join(',') === 'compact,rewind,btw', `Antigravity menu lists /compact, /rewind, /btw (${agyCmds.map((c) => c.name).join(',')})`);
 
 const grokCmds = slashCommands({ provider: 'harness', harness: 'grok' });
 const gemCmds = slashCommands({ provider: 'harness', harness: 'gemini' });
-check(grokCmds.map((c) => c.name).join(',') === 'rewind' && gemCmds.map((c) => c.name).join(',') === 'rewind', 'Grok and Gemini menus list /rewind only');
+check(grokCmds.map((c) => c.name).join(',') === 'rewind,btw' && gemCmds.map((c) => c.name).join(',') === 'rewind,btw', 'Grok and Gemini menus list /rewind, /btw');
 
 check(
-  slashCommands({ kind: 'gm', provider: 'harness', harness: 'claude-code' }).length === 0 &&
+  slashCommands({ kind: 'gm', provider: 'harness', harness: 'claude-code' }).map((c) => c.name).join(',') === 'btw' &&
     slashCommands({ kind: 'skill', provider: 'harness', harness: 'codex' }).length === 0 &&
     slashCommands({ kind: 'character', provider: 'openai' }).length === 0,
-  'GM, skill, and character sessions hide /compact and /review',
+  'GM lists /btw only (hiding /compact, /rewind, /review); skill and character hide all commands',
 );
 
 // ── 2. GET /api/skills?session=<id> returns commands per session ─────────
@@ -114,9 +114,9 @@ try {
   const rCodex = await askSkillsApi('s-codex');
   const rGm = await askSkillsApi('s-gm');
   const rSkill = await askSkillsApi('s-skill');
-  check(rClaude.commands.map((c) => c.name).join(',') === 'compact,rewind,review', 'GET /api/skills returns compact,rewind,review for Claude Code session');
-  check(rCodex.commands.map((c) => c.name).join(',') === 'compact,rewind,review', 'GET /api/skills returns compact,rewind,review for Codex session');
-  check(rGm.commands.length === 0 && rSkill.commands.length === 0, 'GET /api/skills returns empty commands for GM and skill sessions');
+  check(rClaude.commands.map((c) => c.name).join(',') === 'compact,rewind,btw,review', 'GET /api/skills returns compact,rewind,btw,review for Claude Code session');
+  check(rCodex.commands.map((c) => c.name).join(',') === 'compact,rewind,btw,review', 'GET /api/skills returns compact,rewind,btw,review for Codex session');
+  check(rGm.commands.map((c) => c.name).join(',') === 'btw' && rSkill.commands.length === 0, 'GET /api/skills returns btw only for GM and empty commands for skill session');
 
   // ── 3. Codex resolveReviewTarget ──────────────────────────────────────
   const tUncomm = await codex.resolveReviewTarget('', { cwd: gitRepo });

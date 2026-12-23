@@ -595,6 +595,10 @@ const DICT = {
     'err.gm.watch': 'GameMaster 自身には GM ウォッチを設定できません',
     'err.gm.watchValue': 'GM ウォッチは true か false で送ってください',
     'err.gm.watchArchived': 'アーカイブ済みのセッションには GM ウォッチを付けられません',
+    'err.btw.empty': '/btw のあとに質問を入力してください',
+    'err.btw.tooLong': '/btw の質問は {n} 文字以内にしてください',
+    'err.btw.unsupported': 'このセッションでは /btw は使えません',
+    'err.btw.modelNotReady': 'モデル「{model}」は準備できていません（OPTIONS → MODELS を確認してください）',
   },
   en: {
     unset: '(not set)',
@@ -1179,6 +1183,10 @@ const DICT = {
     'err.gm.watch': 'GameMaster itself cannot be GM-watched.',
     'err.gm.watchValue': 'Send gmWatched as true or false.',
     'err.gm.watchArchived': 'An archived session cannot be GM-watched.',
+    'err.btw.empty': 'Enter a question after /btw.',
+    'err.btw.tooLong': 'Keep the /btw question within {n} characters.',
+    'err.btw.unsupported': '/btw is not available in this session.',
+    'err.btw.modelNotReady': 'Model "{model}" is not ready (check OPTIONS → MODELS).',
   },
 };
 

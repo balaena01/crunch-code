@@ -716,6 +716,19 @@ const onLine = async (line) => {
       st('idle');
       return;
     }
+    if (prompt.includes('[btw-fail-fork]') && resumeId && forked) {
+      process.stderr.write('No conversation found for fork\n', () => process.exit(1));
+      return;
+    }
+    if (prompt.includes('[btw-echo]')) {
+      st('running');
+      const toolsVal = flag('--tools');
+      const answer = `Claude btw-echo | resume=${resumeId || 'none'} | forked=${forked ? 'yes' : 'no'} | noPersist=${argv.includes('--no-session-persistence') ? 'yes' : 'no'} | tools=${toolsVal === '' ? 'empty' : (toolsVal ?? 'unset')} | strictMcp=${argv.includes('--strict-mcp-config') ? 'yes' : 'no'} | maxTurns=${flag('--max-turns') || 'none'} | carry=${prompt.includes('<earlier-conversation>') ? 'yes' : 'no'} | inProgress=${prompt.includes('<in-progress-turn>') ? 'yes' : 'no'} | session=${session}`;
+      speak(answer);
+      result(answer);
+      st('idle');
+      return;
+    }
     if (/^\s*\/code-review(?:\s|$)/.test(prompt)) {
       st('running');
       const answer = `Claude code-review: ${prompt.trim()} | reminder=${prompt.includes('<system-reminder>') ? 'yes' : 'no'} | carry=${prompt.includes('<earlier-conversation>') ? 'yes' : 'no'}`;

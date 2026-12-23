@@ -175,6 +175,8 @@
 
     <footer class="composer panel">
       <div class="input-wrap">
+        <!-- ephemeral /btw side-question card (btw.js): never saved to LOG -->
+        <div class="btw-card" id="btw-card" hidden aria-live="polite"></div>
         <!-- prompts queued while the AI works (main.js renderQueue): sent one by one as the next turns -->
         <div class="queue-list" id="queue-list" hidden aria-live="polite"></div>
         <textarea id="input" spellcheck="false" placeholder="Type here. The more you type, the bigger the COMBO. Enter ends a line, Ctrl+Enter sends. Drop or paste files and images." data-i18n-placeholder="html.input.placeholder"></textarea>

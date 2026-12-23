@@ -50,6 +50,7 @@ import { appRoute, pageRoute } from './routes/app.js';
 import { gmRoute } from './routes/gm.js';
 import { savepointRoute } from './routes/savepoints.js';
 import { rewindRoute } from './routes/rewind.js';
+import { btwRoute } from './routes/btw.js';
 import { storageRoute } from './routes/storage.js';
 import { trajectoryRoute } from './routes/trajectory.js';
 import { createTrajectoryService } from './trajectory/index.js';
@@ -1226,6 +1227,9 @@ async function route(req, res, url) {
   // turn-boundary rewind (server/routes/rewind.js); NEXT: none of its paths matched
   const rwr = await rewindRoute(req, res, url, p, m, deps);
   if (rwr !== NEXT) return rwr;
+  // ephemeral side question (/btw, server/routes/btw.js); NEXT: none of its paths matched
+  const btwr = await btwRoute(req, res, url, p, m, deps);
+  if (btwr !== NEXT) return btwr;
   // persistent pipeline workflow runs (server/routes/workflow.js); NEXT: none of its paths matched
   const wfr = await workflowRoute(req, res, url, p, m, deps);
   if (wfr !== NEXT) return wfr;

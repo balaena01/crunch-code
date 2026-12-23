@@ -44,6 +44,7 @@ import { SwarmBoard, swarmRecoveryCard } from './swarm.js';
 import { LabBoard, buildLabDemoScript } from './lab-board.js';
 import { onLogClick as onSavePointClick } from './savepoint.js';
 import { openRewindModal, onRewindClick, rewindBanner, syncRewindBanners } from './rewind.js';
+import { BtwPanel, parseBtwCommand, canBtwSession, toolPolicyForSession } from './btw.js';
 import { openWorkflowPicker, parseWorkflowCommand } from './workflow-ui.js';
 import { ReviewLockBar } from './review-lock.js';
 import { lightbox } from './media.js';
@@ -702,6 +703,7 @@ const composer = new Composer({
   steerOnEnter: () => gmEnterMode(hub.get(focusId)) === 'tell',
   hasAttachments: () => attachments.count > 0,
   canSend: () => checkSendable(),
+  onBeforeSend: (text, { hasAtt }) => interceptBtw(text, { hasAtt }),
   // the box is empty now: the session has no draft any more (a failed send puts the text back in the box)
   onSend: (text, info) => {
     dropDraft(focusId);
@@ -1668,13 +1670,65 @@ const gmResize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserv
   if (gmLinesHeight() !== measuredGmHeight) pushPrompt();
 });
 
-// the input's ">" stays beside the input when the list (and GameMaster's line of its sessions, or the line of a RAID's
-// crew) stands above it
+// the input's ">" stays beside the input when the BTW card, the queued prompts list (and GameMaster's line of its
+// sessions, or the line of a RAID's crew) stands above it
 function pushPrompt() {
   const box = $('queue-list');
   measuredGmHeight = gmLinesHeight();
-  const h = promptRowHeight(box) + measuredGmHeight + promptRowHeight($('crew-line'));
+  const h = promptRowHeight($('btw-card')) + promptRowHeight(box) + measuredGmHeight + promptRowHeight($('crew-line'));
   box.parentElement.style.setProperty('--ql-push', `${h}px`);
+}
+
+// Ephemeral /btw side-question card (web/js/btw.js): kept in memory per session, never logged.
+const btw = new BtwPanel({
+  el: $('btw-card'),
+  onLayout: () => pushPrompt(),
+  onFocusInput: () => backToInput(),
+});
+
+function interceptBtw(text, { hasAtt = false } = {}) {
+  const parsed = parseBtwCommand(text);
+  if (!parsed) return false;
+  if (REPLAY) {
+    toast(t('main.btw.noReplay'), C.red);
+    return true;
+  }
+  if (!parsed.question) {
+    toast(t('main.btw.empty'), C.cyan);
+    const inp = $('input');
+    if (inp) {
+      inp.value = '/btw ';
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+    return true;
+  }
+  runBtwQuestion(parsed.question, { hasAtt });
+  return true;
+}
+
+async function runBtwQuestion(question, { hasAtt = false } = {}) {
+  const id = focusId || (await ensureSession());
+  if (!id) return;
+  const s = hub.get(id);
+  if (s && !canBtwSession(s)) {
+    toast(t('main.btw.unsupported'), C.red);
+    return;
+  }
+  if (s && !s.modelReady && s.modelReason !== 'checking') {
+    const ok = await verifyModelSendable(s);
+    if (!ok) return;
+  }
+  if (hasAtt) toast(t('main.btw.textOnly'), C.cyan);
+  const inp = $('input');
+  if (inp) inp.value = '';
+  dropDraft(id);
+  if (!busy) {
+    composer.hold();
+    composer.render();
+  }
+  const latest = hub.get(id) || s;
+  btw.ask(id, question, { modelLabel: latest ? latest.modelLabel : '', toolPolicy: toolPolicyForSession(latest) });
 }
 
 function queueEditStart(row) {
@@ -2782,6 +2836,7 @@ async function focusSession(id, { force = false, keepFocus = false, silent = fal
   }
   detachTurn();
   setFocusId(id);
+  btw.showSession(id);
   try {
     localStorage.setItem(LAST_FOCUS_KEY, id);
   } catch {
@@ -4426,6 +4481,7 @@ window.addEventListener('keydown', (e) => {
   else if (switcher.isOpen) switcher.close();
   else if (!$('shop').hidden) openShop(false);
   else if (!$('records').hidden) openRecords(false);
+  else if (!document.querySelector('.modal:not([hidden]),.lightbox') && btw.isOpen()) btw.close();
   else if ($('encounter').hidden) tavern?.back();
 });
 // session + menu shortcuts (Alt+letters use the physical key so IME / layouts don't matter)

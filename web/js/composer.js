@@ -59,9 +59,9 @@ export class Composer {
   // onStage(stage): the colour stage the typing has reached (heat.js decides what the screen shows)
   // onLaunch(info): SEND, just before the composer empties: { power, mult, lines, stage }
   // steerOnEnter(): whether Ctrl+Enter also means TELL NOW in the focused session.
-  constructor({ el, sfx, fx, econ, ui, hudTarget, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage, onLaunch, steerOnEnter }) {
+  constructor({ el, sfx, fx, econ, ui, hudTarget, onBeforeSend, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage, onLaunch, steerOnEnter }) {
     this.steerOnEnter = steerOnEnter;
-    Object.assign(this, { el, sfx, fx, econ, ui, hudTarget, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage: onStage || (() => {}), onLaunch: onLaunch || (() => {}) });
+    Object.assign(this, { el, sfx, fx, econ, ui, hudTarget, onBeforeSend: onBeforeSend || null, onSend, onSendBusy, onKick, onLine, onTierUp, isBusy, hasAttachments, canSend, onStage: onStage || (() => {}), onLaunch: onLaunch || (() => {}) });
     this.combo = 0;
     this.mult = 1;
     this.power = 0;
@@ -259,6 +259,7 @@ export class Composer {
       this.el.animate([{ transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }], { duration: 180 });
       return;
     }
+    if (this.onBeforeSend && this.onBeforeSend(text, { steer, hasAtt })) return;
     if (this.quiet()) {
       // the AI works: the draft is handed over as it is. No drill, no POWER carried, the battle keeps the HUD
       if (!this.onSendBusy) return;

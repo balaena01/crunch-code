@@ -622,6 +622,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       return reply({ sessions: [...sessions].map((sessionId) => ({ sessionId, cwd })) });
     case 'session/set_config_option':
       if (!newStyle) return fail(-32601, 'Method not found');
+      if (msg.params.configId === 'model' && process.env.FAKE_ACP_REJECT_MODEL === '1') return fail(-32000, 'model switch rejected');
       if (msg.params.configId === 'model') model = String(msg.params.value);
       if (msg.params.configId === 'mode') mode = String(msg.params.value);
       return reply({ configOptions: configOptions() });
@@ -645,6 +646,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       mcpGiven = Array.isArray(msg.params.mcpServers) ? msg.params.mcpServers : [];
       const id = `fake-acp-${sessions.size + 1}`;
       sessions.add(id);
+      if (process.env.FAKE_ACP_NO_MODELS === '1') return reply({ sessionId: id });
       if (newStyle) return reply({ sessionId: id, configOptions: configOptions() });
       return reply({ sessionId: id, models: { availableModels: [{ modelId: 'grok-fake-1', name: 'Fake 1' }, { modelId: 'grok-fake-mini', name: 'Fake mini' }], currentModelId: model } });
     }
@@ -659,6 +661,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
       return reply(newStyle ? { configOptions: configOptions() } : {});
     }
     case 'session/set_model':
+      if (process.env.FAKE_ACP_REJECT_MODEL === '1') return fail(-32000, 'model switch rejected');
       model = msg.params.modelId;
       return reply({});
     case 'session/prompt': {

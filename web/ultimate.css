@@ -443,6 +443,21 @@ html[data-tavern]:not([data-tavern-phone]) body:not(.busy) #app #btn-send::befor
   clip-path: polygon(0 0,100% 0,100% 34%,90% 50%,100% 66%,100% 100%,0 100%,0 66%,10% 50%,0 34%);
 }
 html[data-tavern] #app #input { font-size: 16px; line-height: 1.55; }
+html[data-tavern] #app .btw-card {
+  background: color-mix(in srgb, #103242 84%, transparent);
+  border-color: color-mix(in srgb, var(--u-aqua) 60%, #335762);
+  border-left-color: var(--u-aqua);
+  color: #e7f5fa;
+}
+html[data-tavern] #app .btw-card.error { border-color: #ff707b99; border-left-color: #ff707b; }
+html[data-tavern] #app .btw-badge { border-color: var(--u-aqua); color: var(--u-aqua); }
+html[data-tavern] #app .btw-btn { color: #d1f1f7; border-color: #4f7986; background: #0b2430; }
+html[data-tavern] #app .btw-btn:hover { border-color: var(--u-aqua); color: #ffffff; }
+html[data-tavern] #app .btw-btn.btw-stop { border-color: #ff707b; color: #ffd6d5; background: #3b141c; }
+html[data-tavern] #app .btw-status { color: var(--u-aqua); }
+html[data-tavern] #app .btw-status.err { color: #ff8e97; }
+html[data-tavern-phone] #app .btw-card { max-height: min(32vh, 200px); }
+html[data-tavern-phone] #app .btw-status { max-height: min(11vh, 76px); }
 html[data-tavern="log"] #app :is(.log-panel,.composer) {
   animation: ult-enter .4s ease-out;
   background:

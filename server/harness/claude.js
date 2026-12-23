@@ -497,7 +497,9 @@ function stopProcess(child, exited) {
 export function runTurn(opts) {
   const b = bin();
   if (!b) throw new Error('Claude Code (claude) is not installed');
-  const prev = opts.resume ? live.get(opts.resume) : null;
+  // Ephemeral tool-free forks (/btw) run alongside an active session without stopping its process.
+  const ephemeralFork = !!(opts.forkSession && opts.noTools);
+  const prev = !ephemeralFork && opts.resume ? live.get(opts.resume) : null;
   if (!prev) return startTurn(b, opts, false);
   // the session's earlier process still runs (its questions would reach nobody, and both would write the same
   // session): it is stopped first, and the LOG says so
@@ -603,12 +605,14 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
       child.once('error', () => links.dispose());
     }
     // this process under its Claude Code session id (from --resume, then from init)
+    // Ephemeral tool-free forks (/btw) never claim or overwrite the main session's entry in live.
+    const ephemeralFork = !!(forkSession && noTools);
     let liveId = null;
     const disown = () => {
       if (liveId && live.get(liveId) && live.get(liveId).child === child) live.delete(liveId);
     };
     const own = (id) => {
-      if (!id || id === liveId) return;
+      if (ephemeralFork || !id || id === liveId) return;
       disown();
       liveId = id;
       live.set(id, { child, exited });
@@ -894,7 +898,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
               confirmNotice?.();
               confirmNotice = null;
               own(msg.session_id);
-              if (onSession) onSession(msg.session_id);
+              if (onSession && !ephemeralFork) onSession(msg.session_id);
             } else if (msg.subtype === 'session_state_changed') {
               state = typeof msg.state === 'string' ? msg.state : null;
               if (state === 'idle') maybeClose(true);
@@ -1219,7 +1223,7 @@ function startTurn(b, { messages, emit, signal, approve, workspace, model, effor
             ceilingTimer = null;
             if (msg.session_id) {
               own(msg.session_id);
-              if (onSession) onSession(msg.session_id);
+              if (onSession && !ephemeralFork) onSession(msg.session_id);
             }
             // a result without a model turn (a resumed session reporting a task its previous process left behind):
             // nothing to show, and our prompt's turn still comes

@@ -24,6 +24,7 @@
     "test:search-acp-permissions": "node scripts/run-search-test.mjs search-acp-permissions-test.mjs",
     "test:search-gm-registration": "node scripts/run-search-test.mjs search-gm-registration-test.mjs",
     "test:feature-routes": "node scripts/feature-routes-test.mjs",
+    "test:btw": "node scripts/btw-test.mjs",
     "test:file-view": "node scripts/file-view-test.mjs",
     "test:gm-todo": "node scripts/gm-todo-ui-test.mjs",
     "test:ultimate": "node scripts/ultimate-test.mjs",

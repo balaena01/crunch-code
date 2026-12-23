@@ -52,6 +52,7 @@ jobs:
       - run: node scripts/lib/acp-checks.mjs
       - run: node scripts/harness-abort-test.mjs
       - run: node scripts/codex-sandbox-test.mjs
+      - run: node scripts/btw-test.mjs
       - run: node scripts/guard-command-test.mjs
       - run: node scripts/guard-key-context-test.mjs
       - run: node scripts/kernel-fetch-test.mjs
@@ -106,6 +107,7 @@ jobs:
       - run: node scripts/lib/acp-checks.mjs
       - run: node scripts/harness-abort-test.mjs
       - run: node scripts/codex-sandbox-test.mjs
+      - run: node scripts/btw-test.mjs
       - run: node scripts/guard-command-test.mjs
       - run: node scripts/guard-key-context-test.mjs
       - run: node scripts/kernel-fetch-test.mjs

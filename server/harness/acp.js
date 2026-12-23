@@ -922,7 +922,26 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     // the model: session/set_model when the agent lists it there (Gemini CLI, Grok Build), else its 'model' config
     // option (session/set_config_option: Antigravity, OpenCode, Kilo Code …). 'default' keeps the agent's own
     const cfgModel = configOption(opened.config, 'model');
-    if (model && model !== 'default' && model !== 'auto' && opened.models && Array.isArray(opened.models.availableModels) && opened.models.availableModels.some((m) => m.modelId === model)) {
+    if (noTools && model && model !== 'default') {
+      // Tool-free /btw calls must fail instead of silently answering with a different model.
+      if (model !== 'auto' && opened.models && Array.isArray(opened.models.availableModels)) {
+        if (opened.models.currentModelId !== model) {
+          if (!opened.models.availableModels.some((m) => m.modelId === model)) {
+            throw new Error(`${cfg.label}: model "${model}" is not available`);
+          }
+          await peer.request('session/set_model', { sessionId, modelId: model }, 30000);
+        }
+      } else if (cfgModel && (model !== 'auto' || cfgModel.values.includes('auto'))) {
+        if (cfgModel.current !== model) {
+          if (!cfgModel.values.includes(model)) {
+            throw new Error(`${cfg.label}: model "${model}" is not available`);
+          }
+          await peer.request('session/set_config_option', { sessionId, configId: cfgModel.id, value: model }, 30000);
+        }
+      } else if (model !== 'auto') {
+        throw new Error(`${cfg.label}: cannot verify or switch to model "${model}"`);
+      }
+    } else if (model && model !== 'default' && model !== 'auto' && opened.models && Array.isArray(opened.models.availableModels) && opened.models.availableModels.some((m) => m.modelId === model)) {
       await peer.request('session/set_model', { sessionId, modelId: model }, 30000).catch(() => {});
     } else if (model && model !== 'default' && cfgModel && cfgModel.values.includes(model) && cfgModel.current !== model) {
       await peer.request('session/set_config_option', { sessionId, configId: cfgModel.id, value: model }, 30000).catch(() => {});
@@ -940,8 +959,9 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     const prompt = toPrompt(last && last.content, { images });
     // /compact (cfg.compact): the agent runs its own command, which it reads only at the start of a prompt, so the
     // words go alone, as typed (no reminders, no notice). It sends no notice of its own: the CRUNCH line starts when
-    // the prompt goes and is done when it is answered, with the size the conversation had (usage_update at load)
-    const compacting = !!cfg.compact && COMPACT.test(contentText(last && last.content));
+    // the prompt goes and is done when it is answered, with the size the conversation had (usage_update at load).
+    // Never trigger compaction on noTools (/btw) turns: "/btw /compact ..." is a question, not a compaction command.
+    const compacting = !noTools && !!cfg.compact && COMPACT.test(contentText(last && last.content));
     const before = [];
     // the skills, as words with the path of each SKILL.md (ACP has no way to hand them over: CAPS.skills 'text')
     const skillWords = skills !== false && !noTools && !compacting ? skillsText(workspace, { usesOf: (k) => usage.usesOf(k) }) : '';

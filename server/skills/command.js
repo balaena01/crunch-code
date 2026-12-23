@@ -48,11 +48,20 @@ export function reviewCommand(content) {
 
 // built-in and harness-specific slash commands shown in SlashMenu (web/js/slash.js), ordered:
 // Crunch Code common commands first, then commands for the session's current harness.
-// GameMaster, skill-smith and character-studio sessions do not offer /compact, /rewind or /review.
+// Skill-smith, character-studio and review sessions do not offer slash commands.
+// GameMaster sessions offer /btw only (not /compact, /rewind or /review).
 const COMPACT_HARNESSES = new Set(['claude-code', 'codex', 'antigravity']);
 const REVIEW_HARNESSES = { 'claude-code': 'Claude Code', codex: 'Codex' };
 export function slashCommands({ kind = null, provider = 'openai', harness = null } = {}) {
-  if (kind === 'gm' || kind === 'skill' || kind === 'character' || kind === 'review') return [];
+  if (kind === 'skill' || kind === 'character' || kind === 'review') return [];
+  const btwCmd = {
+    name: 'btw',
+    scope: 'common',
+    icon: '💬',
+    descKey: 'skills.slash.cmd.btw',
+    hintKey: 'skills.slash.hint.btw',
+  };
+  if (kind === 'gm') return [btwCmd];
   const out = [];
   const isHarness = provider === 'harness';
   if (!isHarness || COMPACT_HARNESSES.has(harness)) {
@@ -71,6 +80,7 @@ export function slashCommands({ kind = null, provider = 'openai', harness = null
     icon: '◀',
     descKey: 'skills.slash.cmd.rewind',
   });
+  out.push(btwCmd);
   if (isHarness && REVIEW_HARNESSES[harness]) {
     out.push({
       name: 'review',
