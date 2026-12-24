@@ -125,6 +125,7 @@ export function crunchShRules() {
   return [
     '# Dedicated shell (crunch-sh MCP)',
     '- Prefer the `crunch-sh` MCP tools (`run`, `run_batch`, `session`) for running POSIX commands, fast search (`rg`, `fd`, `grep`), parallel/DAG batches (`run_batch`), and background processes (`session`).',
+    '- Built-in `grep` uses Rust ERE. `(` opens a group, so use `\\(` or `rg -F` for literals. Exit 1 from `rg` or `grep` means 0 matches. On Windows, crunch-sh runs on the host. For `wsl -- bash -lc`, use a single-quoted heredoc (`<< \'PY\'`) or a script in `$CRUNCH_SCRATCH`. Escaped quotes in f-strings like `f"{d[\\"k\\"]}"` cause SyntaxError on Python < 3.12.',
     '- Token-saving built-ins (pass `--help` for options): `outline <file|dir>` maps symbols/headings/keys across files or directories (`--depth`, `--max-files`, `--ext`, `--glob`), `slice <file:start-end>` prints exact numbered lines, `smart_digest [file|stdin]` summarizes large JSON/Markdown/diff/build logs, and `probe <localhost-url|port>` checks loopback-only HTTP/TCP readiness (`--wait`, `--tcp`, `-X HEAD`).',
     '- `run_batch` DAG: give jobs `id` and `after` (or `after_any`) to chain steps; downstream jobs receive `$OUT_<id>` (inline stdout, up to 32 KB) and `$FILE_<id>` (full stdout file path).',
     '- Long commands & graceful stop: pass `detach_on_timeout: true` to `run` to promote a timed-out command to a background `session` with partial output; `session` supports `wait_for` up to 120s, `write(..., eof: true)`, and `signal` (`SIGINT`/`SIGTERM`/`SIGKILL`).',

@@ -239,20 +239,46 @@ export function silentEnd({ label, text, refused = [], tools = 0, read = false }
   return null;
 }
 
+const contentBlockText = (b) => blockText(b) || (b && b.type === 'resource_link' && b.uri ? String(b.uri) : '');
+
 function contentOut(content) {
   const out = [];
   for (const c of content || []) {
     if (!c) continue;
     if (c.type === 'content') {
-      const t = blockText(c.content);
+      const t = contentBlockText(c.content);
       if (t) out.push(t);
-      else if (c.content && c.content.type === 'resource_link' && c.content.uri) out.push(String(c.content.uri));
     } else if (c.type === 'diff') {
       // one of the app's key files: the path only (its text is the file's)
       out.push(c.path && keyShapeOf(path.resolve(String(c.path))) ? `── ${c.path}\n(not shown: a key file)` : `── ${c.path || ''}\n${String(c.newText || '').slice(0, 1500)}`);
     }
   }
   return out.join('\n');
+}
+
+export function formatAcpToolOutput(content, rawOutput) {
+  const cOut = contentOut(content);
+  let raw = '';
+  if (typeof rawOutput === 'string') {
+    raw = rawOutput;
+  } else if (rawOutput != null) {
+    const isMcpResult = typeof rawOutput === 'object' &&
+      [Object.prototype, null].includes(Object.getPrototypeOf(rawOutput)) &&
+      Array.isArray(rawOutput.content) &&
+      Object.keys(rawOutput).every((key) => ['content', 'isError', '_meta'].includes(key)) &&
+      rawOutput.content.every((block) => ['text', 'image', 'resource_link'].includes(block?.type));
+    raw = isMcpResult
+      ? rawOutput.content.map(contentBlockText).filter(Boolean).join('\n')
+      : JSON.stringify(rawOutput, null, 1);
+  }
+  if (cOut && raw) {
+    const a = cOut.trim();
+    const b = raw.trim();
+    const prefix = 'Encountered error in tool execution: ';
+    if (a === b || a === prefix + b) return cOut.slice(0, 4000);
+    if (b === prefix + a) return raw.slice(0, 4000);
+  }
+  return [cOut, raw].filter(Boolean).join('\n').slice(0, 4000);
 }
 
 const WRITE_KINDS = new Set(['edit', 'write', 'delete', 'move']);
@@ -680,8 +706,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       needStep = true;
       return;
     }
-    const raw = t.rawOutput == null ? '' : typeof t.rawOutput === 'string' ? t.rawOutput : JSON.stringify(t.rawOutput, null, 1);
-    const output = [contentOut(t.content), raw].filter(Boolean).join('\n').slice(0, 4000);
+    const output = formatAcpToolOutput(t.content, t.rawOutput);
     // a picture the tool made (image generation reports where it saved the file): shown in the LOG
     const images = ok ? [...new Set((output.match(IMAGE_FILE) || []).map((p) => p.trim()))].slice(0, 8) : [];
     // a picture the tool handed back itself (an image content block): kept for the LOG (tool-images.js)

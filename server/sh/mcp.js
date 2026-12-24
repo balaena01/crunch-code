@@ -7,7 +7,7 @@ import { runGuarded, runBatchGuarded, sessionGuarded } from './gate.js';
 export const SH_MCP_TOOLS = [
   {
     name: 'run',
-    description: 'Run one POSIX command through crunch-sh with Crunch Code guard checks, output cap, and scratch spill. Built-ins include rg, fd, grep, sed, jq, awk, and helpers: outline <file|dir> (multi-language symbol/heading/key map with --depth/--max-files/--ext/--glob), slice <file:start-end> (numbered line range), smart_digest [file|stdin] (JSON/MD/diff/log summary), and probe <localhost-url|host:port> (loopback-only HTTP/TCP check with --wait); pass --help for options.',
+    description: 'Run one POSIX command through crunch-sh with Crunch Code guard checks, output cap, and scratch spill. Built-ins include rg, fd, grep, sed, jq, awk, and helpers: outline <file|dir> (multi-language symbol/heading/key map with --depth/--max-files/--ext/--glob), slice <file:start-end> (numbered line range), smart_digest [file|stdin] (JSON/MD/diff/log summary), and probe <localhost-url|host:port> (loopback-only HTTP/TCP check with --wait); pass --help for options. Built-in grep uses Rust ERE (escape group opener as \\( or use rg -F for literals), rg/grep exit 1 means 0 matches, and on Windows crunch-sh runs on the host, so use << \'PY\' or a script in $CRUNCH_SCRATCH with wsl -- bash -lc to avoid escaped quotes in f-strings (SyntaxError on Python < 3.12).',
     inputSchema: {
       type: 'object',
       properties: {
