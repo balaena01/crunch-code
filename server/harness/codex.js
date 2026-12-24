@@ -531,6 +531,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let threadId = null;
   let activeThreadId = null;
   const subTurns = new Map(); // childThreadId -> childTurnId
+  const isMainThread = (p) => !activeThreadId || !p || !p.threadId || p.threadId === activeThreadId;
+  const scopedItemId = (p, id) => (!isMainThread(p) && p && p.threadId ? `${p.threadId}:${id}` : id);
   let turnId = null;
   const interrupt = (threadId, turnId) => s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
   const interruptTurns = () => {
@@ -573,9 +575,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     signal,
     emit,
     label: 'Codex',
-    stop: () => {
-      if (threadId && turnId) s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
-    },
+    stop: interruptTurns,
   });
 
   // instructions during the turn → turn/steer, one at a time, once the turn has its id
@@ -623,6 +623,14 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   };
 
   const toolCallFor = (item) => {
+    if (item.type === 'collabAgentToolCall') {
+      const args = {};
+      if (item.model) args.model = item.model;
+      if (item.reasoningEffort) args.effort = item.reasoningEffort;
+      if (Array.isArray(item.receiverThreadIds) && item.receiverThreadIds.length) args.agents = item.receiverThreadIds.length;
+      if (item.prompt) args.prompt = String(item.prompt).slice(0, 200);
+      return { name: `subagent:${item.tool || 'call'}`, args };
+    }
     if (item.type === 'commandExecution') return { name: 'shell', args: { command: item.command, cwd: item.cwd } };
     if (item.type === 'fileChange') return { name: 'apply_patch', args: { files: (item.changes || []).map((c) => c.path) } };
     if (item.type === 'mcpToolCall') return { name: `${item.server || 'mcp'}:${item.tool || 'tool'}`, args: item.arguments || {} };
@@ -643,6 +651,13 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     const p = msg.params || {};
     switch (msg.method) {
       case 'turn/started':
+        if (!isMainThread(p)) {
+          if (p.threadId && p.turn && p.turn.id) {
+            subTurns.set(p.threadId, p.turn.id);
+            if (politeReady || (guard && guard.hit)) interrupt(p.threadId, p.turn.id);
+          }
+          break;
+        }
         if (p.turn && p.turn.id) {
           turnId = p.turn.id;
           reportCheckpoint();
@@ -651,7 +666,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         break;
       case 'item/started': {
         const item = p.item || {};
-        items.set(item.id, item);
+        if (item.id != null) items.set(scopedItemId(p, item.id), item);
+        if (!isMainThread(p)) break;
         if (item.type === 'contextCompaction') {
           crunchItem = String(item.id || 'cx');
           crunchSaid = false;
@@ -676,6 +692,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         break;
       }
       case 'item/agentMessage/delta':
+        if (!isMainThread(p)) break;
         if (!p.delta) break;
         streamedMessages.add(p.itemId);
         endPrefill();
@@ -684,6 +701,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         break;
       case 'item/reasoning/summaryTextDelta':
       case 'item/reasoning/textDelta':
+        if (!isMainThread(p)) break;
         if (!p.delta) break;
         endPrefill();
         thinkingOpen = true;
@@ -691,9 +709,15 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         break;
       case 'item/completed': {
         const item = p.item || {};
-        const was = items.get(item.id) || {};
+        const key = scopedItemId(p, item.id);
+        const was = items.get(key) || {};
         const merged = { ...was, ...item };
-        items.set(item.id, merged);
+        if (item.id != null) items.set(key, merged);
+        if (guard && merged.type === 'commandExecution' && guard.has(key)) guard.after(key);
+        if (merged.type === 'fileChange' && merged.status === 'completed') {
+          for (const c of merged.changes || []) if (c && c.path) noteWrite(path.resolve(workspace, String(c.path)), { by: 'edit' });
+        }
+        if (!isMainThread(p)) break;
         if (item.type === 'contextCompaction') {
           emit(crunchEvent({ id: `cx-${crunchItem || item.id || 'cx'}`, phase: 'done', by: 'Codex', trigger: compactTrigger, before: ctxUsed, limit: ctxWindow }));
           crunchItem = null;
@@ -726,8 +750,6 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         } else if (item.type === 'reasoning') {
           closeThinking();
         } else if (toolCallFor(merged)) {
-          // the outcome guard: what the command changed, looked at beside the turn (turn-guard.js)
-          if (guard && merged.type === 'commandExecution' && guard.has(item.id)) guard.after(item.id);
           if (!called.has(item.id)) {
             endPrefill();
             closeThinking();
@@ -753,11 +775,16 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
             summary = merged.status === 'declined' ? 'denied by user' : merged.exitCode != null ? `exit ${merged.exitCode}` : merged.status;
           } else if (merged.type === 'fileChange') {
             const n = (merged.changes || []).length;
-            // (written: an edit's files, for a command's window that is open now; see the approval)
-            if (merged.status === 'completed') for (const c of merged.changes || []) if (c && c.path) noteWrite(path.resolve(workspace, String(c.path)), { by: 'edit' });
             summary = merged.status === 'declined' ? 'denied by user' : `${n} file${n === 1 ? '' : 's'} ${merged.status === 'completed' ? 'changed' : merged.status}`;
             // a change to one of the app's key files is shown without its diff (its lines are the file's)
             output = (merged.changes || []).map((c) => (c && c.path && keyShapeOf(path.resolve(workspace, String(c.path))) ? `${c.path}: (not shown: a key file)` : c.diff || c.path)).join('\n');
+          } else if (merged.type === 'collabAgentToolCall') {
+            const states = merged.agentsStates && typeof merged.agentsStates === 'object' ? Object.entries(merged.agentsStates) : [];
+            if (states.length) summary = `${states.length} agent${states.length === 1 ? '' : 's'} · ${summary}`;
+            output = states.map(([id, state]) => {
+              const message = String(state?.message || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+              return `${id}: ${state?.status || 'unknown'}${message ? ' · ' + message : ''}`;
+            }).join('\n');
           } else if (merged.type === 'imageGeneration') {
             output = String(merged.revisedPrompt || '');
             summary = merged.savedPath ? path.basename(String(merged.savedPath)) : merged.status || 'done';
@@ -789,6 +816,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         break;
       }
       case 'thread/tokenUsage/updated': {
+        if (!isMainThread(p)) break;
         usage = (p.tokenUsage && (p.tokenUsage.last || p.tokenUsage.total)) || usage;
         const last = (p.tokenUsage && p.tokenUsage.last) || {};
         ctxUsed = Number(last.totalTokens) || (Number(last.inputTokens) || 0) + (Number(last.outputTokens) || 0) || ctxUsed;
@@ -797,6 +825,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
       // the older notice of a compaction: a line of its own only when no contextCompaction item said it
       case 'thread/compacted':
+        if (!isMainThread(p)) break;
         if (!crunchItem && !crunchSaid) emit(crunchEvent({ id: `cx-t${Date.now().toString(36)}`, phase: 'done', by: 'Codex', trigger: compactTrigger, before: ctxUsed, limit: ctxWindow }));
         crunchSaid = false;
         compactDone = true;
@@ -810,10 +839,15 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         }
         break;
       case 'error':
+        if (!isMainThread(p)) break;
         if (p.willRetry) break;
         failed = String((p.error && p.error.message) || 'Codex reported an error');
         break;
       case 'turn/completed': {
+        if (!isMainThread(p)) {
+          if (p.threadId) subTurns.delete(p.threadId);
+          break;
+        }
         questions.abort();
         const turn = p.turn || {};
         steerOff = true;
@@ -835,7 +869,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const isCmd = msg.method === 'item/commandExecution/requestApproval';
       // the outcome guard stopped the turn (a protected file changed): nothing more runs in it
       if (guard && guard.hit) return s.respond(msg.id, { decision: 'decline' });
-      const item = items.get(p.itemId) || {};
+      const key = scopedItemId(p, p.itemId);
+      const item = items.get(key) || items.get(p.itemId) || {};
       let details;
       let tool;
       if (isCmd) {
@@ -869,7 +904,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       }
       let decision = 'deny';
       try {
-        decision = await approve({ id: p.itemId || String(msg.id), tool, emit, signal, details });
+        decision = await approve({ id: key || String(msg.id), tool, emit, signal, details });
       } catch {
         decision = 'deny';
       }
@@ -881,7 +916,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       // the command runs right after this answer: its files before it (the outcome guard; one that writes nothing gets
       // no window). Taken now, after the user's answer (which may have taken minutes)
       if (guard && guard.hit) answer = 'decline'; // (stopped while it was asked)
-      if (guard && isCmd && answer !== 'decline' && p.itemId) await guard.before(p.itemId, { tool, details });
+      if (guard && isCmd && answer !== 'decline' && p.itemId) await guard.before(key, { tool, details });
       // an apply_patch writes right after this answer: its files are an edit's, not a command's (its card noted them
       // when it started, maybe minutes ago; written.js keeps a write for a command window only around its time)
       if (!isCmd && answer !== 'decline') for (const f of (details.op && details.op.paths) || []) noteWrite(f, { by: 'edit' });
@@ -894,6 +929,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     // the model asks the user with choices (request_user_input): a card (server/questions.js). Without anyone to
     // answer, or with nothing to show, an empty answer
     if (msg.method === 'item/tool/requestUserInput') {
+      if (!isMainThread(p)) return s.respond(msg.id, { answers: {} });
       if (questions.signal.aborted) return;
       const q = asks ? cleanQuestions(p, 'codex') : null;
       if (!q) return s.respond(msg.id, { answers: {} });
@@ -920,7 +956,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const details = { target: full, preview: `${full}\n${JSON.stringify(shownEquipmentArgs(mouse, eq, meta.tool_params || {}), null, 2)}`.slice(0, 2000), risk: 'medium', ...(eq ? { equip: eq.equip } : { note: String(p.message || '').slice(0, 200) }) };
       let decision = 'deny';
       try {
-        decision = await approve({ id: `mcp-${msg.id}`, tool: eq ? `use_equipment:${full}` : `mcp:${full}`, emit, signal, details });
+        const key = scopedItemId(p, p.itemId || `mcp-${msg.id}`);
+        decision = await approve({ id: key, tool: eq ? `use_equipment:${full}` : `mcp:${full}`, emit, signal, details });
       } catch {
         decision = 'deny';
       }
@@ -1011,6 +1048,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         return;
       }
       threadId = opened.thread && opened.thread.id;
+      activeThreadId = threadId;
       if (threadId && onSession) onSession(threadId, { fresh: false });
       if (compactAsk.focus) {
         emit({ type: 'notice', level: 'info', key: 'srv.notice.codexCompactNoFocus', message: 'Codex /compact does not accept custom focus instructions. Compacting the conversation as usual.' });
@@ -1037,6 +1075,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     }
     if (!opened) opened = await s.request('thread/start', { ...threadOptions, ...(model && model !== 'default' ? { model } : {}), threadSource: 'user', ...(noTools ? { ephemeral: true, config: noToolsConfig() } : {}) });
     threadId = opened.thread && opened.thread.id;
+    activeThreadId = threadId;
     // fresh: the thread asked for could not be resumed, this one is new (the prompt below is read after this call:
     // GameMaster's turn may still put its earlier conversation in front of it, sessions.js)
     if (threadId && onSession && !ephemeralFork) onSession(threadId, { fresh: !!resume && !resumed });
@@ -1044,6 +1083,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const target = await resolveReviewTarget(reviewAsk.target, { cwd: workspace });
       if (signal && signal.aborted) throw new Error('aborted');
       const started = await s.request('review/start', { threadId, target, delivery: 'inline' }, 60000);
+      if (started && started.reviewThreadId) activeThreadId = started.reviewThreadId;
       turnId = started.turn && started.turn.id;
       if (politeReady) sendPolite();
       reportCheckpoint();
