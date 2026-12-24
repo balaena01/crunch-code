@@ -115,8 +115,14 @@ export function resolveBin(name, envName, opts = {}) {
   return { command: candidate, prefix: [], path: candidate, keep };
 }
 
+export function canWriteStdin(s) {
+  return Boolean(s && s.writable && !s.writableEnded && !s.destroyed);
+}
+
 export function spawnBin(bin, args, opts = {}) {
-  return spawn(bin.command, [...bin.prefix, ...args], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeEnv(bin.keep), ...opts });
+  const child = spawn(bin.command, [...bin.prefix, ...args], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeEnv(bin.keep), ...opts });
+  child.stdin?.on('error', () => {});
+  return child;
 }
 
 // run to completion → { code, stdout, stderr } (never rejects)
@@ -125,7 +131,8 @@ export function runBin(bin, args, { cwd, timeout = 20000, input, env } = {}) {
     const child = execFile(bin.command, [...bin.prefix, ...args], { cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: env ? { ...safeEnv(bin.keep), ...env } : safeEnv(bin.keep) }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') + (err && !stderr ? err.message : '') });
     });
-    if (input != null) child.stdin.end(input);
+    child.stdin?.on('error', () => {});
+    if (input != null && canWriteStdin(child.stdin)) child.stdin.end(input);
   });
 }
 

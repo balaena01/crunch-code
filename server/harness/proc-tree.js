@@ -149,12 +149,19 @@ export function stopTurnTree(child, { polite = null, graceMs = 2500, list = list
   };
   if (!alive(child)) {
     ask();
-    return Promise.resolve({ listed: 0, stopped: 0 });
+    const done = Promise.resolve({ listed: 0, stopped: 0 });
+    done.listed = Promise.resolve();
+    return done;
   }
+  let markListed;
+  const listedReady = new Promise((resolve) => {
+    markListed = resolve;
+  });
   const first = Promise.race([list().catch(() => null), sleep(LIST_MS).then(() => null)]);
-  return first.then((table) => {
+  const p = first.then((table) => {
     const root = table ? table.get(child.pid) : null;
     const listed = root ? treeUnder(table, child.pid) : [];
+    markListed();
     ask();
     return new Promise((resolve) => {
       let over = false;
@@ -185,6 +192,8 @@ export function stopTurnTree(child, { polite = null, graceMs = 2500, list = list
       else child.once('exit', finish);
     });
   });
+  p.listed = listedReady;
+  return p;
 }
 
 // waits for a STOP's tree to be gone, at most ms (a turn ends after it: the next one starts on a quiet machine)

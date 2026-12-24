@@ -62,7 +62,8 @@ function codexExec({ prompt, images, cwd, out, sandbox, signal }) {
       resolve({ code, out: log });
     });
     p.on('error', (e) => resolve({ code: -1, out: String(e) }));
-    p.stdin.end(prompt);
+    p.stdin?.on('error', () => {});
+    if (p.stdin && !p.stdin.writableEnded && !p.stdin.destroyed) p.stdin.end(prompt);
   });
 }
 

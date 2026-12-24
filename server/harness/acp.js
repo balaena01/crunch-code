@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import { equipmentLookup, lookupDetails, ordinaryLookup, searchEnvelope, searchEvents, searchKitActive, searchSignal } from '../search/events.js';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnBin, readJsonLines } from './bin.js';
+import { spawnBin, readJsonLines, canWriteStdin } from './bin.js';
 import { estimateTokens, contentText } from '../tokens.js';
 import { sanitizeToolCallArgs, shownEquipmentArgs } from '../computer-use-redact.js';
 import { describeForApproval, keyShapeOf, hideKeyArgs, safeEnv } from '../tools.js';
@@ -46,6 +46,7 @@ export class AcpPeer {
   constructor(bin, args, { cwd, label = 'agent', env = null } = {}) {
     this.label = label;
     this.stopping = null; // a STOP's tree stop (runAcpTurn onAbort)
+    this.closed = false;
     this.child = spawnBin(bin, args, { cwd: cwd || process.cwd(), ...(env ? { env: { ...safeEnv(bin.keep), ...env } } : {}) });
     this.nextId = 1;
     this.pending = new Map();
@@ -53,14 +54,18 @@ export class AcpPeer {
     this.onRequest = (msg) => this.respondError(msg.id, -32601, `method not supported: ${msg.method}`);
     this.stderr = '';
     this.exited = new Promise((resolve) => this.child.on('exit', (code) => resolve(code)));
-    this.child.on('error', (err) => {
-      for (const p of this.pending.values()) p.reject(err);
-      this.pending.clear();
-    });
+    let stdinBroken = false;
+    const onStdinBroken = (why) => {
+      if (this.closed || stdinBroken) return;
+      stdinBroken = true;
+      this.rejectPending(new Error(why));
+    };
+    this.child.stdin?.on('error', (err) => onStdinBroken(`${label} stdin error: ${err?.message || err}`));
+    this.child.stdin?.on('close', () => onStdinBroken(`${label} stdin closed`));
+    this.child.on('error', (err) => this.rejectPending(err));
     this.child.stderr.on('data', (d) => (this.stderr = (this.stderr + d).slice(-4000)));
     this.exited.then((code) => {
-      for (const p of this.pending.values()) p.reject(new Error(`${label} exited (${code}) ${this.tail()}`.trim()));
-      this.pending.clear();
+      this.rejectPending(new Error(`${label} exited (${code}) ${this.tail()}`.trim()));
     });
     // agents may log plain text on stdout: anything that is not JSON is ignored
     readJsonLines(this.child.stdout, (msg) => {
@@ -76,27 +81,50 @@ export class AcpPeer {
     }, () => {});
   }
 
+  rejectPending(err) {
+    const entries = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of entries) {
+      if (p.timer) clearTimeout(p.timer);
+      p.reject(err);
+    }
+  }
+
   tail() {
     return this.stderr.trim().split('\n').slice(-2).join(' ');
   }
 
   write(obj) {
-    if (!this.child.stdin.destroyed) this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...obj })}\n`);
+    if (this.closed || !canWriteStdin(this.child.stdin)) return false;
+    try {
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...obj })}\n`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // timeout 0 = wait as long as it takes (a prompt runs until the agent is done)
   request(method, params, timeout = 60000) {
+    if (this.closed || !canWriteStdin(this.child.stdin)) {
+      return Promise.reject(new Error(`${this.label} stdin is closed`));
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = timeout ? setTimeout(() => {
+      const timer = timeout > 0 ? setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`${this.label}: ${method} timed out`));
       }, timeout) : null;
       this.pending.set(id, {
+        timer,
         resolve: (r) => (clearTimeout(timer), resolve(r)),
         reject: (e) => (clearTimeout(timer), reject(e)),
       });
-      this.write({ id, method, params: params || {} });
+      if (!this.write({ id, method, params: params || {} })) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new Error(`${this.label} stdin is closed`));
+      }
     });
   }
 
@@ -119,8 +147,10 @@ export class AcpPeer {
   }
 
   close() {
+    this.closed = true;
+    this.rejectPending(new Error(`${this.label} closed`));
     try {
-      this.child.stdin.end();
+      if (this.child.stdin && !this.child.stdin.writableEnded && !this.child.stdin.destroyed) this.child.stdin.end();
     } catch {
       /* gone */
     }
@@ -450,7 +480,7 @@ function toPrompt(content, { images }) {
 // ask: the session's choice cards (server/sessions.js ask → server/questions.js askUser). An agent whose list line says
 // ask: 'elicitation' (cfg.ask: Antigravity) is told at initialize that this client answers elicitation/create, and its
 // own question tool (ask_question) becomes a card; with no ask (a backstage call, a RAID's planner) nothing is said
-export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', carryHistory = null, skills = true, equipKit = null, env = null, inbox = null, noTools = false, permission = null, ask = null }) {
+export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, onSession, scratch = null, notice = '', carryHistory = null, skills = true, equipKit = null, env = null, inbox = null, noTools = false, permission = null, ask = null, _listProcs = null, _abortFallbackMs = 4000 }) {
   // Some ACP clients identify the MCP server only in their permission request.
   const mouse = !noTools && cfg.mcp && cfg.mcpTool ? equipKit?.mouseHistory?.(emit, true) : null;
   emit = searchEvents(equipKit, mouse?.emit || emit);
@@ -872,15 +902,31 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
   // STOP: the processes under the agent (one per turn: no other session's) are listed, the agent gets session/cancel,
   // and when it has exited (its stdin closed 4 s on, or the turn ended), or 6 s on, whatever of them still runs is
   // stopped (proc-tree.js)
+  let politeSent = false;
+  let politeReady = false;
+  let abortTimer = null;
+  const sendPolite = () => {
+    if (politeSent || !sessionId) return;
+    politeSent = true;
+    peer.notify('session/cancel', { sessionId });
+  };
   const onAbort = () => {
     cancelled = true;
     peer.stopping = stopTurnTree(peer.child, {
       graceMs: 6000,
       polite: () => {
-        if (sessionId) peer.notify('session/cancel', { sessionId });
+        politeReady = true;
+        sendPolite();
+        if (!peer.closed) {
+          clearTimeout(abortTimer);
+          abortTimer = setTimeout(() => {
+            sendPolite();
+            peer.close();
+          }, _abortFallbackMs);
+        }
       },
+      ...(_listProcs ? { list: _listProcs } : {}),
     });
-    setTimeout(() => peer.close(), 4000);
   };
   if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
@@ -917,6 +963,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
       opened = await open();
     }
     sessionId = opened.id;
+    if (politeReady) sendPolite();
     // fresh: the session asked for could not be loaded, this one is new (the prompt is read after this call)
     if (sessionId && onSession) onSession(sessionId, { fresh: !!resume && !opened.loaded });
     // the model: session/set_model when the agent lists it there (Gemini CLI, Grok Build), else its 'model' config
@@ -986,7 +1033,7 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     let newest = null;
     const writeSteer = () => {
       if (!steerInbox || steerOff || !newest || !steerInbox.size) return;
-      if (cancelled || !peer.child.stdin.writable) return;
+      if (cancelled || peer.closed || !canWriteStdin(peer.child.stdin)) return;
       newest = sendAcpSteers({
         inbox: steerInbox, previous: newest, emit,
         send: (got) => peer.request('session/prompt', { sessionId, prompt: got.flatMap((it) => toPrompt(it.content, { images })) }, 0),
@@ -1013,8 +1060,10 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     }
     let res;
     try {
+      if (cancelled || (signal && signal.aborted)) throw new Error('aborted');
       if (!compacting) confirmNotice = notice?.sent;
       newest = peer.request('session/prompt', { sessionId, prompt: [...before, ...prompt] }, 0);
+      if (politeReady) sendPolite();
       newest.then(promptAccepted, () => {});
       if (steerInbox) {
         offPush = steerInbox.onPush(writeSteer);
@@ -1075,6 +1124,8 @@ export async function runAcpTurn(cfg, { messages, emit, signal, approve, workspa
     steerOff = true;
     offPush();
     if (signal) signal.removeEventListener('abort', onAbort);
+    if (peer.stopping && peer.stopping.listed) await peer.stopping.listed;
+    clearTimeout(abortTimer);
     peer.close();
     // stopped: the turn ends once what it started is gone too
     await settleStop(peer.stopping);

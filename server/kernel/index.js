@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safeEnv, killTree } from '../tools.js';
+import { canWriteStdin } from '../harness/bin.js';
 import { DATA_DIR } from '../settings.js';
 import { makeDownloader, releaseUrl, mirrorUrl, notDownloadedWhy } from '../release-fetch.js';
 
@@ -296,6 +297,13 @@ export class Kernel {
     this.waiting = [];
     this.dead = null;
     this.buf = '';
+    const onStdinBroken = (why) => {
+      if (this.dead) return;
+      this.die(why);
+      if (this.child && this.child.exitCode == null) killTree(this.child);
+    };
+    child?.stdin?.on('error', (err) => onStdinBroken(`stdin error: ${err?.message || err}`));
+    child?.stdin?.on('close', () => onStdinBroken('stdin closed'));
   }
 
   // spawn it and say hello; null when there is no kernel or it does not answer
@@ -313,7 +321,6 @@ export class Kernel {
     child.stdout.on('data', (d) => k.onData(d));
     child.on('error', (err) => k.die(err.message));
     child.on('exit', (code) => k.die(`exited (${code})`));
-    child.stdin.on('error', () => {});
     try {
       const hello = await k.send('hello', timeout);
       if (!hello || !hello.ok || hello.kernel !== 'crunch-kernel') throw new Error('not a crunch kernel');
@@ -355,6 +362,9 @@ export class Kernel {
   // one request (fields joined by tabs, or a ready line); answers come back in order
   send(req, timeout = 4000) {
     if (this.dead) return Promise.reject(new Error(`kernel ${this.dead}`));
+    if (!this.child || !canWriteStdin(this.child.stdin)) {
+      return Promise.reject(new Error('kernel stdin is closed'));
+    }
     const line = Array.isArray(req) ? req.map(field).join('\t') : String(req);
     return new Promise((resolve, reject) => {
       const w = { resolve, reject, timer: null };
@@ -363,7 +373,14 @@ export class Kernel {
         killTree(this.child);
       }, timeout);
       this.waiting.push(w);
-      this.child.stdin.write(`${line}\n`);
+      try {
+        this.child.stdin.write(`${line}\n`);
+      } catch (err) {
+        clearTimeout(w.timer);
+        const idx = this.waiting.indexOf(w);
+        if (idx >= 0) this.waiting.splice(idx, 1);
+        reject(err);
+      }
     });
   }
 
@@ -398,7 +415,7 @@ export class Kernel {
   close() {
     this.die('closed');
     try {
-      this.child.stdin.end();
+      if (this.child.stdin && !this.child.stdin.writableEnded && !this.child.stdin.destroyed) this.child.stdin.end();
     } catch {
       /* gone */
     }

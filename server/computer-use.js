@@ -657,8 +657,9 @@ export class ComputerUseClient {
     this._serverInfo = null;
     this._activeDiscovery = null;
     if (!p) return;
+    this._rejectAll('crunch-mouse process killed');
     try {
-      if (p.stdin && !p.stdin.destroyed) p.stdin.end();
+      if (p.stdin && !p.stdin.writableEnded && !p.stdin.destroyed) p.stdin.end();
     } catch {
       /* stdin already closed */
     }
@@ -726,8 +727,11 @@ export class ComputerUseClient {
 
   async ensureReady() {
     if (this._closed) throw new Error('crunch-mouse client is closed');
-    if (this.isRunning() && this._serverInfo) return this._serverInfo;
+    if (this.isRunning() && this._serverInfo && this._proc.stdin && this._proc.stdin.writable && !this._proc.stdin.writableEnded && !this._proc.stdin.destroyed) {
+      return this._serverInfo;
+    }
     if (this._starting) return this._starting;
+    if (this._proc) this._killSync();
 
     const d = this.discovery();
     if (!d.available) {
@@ -748,6 +752,23 @@ export class ComputerUseClient {
         },
       });
       this._proc = child;
+      const onStdinBroken = (reason) => {
+        if (this._proc !== child) return;
+        this._proc = null;
+        this._serverInfo = null;
+        this._rejectAll(reason);
+        if (child.exitCode === null) {
+          try {
+            child.kill();
+          } catch {
+            /* already exited */
+          }
+        }
+      };
+      child.stdin?.on('error', (err) => onStdinBroken(`crunch-mouse stdin error: ${err?.message || err}`));
+      child.stdin?.on('close', () => {
+        if (child.exitCode === null) onStdinBroken('crunch-mouse stdin closed');
+      });
       this.observationEpoch++;
       this._activeDiscovery = d;
       this._buf = '';
@@ -759,22 +780,23 @@ export class ComputerUseClient {
       }
 
       let stderrTail = '';
-      child.stdout.on('data', (chunk) => this._onStdout(chunk));
+      child.stdout.on('data', (chunk) => {
+        if (this._proc !== child) return;
+        this._onStdout(chunk);
+      });
       child.stderr.on('data', (chunk) => {
         if (stderrTail.length < 4000) stderrTail += chunk.toString('utf8');
       });
       child.on('error', (err) => {
-        if (this._proc === child) {
-          this._proc = null;
-          this._serverInfo = null;
-        }
+        if (this._proc !== child) return;
+        this._proc = null;
+        this._serverInfo = null;
         this._rejectAll(`crunch-mouse spawn error: ${err.message}`);
       });
       child.on('close', (code, sig) => {
-        if (this._proc === child) {
-          this._proc = null;
-          this._serverInfo = null;
-        }
+        if (this._proc !== child) return;
+        this._proc = null;
+        this._serverInfo = null;
         const detail = stderrTail.trim() ? `: ${stderrTail.trim().slice(0, 300)}` : '';
         this._rejectAll(`crunch-mouse exited (${sig || code})${detail}`);
       });
@@ -806,7 +828,7 @@ export class ComputerUseClient {
 
   _sendNotification(method, params = {}) {
     const p = this._proc;
-    if (!p || p.exitCode !== null || !p.stdin || p.stdin.destroyed) return;
+    if (!p || p.exitCode !== null || !p.stdin || !p.stdin.writable || p.stdin.writableEnded || p.stdin.destroyed) return;
     try {
       p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
     } catch {
@@ -816,7 +838,7 @@ export class ComputerUseClient {
 
   _sendRpc(method, params = {}, { timeoutMs = this._callTimeoutMs } = {}) {
     const p = this._proc;
-    if (!p || p.exitCode !== null || !p.stdin || p.stdin.destroyed) {
+    if (!p || p.exitCode !== null || !p.stdin || !p.stdin.writable || p.stdin.writableEnded || p.stdin.destroyed) {
       return Promise.reject(new Error('crunch-mouse process is not running'));
     }
     const id = this._nextId++;
@@ -833,13 +855,18 @@ export class ComputerUseClient {
       }
       this._pending.set(id, entry);
       this._updateRef();
-      p.stdin.write(payload, (err) => {
+      const onWriteErr = (err) => {
         if (!err) return;
         if (!this._pending.delete(id)) return;
         if (entry.timer) clearTimeout(entry.timer);
         this._updateRef();
         reject(err);
-      });
+      };
+      try {
+        p.stdin.write(payload, onWriteErr);
+      } catch (err) {
+        onWriteErr(err);
+      }
     });
   }
 
@@ -1063,7 +1090,7 @@ export class ComputerUseClient {
         finish();
       }, timeoutMs);
       try {
-        if (p.stdin && !p.stdin.destroyed) p.stdin.end();
+        if (p.stdin && !p.stdin.writableEnded && !p.stdin.destroyed) p.stdin.end();
       } catch {
         /* already closed */
       }

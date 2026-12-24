@@ -174,7 +174,7 @@ export function makePinnedLookup(address, family) {
 }
 
 export class LabAllowlistProxy {
-  constructor({ contract, gate = null, runId = '', branchId = '', now = () => Date.now(), lookup = null, onTrace = null, onDenied = null } = {}) {
+  constructor({ contract, gate = null, runId = '', branchId = '', now = () => Date.now(), lookup = null, connect = null, onTrace = null, onDenied = null } = {}) {
     if (!contract || typeof contract !== 'object') throw new Error('LabAllowlistProxy requires a ScopeContract');
     this.contract = contract;
     this.gate = gate;
@@ -182,6 +182,7 @@ export class LabAllowlistProxy {
     this.branchId = String(branchId || '');
     this.now = now;
     this.lookup = typeof lookup === 'function' ? lookup : (host, opts) => dns.promises.lookup(host, opts);
+    this._connect = typeof connect === 'function' ? connect : net.connect;
     this.onTrace = typeof onTrace === 'function' ? onTrace : null;
     this.onDenied = typeof onDenied === 'function' ? onDenied : null;
     this.server = null;
@@ -574,6 +575,14 @@ export class LabAllowlistProxy {
 
   async _handleConnect(req, clientSocket, head) {
     clientSocket.pause();
+    let upSocket = null;
+    const canWriteClient = () => clientSocket.writable && !clientSocket.writableEnded && !clientSocket.destroyed;
+    clientSocket.on('error', () => {
+      if (upSocket && !upSocket.destroyed) upSocket.destroy();
+    });
+    clientSocket.on('close', () => {
+      if (upSocket && !upSocket.destroyed) upSocket.destroy();
+    });
     const startedAt = Date.now();
     const reqHeaders = maskHeaders(req.headers);
     const denyTunnel = (status, code, origin = '') => {
@@ -592,14 +601,14 @@ export class LabAllowlistProxy {
         ms: Date.now() - startedAt,
       });
       const label = status === 429 ? 'Too Many Requests' : 'Forbidden';
-      if (!clientSocket.destroyed) {
+      if (canWriteClient()) {
         try {
           clientSocket.write(`HTTP/1.1 ${status} ${label}\r\nX-Lab-Proxy: blocked\r\nX-Lab-Reason: ${code}\r\nConnection: close\r\n\r\n`);
         } catch {
           /* socket gone */
         }
-        clientSocket.destroy();
       }
+      if (!clientSocket.destroyed) clientSocket.destroy();
     };
 
     const parsed = parseConnectAuthority(req.url);
@@ -619,20 +628,26 @@ export class LabAllowlistProxy {
     // CONNECT is only allowed for explicitly allowlisted https:// origins when policy is not read_only.
     // _checkAccess enforces allowedOrigins, non-read_only HTTP policy, and sliding rate limit (via gate if present).
     const decision = await this._checkAccess({ url: targetOrigin, method: 'CONNECT', bodyBytes: 0, checkRate: true });
-    if (this.closed || clientSocket.destroyed) return;
+    if (this.closed || !canWriteClient()) {
+      if (!clientSocket.destroyed) clientSocket.destroy();
+      return;
+    }
     if (!decision.ok) return denyTunnel(decision.status, decision.code, targetOrigin);
 
     let connectOpts = { host: parsed.hostname, port: parsed.port };
     if (this.contract.targetKind === 'authorized_external') {
       const resolved = await this._resolveExternalTarget(parsed.hostname);
-      if (this.closed || clientSocket.destroyed) return;
+      if (this.closed || !canWriteClient()) {
+        if (!clientSocket.destroyed) clientSocket.destroy();
+        return;
+      }
       if (!resolved.ok) return denyTunnel(403, resolved.code, targetOrigin);
       connectOpts = { host: resolved.address, port: parsed.port, family: resolved.family };
     }
 
     let established = false;
-    const upSocket = net.connect(connectOpts, () => {
-      if (this.closed || clientSocket.destroyed) {
+    upSocket = this._connect(connectOpts, () => {
+      if (this.closed || !canWriteClient()) {
         upSocket.destroy();
         if (!clientSocket.destroyed) clientSocket.destroy();
         return;
@@ -653,7 +668,7 @@ export class LabAllowlistProxy {
         ms: Date.now() - startedAt,
       });
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (head && head.length) upSocket.write(head);
+      if (head && head.length && upSocket.writable && !upSocket.writableEnded && !upSocket.destroyed) upSocket.write(head);
       clientSocket.resume();
       upSocket.pipe(clientSocket);
       clientSocket.pipe(upSocket);
@@ -673,22 +688,14 @@ export class LabAllowlistProxy {
       if (!clientSocket.destroyed) clientSocket.destroy();
     });
     upSocket.on('error', () => {
-      if (!clientSocket.destroyed) {
-        if (!established) {
-          try {
-            clientSocket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
-          } catch {
-            /* ignore */
-          }
+      if (!established && canWriteClient()) {
+        try {
+          clientSocket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+        } catch {
+          /* ignore */
         }
-        clientSocket.destroy();
       }
-    });
-    clientSocket.on('close', () => {
-      if (!upSocket.destroyed) upSocket.destroy();
-    });
-    clientSocket.on('error', () => {
-      if (!upSocket.destroyed) upSocket.destroy();
+      if (!clientSocket.destroyed) clientSocket.destroy();
     });
   }
 

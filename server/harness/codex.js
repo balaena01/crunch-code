@@ -23,7 +23,7 @@ import { searchInstructions } from '../search/kit.js';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal } from './bin.js';
+import { resolveBin, spawnBin, runBin, readJsonLines, openTerminal, canWriteStdin } from './bin.js';
 import { resultText } from '../equipments/mcp.js';
 import { keepToolImages, pictureFromFile, imageFields } from '../tool-images.js';
 import { estimateTokens, contentText } from '../tokens.js';
@@ -47,28 +47,36 @@ const CLIENT_INFO = { name: 'crunch_code', title: 'Crunch Code', version: '0.1.0
 const POLICY = { approvalPolicy: 'on-request', approvalsReviewer: 'user' };
 
 // ── a small JSON-RPC peer over a child process ───────────────────────────
-class AppServer {
+export class AppServer {
   // extraArgs: -c overrides (the session's equipment); env: variables to add (the equipment's values)
   // experimental: initialize with capabilities.experimentalApi (Codex sends its EXPERIMENTAL requests, such as
   // item/tool/requestUserInput, only then)
   constructor(b, { cwd, extraArgs = [], env = null, experimental = false } = {}) {
     this.experimental = experimental;
     this.stopping = null; // a STOP's tree stop (runTurn onAbort)
+    this.closed = false;
     this.child = spawnBin(b, ['app-server', ...extraArgs], { cwd: cwd || process.cwd(), ...(env ? { env: { ...safeEnv(b.keep), ...env } } : {}) });
     this.nextId = 1;
     this.pending = new Map();
     this.onNotify = () => {};
     this.onRequest = (msg) => this.respondError(msg.id, -32000, `unsupported request: ${msg.method}`);
+    this.onStdinBroken = () => {};
     this.stderr = '';
     this.exited = new Promise((resolve) => this.child.on('exit', (code) => resolve(code)));
-    this.child.on('error', (err) => {
-      for (const p of this.pending.values()) p.reject(err);
-      this.pending.clear();
-    });
+    let stdinBroken = false;
+    const handleStdinBroken = (why) => {
+      if (this.closed || stdinBroken) return;
+      stdinBroken = true;
+      const err = new Error(why);
+      this.rejectPending(err);
+      this.onStdinBroken(err);
+    };
+    this.child.stdin?.on('error', (err) => handleStdinBroken(`codex stdin error: ${err?.message || err}`));
+    this.child.stdin?.on('close', () => handleStdinBroken('codex stdin closed'));
+    this.child.on('error', (err) => this.rejectPending(err));
     this.child.stderr.on('data', (d) => (this.stderr = (this.stderr + d).slice(-4000)));
     this.exited.then((code) => {
-      for (const p of this.pending.values()) p.reject(new Error(`codex app-server exited (${code}) ${this.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()));
-      this.pending.clear();
+      this.rejectPending(new Error(`codex app-server exited (${code}) ${this.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()));
     });
     readJsonLines(this.child.stdout, (msg) => {
       if (msg.method && msg.id != null) this.onRequest(msg);
@@ -82,22 +90,45 @@ class AppServer {
     });
   }
 
+  rejectPending(err) {
+    const entries = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of entries) {
+      if (p.timer) clearTimeout(p.timer);
+      p.reject(err);
+    }
+  }
+
   write(obj) {
-    if (!this.child.stdin.destroyed) this.child.stdin.write(`${JSON.stringify(obj)}\n`);
+    if (this.closed || !canWriteStdin(this.child.stdin)) return false;
+    try {
+      this.child.stdin.write(`${JSON.stringify(obj)}\n`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   request(method, params, timeout = 60000) {
+    if (this.closed || !canWriteStdin(this.child.stdin)) {
+      return Promise.reject(new Error('codex app-server stdin is closed'));
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeout > 0 ? setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`codex: ${method} timed out`));
-      }, timeout);
+      }, timeout) : null;
       this.pending.set(id, {
+        timer,
         resolve: (r) => (clearTimeout(timer), resolve(r)),
         reject: (e) => (clearTimeout(timer), reject(e)),
       });
-      this.write({ method, id, params: params || {} });
+      if (!this.write({ method, id, params: params || {} })) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new Error('codex app-server stdin is closed'));
+      }
     });
   }
 
@@ -119,8 +150,10 @@ class AppServer {
   }
 
   close() {
+    this.closed = true;
+    this.rejectPending(new Error('codex app-server closed'));
     try {
-      this.child.stdin.end();
+      if (this.child.stdin && !this.child.stdin.writableEnded && !this.child.stdin.destroyed) this.child.stdin.end();
     } catch {
       /* gone */
     }
@@ -470,7 +503,7 @@ export async function forkThread({ workspace, threadId, beforeTurnId } = {}) {
   }
 }
 
-export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, forkSession = false, onSession, onCheckpoint = null, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null }) {
+export async function runTurn({ messages, emit, signal, approve, workspace, model, effort, appendSystemPrompt, resume, forkSession = false, onSession, onCheckpoint = null, jsonSchema = null, equipKit = null, scratch = null, notice = '', carryHistory = null, noTools = false, skills = true, inbox = null, env = null, ask = null, skillCall = null, _listProcs = null, _abortFallbackMs = 4000, _onServer = null }) {
   const mouse = noTools ? null : equipKit?.mouseHistory?.(emit);
   emit = searchEvents(equipKit, mouse?.emit || emit);
   const b = bin();
@@ -485,6 +518,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   // (CRUNCH_SCRATCH: the session's scratch folder, for the commands it runs; scripts/lib/cdp.mjs keeps a test
   // browser's profile there)
   const s = new AppServer(b, { cwd: workspace, extraArgs: [...(cx ? cx.args : []), ...(asks ? ['-c', ASK_FEATURE] : [])], env: cx || env || scratch ? { ...(env || {}), ...(cx ? cx.env : {}), ...(scratch ? { CRUNCH_SCRATCH: scratch } : {}) } : null, experimental: asks });
+  if (_onServer) _onServer(s);
   const links = !noTools && skills !== false ? linkSkills(workspace, { native: 'agents', tag: scratch ? path.basename(scratch) : '' }) : null;
   if (links) {
     s.exited.then(() => links.dispose());
@@ -495,7 +529,16 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   let thinkingOpen = false;
   let needStep = false;
   let threadId = null;
+  let activeThreadId = null;
+  const subTurns = new Map(); // childThreadId -> childTurnId
   let turnId = null;
+  const interrupt = (threadId, turnId) => s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+  const interruptTurns = () => {
+    const mainTid = activeThreadId || threadId;
+    if (mainTid && turnId) interrupt(mainTid, turnId);
+    for (const [subTid, subTurnId] of subTurns) interrupt(subTid, subTurnId);
+    return !!(mainTid && turnId);
+  };
   let checkpointReported = false;
   const reportCheckpoint = () => {
     if (checkpointReported || !onCheckpoint || !threadId || !turnId) return;
@@ -548,7 +591,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const expectedTurnId = turnId;
       await sendOneByOne(
         steerInbox,
-        () => !steerOff && turnId === expectedTurnId && s.child.stdin.writable && !signal?.aborted,
+        () => !steerOff && turnId === expectedTurnId && !s.closed && canWriteStdin(s.child.stdin) && !signal?.aborted,
         (it) => s.request('turn/steer', { threadId, expectedTurnId, input: toInput(it.content, tempFiles) }, 15000),
         (it) => emit({ type: 'steer.read', ids: [it.id] }),
         () => { steerOff = true; steerInbox.closeNotices?.(); },
@@ -603,6 +646,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
         if (p.turn && p.turn.id) {
           turnId = p.turn.id;
           reportCheckpoint();
+          if (politeReady) sendPolite();
         }
         break;
       case 'item/started': {
@@ -888,15 +932,33 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
   // STOP: the processes under the app-server (one per turn: no other session's) are listed, the turn gets
   // turn/interrupt, and when the app-server has exited (the turn is over, its stdin closed), or 6 s on, whatever of
   // them still runs is stopped (proc-tree.js)
+  let politeSent = false;
+  let politeReady = false;
+  let abortTimer = null;
+  const sendPolite = () => {
+    if (!politeSent) politeSent = interruptTurns();
+  };
+  s.onStdinBroken = (err) => {
+    failed = failed || err.message;
+    done('failed');
+  };
   const onAbort = () => {
     questions.abort();
     s.stopping = stopTurnTree(s.child, {
       graceMs: 6000,
       polite: () => {
-        if (threadId && turnId) s.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {});
+        politeReady = true;
+        sendPolite();
+        if (!s.closed) {
+          clearTimeout(abortTimer);
+          abortTimer = setTimeout(() => {
+            sendPolite();
+            done('interrupted');
+          }, _abortFallbackMs);
+        }
       },
+      ...(_listProcs ? { list: _listProcs } : {}),
     });
-    setTimeout(() => done('interrupted'), 4000);
   };
   if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
@@ -953,6 +1015,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       if (compactAsk.focus) {
         emit({ type: 'notice', level: 'info', key: 'srv.notice.codexCompactNoFocus', message: 'Codex /compact does not accept custom focus instructions. Compacting the conversation as usual.' });
       }
+      if (signal && signal.aborted) throw new Error('aborted');
       await s.request('thread/compact/start', { threadId }, 60000);
       const status = await Promise.race([turnOver, s.exited.then((code) => (failed = failed || `Codex stopped (exit ${code}) ${s.stderr.trim().split('\n').slice(-2).join(' ')}`.trim()), 'failed')]);
       if (guard && !(signal && signal.aborted)) await guard.settle();
@@ -979,8 +1042,10 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     if (threadId && onSession && !ephemeralFork) onSession(threadId, { fresh: !!resume && !resumed });
     if (reviewAsk) {
       const target = await resolveReviewTarget(reviewAsk.target, { cwd: workspace });
+      if (signal && signal.aborted) throw new Error('aborted');
       const started = await s.request('review/start', { threadId, target, delivery: 'inline' }, 60000);
       turnId = started.turn && started.turn.id;
+      if (politeReady) sendPolite();
       reportCheckpoint();
     } else {
       const input = toInput(last && last.content, tempFiles);
@@ -993,6 +1058,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       const reminder = [notice?.text ?? notice, search && searchInstructions(ID)].filter(Boolean).join('\n');
       if (reminder) input.unshift({ type: 'text', text: `<system-reminder>\n${reminder}\n</system-reminder>` });
       const codexSchema = jsonSchema ? toCodexOutputSchema(jsonSchema) : null;
+      if (signal && signal.aborted) throw new Error('aborted');
       const started = await s.request('turn/start', {
         threadId,
         input,
@@ -1005,6 +1071,7 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
       // Once the prompt was accepted, a later error in the answer must not resend the reminder.
       notice?.sent?.();
       turnId = started.turn && started.turn.id;
+      if (politeReady) sendPolite();
       reportCheckpoint();
       writeSteer(); // instructions that came before the turn had its id
     }
@@ -1026,6 +1093,8 @@ export async function runTurn({ messages, emit, signal, approve, workspace, mode
     if (signal) signal.removeEventListener('abort', onAbort);
     steerOff = true;
     offPush();
+    if (s.stopping && s.stopping.listed) await s.stopping.listed;
+    clearTimeout(abortTimer);
     s.close();
     // stopped: the turn ends once what it started is gone too
     await settleStop(s.stopping);

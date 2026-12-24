@@ -12,7 +12,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { safeEnv, killTree } from '../tools.js';
-import { onPath, readJsonLines, unshim } from '../harness/bin.js';
+import { onPath, readJsonLines, unshim, canWriteStdin } from '../harness/bin.js';
 import { cleanText } from '../diagnostics.js';
 
 const IS_WIN = process.platform === 'win32';
@@ -144,7 +144,13 @@ export class McpClient {
     child.stderr.on('data', (s) => this.appendStderr(s));
     child.on('error', (err) => this.closed(new Error(cleanEquipmentText(err.message, this.spec.env))));
     child.on('exit', (code, sig) => this.closed(new Error(`the server stopped (${sig || `exit ${code}`})${this.stderr ? `: ${this.stderr.trim().split('\n').slice(-3).join(' / ')}` : ''}`)));
-    child.stdin.on('error', () => {});
+    const onStdinBroken = (why) => {
+      if (!this.alive) return;
+      this.closed(new Error(cleanEquipmentText(why, this.spec.env)));
+      if (child.exitCode === null) killTree(child);
+    };
+    child.stdin?.on('error', (err) => onStdinBroken(err?.message || 'stdin error'));
+    child.stdin?.on('close', () => onStdinBroken('stdin closed'));
     readJsonLines(child.stdout, (msg) => this.receive(msg));
     const init = await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: { roots: { listChanged: false } }, clientInfo: { name: 'crunch-code', version: '1' } }, { timeout });
     this.server = (init && init.serverInfo) || null;
@@ -162,7 +168,7 @@ export class McpClient {
   }
 
   send(msg) {
-    if (!this.alive || !this.child) throw new Error('the server is not running');
+    if (!this.alive || !this.child || !canWriteStdin(this.child.stdin)) throw new Error('the server is not running');
     this.child.stdin.write(`${JSON.stringify(msg)}\n`);
   }
 
@@ -175,10 +181,16 @@ export class McpClient {
   }
 
   request(method, params, { timeout = 60000, signal } = {}) {
+    if (!this.alive || !this.child || !canWriteStdin(this.child.stdin)) {
+      return Promise.reject(new Error('the server is not running'));
+    }
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
       let timer = null;
+      let settled = false;
       const done = (fn, v) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         this.waiting.delete(id);
         if (signal) signal.removeEventListener('abort', onAbort);
@@ -261,7 +273,7 @@ export class McpClient {
     const child = this.child;
     this.closed(new Error('stopped'));
     try {
-      child.stdin.end();
+      if (child.stdin && !child.stdin.writableEnded && !child.stdin.destroyed) child.stdin.end();
     } catch {
       /* gone */
     }

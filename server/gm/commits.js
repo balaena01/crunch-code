@@ -22,7 +22,8 @@ const git = (root, args, { input = null, encoding = 'utf8', cwd = null } = {}) =
       if (err && !(args.includes('--no-index') && err.code === 1)) return reject(Object.assign(new Error(String(errOut || err.message).trim().slice(0, 300)), { code: err.code }));
       resolve(out);
     });
-    if (input != null) child.stdin.end(input);
+    child.stdin?.on('error', () => {});
+    if (input != null && child.stdin && !child.stdin.writableEnded && !child.stdin.destroyed) child.stdin.end(input);
   });
 export const keyOf = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
 

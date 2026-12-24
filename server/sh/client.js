@@ -66,6 +66,7 @@ export class CrunchShClient {
     const p = this._proc;
     this._proc = null;
     this._hello = null;
+    if (p) this._rejectAll('crunch-sh process killed');
     if (!p || p.exitCode !== null) return;
     try {
       p.kill('SIGKILL');
@@ -78,9 +79,11 @@ export class CrunchShClient {
     for (const [id, entry] of this._pending) {
       this._pending.delete(id);
       if (entry.timer) clearTimeout(entry.timer);
+      if (entry.onAbort && entry.signal) entry.signal.removeEventListener('abort', entry.onAbort);
       entry.reject(new Error(reason));
     }
     this._activeSessions.clear();
+    this._updateRef();
   }
 
   _onStdout(chunk) {
@@ -109,18 +112,40 @@ export class CrunchShClient {
 
   async ensureReady() {
     if (this._closed) throw new Error('crunch-sh client is closed');
-    if (this._proc && this._proc.exitCode === null && this._hello) return this._hello;
+    if (this._proc && this._proc.exitCode === null && this._hello && this._proc.stdin && this._proc.stdin.writable && !this._proc.stdin.writableEnded && !this._proc.stdin.destroyed) {
+      return this._hello;
+    }
     if (this._starting) return this._starting;
+    if (this._proc) this._killSync();
     const bin = this.binaryPath();
     if (!bin) throw new Error('crunch-sh binary is unavailable');
 
     this._starting = (async () => {
-      const child = spawn(bin, ['serve'], {
+      // Support .mjs/.js mock fixtures cross-platform without invoking a shell.
+      const isScript = /\.(m?js)$/i.test(bin);
+      const child = spawn(isScript ? process.execPath : bin, isScript ? [bin, 'serve'] : ['serve'], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         env: safeEnv(),
       });
       this._proc = child;
+      const onStdinBroken = (reason) => {
+        if (this._proc !== child) return;
+        this._proc = null;
+        this._hello = null;
+        this._rejectAll(reason);
+        if (child.exitCode === null) {
+          try {
+            child.kill();
+          } catch {
+            /* already exited */
+          }
+        }
+      };
+      child.stdin?.on('error', (err) => onStdinBroken(`crunch-sh stdin error: ${err?.message || err}`));
+      child.stdin?.on('close', () => {
+        if (child.exitCode === null) onStdinBroken('crunch-sh stdin closed');
+      });
       this._buf = '';
       this._hello = null;
       if (!this._hooked) {
@@ -131,22 +156,23 @@ export class CrunchShClient {
       // A UTF-8 character may straddle two OS pipe reads.
       child.stdout.setEncoding('utf8');
       child.stderr.setEncoding('utf8');
-      child.stdout.on('data', (d) => this._onStdout(d));
+      child.stdout.on('data', (d) => {
+        if (this._proc !== child) return;
+        this._onStdout(d);
+      });
       child.stderr.on('data', (d) => {
         if (stderrTail.length < 4000) stderrTail += d.toString('utf8');
       });
       child.on('error', (err) => {
-        if (this._proc === child) {
-          this._proc = null;
-          this._hello = null;
-        }
+        if (this._proc !== child) return;
+        this._proc = null;
+        this._hello = null;
         this._rejectAll(`crunch-sh spawn error: ${err.message}`);
       });
       child.on('close', (code, sig) => {
-        if (this._proc === child) {
-          this._proc = null;
-          this._hello = null;
-        }
+        if (this._proc !== child) return;
+        this._proc = null;
+        this._hello = null;
         const detail = stderrTail.trim() ? `: ${stderrTail.trim().slice(0, 300)}` : '';
         this._rejectAll(`crunch-sh exited (${sig || code})${detail}`);
       });
@@ -170,7 +196,7 @@ export class CrunchShClient {
 
   _sendRaw(method, params = {}, { signal = null, timeoutMs = 0, cancellable = false } = {}) {
     const p = this._proc;
-    if (!p || p.exitCode !== null || !p.stdin || p.stdin.destroyed) {
+    if (!p || p.exitCode !== null || !p.stdin || !p.stdin.writable || p.stdin.writableEnded || p.stdin.destroyed) {
       return Promise.reject(new Error('crunch-sh process is not running'));
     }
     if (signal && signal.aborted) {
@@ -184,7 +210,7 @@ export class CrunchShClient {
         entry.timer = setTimeout(() => {
           if (!this._pending.delete(id)) return;
           if (entry.onAbort && signal) signal.removeEventListener('abort', entry.onAbort);
-          if (cancellable) this._fireCancel({ request_id: id });
+          if (cancellable && this._proc === p) this._fireCancel({ request_id: id });
           this._updateRef();
           reject(new Error(`crunch-sh ${method} timed out after ${timeoutMs} ms`));
         }, timeoutMs);
@@ -192,7 +218,8 @@ export class CrunchShClient {
       }
       if (signal) {
         entry.onAbort = () => {
-          if (cancellable) this._fireCancel({ request_id: id });
+          if (!this._pending.has(id)) return;
+          if (cancellable && this._proc === p) this._fireCancel({ request_id: id });
           // Give crunch-sh a brief window to reply with cancelled result, then reject if still pending.
           const grace = setTimeout(() => {
             if (!this._pending.delete(id)) return;
@@ -206,20 +233,25 @@ export class CrunchShClient {
       }
       this._pending.set(id, entry);
       this._updateRef();
-      p.stdin.write(line, (err) => {
+      const onWriteErr = (err) => {
         if (!err) return;
         if (!this._pending.delete(id)) return;
         if (entry.timer) clearTimeout(entry.timer);
         if (entry.onAbort && signal) signal.removeEventListener('abort', entry.onAbort);
         this._updateRef();
         reject(err);
-      });
+      };
+      try {
+        p.stdin.write(line, onWriteErr);
+      } catch (err) {
+        onWriteErr(err);
+      }
     });
   }
 
   _fireCancel(params) {
     const p = this._proc;
-    if (!p || p.exitCode !== null || !p.stdin || p.stdin.destroyed) return;
+    if (!p || p.exitCode !== null || !p.stdin || !p.stdin.writable || p.stdin.writableEnded || p.stdin.destroyed) return;
     const id = this._nextId++;
     try {
       p.stdin.write(`${JSON.stringify({ id, method: 'cancel', params })}\n`);
@@ -363,7 +395,7 @@ export class CrunchShClient {
     }
     if (!p || p.exitCode !== null) return;
     try {
-      if (p.stdin && !p.stdin.destroyed) p.stdin.end();
+      if (p.stdin && !p.stdin.writableEnded && !p.stdin.destroyed) p.stdin.end();
     } catch {
       /* ignore */
     }

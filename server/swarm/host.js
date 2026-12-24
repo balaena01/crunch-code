@@ -21,9 +21,18 @@ import { inspectResume, interruptedSwarm } from './resume.js';
 const AGENT = /^[A-E]$/;
 const RUN = /^s[0-9a-f]{6}$/;
 
-function keepAlive(res) {
-  const timer = setInterval(() => res.write(': keep-alive\n\n'), 15000);
-  res.on('close', () => clearInterval(timer));
+export function keepAlive(res, intervalMs = 15000) {
+  const timer = setInterval(() => {
+    if (res.writableEnded || res.destroyed || !res.writable) {
+      clearInterval(timer);
+      return;
+    }
+    res.write(': keep-alive\n\n');
+  }, intervalMs);
+  const stop = () => clearInterval(timer);
+  res.on('close', stop);
+  res.on('finish', stop);
+  return timer;
 }
 
 export class SwarmHost {
