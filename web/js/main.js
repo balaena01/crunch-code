@@ -1327,7 +1327,7 @@ transcript.el.addEventListener('click', (e) => {
   } else if (act === 'md' || act === 'json') {
     downloadLabReport(focusId, runId, act, toast);
   } else if (act === 'adopt') {
-    adoptLabBranch(focusId, runId, null, { toast, sfx });
+    adoptLabBranch(focusId, runId, b.dataset.labBranch || null, { toast, sfx });
   }
 });
 

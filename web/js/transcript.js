@@ -1160,8 +1160,14 @@ class AssistantView {
   // target, who asks on a choice card, or the words of the block's parts
   nowText() {
     if (this.writing) return t('tr.work.writing');
-    const n = this.lastWork;
+    let n = this.lastWork;
     if (!n || n === this.foldRow) return '';
+    // the LAB card stays under the run's lines (pinLabCard): the newest step is the line above it, not its head
+    if (n.classList.contains('lab-card')) {
+      let p = n.previousElementSibling;
+      while (p && p.classList.contains('turn-work')) p = p.previousElementSibling;
+      if (p && p.classList.contains('sw-line')) n = p;
+    }
     const part = (sel) => ((n.querySelector(sel) || {}).textContent || '').trim();
     const has = (cls) => n.classList.contains(cls);
     // (a card: the words of its head, ".wf-head", ".rr-head"…; a line: its parts)
@@ -1291,7 +1297,8 @@ class AssistantView {
       this.root.insertBefore(topEl, this.blocks);
     }
     this.workRow = topEl;
-    if (this.workOpen && needsBottomWork(this.workItems(), this.foldRow)) {
+    const items = this.workItems();
+    if (this.workOpen && needsBottomWork(items, this.foldRow)) {
       const bb = this.renderWorkEl(this.workRowBottom, this.counts, {
         live,
         open: true,
@@ -1301,10 +1308,15 @@ class AssistantView {
         onToggle: () => this.toggleWork(true),
       });
       this.workRowBottom = bb;
-      // Place bottom bar right after the last work block (just before the trailing .final answer, or at end of .blocks)
+      // Place bottom bar right after the last block that folds (above a LAB card, which stays shown), or at end of
+      // .blocks. Looked for from lastWork back: a notice after the answer folds too, but the bar stays above the answer
       let beforeEl = null;
-      if (this.lastWork && this.lastWork.parentNode === this.blocks) {
-        let next = this.lastWork.nextElementSibling;
+      const foldable = new Set(items);
+      let lastItem = this.lastWork;
+      while (lastItem && !foldable.has(lastItem)) lastItem = lastItem.previousElementSibling;
+      if (!lastItem) lastItem = this.lastWork;
+      if (lastItem && lastItem.parentNode === this.blocks) {
+        let next = lastItem.nextElementSibling;
         while (next && next.classList.contains('turn-work')) next = next.nextElementSibling;
         beforeEl = next;
       } else {
@@ -1587,7 +1599,8 @@ class AssistantView {
     let n = this.foldRow ? this.foldRow.nextElementSibling : this.blocks.firstElementChild;
     while (this.shown > limit && n && n !== this.last.el) {
       const next = n.nextElementSibling;
-      if (n.classList.contains('turn-work')) {
+      // (a LAB card is never folded away: its counts and buttons are for the whole run)
+      if (n.classList.contains('turn-work') || n.classList.contains('lab-card')) {
         n = next;
         continue;
       }
@@ -3031,12 +3044,15 @@ class AssistantView {
 
   // ── a LAB run (server/lab/run.js): one card that keeps the generation and the Cascade counts up to date, then one
   // line per event that matters (a generation, Verified, a better score, tampering, the end). Every lab.* event
-  // carries the counts (ev.c), so the card's count line follows any of them
+  // carries the counts (ev.c), so the card's count line follows any of them. The card stays under the newest line
+  // (pinLabCard), so it is right above the answer when the run ends
   lab(ev) {
     if (!this.lb || ev.type === 'lab.start') this.lb = { id: ev.run || '', track: ev.track || 'audit', card: null, stat: null, bar: null, foot: null };
     const lb = this.lb;
     if (ev.type === 'lab.start') {
-      if (this.ghostNow) {
+      // the view on the page always builds its card, also among placeholders (drawStored); push() counts one block as
+      // ghost() does, so the block places stay the same
+      if (this.ghostNow && !this.extras) {
         lb.card = this.ghost('swarm');
         return;
       }
@@ -3066,35 +3082,36 @@ class AssistantView {
       return;
     }
     this.labStat(ev);
+    const line = (text, cls) => this.pinLabCard(this.swLine(text, cls, ev));
     switch (ev.type) {
       case 'lab.baseline':
-        this.swLine(t('orch.lab.baseline', { score: ev.score }), 'k-check', ev);
+        line(t('orch.lab.baseline', { score: ev.score }), 'k-check');
         return;
       case 'lab.gen':
-        this.swLine(t(ev.escape ? 'orch.lab.genEscape' : 'orch.lab.gen', { gen: ev.gen, max: ev.max, n: ev.branches || 0 }), ev.escape ? 'k-criteria' : 'k-criteria-item', ev);
+        line(t(ev.escape ? 'orch.lab.genEscape' : 'orch.lab.gen', { gen: ev.gen, max: ev.max, n: ev.branches || 0 }), ev.escape ? 'k-criteria' : 'k-criteria-item');
         return;
       case 'lab.branch.stop':
-        this.swLine(t('party.lab.action.branchStopped', { branch: ev.branch || '' }), 'k-criteria-item', ev);
+        line(t('party.lab.action.branchStopped', { branch: ev.branch || '' }), 'k-criteria-item');
         return;
       case 'lab.finding':
-        this.swLine(`★ ${t('orch.lab.finding', { id: ev.id || '', title: ev.title || '', sev: ev.severity || '-' })}${ev.sameProvider ? ` · ${t('orch.lab.sameProvider')}` : ''}`, 'k-check s-passed', ev);
+        line(`★ ${t('orch.lab.finding', { id: ev.id || '', title: ev.title || '', sev: ev.severity || '-' })}${ev.sameProvider ? ` · ${t('orch.lab.sameProvider')}` : ''}`, 'k-check s-passed');
         return;
       case 'lab.score':
-        this.swLine(t('orch.lab.score', { score: ev.score, base: ev.baseline == null ? '-' : ev.baseline, branch: ev.branch || '' }), 'k-check s-passed', ev);
+        line(t('orch.lab.score', { score: ev.score, base: ev.baseline == null ? '-' : ev.baseline, branch: ev.branch || '' }), 'k-check s-passed');
         return;
       case 'lab.tamper':
-        this.swLine(t('orch.lab.tamper', { branch: ev.branch || '', files: (ev.changed || []).join(', ') || '-' }), 'k-check s-failed', ev);
+        line(t('orch.lab.tamper', { branch: ev.branch || '', files: (ev.changed || []).join(', ') || '-' }), 'k-check s-failed');
         return;
       case 'lab.scope_denied':
-        this.swLine(t('orch.lab.scopeDenied', { kind: ev.kind || 'scope', target: ev.target || '-', reason: ev.reason || 'scope_denied' }), 'k-check s-failed', ev);
+        line(t('orch.lab.scopeDenied', { kind: ev.kind || 'scope', target: ev.target || '-', reason: ev.reason || 'scope_denied' }), 'k-check s-failed');
         return;
       case 'lab.tasting':
-        this.swLine(t('orch.lab.tasting', { gen: ev.gen || 0, summary: String(ev.feedback || '').replace(/\s+/g, ' ').slice(0, 120) }), 'k-criteria-item', ev);
+        line(t('orch.lab.tasting', { gen: ev.gen || 0, summary: String(ev.feedback || '').replace(/\s+/g, ' ').slice(0, 120) }), 'k-criteria-item');
         return;
       case 'lab.end': {
         const known = ['done', 'genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped', 'error', 'baselineFailed', 'scopeNotApproved', 'cut'];
         const why = known.includes(ev.reason) ? t(`orch.lab.reason.${ev.reason}`) : String(ev.reason || '');
-        this.swLine(`★ ${t('orch.lab.end', { why, verified: ev.verified || 0, doors: ev.doors || 0, left: ev.placesLeft || 0 })}`, `k-end s-${ev.status === 'done' ? 'done' : 'left'}`, ev);
+        line(`★ ${t('orch.lab.end', { why, verified: ev.verified || 0, doors: ev.doors || 0, left: ev.placesLeft || 0 })}`, `k-end s-${ev.status === 'done' ? 'done' : 'left'}`);
         if (lb.foot && !isGhost(lb.card)) {
           lb.foot.hidden = false;
           lb.foot.innerHTML = '';
@@ -3106,9 +3123,12 @@ class AssistantView {
             btn.dataset.labRun = lb.id;
             btn.textContent = label;
             lb.foot.append(btn);
+            return btn;
           };
           addBtn('open', t('party.lab.card.open'), 'chip mini lab-primary');
-          if (lb.track === 'optimize' && ev.bestBranchId) addBtn('adopt', t('party.lab.action.adoptBest'), 'chip mini lab-primary');
+          // lab.end names it bestBranch, a snapshot bestBranchId
+          const bestBr = ev.bestBranch || ev.bestBranchId || '';
+          if (lb.track === 'optimize' && bestBr) addBtn('adopt', t('party.lab.action.adoptBest'), 'chip mini lab-primary').dataset.labBranch = bestBr;
           addBtn('md', 'Markdown');
           addBtn('json', 'JSON');
         }
@@ -3117,6 +3137,18 @@ class AssistantView {
       default:
         return;
     }
+  }
+
+  // the LAB card right under the run's newest line
+  pinLabCard(afterEl) {
+    const card = this.lb && this.lb.card;
+    if (!this.extras || !card || isGhost(card) || card.parentNode !== this.blocks) return;
+    if (!afterEl || isGhost(afterEl) || afterEl.parentNode !== this.blocks || afterEl.nextElementSibling === card) return;
+    // next to each other already: the line moves, not the card (moving the card drops the focus and a click under way)
+    if (afterEl.previousElementSibling === card) card.before(afterEl);
+    else afterEl.after(card);
+    this.markFinal();
+    this.paintWorkSoon();
   }
 
   // the card's count line and visual Cascade progress pills: generation and how many candidates passed each gate

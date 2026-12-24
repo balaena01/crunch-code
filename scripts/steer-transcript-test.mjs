@@ -14,7 +14,9 @@
 //   5. Reload / drawStored (including > TURN_SHOW blocks) produces the exact same chronological timeline,
 //      keeps live backlog (without finish) expanded, and preserves manual open/close choices per session+turn.
 //   6. foldWork = false (Worker log) renders every block unfolded with zero .turn-work bars.
-//   7. Real server E2E with mock/mock-agent ("steer-wait" + POST /api/sessions/:id/steer) persists across reload.
+//   7. Long optimize LAB turn (> TURN_SHOW lines): one .lab-card, right above the answer, live, on reload and after
+//      every older line is shown; its footer offers the best branch.
+//   8. Real server E2E with mock/mock-agent ("steer-wait" + POST /api/sessions/:id/steer) persists across reload.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -141,6 +143,7 @@ try {
         case 'steer.queued': v.steerQueued(ev.ids); break;
         case 'question.request': v.question(ev); break;
         case 'question.resolved': v.questionDone(ev); break;
+        default: if (ev.type.startsWith('lab.')) v.lab(ev);
       }
     };
 
@@ -870,8 +873,126 @@ try {
       };
     }
 
+    // ── 7. Long optimize LAB turn (> TURN_SHOW lines): the card stays on the page, right above the answer ──
+    {
+      const labBox = document.createElement('div');
+      labBox.id = 'lab-test-host';
+      labBox.className = 'transcript';
+      labBox.style.cssText = 'position:fixed;inset:48px 16px 16px 16px;z-index:10000;background:var(--bg);border:1px solid var(--line);overflow:auto;padding:16px;';
+      document.body.appendChild(labBox);
+      const trLab = new Transcript(labBox);
+      const c = (k) => ({ gen: k, maxGen: 53, candidates: k, verifyPass: k, refutePass: k, confirmPass: k, verified: k, doors: 0 });
+      const labEvs = [{ type: 'lab.start', run: 'lab-run-1', track: 'optimize', goal: 'Lower the cost', budgets: {}, models: [], immutable: 1, c: c(0) }];
+      for (let k = 1; k <= 53; k++) {
+        labEvs.push(k % 2 ? { type: 'lab.gen', gen: k, max: 53, branches: 1, c: c(k) } : { type: 'lab.score', score: 100 - k, baseline: 100, branch: 'g1-b1', c: c(k) });
+      }
+      labEvs.push({ type: 'lab.end', status: 'done', reason: 'genLimit', verified: 53, doors: 0, bestBranch: 'g1-b1', placesLeft: 0, c: c(53) });
+      const answer = { type: 'text.delta', text: 'LABの最終報告です。' };
+      const look = (v) => {
+        const blocks = v.root.querySelector('.blocks');
+        const kids = [...blocks.children];
+        const cards = blocks.querySelectorAll('.lab-card');
+        const card = cards[0];
+        const at = kids.indexOf(card);
+        const bottom = kids.findIndex((el) => el.classList.contains('turn-work-bottom'));
+        const lines = kids.map((el, i) => (el.classList.contains('sw-line') ? i : -1)).filter((i) => i >= 0);
+        const foot = card && card.querySelector('.lab-card-foot');
+        return {
+          cards: cards.length,
+          inFolded: v.folded.some((n) => n === card || (card && n.ghost && n.index === card._bi)),
+          shown: !!card && getComputedStyle(card).display !== 'none',
+          workFolded: v.root.classList.contains('work-folded'),
+          lines: lines.length,
+          foldedCount: v.folded.length,
+          belowLines: at > Math.max(-1, ...lines),
+          bottom,
+          bottomBetween: bottom > Math.max(-1, ...lines) && bottom < at,
+          beforeFinal: at >= 0 && !!kids[at + 1] && kids[at + 1].classList.contains('final'),
+          acts: foot && !foot.hidden ? [...foot.querySelectorAll('[data-lab-act]')].map((b) => b.dataset.labAct).join(',') : '',
+          branch: foot ? (foot.querySelector('[data-lab-act="adopt"]') || { dataset: {} }).dataset.labBranch || '' : '',
+          pills: card ? [...card.querySelectorAll('.lab-cpill b')].map((b) => b.textContent).join(',') : '',
+        };
+      };
+
+      trLab.addUser('LAB', { power: 0, mult: 1, lines: 1 });
+      const vLab = trLab.startAssistant('Mock');
+      vLab.turnId = 'turn-lab-live';
+      for (const ev of labEvs.slice(0, -1)) applyEv(vLab, ev);
+      await raf();
+      const running = look(vLab);
+      // folded by hand while it runs: the line says the newest step, not the card's head
+      vLab.root.querySelector(':scope > .turn-work .tw-close').click();
+      await raf();
+      const nowLine = vLab.root.querySelector(':scope > .turn-work .tw-now').textContent;
+      const newestLine = [...vLab.root.querySelectorAll('.sw-line .sw-text')].pop().textContent;
+      const runningFolded = look(vLab);
+      vLab.root.querySelector(':scope > .turn-work').click();
+      await raf();
+      applyEv(vLab, labEvs[labEvs.length - 1]);
+      applyEv(vLab, answer);
+      vLab.finish({ ...stats, outcome: 'ok' });
+      await waitMd();
+      await raf();
+      const liveOpen = look(vLab);
+      vLab.root.querySelector(':scope > .turn-work .tw-close').click();
+      await raf();
+      const liveFolded = look(vLab);
+
+      const vLabStored = trLab.startAssistant('Mock');
+      vLabStored.turnId = 'turn-lab-stored';
+      vLabStored.stored = true;
+      vLabStored.drawStored([...labEvs, answer], applyEv);
+      vLabStored.finish({ ...stats, outcome: 'ok' });
+      await waitMd();
+      await raf();
+      const storedFolded = look(vLabStored);
+      vLabStored.root.querySelector(':scope > .turn-work').click();
+      await raf();
+      const storedOpen = look(vLabStored);
+      let presses = 0;
+      while (vLabStored.folded.length && presses++ < 10) {
+        vLabStored.root.querySelector('.turn-fold').click();
+        await raf();
+      }
+      const storedRevealed = look(vLabStored);
+
+      // a notice after the answer is folded work too, but the bottom close bar stays above the answer
+      const vNote = trLab.startAssistant('Mock');
+      for (let k = 0; k < 4; k++) applyEv(vNote, { type: 'tool.call', id: 'nt' + k, name: 'read_file', args: { path: 'n' + k } });
+      applyEv(vNote, { type: 'text.delta', text: 'お知らせの前の回答' });
+      const note = document.createElement('div');
+      note.className = 'notice';
+      note.textContent = 'notice';
+      vNote.push(note, 'notice');
+      await waitMd();
+      await raf();
+      const noteBottom = vNote.root.querySelector('.turn-work-bottom');
+      const noticeBarAboveAnswer = !!noteBottom && noteBottom.nextElementSibling.classList.contains('final');
+
+      results.lab = { running, runningFolded, nowLine, newestLine, liveOpen, liveFolded, storedFolded, storedOpen, storedRevealed, noticeBarAboveAnswer };
+    }
+
     return results;
   })()`);
+
+  // Assertions for Test 7: long LAB turn. Checked first: its host covers the page and has to go before the screenshots
+  const lab = suiteRes.lab;
+  if (outDir) await page.shot(path.join(outDir, 'lab-card-long.png'));
+  await page.eval(`document.getElementById('lab-test-host').remove(); true`);
+  const cardKept = (x) => x.cards === 1 && !x.inFolded && x.shown && x.belowLines;
+  const labFooter = (x) => x.acts === 'open,adopt,md,json' && x.branch === 'g1-b1' && x.pills === '53,53,53,53,53,0';
+  check(cardKept(lab.running) && lab.running.foldedCount > 0 && lab.running.bottomBetween, `Long LAB turn keeps its card under the newest line while it runs (${JSON.stringify(lab.running)})`);
+  check(cardKept(lab.runningFolded) && lab.runningFolded.workFolded && !!lab.newestLine && lab.nowLine.includes(lab.newestLine), `Folded LAB turn names its newest line while it runs (${JSON.stringify([lab.nowLine, lab.newestLine])})`);
+  check(cardKept(lab.liveOpen) && !lab.liveOpen.workFolded && lab.liveOpen.bottomBetween && lab.liveOpen.beforeFinal, `Unfolded LAB turn: lines, bottom close bar, card, answer (${JSON.stringify(lab.liveOpen)})`);
+  check(cardKept(lab.liveFolded) && lab.liveFolded.workFolded && lab.liveFolded.bottom === -1 && lab.liveFolded.beforeFinal, `Folded LAB turn still shows its card right above the answer (${JSON.stringify(lab.liveFolded)})`);
+  check(labFooter(lab.liveOpen), `LAB card footer offers the best branch g1-b1 (${lab.liveOpen.acts} / ${lab.liveOpen.branch})`);
+  check(cardKept(lab.storedFolded) && lab.storedFolded.workFolded && lab.storedFolded.foldedCount > 0 && lab.storedFolded.beforeFinal && labFooter(lab.storedFolded), `Reloaded LAB turn shows card, Cascade bar and footer at once (${JSON.stringify(lab.storedFolded)})`);
+  check(cardKept(lab.storedOpen) && lab.storedOpen.bottomBetween && lab.storedOpen.beforeFinal, `Reloaded LAB turn unfolded: card under the lines and the bottom close bar (${JSON.stringify(lab.storedOpen)})`);
+  check(
+    cardKept(lab.storedRevealed) && lab.storedRevealed.foldedCount === 0 && lab.storedRevealed.lines === 54 && lab.storedRevealed.bottomBetween && lab.storedRevealed.beforeFinal && labFooter(lab.storedRevealed),
+    `Showing every older line of a reloaded LAB turn adds no second card (${JSON.stringify(lab.storedRevealed)})`,
+  );
+  check(lab.noticeBarAboveAnswer, 'A notice after the answer leaves the bottom close bar above the answer');
 
   // Assertions for Test 1: Normal turn
   const n = suiteRes.normal;
