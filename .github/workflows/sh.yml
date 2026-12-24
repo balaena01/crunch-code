@@ -65,7 +65,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, platform: darwin-arm64 }
           - { os: macos-15-intel, platform: darwin-x64 }
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
           - { os: windows-11-arm, platform: win32-arm64, exe: '.exe' }
@@ -81,6 +80,12 @@ jobs:
         if: matrix.platform == 'win32-arm64'
         run: rustup set default-host aarch64-pc-windows-msvc
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
+      - name: Check darwin-arm64 target on macOS
+        if: runner.os == 'macOS'
+        working-directory: shell
+        run: cargo check --locked --workspace --all-targets --target aarch64-apple-darwin
       - name: Check guard key paths and PowerShell context on macOS
         if: runner.os == 'macOS'
         working-directory: shell
