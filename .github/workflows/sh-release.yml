@@ -1,5 +1,5 @@
 # Dedicated Rust shell (crunch-sh) release workflow.
-# Build and test Linux, macOS and Windows (x64 and arm64) on a sh-v* tag.
+# Build all six targets on a sh-v* tag. Cross-build macOS arm64 on Intel and test the other five natively.
 # Publish the binaries with SHA256SUMS, SOURCE, and THIRD_PARTY_LICENSES.txt as a GitHub Release
 # on this same repository (balaena01/crunch-code) with `--latest=false` using the built-in GITHUB_TOKEN.
 # After publishing, run `node scripts/sh-release.mjs pin <tag>` to update shell/release.json.
@@ -19,7 +19,6 @@ jobs:
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
           - { os: windows-latest, platform: win32-x64 }
           - { os: windows-11-arm, platform: win32-arm64 }
-          - { os: macos-latest, platform: darwin-arm64 }
           - { os: macos-15-intel, platform: darwin-x64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -35,6 +34,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
       - name: Clippy
         working-directory: shell
         run: cargo clippy --all-targets --locked -- -D warnings
@@ -46,6 +46,14 @@ jobs:
         run: cargo build --release --locked
       - name: Verify binary platform and shell integration
         run: node scripts/sh-focused-test.mjs ${{ matrix.platform }}
+      - name: Clippy (darwin-arm64)
+        if: runner.os == 'macOS'
+        working-directory: shell
+        run: cargo clippy --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+      - name: Build release binary (darwin-arm64)
+        if: runner.os == 'macOS'
+        working-directory: shell
+        run: cargo build --release --locked --target aarch64-apple-darwin
       - name: Stage platform binary
         shell: bash
         run: |
@@ -55,6 +63,14 @@ jobs:
             const exe = process.platform === 'win32' ? '.exe' : '';
             fs.mkdirSync('out', { recursive: true });
             fs.copyFileSync('shell/target/release/crunch-sh' + exe, 'out/crunch-sh-' + p + exe);
+            if (process.platform === 'darwin') {
+              const src = 'shell/target/aarch64-apple-darwin/release/crunch-sh';
+              const dest = 'out/crunch-sh-darwin-arm64';
+              const header = fs.readFileSync(src).subarray(0, 8).toString('hex');
+              if (header !== 'cffaedfe0c000001') throw new Error('Expected ARM64 Mach-O header, got ' + header);
+              fs.copyFileSync(src, dest);
+              fs.chmodSync(dest, 0o755);
+            }
           "
       - uses: actions/upload-artifact@v4
         with:
@@ -92,5 +108,5 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --target main --latest=false \
               --title "crunch-sh $GITHUB_REF_NAME" \
-              --notes "Prebuilt Crunch Code dedicated shell binaries (Linux, macOS and Windows x64/arm64), built and tested by CI from $GITHUB_REPOSITORY@$GITHUB_SHA. Verify with SHA256SUMS and SOURCE before pinning in shell/release.json."
+              --notes "Prebuilt Crunch Code dedicated shell binaries (Linux, macOS and Windows x64/arm64) from $GITHUB_REPOSITORY@$GITHUB_SHA. CI cross-builds macOS arm64 on Intel and tests the other five targets natively. Verify with SHA256SUMS and SOURCE before pinning in shell/release.json."
           fi

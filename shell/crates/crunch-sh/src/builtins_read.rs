@@ -390,7 +390,7 @@ impl ShellCommand for GrepCommand {
                                         }
                                         break;
                                     }
-                                    'A' | 'B' | 'C' => {
+                                    'A'..='C' => {
                                         let v = if !tail.is_empty() {
                                             Some(tail)
                                         } else {
