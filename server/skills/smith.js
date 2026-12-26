@@ -542,7 +542,8 @@ export class SkillSmith {
     // card in GameMaster's chat (web/js/gm-cards.js)
     if (store.gm && typeof store.gm.watching === 'function' && store.gm.watching(parent.id)) {
       try {
-        store.gm.watch(s.id, true);
+        const by = typeof store.gm.canResolveWarning === 'function' && store.gm.canResolveWarning(parent.id) ? 'user' : 'gm';
+        store.gm.watch(s.id, true, { by });
       } catch {
         /* its own screen still asks */
       }

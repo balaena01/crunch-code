@@ -20,10 +20,10 @@ GameMaster の道具のうち、主なセッション・PARTY・ワークフロ�
 | 種類 | 道具 | 許可 |
 |---|---|---|
 | 読む | `sessions_list`（一覧。各セッションのグループと PARTY のレバーも）、`session_read`（最近のターンの報告）、`boss_list`・`boss_detail`（待っている BOSS・警告・カード）、`always_list`（ALWAYS の一覧）、`usage_read`（USAGE）、`models_list`（モデルの一覧）、`folder_read`（ユーザーのフォルダのファイルの一覧と、テキストのファイル）、`files_changed`（まだコミットしていないファイルと、変えたセッション）、`commit_plan`（コミットの分け方のパッチを作る。ユーザーのフォルダは変えない）、`workflows_list`（ワークフローの一覧）、`workflow_read`（ワークフローの中身を全部）、`workflow_run_status`（パイプラインワークフローの実行状態・一覧を読む）、`party_read`（動いている SWARM・LAB や直近 PARTY の進み具合・結果）、`ci_watch`（コミットの CI を監視する。下の「プッシュのあとの CI」）、`todo_list`・`todo_add`・`todo_update`（TODO を読む・追加・更新する。画面のメモなので聞かない）、`timer_add`・`timer_list`・`timer_remove`（時刻を設定・予定を読む・削除する。下の「予定（タイマー）」。画面のメモなので聞かない）、`deferred_list`・`deferred_cancel`（承認保留の一覧・取り下げ。下の「承認保留」。カードを下げるだけなので聞かない） | 聞かない |
-| 動かす | `session_create`（作成。グループも指定可）、`session_send`（指示を送る）、`session_tell`（実行中のターンに伝える。SWARM の盤面・LAB の次世代方針メモにも）、`session_stop`（停止）、`session_rename`（名前変更）、`session_archive`（アーカイブ・復元）、`session_set`（モデル・思考の強さ・許可モード・グループ）、`session_watch`（監視の ON / OFF）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、所見を 1〜3 行書く）、`notify_user`（スマホに 1 件送る。下の「知らせ方と静かな時間」）、`workflow_save`（ワークフローを保存する。全リポジトリ共通・このリポジトリ用）、`workflow_run`（パイプラインワークフローを実行する。`dryRun: true` で事前プレビューのみ）、`gm_review`（独立した読み取り専用のレビューセッションを開始・返信・終了する） | 「自動編集」とフルアクセスでは確認しない（ファイルの編集と同じ扱い） |
+| 動かす | `session_create`（作成。グループも指定可）、`session_send`（指示を送る）、`session_tell`（実行中のターンに伝える。SWARM の盤面・LAB の次世代方針メモにも）、`session_stop`（停止）、`session_rename`（名前変更）、`session_archive`（アーカイブ・復元）、`session_set`（モデル・思考の強さ・許可モード・グループ）、`session_watch`（監視の ON / OFF）、`always_revoke`（ALWAYS を取り消す）、`boss_note`（待っているもののカードに、所見を 1〜3 行書く）、`boss_resolve`（自律実行の「禁則警告を GameMaster が解決」が ON のとき、監視中セッションの事前禁則警告のうち「GameMaster も止める」以外の項目だけを理由つきで 1 回限り許可または中止する）、`notify_user`（スマホに 1 件送る。下の「知らせ方と静かな時間」）、`workflow_save`（ワークフローを保存する。全リポジトリ共通・このリポジトリ用）、`workflow_run`（パイプラインワークフローを実行する。`dryRun: true` で事前プレビューのみ）、`gm_review`（独立した読み取り専用のレビューセッションを開始・返信・終了する） | 「自動編集」とフルアクセスでは確認しない（ファイルの編集と同じ扱い） |
 | 危ない | `session_delete`（削除。`ids` で複数をまとめて）、`server_restart`（Crunch Code のサーバーを再起動する）、`folder_add`（ユーザーのフォルダを登録する）、`party_stop_branch`（実行中の LAB の枝を 1 つ止める）、`party_cancel_task`（旧 RAID のタスクを 1 つ止める）、`workflow_delete`（ワークフローを削除する）、`gm_review` の延長（`action: "extend"` でラウンド上限を +4 延長する）、フルアクセスのセッションを作る、セッションをフルアクセスにする、PARTY の SWARM と LAB で指示を送る、キャラ工房の `full`（と、一度に 5 枚以上描く動き） | どのモードでも毎回確認する。確認するときは、答えを待たずに承認保留にする（下の「承認保留」）。GameMaster 自身がフルアクセスのとき、セッションを作る・フルアクセスにするのだけは確認しない（下の「フルアクセスの GameMaster」） |
 
-- **フルアクセスの GameMaster**: GameMaster 自身の許可がフルアクセスのときは、`session_create`（フルアクセスのセッションを作るときも）と `session_set`（今のセッションをフルアクセスに上げるときも）を確認なしで通す。GameMaster の LOG には、いつもどおり道具の行と「許可モードで自動許可」の行が残る。ほかの「毎回確認」のもの（`session_delete`・`server_restart`・`folder_add`・`party_stop_branch`・`party_cancel_task`・`workflow_delete`・`gm_review` の延長・SWARM と LAB の出発・キャラ工房の `full`）は、フルアクセスでも今までどおり毎回確認する。GameMaster が「毎回確認」「自動編集」のときは、作る・フルアクセスに上げるときも今までどおり確認する。
+- **フルアクセスの GameMaster**: GameMaster 自身の許可がフルアクセスのときは、`session_create`（フルアクセスのセッションを作るときも）と `session_set`（今のセッションをフルアクセスに上げるときも）を確認なしで通す。GameMaster の LOG には、いつもどおり道具の行と「許可モードで自動許可」の行が残る。さらに GameMaster の設定の「ローカル LAB を自動承認」（既定 OFF）を ON にしているときだけ、GUI（`allowedWindows`）なし・非破壊（`read_only`）・ローカル対象の LAB 開始も確認カードなしで通る（LOG に監査行が残る）。ほかの「毎回確認」のもの（`session_delete`・`server_restart`・`folder_add`・`party_stop_branch`・`party_cancel_task`・`workflow_delete`・`gm_review` の延長・SWARM の出発・GUI や破壊的ポリシーまたは外部対象を含む LAB の出発・キャラ工房の `full`）は、フルアクセスでも今までどおり毎回確認する。GameMaster が「毎回確認」「自動編集」のときは、作る・フルアクセスに上げるときも今までどおり確認する。
 
 ### 承認保留
 
@@ -88,7 +88,7 @@ GameMaster は、ほかのセッションに PARTY のターン（SWARM か LAB�
   - `track` は `audit`（監査・発見）か `optimize`（最適化・設計、`evaluator.bench` が必須）。
   - Reference Vault（`scope.searchAllowed`）と `crunch-mouse`（`scope.allowedWindows`）は既定 OFF。使うときだけ明示的に指定する。
   - `scope.targetKind: "authorized_external"` は、公開オリジン `allowedOrigins`、レート上限 `rateLimit`、毎回の Scope Contract 明示承認、Lean 4 カーネル v0.5.0 以上が揃わないと開始できない。
-  - LAB の出発は、フルアクセスでも毎回 Scope Contract 確認カードで承認を求める（ALWAYS なし）。
+  - LAB の出発は、フルアクセスでも毎回 Scope Contract 確認カードで承認を求める（ALWAYS なし）。例外は、GameMaster の設定の「ローカル LAB を自動承認」（既定 OFF）が ON かつ GameMaster 自身がフルアクセス、かつワークスペース限定・検索 OFF（`searchAllowed: false`）・GUI なし（`allowedWindows` が空）・外部オリジンなし（`allowedOrigins` が空）・非破壊（`read_only`）・許可済みローカル検査・ベンチコマンド（`python`/`pytest`/`node`/`npm test`/`cargo test`/`go test` 等で、通信せず LAB の枝フォルダの外に書かないもの）のときだけ。
 - **ワークフロー**: 手順が決まった定型処理は Pipeline ワークフロー（`steps[]`）を使い、`workflow_run`（`dryRun: true` で下見のみ）で実行する。`workflows_list`・`workflow_read`・`workflow_save`・`workflow_delete` で管理できる（`workflow_delete` は毎回確認・承認保留）。保存済みの旧 RAID 形式（`phases[]`）は読み取り専用。
 - **SWARM と LAB を毎回確認する理由**: どちらも複数のモデルを同時に動かし、それぞれのプランの使用量を使う。LAB は検証範囲・保護ファイル・接続先の Scope Contract 確認も必要。GameMaster が「自動編集」やフルアクセスでも、ユーザーが知らないうちに始まらないように毎回カードで確認する。ALWAYS は出ない。
 - **レバーが残る**: `party` は、PARTY のメニューと同じく、そのセッションの PARTY のレバーを変える。`sessions_list` に各セッションのレバー（`party`）が出る（Swarm は `{ mode: "swarm", agents, models }`、LAB は `{ mode: "lab", track, ... }`）。
@@ -422,7 +422,7 @@ GameMaster が作った・見張っているセッションで見つかったス
 
 ## できないこと
 
-- BOSS・禁則事項の警告・選択肢のカードに答える。GameMaster は中身を読んで、カードに所見を書き、ユーザーに説明するだけ。答えるのはユーザー（チャットのカードか、そのセッションの画面）。危ない ALWAYS（`git push`・`rm` など）を取り消すことはできる。
+- 通常 BOSS・選択肢のカード・PARTY SELECT・スキルの確認・事後の守るファイル警告に答える。GameMaster は中身を読んで、カードに所見を書き、ユーザーに説明するだけ。答えるのはユーザー（チャットのカードか、そのセッションの画面）。禁則事項の事前警告だけは、ユーザーが設定の「禁則警告を GameMaster が解決」（既定 OFF）を ON にした場合に限り、監視中セッションの「GameMaster も止める」以外の項目を `boss_resolve` で 1 回限り許可または中止できる（組み込み禁則・鍵ファイル・「GameMaster も止める」項目・GameMaster 自身の警告・管理外セッションは常に拒否）。危ない ALWAYS（`git push`・`rm` など）を取り消すことはできる。
 - ALWAYS を足す。
 - Crunch Code のサーバー（ポート 3939）を、`server_restart` のほかの方法（コマンド・プロセスを止める・スクリプト）で止める・再起動する（規則の文で禁じている）。`server_restart` も、ユーザーに頼まれたときだけ使う。
 - 自分自身に道具を使う（自分に送る・自分を閉じるなど）。
@@ -629,11 +629,13 @@ GameMaster が送る指示には、AI 向けに一言を足す: 「GameMaster �
 | 定時の作業 | デイリー報告 | 毎日決まった時刻に、完了したこと・待っていること・TODO を 3〜5 行で伝える | OFF / 時刻（OFF、08:00） |
 | 定時の作業 | サマリ作業 | 毎日決まった時刻に、GameMaster が自分のメモを整理する（削除はしない。決まりは提案だけ） | OFF / 時刻（OFF、03:00） |
 | 監視 | プッシュ後の CI 監視 | プッシュしたあと、GitHub のテスト（GitHub Actions）の結果を待って知らせる | ON / OFF（OFF） |
+| 自律実行 | ローカル LAB を自動承認 | GameMaster がフルアクセスのとき、ワークスペース限定・検索 OFF・GUI なし・外部オリジンなし・非破壊で、許可済みのローカル検査・ベンチコマンド（通信せず LAB の枝フォルダの外に書かないもの）の LAB 開始を確認カードなしで許可する。それ以外は引き続き確認する | ON / OFF（OFF） |
+| 自律実行 | 禁則警告を GameMaster が解決 | GameMaster が作ったかユーザーが監視 ON にした子セッションの事前禁則警告のうち、「GameMaster も止める」以外の項目だけ `boss_resolve` で 1 回限り許可または中止できる（理由 1〜3 行・300 字以内が必須）。`session_watch` だけで監視したセッション・組み込み禁則・鍵ファイル・`gm.json` 保護・高危険・データフォルダ・ASK モード等の通常 BOSS が必要な操作・選択肢・事後警告は対象外 | ON / OFF（OFF） |
 
 - 時刻は、OFF のままでも変えられる（その時刻が残り、ON にしたときに使う）。ON のときに変えると、予定がその時刻に変わる。
 - スマホ通知禁止時間の開始と終了が同じ時刻のときは送らず、「開始と終了は、別の時刻にしてください」と出る。
 - プッシュ後の CI 監視を ON にすると、まず GitHub CLI（`gh`）があるか・ログインしているかを確かめる。だめなら OFF のままで、理由が切り替えの下に出る。
-- 画面の操作は `PATCH /api/gm`: `{ wake: { on } }`、`{ wake: { overUsage } }`、`{ notify: { level } }`、`{ notify: { quiet: { from, to } | null } }`、`{ morning: { on?, at? } }`、`{ dream: { on?, at? } }`、`{ ci: { on } }`。時刻は `HH:MM`（24 時間）。違う形は断る。
+- 画面の操作は `PATCH /api/gm`: `{ wake: { on } }`、`{ wake: { overUsage } }`、`{ notify: { level } }`、`{ notify: { quiet: { from, to } | null } }`、`{ morning: { on?, at? } }`、`{ dream: { on?, at? } }`、`{ ci: { on } }`、`{ autonomy: { lab?, prohibitions? } }`。時刻は `HH:MM`（24 時間）、`autonomy` の各項目は `true` / `false`。違う形は断る。`autonomy` は鍵ファイルである `config.json`（`gmAutonomy`）に保存し、`gm.json` を書き換えても有効にならない。また `gm.json`・`gm-*.json` への書き込み・削除・名前変更は GameMaster 自身を含む全セッションで組み込み禁則（`builtin:gm-state`）により止める。
 
 ## 記録
 

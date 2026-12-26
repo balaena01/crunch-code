@@ -28,14 +28,31 @@ const norm = (p) => {
 // the folders kept for GameMaster, and the data folders that hold them
 const FOLDERS = () => [...new Set([GM_ROOT, ...OFF_LIMITS.map((d) => path.join(d, 'gamemaster'))].map(norm))];
 const HOLDERS = () => OFF_LIMITS.map(norm);
+const GM_STATE_NAME = /^gm(?:-[^/]+)?\.json(?:\.[^/]+)?$/i;
+// Strip Windows ADS (e.g. gm.json::$DATA) and trailing dots/spaces before matching.
+const cleanStateBase = (name) => String(name || '').replace(/:.*$/, '').replace(/[. ]+$/, '');
 const reaches = (abs) => {
   const a = norm(abs);
   return FOLDERS().some((g) => a === g || a.startsWith(`${g}/`)) || HOLDERS().includes(a);
+};
+const reachesState = (abs) => {
+  const a = norm(abs);
+  if (HOLDERS().includes(a)) return true;
+  const slash = a.lastIndexOf('/');
+  if (slash <= 0) return false;
+  const dir = a.slice(0, slash);
+  const base = cleanStateBase(a.slice(slash + 1));
+  return HOLDERS().includes(dir) && GM_STATE_NAME.test(base);
 };
 // a path (as written, and where it really lands through a link) in the folder, the folder or the data folder itself
 export const inGmFolder = (abs) => {
   const p = path.resolve(String(abs));
   return reaches(p) || reaches(realPathSync(p));
+};
+// a path to gm.json / gm-*.json directly inside Crunch Code's data folder (or the data folder itself)
+export const isGmStateFile = (abs) => {
+  const p = path.resolve(String(abs));
+  return reachesState(p) || reachesState(realPathSync(p));
 };
 
 // does the text name the folder? Its full path (C:/…, Git Bash's /c/…, with \ or /) or <data folder name>/gamemaster,
@@ -176,4 +193,45 @@ export function gmFolderWrite(op) {
   if (!named) return null;
   const why = unplaced(w, { ps: PS_LOOK.test(op.command), command: op.command, cwd: op.cwd || null, vars: op.vars || null });
   return why ? { paths: [GM_ROOT], why } : null;
+}
+
+const GM_STATE_TEXT = /(?:^|[/\\"'`\s;|&(=])gm(?:-[a-z0-9._-]+)?\.json(?=$|[/\\"'`\s;|&),*?`$}.:])/i;
+function namesGmState(text) {
+  return GM_STATE_TEXT.test(String(text || ''));
+}
+
+// Writes, deletions or renames targeting gm.json / gm-*.json in the data folder (applies to ALL sessions including GM).
+export function gmStateWrite(op) {
+  if (!op || typeof op !== 'object') return null;
+  if (op.kind === 'write') {
+    const hit = (op.paths || []).map((p) => path.resolve(op.cwd || '.', String(p))).filter(isGmStateFile);
+    return hit.length ? { paths: hit, why: 'path' } : null;
+  }
+  if (op.kind !== 'command' || !op.command) return null;
+  const named = namesGmState(op.command);
+  let w;
+  try {
+    w = op.parsed
+      ? commandWritesFromParsed(op.parsed, op.cwd || null)
+      : commandWrites(op.command, op.dialect || 'both', op.cwd || null, { followVars: true, vars: op.vars });
+  } catch {
+    return named ? { paths: [path.join(OFF_LIMITS[0] || '', 'gm.json')], why: 'unread' } : null;
+  }
+  const hit = (w.paths || []).filter(isGmStateFile);
+  if (op.cwd && HOLDERS().includes(norm(op.cwd))) {
+    for (const r of w.rels || []) {
+      const abs = path.resolve(op.cwd, r);
+      if (isGmStateFile(abs)) hit.push(abs);
+    }
+  }
+  if (hit.length) return { paths: hit, why: 'path' };
+  if (!named) return null;
+  const hasUnplaced =
+    (w.varWords || []).some((x) => namesGmState(x.text) || (x.cwd && HOLDERS().includes(norm(x.cwd))) || (x.sub && (!x.subs?.length || x.subs.some((t) => namesGmState(t) || READS_FILE.test(t)))) || varsIn(x.text).length > 0) ||
+    (w.varProgs || []).some((vp) => (vp.args || []).some((a) => namesGmState(a))) ||
+    (w.fed || []).length > 0 ||
+    (w.rels || []).some((r) => namesGmState(r)) ||
+    (w.codes || []).some((c) => codeWrites(c.text) && namesGmState(c.text)) ||
+    (w.others || []).some((t) => namesGmState(t));
+  return hasUnplaced ? { paths: [path.join(OFF_LIMITS[0] || '', 'gm.json')], why: 'unplaced' } : null;
 }

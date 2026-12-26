@@ -113,7 +113,7 @@ const FILE = () => path.join(DATA_DIR, 'gm.json');
 // card's answer, or its menu's list). review: the weekly look at what it told (docs/internal/gm-always-on.md 6): since
 // (when the counting started: the first card comes a week after), lastAt (the last weekly look), card (the proposal
 // waiting for the user's answer: { id, at, rows }), answered ({ id, at, how: applied | kept, kinds })
-const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 0, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null, digest: [] }, dream: { on: false, at: '03:00', last: null }, review: { since: null, lastAt: null, card: null, answered: null }, watch: [], unwatch: [] };
+const DEFAULT = { sessionId: null, shown: true, wake: { on: true, max: 0, overUsage: false }, ci: { on: false }, morning: { on: false, at: '08:00' }, notify: { level: 'normal', quiet: null, digest: [] }, dream: { on: false, at: '03:00', last: null }, review: { since: null, lastAt: null, card: null, answered: null }, watch: [], unwatch: [], gmWatch: [] };
 const DREAM_SKIP_PCT = 70; // D9: the nightly tidy only under this much of its model's plan
 const DREAM_MATERIAL = 6000; // characters of what happened since the last tidy, at most
 const NOTES_LOOK_MS = 5000; // the notes' shape in its view: looked at again after this long
@@ -368,6 +368,8 @@ export class GmHost {
     this.latePush = new Map();
     this.lateCards = new WeakMap();
     this.testLatePushMs = null;
+    // recent prohibition warnings resolved by GameMaster (boss_resolve): { id, how, note, at } for chat cards
+    this.recentResolved = [];
     // (the weekly look at what it told, docs/internal/gm-always-on.md 6: reviewTick, on the same look every 30 s)
     this.timerTick = setInterval(() => {
       this.fireTimers();
@@ -1208,14 +1210,70 @@ export class GmHost {
     }
   }
 
+  // Read GameMaster autonomy switches from config.json (settings.gmAutonomy); never trusts gm.json.
+  // Falls back to an in-memory object only for minimal unit-test mocks without settings.gmAutonomy.
+  getAutonomy() {
+    if (this.settings && typeof this.settings.gmAutonomy === 'object' && this.settings.gmAutonomy !== null) {
+      return { lab: this.settings.gmAutonomy.lab === true, prohibitions: this.settings.gmAutonomy.prohibitions === true };
+    }
+    const fb = this._autonomyFallback || { lab: false, prohibitions: false };
+    return { lab: fb.lab === true, prohibitions: fb.prohibitions === true };
+  }
+
+  writeAutonomy(next) {
+    if (this.settings && typeof this.settings.setGmAutonomy === 'function') {
+      this.settings.setGmAutonomy(next);
+    } else {
+      this._autonomyFallback = { lab: next.lab === true, prohibitions: next.prohibitions === true };
+    }
+  }
+
+  // Validate PATCH /api/gm { autonomy: { lab?, prohibitions? } } without mutating state.
+  validateAutonomy(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw Object.assign(new Error('autonomy must be an object with boolean lab/prohibitions'), { status: 400, key: 'err.gm.autonomy' });
+    }
+    const next = this.getAutonomy();
+    if (body.lab !== undefined) {
+      if (typeof body.lab !== 'boolean') throw Object.assign(new Error('autonomy.lab must be boolean'), { status: 400, key: 'err.gm.autonomy' });
+      next.lab = body.lab;
+    }
+    if (body.prohibitions !== undefined) {
+      if (typeof body.prohibitions !== 'boolean') throw Object.assign(new Error('autonomy.prohibitions must be boolean'), { status: 400, key: 'err.gm.autonomy' });
+      next.prohibitions = body.prohibitions;
+    }
+    return next;
+  }
+
+  // PATCH /api/gm { autonomy: { lab?, prohibitions? } }: user-only autonomy switches (both false by default).
+  // Persisted to config.json (settings.setGmAutonomy), never gm.json.
+  setAutonomy(body) {
+    this.writeAutonomy(this.validateAutonomy(body));
+  }
+
+  // Record a warning resolved by boss_resolve so chat cards display gmOnce / gmStopped instead of generic "settled".
+  recordResolved(id, how, note = '') {
+    this.recentResolved.push({ id: String(id || ''), how, note: short(note, 300), at: Date.now() });
+    if (this.recentResolved.length > 30) this.recentResolved.splice(0, this.recentResolved.length - 30);
+    const gm = this.session;
+    if (gm) this.store.broadcast(gm);
+  }
+
   load() {
     try {
       const d = JSON.parse(fs.readFileSync(FILE(), 'utf8'));
-      const n = d.notify && typeof d.notify === 'object' ? d.notify : {};
-      const dr = d.dream && typeof d.dream === 'object' ? d.dream : {};
-      return { ...DEFAULT, ...d, wake: { ...DEFAULT.wake, ...(d.wake || {}) }, ci: { on: !!(d.ci && d.ci.on) }, morning: { ...DEFAULT.morning, on: !!(d.morning && d.morning.on), at: cleanAt(d.morning && d.morning.at) || DEFAULT.morning.at }, notify: { level: LEVELS.includes(n.level) ? n.level : 'normal', quiet: cleanQuiet(n.quiet) || null, digest: cleanDigest(n.digest) || [] }, dream: { ...DEFAULT.dream, on: !!dr.on, at: cleanAt(dr.at) || DEFAULT.dream.at, last: dr.last && typeof dr.last === 'object' && Number.isFinite(dr.last.at) ? dr.last : null }, review: cleanReview(d.review), watch: Array.isArray(d.watch) ? d.watch.filter((x) => typeof x === 'string') : [], unwatch: Array.isArray(d.unwatch) ? d.unwatch.filter((x) => typeof x === 'string') : [] };
+      // Strip any autonomy field from gm.json: autonomy is stored solely in config.json (settings.gmAutonomy).
+      const { autonomy: _ignoredAutonomy, ...rest } = d && typeof d === 'object' ? d : {}; // eslint-disable-line no-unused-vars
+      const n = rest.notify && typeof rest.notify === 'object' ? rest.notify : {};
+      const dr = rest.dream && typeof rest.dream === 'object' ? rest.dream : {};
+      const watch = Array.isArray(rest.watch) ? rest.watch.filter((x) => typeof x === 'string') : [];
+      const unwatch = Array.isArray(rest.unwatch) ? rest.unwatch.filter((x) => typeof x === 'string') : [];
+      // Legacy gm.json without gmWatch: mark all existing watched entries as gmWatch so pre-upgrade GM-watched
+      // sessions do not gain boss_resolve authority until the user explicitly watches them on screen.
+      const gmWatch = Array.isArray(rest.gmWatch) ? rest.gmWatch.filter((x) => typeof x === 'string') : [...watch];
+      return { ...DEFAULT, ...rest, wake: { ...DEFAULT.wake, ...(rest.wake || {}) }, ci: { on: !!(rest.ci && rest.ci.on) }, morning: { ...DEFAULT.morning, on: !!(rest.morning && rest.morning.on), at: cleanAt(rest.morning && rest.morning.at) || DEFAULT.morning.at }, notify: { level: LEVELS.includes(n.level) ? n.level : 'normal', quiet: cleanQuiet(n.quiet) || null, digest: cleanDigest(n.digest) || [] }, dream: { ...DEFAULT.dream, on: !!dr.on, at: cleanAt(dr.at) || DEFAULT.dream.at, last: dr.last && typeof dr.last === 'object' && Number.isFinite(dr.last.at) ? dr.last : null }, review: cleanReview(rest.review), watch, unwatch, gmWatch };
     } catch {
-      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, notify: { ...DEFAULT.notify, digest: [] }, dream: { ...DEFAULT.dream }, review: { ...DEFAULT.review }, watch: [], unwatch: [] };
+      return { ...DEFAULT, wake: { ...DEFAULT.wake }, ci: { ...DEFAULT.ci }, morning: { ...DEFAULT.morning }, notify: { ...DEFAULT.notify, digest: [] }, dream: { ...DEFAULT.dream }, review: { ...DEFAULT.review }, watch: [], unwatch: [], gmWatch: [] };
     }
   }
 
@@ -1259,7 +1317,7 @@ export class GmHost {
       noticeQueue: this.idleQueueBlock(s),
       noticeUnsaved: this.inbox.pauseUnsaved,
       noticeUnknown: this.inbox.state.noticeUnknown,
-      review: this.reviewView(), dream: { on: !!(this.data.dream && this.data.dream.on), at: (this.data.dream && this.data.dream.at) || '03:00', last: (this.data.dream && this.data.dream.last) || null }, notes: { ...this.notesSeen.v, ...(this.lastSplit ? { backup: this.lastSplit } : {}) }, deferred: this.deferred ? this.deferredView() : [], timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, notify: { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, quietNow: this.quietNow() }, digest: this.queue.filter((q) => q.digest && q.kind !== 'skill').length, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.wakeWaits(), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
+      review: this.reviewView(), autonomy: this.getAutonomy(), resolved: (this.recentResolved || []).filter((x) => now - x.at < 3600000), dream: { on: !!(this.data.dream && this.data.dream.on), at: (this.data.dream && this.data.dream.at) || '03:00', last: (this.data.dream && this.data.dream.last) || null }, notes: { ...this.notesSeen.v, ...(this.lastSplit ? { backup: this.lastSplit } : {}) }, deferred: this.deferred ? this.deferredView() : [], timers: this.timers ? this.timers.view() : [], morning: { on: !!(this.data.morning && this.data.morning.on), at: (this.data.morning && this.data.morning.at) || '08:00' }, notify: { level: this.level(), quiet: (this.data.notify && this.data.notify.quiet) || null, quietNow: this.quietNow() }, digest: this.queue.filter((q) => q.digest && q.kind !== 'skill').length, exists: !!s, sessionId: s ? s.id : null, shown: this.data.shown !== false, wake: { ...this.data.wake }, notices: this.queue.length, badge: this.queue.filter((q) => q.kind !== 'boss' && q.kind !== 'skill').length, held: this.held, heldPct: this.held === 'usage' ? this.heldPct : null, wakes: this.wakeWaits(), todo: this.todo ? this.todo.view() : [], ci: { on: !!(this.data.ci && this.data.ci.on), ...(this.ciReason ? { reason: this.ciReason } : {}), watches: this.ci ? this.ci.view() : [] } };
   }
 
   // a waiting item a notice tells of still waits (answered elsewhere before GameMaster read it: it is not told)
@@ -1335,6 +1393,12 @@ export class GmHost {
   // PATCH /api/gm { shown?, wake?: { on?, max?, overUsage? }, morning?: { on?, at? }, notify?: { level?, quiet?,
   // digest? }, dream?: { on?, at? }, splitNotes?: true, review?: { id, kinds } | { id, keep: true }, rate?: { turn, v } }
   setState(body = {}) {
+    // Validate autonomy and wake.max up front so a 400 never partially mutates shown/wake/other fields in memory.
+    const nextAutonomy = body.autonomy !== undefined ? this.validateAutonomy(body.autonomy) : null;
+    if (body.wake && typeof body.wake === 'object' && body.wake.max !== undefined) {
+      const n = Number(body.wake.max);
+      if (!Number.isInteger(n) || n < 0 || n > 50) throw Object.assign(new Error('0–50'), { status: 400, key: 'err.gm.wakeMax' });
+    }
     // tests only: act as if GameMaster's model were near its plan's limit (a number: at that %)
     if (body.testNear !== undefined && process.env.CRUNCH_TEST_HOOKS === '1') this.testNear = Number.isFinite(body.testNear) ? body.testNear : body.testNear === true;
     // tests only: how long its new deferred approvals wait before they expire (ms; 0: the usual 24 hours)
@@ -1364,13 +1428,11 @@ export class GmHost {
     if (body.wake && typeof body.wake === 'object') {
       if (body.wake.on !== undefined) this.data.wake.on = body.wake.on !== false;
       if (body.wake.overUsage !== undefined) this.data.wake.overUsage = body.wake.overUsage === true;
-      if (body.wake.max !== undefined) {
-        const n = Number(body.wake.max);
-        if (!Number.isInteger(n) || n < 0 || n > 50) throw Object.assign(new Error('0–50'), { status: 400, key: 'err.gm.wakeMax' });
-        this.data.wake.max = n;
-      }
+      if (body.wake.max !== undefined) this.data.wake.max = Number(body.wake.max);
     }
     this.clearOffHold();
+    // autonomy: { lab?, prohibitions? } — user-only autonomy switches (already validated above, stored in config.json)
+    if (nextAutonomy) this.writeAutonomy(nextAutonomy);
     // morning: { on } the morning summary (D5); dream: { on } the nightly tidy of its notes (D9)
     if (body.morning && typeof body.morning === 'object') this.setMorning(body.morning);
     if (body.dream && typeof body.dream === 'object') this.setDream(body.dream);
@@ -1403,17 +1465,38 @@ export class GmHost {
     return !!s.gmBy || this.data.watch.includes(id);
   }
 
-  watch(id, on, { broadcast = true } = {}) {
+  // Whether GameMaster may autonomously resolve a soft prohibition warning on session `id` (boss_resolve).
+  // Allowed only for sessions GameMaster created (unless unwatched) or sessions the user explicitly watched;
+  // watching a session via GameMaster's own session_watch / session_send does NOT grant boss_resolve authority.
+  canResolveWarning(id) {
+    const s = this.store.sessions.get(id);
+    if (!s || s.kind === 'gm') return false;
+    if (this.data.unwatch.includes(id)) return false;
+    if ((this.data.gmWatch || []).includes(id)) return false;
+    return !!s.gmBy || this.data.watch.includes(id);
+  }
+
+  watch(id, on, { broadcast = true, by = 'gm' } = {}) {
     const s = this.store.sessions.get(id);
     if (!on) {
       this.unobserve(id);
       this.cancelLate(id);
     }
+    const gmWatch = Array.isArray(this.data.gmWatch) ? this.data.gmWatch : [];
+    const wasUserWatched = this.data.watch.includes(id) && !gmWatch.includes(id);
+    const wasUnwatched = this.data.unwatch.includes(id);
+    const wasGmOnly = gmWatch.includes(id);
     this.data.watch = this.data.watch.filter((x) => x !== id && this.store.sessions.has(x));
     this.data.unwatch = this.data.unwatch.filter((x) => x !== id && this.store.sessions.has(x));
+    this.data.gmWatch = gmWatch.filter((x) => x !== id && this.store.sessions.has(x));
     if (s && s.kind !== 'gm') {
       if (on) {
-        if (!s.gmBy) this.data.watch.push(id);
+        if (!s.gmBy) {
+          this.data.watch.push(id);
+          if (by === 'gm' && !wasUserWatched) this.data.gmWatch.push(id);
+        } else if (by === 'gm' && (wasUnwatched || wasGmOnly)) {
+          this.data.gmWatch.push(id);
+        }
       } else if (s.gmBy) {
         this.data.unwatch.push(id);
       }
@@ -1424,8 +1507,11 @@ export class GmHost {
 
   adopt(s) {
     s.gmBy = { at: Date.now() };
-    if (this.data.unwatch.includes(s.id)) {
+    const hadUnwatch = this.data.unwatch.includes(s.id);
+    const hadGmWatch = (this.data.gmWatch || []).includes(s.id);
+    if (hadUnwatch || hadGmWatch) {
       this.data.unwatch = this.data.unwatch.filter((x) => x !== s.id);
+      this.data.gmWatch = (this.data.gmWatch || []).filter((x) => x !== s.id);
       this.save();
     }
     this.store.save(s, true);
@@ -1486,15 +1572,16 @@ export class GmHost {
     // the user's folders: it reads and writes them like its own folder, each write asked as its permission mode says
     // (Claude Code: --add-dir; our loop: more folders for its file tools)
     const folders = userFolders(this.settings);
+    const autonomy = typeof this.getAutonomy === 'function' ? this.getAutonomy() : { lab: false, prohibitions: false };
     if (harness) {
       const token = this.tokens.issue(run, { sid: s.id });
       // Rebuild the settings each turn. Codex uses the supplied developer instructions in model input
       // on a new thread or when compaction rebuilds the history. A plain resume keeps the old history.
-      const system = gmRules({ tools: 'mcp', harness: model.harness, folders, instructions: this.instructions() });
+      const system = gmRules({ tools: 'mcp', harness: model.harness, folders, instructions: this.instructions(), autonomy });
       return { approve: wrapped, equipKit: gmKit({ url: this.mcpUrl, token, base: kit }), extraTools: null, system, rules: null, folders };
     }
     const extraTools = FUNCTION_DEFS.map((def) => ({ def, run: (args) => H[def.function.name](args || {}) }));
-    return { approve: wrapped, equipKit: kit, extraTools, system: '', rules: gmRules({ tools: 'direct', folders }), folders };
+    return { approve: wrapped, equipKit: kit, extraTools, system: '', rules: gmRules({ tools: 'direct', folders, autonomy }), folders };
   }
 
   // the folders whose pictures its LOG may show (GET /api/sessions/:id/file): the studio's characters (character_image)
@@ -1532,14 +1619,17 @@ export class GmHost {
       if (level === 'read') return Promise.resolve('allow');
       const danger = level === 'danger';
       const pass = (reason) => {
-        const { preview, list, ...shown } = details; // eslint-disable-line no-unused-vars
-        emit({ type: 'approval.auto', id: `${s.id}:gm-${++this.seq}`, tool: `gm:${name}`, reason, decision: 'allow', ...shown, risk: danger ? 'high' : shown.risk || 'low' });
+        const { preview, list, alwaysAsk, autonomyLab, autonomyProhibition, ...shown } = details; // eslint-disable-line no-unused-vars
+        emit({ type: 'approval.auto', id: `${s.id}:gm-${++this.seq}`, tool: `gm:${name}`, reason, ...shown, decision: 'allow', risk: danger ? 'high' : shown.risk || 'low' });
         return Promise.resolve('allow');
       };
       // GameMaster in FULL ACCESS: creating a session and setting one (FULL included) are not asked (the user's choice),
       // unless details.alwaysAsk is explicitly set (e.g. LAB mode Scope Contract confirmation). Its other dangerous tools
       // are deferred to the user every time.
       if (FULL_PASS.has(name) && s.permission === 'full' && !details.alwaysAsk) return pass('gm:full');
+      const au = this.getAutonomy();
+      if (details.autonomyLab && au.lab === true && s.permission === 'full') return pass('gm:autonomy-lab');
+      if (details.autonomyProhibition && au.prohibitions === true && (s.permission === 'edit' || s.permission === 'full')) return pass('gm:autonomy-prohibition');
       if (danger) return Promise.reject(this.defer(s, name, details, uiLang));
       return requestApproval({ id: `gm-${++this.seq}`, tool: `gm:${name}`, emit, signal: run.ac.signal, details: { ...details, asEdit: true, risk: details.risk || 'low' }, scope: s.id, mode: s.permission || 'edit' });
     };
@@ -1692,7 +1782,7 @@ export class GmHost {
       const items = this.inbox.take();
       // A resume and the consumed keys belong in the same synchronous save.
       if (!this.acceptInput(receipt, 'prompt')) this.inbox.putBack(items);
-      else if (items.length) told = noticeText(items, this.deferredBrief());
+      else if (items.length) told = noticeText(items, this.deferredBrief(), { autonomy: this.getAutonomy() });
     }
     this.markWorking(picks);
     return withHead(content, [told, this.pickText(picks)].filter(Boolean).join('\n\n'));
@@ -1844,7 +1934,7 @@ export class GmHost {
       },
       prepare: () => {
         const live = items.filter(current);
-        const packet = { text: noticeText(live, this.deferredBrief()), notices: noticeView(live) };
+        const packet = { text: noticeText(live, this.deferredBrief(), { autonomy: this.getAutonomy() }), notices: noticeView(live) };
         return this.inbox.beginDelivery(items) ? packet : null;
       },
       restore: () => {
@@ -1872,7 +1962,7 @@ export class GmHost {
       return;
     }
     const items = this.inbox.take();
-    const text = noticeText(items, this.deferredBrief());
+    const text = noticeText(items, this.deferredBrief(), { autonomy: this.getAutonomy() });
     this.ensureFolder();
     try {
       this.store.startTurn(gm.id, { content: text, display: { text, from: 'notice', notices: noticeView(items), info: { power: 0, mult: 1, lines: 0 } } }, { origin: 'notice', auto: true });

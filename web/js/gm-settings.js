@@ -186,6 +186,10 @@ export class GmSettings {
     // 4. watching
     this.part('watch');
     this.c.ci = this.switchRow('ci', (on) => this.setCi(on));
+    // 5. autonomy (both OFF by default)
+    this.part('autonomy');
+    this.c.autonomyLab = this.switchRow('autonomyLab', (on) => this.send({ autonomy: { lab: on } }));
+    this.c.autonomyProhibitions = this.switchRow('autonomyProhibitions', (on) => this.send({ autonomy: { prohibitions: on } }));
   }
 
   // a part's heading
@@ -298,6 +302,9 @@ export class GmSettings {
     paintSwitch(c.ci.sw, !!ci.on);
     c.ci.note.hidden = ci.on || !ci.reason;
     c.ci.note.textContent = !ci.on && ci.reason ? t(`gmaster.set.ci.why.${ci.reason === 'notLoggedIn' ? 'notLoggedIn' : 'notInstalled'}`) : '';
+    const au = v.autonomy || { lab: false, prohibitions: false };
+    paintSwitch(c.autonomyLab.sw, !!au.lab);
+    paintSwitch(c.autonomyProhibitions.sw, !!au.prohibitions);
   }
 
   paintWakeMax(n) {

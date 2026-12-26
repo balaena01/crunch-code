@@ -340,13 +340,13 @@ try {
   const fancy = gmTools.MCP_TOOLS.filter((x) => /"(anyOf|oneOf|allOf|\$ref)"/.test(JSON.stringify(x.inputSchema))).map((x) => x.name);
   const rulesText = gmPrompts.gmRules({ tools: 'mcp' });
   check(
-    gmTools.NAMES.size === 55 &&
+    gmTools.NAMES.size === 57 &&
       gmTools.NAMES.has('gm_review') &&
       gmTools.LEVEL.gm_review === 'normal' &&
       fancy.length === 0 &&
       rulesText.includes('gm_review') &&
       rulesText.includes('action: "extend"'),
-    'gm_review is registered cleanly (55 tools, plain MCP schema, documented in gmRules)',
+    'gm_review is registered cleanly (57 tools, plain MCP schema, documented in gmRules)',
   );
 
   // ── 8. Claude Code noPlan READ ONLY mode & workflow review prompt ─────

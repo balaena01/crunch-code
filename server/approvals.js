@@ -55,14 +55,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { DATA_DIR } from './settings.js';
 import { envOf } from './env.js';
-import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, mayUseDataLink, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
+import { reviseSavedHead, keyShapeOf, touchesKeys, touchesKeysFromParsed, touchesDataDir, isHighRisk, mayUseDataLink, realPathSync, OFF_LIMITS, OFF_LIMITS_EXCEPT, SKILLS_ROOT, SKILL_LINKS_ROOT, READ_ONLY } from './tools.js';
 import { checkOperation, loadProhibitions, changeTexts, lineDiff, LIMITS, BUILTINS, rootOf, builtinApplies, builtinsOf } from './prohibitions.js';
 import { parseCommand, progNameOf, placeWord, PS_FILE_CALL, PS_FILE_METHOD, withPowerShellFileCalls, PS_LOOK } from './prohibit-match.js';
 import { NULL_DEVICE } from './write-cmds.js';
 import { holdsKeysIn, KEY_NAMES } from './keyfiles.js';
 import { shortPathHint } from './data-root.js';
 import { skillsHomeWrite } from './skills/guard.js';
-import { gmFolderWrite } from './gm/folder-guard.js';
+import { gmFolderWrite, gmStateWrite } from './gm/folder-guard.js';
 import { fenceWrites } from './fence.js';
 
 export const PERMISSION_MODES = ['read', 'ask', 'edit', 'full'];
@@ -737,21 +737,29 @@ export function gmFolderHit(op) {
   const first = g.paths[0];
   return { id: 'builtin:gamemaster', text: builtinText('builtin:gamemaster'), builtin: true, kind: 'path', pattern: first, path: first, ...(op.kind === 'command' && g.why !== 'path' ? { unplaced: true } : {}) };
 }
+// GameMaster's state files (gm.json / gm-*.json in the data folder): fixed built-in guard for ALL sessions including GM.
+export function gmStateHit(op) {
+  const g = gmStateWrite(op);
+  if (!g) return null;
+  const first = g.paths[0];
+  return { id: 'builtin:gm-state', text: "Do not change, delete or rename GameMaster's state files (gm.json, gm-*.json in the data folder).", builtin: true, kind: 'path', pattern: first, path: first, ...(op.kind === 'command' && g.why !== 'path' ? { unplaced: true } : {}) };
+}
 
 // O6 (docs/internal/outcome-guard.md 7, 15): in a session whose commands the outcome guard watches, in EDIT and FULL,
 // a work-folder path write whose place the command's text does not tell (opaque, not reads) is left to the guard
 // (it sees what really changed and can restore it). Kept before the command runs: command shapes (git push …), read
-// prohibitions, the key files, and builtin:skills / builtin:gamemaster (outcome.js only logs data-folder changes
+// prohibitions, the key files, and builtin:skills / builtin:gamemaster / builtin:gm-state (outcome.js only logs data-folder changes
 // outside key files, so unplaced writes there must still stop before running).
-const KEEP_UNPLACED = new Set(['builtin:keys', 'builtin:skills', 'builtin:gamemaster']);
+const KEEP_UNPLACED = new Set(['builtin:keys', 'builtin:skills', 'builtin:gamemaster', 'builtin:gm-state']);
 export function dropUnplaced(hits) {
   return (hits || []).filter((h) => KEEP_UNPLACED.has(h.id) || !(h.unplaced || (h.kind === 'path' && h.opaque && !h.reads)));
 }
 const leavesToGuard = (watched, mode) => !!watched && (mode === 'edit' || mode === 'full');
-// gm: the operation is GameMaster's own (its folder is its own: builtin:gamemaster is not matched for it)
-function builtinHits(op, { gm = false } = {}) {
+// gm: the operation is GameMaster's own (its folder is its own: builtin:gamemaster is not matched for it;
+// builtin:gm-state applies to ALL sessions including GameMaster)
+export function builtinHits(op, { gm = false } = {}) {
   try {
-    return [keyHit(op), skillsHit(op), gm ? null : gmFolderHit(op)].filter(Boolean);
+    return [keyHit(op), skillsHit(op), gm ? null : gmFolderHit(op), gmStateHit(op)].filter(Boolean);
   } catch (err) {
     console.warn(`  ! prohibitions: could not check the built-in items: ${String((err && err.message) || err).slice(0, 200)}`);
     return [];
@@ -973,9 +981,9 @@ function warningOf(guard, details, scope) {
 }
 
 // wait for the warning → 'allow' | 'deny'
-function waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, onBlocked }) {
+function waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, eff = 'ask', watched = false, onBlocked }) {
   return new Promise((resolve) => {
-    const entry = { resolve, tool, scope, cap, warning: true, details, emit, hits: guard.hits, root: guard.root, how: null, reason: null };
+    const entry = { resolve, tool, scope, cap, eff, watched: !!watched, warning: true, details, emit, hits: guard.hits, root: guard.root, how: null, reason: null };
     pending.set(key, entry);
     emit({ type: 'approval.request', id: key, tool, noAlways: true, ...publicOf(details, hidesFile(guard.hits)), prohibited: warningOf(guard, details, scope) });
     const onAbort = () => {
@@ -986,11 +994,11 @@ function waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, 
       else signal.addEventListener('abort', onAbort, { once: true });
     }
   }).then((answer) => {
-    const entry = { how: null, reason: null, hits: guard.hits, ...(lastWarning.get(key) || {}) };
+    const entry = { how: null, reason: null, note: null, hits: guard.hits, ...(lastWarning.get(key) || {}) };
     lastWarning.delete(key);
     const decision = answer === 'deny' ? 'deny' : 'allow';
     if (decision === 'deny' && onBlocked) onBlocked(entry.reason || blockedReason(entry.hits), { tool, target: details.target || '' });
-    emit({ type: 'approval.resolved', id: key, tool, decision, prohibited: entry.how || (decision === 'deny' ? 'stopped' : 'once') });
+    emit({ type: 'approval.resolved', id: key, tool, decision, prohibited: entry.how || (decision === 'deny' ? 'stopped' : 'once'), ...(entry.note ? { gmNote: entry.note } : {}) });
     return decision;
   });
 }
@@ -1015,7 +1023,7 @@ export function checkProhibited({ id, tool, emit, signal, details = {}, scope = 
     emit({ type: 'approval.auto', id: key, tool, reason: autoReason || `mode:${eff}`, mode: eff, decision: 'deny', ...publicOf(details, hidesFile(guard.hits)), prohibited: { hits: guard.hits.map(({ item, ...h }) => h) } }); // eslint-disable-line no-unused-vars
     return Promise.resolve('deny');
   }
-  return waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, onBlocked });
+  return waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, eff, watched: !!watched, onBlocked });
 }
 
 // A command changed these files (server/outcome.js, the outcome guard): the prohibitions and built-in items that stop
@@ -1058,7 +1066,7 @@ export function askChanged({ id, tool = 'run_command', emit, signal, scope = '',
     emit({ type: 'approval.auto', id: key, tool, reason: hidden ? 'outcome:keys' : `outcome:${eff}`, mode: eff, decision: 'deny', ...publicOf(details, hidden), prohibited: { hits: hits.map(({ item, ...h }) => h), outcome: details.outcome } }); // eslint-disable-line no-unused-vars
     return Promise.resolve({ decision: 'restore', hits, paths: prot });
   }
-  return waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, onBlocked: null }).then((d) => ({ decision: d === 'deny' ? 'restore' : 'keep', hits, paths: prot }));
+  return waitWarning({ key, id, tool, emit, signal, details, guard, scope, cap, eff, watched: false, onBlocked: null }).then((d) => ({ decision: d === 'deny' ? 'restore' : 'keep', hits, paths: prot }));
 }
 
 // autoReason: what an automatic decision is shown as (default `mode:<mode>`), e.g. 'task:read'
@@ -1152,7 +1160,7 @@ export function answerApproval(id, decision, extra = null) {
   if (p.warning) {
     // a warning takes this once or stop: never "always"
     const d = decision === 'deny' ? 'deny' : decision === 'allow' || decision === 'always' ? 'allow' : 'deny';
-    if (extra) lastWarning.set(id, { how: extra.how || null, reason: extra.reason || null, hits: p.hits });
+    if (extra) lastWarning.set(id, { how: extra.how || null, reason: extra.reason || null, note: extra.note || null, hits: p.hits });
     p.resolve(d);
     return true;
   }
@@ -1197,6 +1205,69 @@ export function gmCardRefusal(id, decision, watched) {
   return null;
 }
 
+const isSoftRepoHit = (h) => Boolean(h && !h.builtin && !String(h.id || '').startsWith('builtin:') && h.item && !h.item.stopGameMaster);
+
+// Live prohibition hits for a pending warning (re-checked against current prohibitions.json on disk).
+export function warningLiveHits(id) {
+  const p = pending.get(id);
+  if (!p || !p.warning) return [];
+  const live = guardOf(p.scope, p.details);
+  return live && Array.isArray(live.hits) && live.hits.length ? live.hits : Array.isArray(p.hits) ? p.hits : [];
+}
+
+// An autonomous resolution by GameMaster (server/gm/tools.js boss_resolve, when autonomy.prohibitions is ON).
+// Strictly limited to pre-execution prohibition warnings on eligible watched child sessions whose snapshot AND live
+// hits are all non-builtin repository items that do not stop GameMaster itself. On 'allow', also enforces that the
+// underlying action would not require a regular BOSS approval (blocks high-risk, sensitive/data-dir, alwaysAsk, and
+// uncovered ASK-mode actions). -> null, or { status, error }
+export function gmWarningRefusal(id, decision, { watched, gmId } = {}) {
+  const p = pending.get(id);
+  if (!p) return { status: 404, error: 'no pending approval with that id' };
+  if (decision !== 'allow' && decision !== 'deny') return { status: 400, error: 'boss_resolve answers allow or deny only' };
+  if (!p.warning || (p.details && p.details.outcome)) return { status: 403, error: 'boss_resolve only resolves pre-execution prohibition warnings' };
+  if (typeof watched !== 'function' || !watched(p.scope) || !gmId || p.scope === gmId) return { status: 403, error: 'not an eligible watched child session of GameMaster' };
+  if (hidesFile(p.hits) || !Array.isArray(p.hits) || !p.hits.length) return { status: 403, error: 'this warning cannot be resolved by GameMaster' };
+  if (!p.hits.every(isSoftRepoHit)) {
+    return { status: 403, error: 'built-in prohibitions and "stop GameMaster too" prohibitions require the user' };
+  }
+  const live = guardOf(p.scope, p.details);
+  if (!live || !Array.isArray(live.hits) || !live.hits.length || hidesFile(live.hits) || !live.hits.every(isSoftRepoHit)) {
+    return { status: 403, error: 'live prohibition check requires the user' };
+  }
+  if (decision === 'allow') {
+    const det = p.details || {};
+    const cmd = COMMAND_TOOLS.has(p.tool) && det.op && det.op.kind === 'command' ? String(det.op.command || '') : '';
+    const cmdHighRisk = cmd ? isHighRisk(cmd) : false;
+    const cmdSensitive = cmd ? touchesDataDir(cmd, det.op.cwd || null, det.op.vars?.CRUNCH_SCRATCH || null) : false;
+    const writeSensitive =
+      det.op && det.op.kind === 'write' && Array.isArray(det.op.paths)
+        ? det.op.paths.some((fp) => {
+            const abs = path.resolve(det.op.cwd || '.', String(fp));
+            const scratch = det.op.vars?.CRUNCH_SCRATCH ? path.resolve(det.op.vars.CRUNCH_SCRATCH) : null;
+            if (scratch && inDir(scratch, abs)) return false;
+            if (OFF_LIMITS_EXCEPT.some((d) => inDir(d, abs))) return false;
+            return OFF_LIMITS.some((d) => inDir(d, abs));
+          })
+        : false;
+    if (det.risk === 'high' || det.sensitive || det.alwaysAsk || cmdHighRisk || cmdSensitive || writeSensitive) {
+      return { status: 403, error: 'high-risk, sensitive, or always-ask actions require the user' };
+    }
+    const isPureReadTool = !COMMAND_TOOLS.has(p.tool) && det.op && det.op.kind === 'read';
+    const readsOnly = !!(det.readsOnly || (COMMAND_TOOLS.has(p.tool) && readsOnlyCommand(det)));
+    const eff = p.eff || 'ask';
+    const readsInside = eff === 'read' && COMMAND_TOOLS.has(p.tool) && readsOnly ? readsInsideOnly(det, readRootsOf(p.scope, det)) : !!det.readsInside;
+    const modeAllows = decideByMode(eff, p.tool, { ...det, readsOnly, readsInside, watched: !!p.watched }) === 'allow';
+    const entries = entriesFor(p.tool, det);
+    const noAlways = !!(det.noAlways || !entries);
+    const trusted = always.get(p.scope);
+    const alwaysCovered = !noAlways && !!trusted && entries.every((e) => trusted.has(e.key));
+    if (!isPureReadTool && !modeAllows && !alwaysCovered) {
+      return { status: 403, error: 'this action requires a regular BOSS approval in the session permission mode' };
+    }
+  }
+  return null;
+}
+
 // a waiting warning (for the edit-and-save of the AI's proposal): { scope, tool } or null
 export function warningOfPending(id) {
   const p = pending.get(id);
@@ -1235,7 +1306,9 @@ export function applyMode(scope, mode) {
   for (const [key, p] of pending) {
     if (p.scope !== scope) continue;
     if (p.warning) {
-      if (narrow(mode, p.cap) !== 'read' || !p.details.op || p.details.op.kind === 'read') continue;
+      const nextEff = narrow(mode, p.cap);
+      p.eff = nextEff;
+      if (nextEff !== 'read' || !p.details.op || p.details.op.kind === 'read') continue;
       pending.delete(key);
       p.resolve('deny');
       n++;

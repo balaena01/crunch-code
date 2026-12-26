@@ -43,7 +43,7 @@ const SETTLED_MS = 10 * 60 * 1000; // an answered card comes back with the LOG f
 const SETTLED_MAX = 12; // …and only the last ones
 const PACK_AT = 3; // this many waiting cards of one kind: the oldest is a full card, the others one line each
 // the answers that said no (their line starts with ✕; a settled one with —; the others with ✓)
-const NEGATIVE = new Set(['denied', 'stopped', 'skipped', 'declined', 'cancelled']);
+const NEGATIVE = new Set(['denied', 'stopped', 'gmStopped', 'skipped', 'declined', 'cancelled']);
 // ended with no answer from here: answered elsewhere; a deferred approval that expired or that GameMaster took back
 const QUIET = new Set(['gone', 'expired', 'withdrawn']);
 // a time as ms (a number, or an ISO string)
@@ -1407,11 +1407,31 @@ export class GmCards {
     return !rec && p.expiresAt && p.expiresAt <= Date.now() ? 'expired' : null;
   }
 
+  // a prohibition warning resolved by GameMaster's boss_resolve (gm.resolved): { how: 'gmOnce'|'gmStopped', note } or null
+  resolvedEnd(c) {
+    if (c.kind !== 'warn') return null;
+    const g = this.hub.all().find((s) => s.kind === 'gm');
+    const list = g && g.gm && Array.isArray(g.gm.resolved) ? g.gm.resolved : [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const r = list[i];
+      if (r && r.id === c.id && (r.how === 'gmOnce' || r.how === 'gmStopped')) return r;
+    }
+    return null;
+  }
+
   // answered: here (what was chosen) or elsewhere ("settled"); the card stays as a line of the chat (and is kept for
   // a while, to come back if the LOG is drawn again)
   settle(c, how, { again = false } = {}) {
     const here = c.sentHere;
-    const shown = how === 'gone' && here ? here : how === 'gone' ? this.deferredEnd(c) || how : how;
+    const gmRes = how === 'gone' && !here ? this.resolvedEnd(c) : null;
+    const shown = how === 'gone' && here ? here : gmRes ? gmRes.how : how === 'gone' ? this.deferredEnd(c) || how : how;
+    if (gmRes && gmRes.note && c.noteEl && c.noteEl.dataset.note !== gmRes.note) {
+      c.noteEl.dataset.note = gmRes.note;
+      c.noteEl.textContent = '';
+      c.noteEl.hidden = false;
+      c.noteEl.appendChild(el('b', 'gmc-note-who', t('gmaster.card.note')));
+      for (const line of gmRes.note.split('\n')) c.noteEl.appendChild(el('p', '', line));
+    }
     if (!again) {
       this.settled.set(c.id, { x: c.x, how: shown, at: Date.now() });
       while (this.settled.size > SETTLED_MAX) this.settled.delete(this.settled.keys().next().value);

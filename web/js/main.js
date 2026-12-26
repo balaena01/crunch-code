@@ -794,7 +794,7 @@ function viewEvent(v, ev) {
       v.approval(ev, bossOf(ev).name);
       break;
     case 'approval.resolved':
-      v.approvalDone(ev.id, ev.decision);
+      v.approvalDone(ev.id, ev.decision, ev);
       break;
     case 'approval.auto':
       v.approvalAuto(ev, bossOf(ev).name);

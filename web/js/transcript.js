@@ -2133,7 +2133,7 @@ class AssistantView {
     apprTool(div.querySelector('code'), ev.tool);
     div.querySelector('.appr-target').textContent = ev.target || '';
     // say WHY it was decided: the session mode, "always", a read-only task, or the planner/reviewer role
-    const why = ev.reason === 'outcome:read' || ev.reason === 'outcome:keys' ? `tr.appr.autoRestored${ev.reason === 'outcome:keys' ? 'Keys' : ''}` : ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : ev.reason === 'swarm:covers' ? 'tr.appr.autoDodgeSwarmCovers' : ev.reason === 'fence:skill' ? 'tr.appr.autoDodgeSkillFence' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : ev.reason === 'gm:turn' ? 'tr.appr.autoTurn' : ev.reason === 'mode:edit:read' ? 'tr.appr.autoParryRead' : ev.reason === 'mode:edit:watched' ? 'tr.appr.autoParryWatched' : 'tr.appr.autoParry';
+    const why = ev.reason === 'outcome:read' || ev.reason === 'outcome:keys' ? `tr.appr.autoRestored${ev.reason === 'outcome:keys' ? 'Keys' : ''}` : ev.reason === 'task:read' ? 'tr.appr.autoDodgeTask' : ev.reason === 'role:read' ? 'tr.appr.autoDodgeRole' : ev.reason === 'swarm:git' ? 'tr.appr.autoDodgeSwarmGit' : ev.reason === 'swarm:fence' ? 'tr.appr.autoDodgeSwarmFence' : ev.reason === 'swarm:covers' ? 'tr.appr.autoDodgeSwarmCovers' : ev.reason === 'fence:skill' ? 'tr.appr.autoDodgeSkillFence' : deny ? 'tr.appr.autoDodge' : ev.reason === 'always' ? 'tr.appr.autoTrusted' : ev.reason === 'gm:turn' ? 'tr.appr.autoTurn' : ev.reason === 'gm:autonomy-lab' ? 'tr.appr.autoGmLab' : ev.reason === 'gm:autonomy-prohibition' ? (ev.resolution === 'deny' ? 'tr.appr.autoGmProhibitionDeny' : 'tr.appr.autoGmProhibition') : ev.reason === 'mode:edit:read' ? 'tr.appr.autoParryRead' : ev.reason === 'mode:edit:watched' ? 'tr.appr.autoParryWatched' : 'tr.appr.autoParry';
     div.querySelector('.appr-state').textContent = t(why);
     workerTag(div, ev.worker);
     this.push(div, 'appr');
@@ -2409,13 +2409,15 @@ class AssistantView {
     this.tr.scroll();
   }
 
-  approvalDone(id, decision) {
+  approvalDone(id, decision, ev = null) {
     const div = this.approvals && this.approvals.get(id);
     if (!div || isGhost(div)) return;
     // ('turn': allowed, and the same GameMaster tool for the rest of that turn)
     div.className = `appr ${decision === 'turn' ? 'always turn' : decision}`;
     const words = div.dataset.outcome ? { allow: t('tr.appr.kept'), deny: t('tr.appr.restored') } : { allow: t('tr.appr.allow'), always: t('tr.appr.always'), turn: t('tr.appr.turn'), deny: t('tr.appr.deny') };
-    div.querySelector('.appr-state').textContent = words[decision] || decision;
+    const gmProh = ev && (ev.prohibited === 'gmOnce' || ev.prohibited === 'gmStopped') ? ev.prohibited : null;
+    div.querySelector('.appr-state').textContent = gmProh ? t(gmProh === 'gmOnce' ? 'rules.hz.gmOnce' : 'rules.hz.gmStopped') : words[decision] || decision;
+    if (ev && ev.gmNote) div.title = ev.gmNote;
     this.tr.scroll();
   }
 

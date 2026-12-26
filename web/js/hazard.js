@@ -117,6 +117,11 @@ export class Hazard {
     const how = ev.prohibited;
     if (how === 'fixed' && this.toast) this.toast(t('rules.hz.passed'), '#7ee787');
     if (how === 'userApplied' && this.toast) this.toast(t('rules.hz.userApplied'), '#7ee787');
+    if (how === 'gmOnce' && this.toast) this.toast(t('rules.hz.gmOnce'), '#ffd400');
+    if (how === 'gmStopped' && this.toast) this.toast(t('rules.hz.gmStopped'), '#7fd8ff');
+    if (this.quest && (how === 'gmOnce' || how === 'gmStopped')) {
+      this.quest('☣', t(how === 'gmOnce' ? 'rules.hz.gmOnceLog' : 'rules.hz.gmStoppedLog', { what: this.firstText(this.active) }), how === 'gmOnce' ? '#ffd400' : '#7fd8ff');
+    }
     this.next();
   }
 

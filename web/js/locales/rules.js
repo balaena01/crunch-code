@@ -9,6 +9,7 @@ export default {
     'rules.builtin.keys': 'アプリの鍵のファイル（API キー・通知の鍵・装備のトークン・ブラウザのログイン・LAN のサインインのトークン・画面の通行証の秘密の値）を、読まない・書かない・コピーしない・削除しない',
     'rules.builtin.skills': 'ホームのスキル（データフォルダの skills）を書き換えない・削除しない・名前を変えない。読むことと、スクリプトを実行することはできる',
     'rules.builtin.gamemaster': 'GameMaster のフォルダ（データフォルダの gamemaster。メモと、GameMaster へのあなたの決まり instructions.md）を書き換えない・削除しない・名前を変えない。書き込むのは GameMaster だけ。読むことはできる',
+    'rules.builtin.gm-state': 'GameMaster の状態ファイル（データフォルダ直下の gm.json・gm-*.json）を書き換えない・削除しない・名前を変えない。設定の変更は画面からだけ行う',
     // a command changed the data folder outside its own scratch folder (server/outcome.js; only on the warning)
     'rules.builtin.data': 'データフォルダのうち、このセッションのものでない場所（ほかのセッションの記録と作業場所、アプリの状態のファイル）を書き換えない',
     // the warning
@@ -39,6 +40,10 @@ export default {
     'rules.hz.more': 'ほかに {n} 件が待機中です',
     'rules.hz.allowed': '今回だけ許可しました: {what}',
     'rules.hz.stopped': '中止しました: {what}',
+    'rules.hz.gmOnce': 'GameMaster が今回だけ許可しました',
+    'rules.hz.gmStopped': 'GameMaster が中止しました',
+    'rules.hz.gmOnceLog': 'GameMaster が今回だけ許可しました: {what}',
+    'rules.hz.gmStoppedLog': 'GameMaster が中止しました: {what}',
     // the warning after a command already changed a protected file (server/outcome.js)
     'rules.hz.outcomeSub': 'コマンドが、守るファイルを変更しました',
     'rules.hz.outcomeFiles': '変更された守るファイル',
@@ -233,6 +238,7 @@ export default {
     'rules.builtin.keys': "Do not read, write, copy or delete the app's key files (API keys, the notification key, equipment tokens, browser logins, the LAN sign-in token, the page pass's secret)",
     'rules.builtin.skills': 'Do not change, delete or rename your own skills (skills in the data folder). Reading them and running their scripts is allowed',
     'rules.builtin.gamemaster': "Do not change, delete or rename anything in GameMaster's folder (gamemaster in the data folder: its notes and your rules for it, instructions.md). Only GameMaster writes there. Reading it is allowed",
+    'rules.builtin.gm-state': "Do not change, delete or rename GameMaster's state files (gm.json, gm-*.json in the data folder). Change GameMaster settings only from the screen",
     'rules.builtin.data': "Do not change anything in the data folder that does not belong to this session (other sessions' records and scratch folders, the app's state files)",
     'rules.hz.hidden': 'This is a key file, so its contents and the change are not shown here.',
     'rules.hz.title': 'PROHIBITED',
@@ -261,6 +267,10 @@ export default {
     'rules.hz.more': '{n} more waiting',
     'rules.hz.allowed': 'Allowed once: {what}',
     'rules.hz.stopped': 'Stopped: {what}',
+    'rules.hz.gmOnce': 'Allowed once by GameMaster',
+    'rules.hz.gmStopped': 'Stopped by GameMaster',
+    'rules.hz.gmOnceLog': 'Allowed once by GameMaster: {what}',
+    'rules.hz.gmStoppedLog': 'Stopped by GameMaster: {what}',
     'rules.hz.outcomeSub': 'A command changed a protected file',
     'rules.hz.outcomeFiles': 'Protected files that were changed',
     'rules.hz.outcomeCmd': 'Command that changed them',

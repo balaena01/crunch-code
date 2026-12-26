@@ -159,6 +159,20 @@ export class Settings {
     this.save();
   }
 
+  // GameMaster autonomy switches, stored in config.json (a key file protected by builtin:keys, crunch-sh,
+  // and outcome.js rollback so no AI can enable them by editing gm.json).
+  get gmAutonomy() {
+    const a = this.file.gmAutonomy && typeof this.file.gmAutonomy === 'object' ? this.file.gmAutonomy : {};
+    return { lab: a.lab === true, prohibitions: a.prohibitions === true };
+  }
+  setGmAutonomy(v) {
+    const a = v && typeof v === 'object' ? v : {};
+    const next = { lab: a.lab === true, prohibitions: a.prohibitions === true };
+    this.file.gmAutonomy = next;
+    this.save();
+    return next;
+  }
+
   // the previous single-model OPTIONS wrote provider/model/baseURL/apiKey/vision at the top level
   migrateLegacy() {
     const f = this.file;
