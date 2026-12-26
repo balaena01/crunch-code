@@ -182,6 +182,7 @@ jobs:
       - run: npm run test:gm-todo
       - run: node scripts/gm-observation-test.mjs
       - run: node scripts/gm-observation-flow-test.mjs
+      - run: node scripts/gm-autonomy-test.mjs
       - run: node scripts/monitor-test.mjs
       - run: node scripts/monitor-ui-test.mjs
         if: runner.os == 'Windows'
