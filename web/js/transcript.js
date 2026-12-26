@@ -3111,7 +3111,7 @@ class AssistantView {
         line(t('orch.lab.tasting', { gen: ev.gen || 0, summary: String(ev.feedback || '').replace(/\s+/g, ' ').slice(0, 120) }), 'k-criteria-item');
         return;
       case 'lab.end': {
-        const known = ['done', 'genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped', 'error', 'baselineFailed', 'scopeNotApproved', 'cut'];
+        const known = ['done', 'genLimit', 'converged', 'timeLimit', 'branchLimit', 'stopped', 'error', 'baselineFailed', 'untrackedTarget', 'scopeNotApproved', 'cut'];
         const why = known.includes(ev.reason) ? t(`orch.lab.reason.${ev.reason}`) : String(ev.reason || '');
         line(`★ ${t('orch.lab.end', { why, verified: ev.verified || 0, doors: ev.doors || 0, left: ev.placesLeft || 0 })}`, `k-end s-${ev.status === 'done' ? 'done' : 'left'}`);
         if (lb.foot && !isGhost(lb.card)) {

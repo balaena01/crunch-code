@@ -23,7 +23,7 @@ import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { LabHost } from '../server/lab/host.js';
 import { LabRun, confirmPrompt } from '../server/lab/run.js';
 import { LabGate, LabRefused, normImmutableKey } from '../server/lab/gate.js';
-import { normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, isPrivateOrSpecialIp, checkWindowPattern, evalDigestOf, contractDigest, LabError } from '../server/lab/scope.js';
+import { BUDGET_CAPS, normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, isPrivateOrSpecialIp, checkWindowPattern, evalDigestOf, contractDigest, LabError } from '../server/lab/scope.js';
 import { ClosedDoors } from '../server/lab/deadend.js';
 import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
 import { ReferenceVault, normalizeExpectForDedupe } from '../server/lab/vault.js';
@@ -4540,6 +4540,471 @@ console.log('\n[34] Phase 4B: Meta Layer reflection, cross-run closed loop, GM i
     !partyLoc34.includes('消えた'),
     '34g: lab-ui.js adds Reflection / Meta tab with icons.js and synchronized ja/en locales without forbidden words',
   );
+}
+
+// ── 35. Operational improvements: 1440 min cap, partial patch rescue, untrackedTarget pre-check, mock socket guard ──
+{
+  console.log('\n[35] LAB operational improvements (1440m cap, partialPatch rescue, untrackedTarget, mock socket guard)');
+
+  // 35a: timeLimitMin cap raised from 240 to 1440 (24h, matching Swarm)
+  const t35a = makeAuditProject(projDir('t35-cap'));
+  const ok1440 = normalizeScope(
+    { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 1440, stagnationLimit: 2 } }) },
+    { workspace: t35a, track: 'audit' },
+  );
+  const over1441 = refusal(() =>
+    normalizeScope(
+      { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 1441, stagnationLimit: 2 } }) },
+      { workspace: t35a, track: 'audit' },
+    ),
+  );
+  const gmSendDef = GM_DEFS.find((d) => d.name === 'session_send');
+  const gmSchemaMax = gmSendDef?.properties?.party?.properties?.lab?.properties?.timeLimitMin?.maximum;
+  check(
+    BUDGET_CAPS.timeLimitMin === 1440 && ok1440.budgets.timeLimitMin === 1440 && over1441 === 'badBudget' && gmSchemaMax === 1440,
+    '35a: timeLimitMin cap is 1440 (accepts 1440, rejects 1441 with badBudget, GM tool schema max=1440)',
+    JSON.stringify({ cap: BUDGET_CAPS.timeLimitMin, ok: ok1440.budgets.timeLimitMin, over: over1441, gmSchemaMax }),
+  );
+
+  // 35b: timeLimit stops a running branch and rescues its in-progress edits as partialPatch:true without bypassing L3 adopt gate
+  const t35b = makeOptimizeProject(projDir('t35-partial'));
+  const partialDriver = {
+    async diverge({ root, signal }) {
+      fs.writeFileSync(path.join(root, 'impl.js'), implJs(42));
+      await new Promise((resolve) => {
+        if (signal && signal.aborted) return resolve();
+        const tm = setTimeout(resolve, 20000);
+        if (signal) signal.addEventListener('abort', () => { clearTimeout(tm); resolve(); }, { once: true });
+      });
+      return { claim: null };
+    },
+    async refute() { return { passed: true, verdict: 'unrefuted', reason: 'ok' }; },
+  };
+  const r35b = await runLab({
+    workspace: t35b,
+    track: 'optimize',
+    scope: optScope({ budgets: { maxGenerations: 2, branchWidth: 1, maxTotalBranches: 4, timeLimitMin: 0.025, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: partialDriver,
+  });
+  const patchFile35b = path.join(r35b.lab.dir, 'patches', 'g1-b1.json');
+  const branchFile35b = path.join(r35b.lab.dir, 'branches', 'g1-b1.json');
+  const savedPatch35b = fs.existsSync(patchFile35b) ? JSON.parse(fs.readFileSync(patchFile35b, 'utf8')) : null;
+  const savedBranch35b = fs.existsSync(branchFile35b) ? JSON.parse(fs.readFileSync(branchFile35b, 'utf8')) : null;
+  const snap35b = r35b.lab.snapshot();
+  const snapBr35b = snap35b.branches.find((b) => b.id === 'g1-b1');
+  const liveView35b = runLab.host.view(r35b.s.id, r35b.lab.id);
+  const pr35b = partyRead(
+    { lab: { labOf: () => r35b.lab } },
+    r35b.s,
+    { kind: 'lab', events: r35b.events },
+    (r) => r,
+  );
+  const prBr35b = pr35b?.branches?.find((b) => b.id === 'g1-b1');
+  const adoptErr35b = refusal(() => runLab.host.adopt(r35b.s.id, r35b.lab.id, 'g1-b1'));
+  // Also verify LabHost.view() from disk (not in-memory recent cache) preserves partialPatch
+  runLab.host.recent.delete(r35b.lab.id);
+  const diskView35b = runLab.host.view(r35b.s.id, r35b.lab.id);
+  const diskBr35b = diskView35b?.branches?.find((b) => b.id === 'g1-b1');
+  check(
+    r35b.lab.endReason === 'timeLimit' &&
+      r35b.lab.placesLeft === 0 &&
+      savedPatch35b &&
+      Array.isArray(savedPatch35b.files) &&
+      savedPatch35b.files.some((f) => f.rel === 'impl.js') &&
+      savedBranch35b?.partialPatch === true &&
+      snapBr35b?.partialPatch === true &&
+      liveView35b?.branches?.find((b) => b.id === 'g1-b1')?.partialPatch === true &&
+      diskBr35b?.partialPatch === true &&
+      prBr35b?.partialPatch === true,
+    '35b: timeLimit rescues in-progress branch changes to patches/<id>.json and exposes partialPatch:true in snapshot, view (live & disk) and party_read',
+    JSON.stringify({ end: r35b.lab.endReason, patchFiles: savedPatch35b?.files?.map((f) => f.rel), snap: snapBr35b?.partialPatch, disk: diskBr35b?.partialPatch, pr: prBr35b?.partialPatch }),
+  );
+  check(
+    adoptErr35b === 'adoptUnverified',
+    '35b: L3 gate still refuses adopting unverified partialPatch branch with adoptUnverified',
+    String(adoptErr35b),
+  );
+
+  // 35b (audit): audit branches writing poc.js (normal completion and timeLimit) never trigger place.collect or partialPatch
+  const t35bAudit = makeAuditProject(projDir('t35-audit-no-partial'));
+  const auditNormalDriver = {
+    async diverge({ root }) {
+      fs.writeFileSync(path.join(root, 'poc.js'), AUDIT_POC);
+      return { claim: { title: 'empty name bug', summary: 'repro', targetSurface: 'app.js:validName', repro: 'node poc.js', expect: 'DEFECT' } };
+    },
+    async refute() { return { passed: true, verdict: 'unrefuted', reason: 'repro valid' }; },
+    async confirm() { return { confirmed: true, reason: 'confirmed' }; },
+  };
+  const r35bAuditOk = await runLab({
+    workspace: t35bAudit,
+    track: 'audit',
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: auditNormalDriver,
+  });
+  const auditOkBr = r35bAuditOk.lab.snapshot().branches.find((b) => b.id === 'g1-b1');
+  const auditOkPatchesDir = path.join(r35bAuditOk.lab.dir, 'patches');
+  check(
+    r35bAuditOk.lab.status === 'done' &&
+      !auditOkBr?.partialPatch &&
+      !fs.existsSync(auditOkPatchesDir),
+    '35b: audit normal branch writing poc.js does not set partialPatch or create patches/',
+    JSON.stringify({ status: r35bAuditOk.lab.status, partialPatch: auditOkBr?.partialPatch, patchesDir: fs.existsSync(auditOkPatchesDir) }),
+  );
+
+  const auditStopDriver = {
+    async diverge({ root, signal }) {
+      fs.writeFileSync(path.join(root, 'poc.js'), AUDIT_POC);
+      await new Promise((resolve) => {
+        if (signal && signal.aborted) return resolve();
+        const tm = setTimeout(resolve, 20000);
+        if (signal) signal.addEventListener('abort', () => { clearTimeout(tm); resolve(); }, { once: true });
+      });
+      return { claim: null };
+    },
+    async refute() { return { passed: true, verdict: 'unrefuted', reason: 'ok' }; },
+  };
+  const r35bAuditTl = await runLab({
+    workspace: t35bAudit,
+    track: 'audit',
+    scope: auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 0.02, stagnationLimit: 2 } }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: auditStopDriver,
+  });
+  const auditTlBr = r35bAuditTl.lab.snapshot().branches.find((b) => b.id === 'g1-b1');
+  const auditTlPatchesDir = path.join(r35bAuditTl.lab.dir, 'patches');
+  check(
+    r35bAuditTl.lab.endReason === 'timeLimit' &&
+      !auditTlBr?.partialPatch &&
+      !fs.existsSync(auditTlPatchesDir),
+    '35b: audit timeLimit branch writing poc.js does not set partialPatch or create patches/',
+    JSON.stringify({ reason: r35bAuditTl.lab.endReason, partialPatch: auditTlBr?.partialPatch, patchesDir: fs.existsSync(auditTlPatchesDir) }),
+  );
+
+  // 35c: git worktree pre-check fails fast with untrackedTarget when allowedPaths / evaluator file is untracked
+  const t35c = makeOptimizeProject(projDir('t35-untracked'));
+  fs.mkdirSync(path.join(t35c, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(t35c, 'scripts', 'eval.js'), 'console.log("ok");\n');
+  fs.mkdirSync(path.join(t35c, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(t35c, 'src', 'tracked.js'), 'export const a = 1;\n');
+  fs.writeFileSync(
+    path.join(t35c, 'build.js'),
+    "const fs = require('node:fs'); fs.mkdirSync('dist', { recursive: true }); fs.writeFileSync('dist/bench.js', 'console.log(\"SCORE: 10\");\\n');\n",
+  );
+  fs.writeFileSync(
+    path.join(t35c, 'bench_out.js'),
+    "const fs = require('node:fs'); const i = process.argv.indexOf('--out'); if (i > 0 && process.argv[i + 1]) fs.writeFileSync(process.argv[i + 1], '{\"score\":10}\\n'); console.log('SCORE: 10');\n",
+  );
+  fs.writeFileSync(path.join(t35c, '.gitignore'), 'ignored_eval.js\ndist/\n');
+  await gitInit(t35c);
+  fs.writeFileSync(path.join(t35c, 'untracked_target.js'), 'export const x = 1;\n');
+  fs.writeFileSync(path.join(t35c, 'lab_eval_untracked.js'), 'console.log("SCORE: 10");\n');
+  fs.writeFileSync(path.join(t35c, 'eval.js'), 'console.log("root untracked");\n');
+  fs.writeFileSync(path.join(t35c, 'src', 'new_untracked.js'), 'export const b = 2;\n');
+  fs.mkdirSync(path.join(t35c, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(t35c, 'tests', 'untracked_t.py'), 'def test_x():\n    assert True\n');
+  fs.writeFileSync(path.join(t35c, 'ignored_eval.js'), 'console.log("SCORE: 5");\n');
+  fs.mkdirSync(path.join(t35c, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(t35c, 'dist', 'bench.js'), 'console.log("SCORE: 10");\n');
+  fs.writeFileSync(path.join(t35c, 'results.json'), '{"score":9}\n');
+  fs.writeFileSync(path.join(t35c, '.env'), 'DEMO=1\n');
+  fs.mkdirSync(path.join(t35c, '.crunch-code'), { recursive: true });
+  fs.writeFileSync(path.join(t35c, '.crunch-code', 'prohibitions.json'), '{"rules":[]}\n');
+
+  const noopAuditDriver = {
+    async diverge() { return { claim: null }; },
+    async refute() { return { passed: true, verdict: 'unrefuted', reason: 'ok' }; },
+  };
+
+  // Seed one valid meta history entry on t35c before running untrackedTarget (0-gen failure)
+  const seedMeta35c = buildMetaReflection({ id: 'seed-run-keep', track: 'audit', branches: [], findings: [], closedDoors: [], generations: [{ gen: 1 }] }, { workspace: t35c });
+  saveMetaReflection(null, t35c, seedMeta35c);
+  const histBefore35c = loadRepoMetaHistory(t35c);
+
+  const r35cAllowed = await runLab({
+    workspace: t35c,
+    track: 'audit',
+    scope: auditScope({
+      allowedPaths: ['untracked_target.js'],
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+  });
+  const endEv35cAllowed = r35cAllowed.events.find((e) => e.type === 'lab.end');
+  const histAfter35c = loadRepoMetaHistory(t35c);
+  check(
+    r35cAllowed.lab.endReason === 'untrackedTarget' &&
+      r35cAllowed.lab.status === 'failed' &&
+      r35cAllowed.lab.placesLeft === 0 &&
+      String(r35cAllowed.lab.error || '').includes('untracked_target.js') &&
+      endEv35cAllowed?.reason === 'untrackedTarget' &&
+      String(endEv35cAllowed?.error || '').includes('untracked_target.js'),
+    '35c: git worktree mode fails fast with untrackedTarget when allowedPaths file is untracked and names the file',
+    JSON.stringify({ reason: r35cAllowed.lab.endReason, err: r35cAllowed.lab.error, left: r35cAllowed.lab.placesLeft }),
+  );
+  check(
+    fs.existsSync(path.join(r35cAllowed.lab.dir, 'meta.json')) &&
+      histAfter35c.length === histBefore35c.length &&
+      histAfter35c[histAfter35c.length - 1]?.runId === 'seed-run-keep',
+    '35c: 0-gen untrackedTarget writes run meta.json without pushing out existing repo meta history',
+    JSON.stringify({ before: histBefore35c.length, after: histAfter35c.length, last: histAfter35c[histAfter35c.length - 1]?.runId }),
+  );
+
+  // immutablePaths with untracked files (.env, .crunch-code/prohibitions.json) must NOT trigger untrackedTarget
+  const r35cImmOk = await runLab({
+    workspace: t35c,
+    track: 'audit',
+    scope: auditScope({
+      immutablePaths: ['test.js', '.env', '.crunch-code/prohibitions.json'],
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: noopAuditDriver,
+  });
+  check(
+    r35cImmOk.lab.endReason !== 'untrackedTarget' && r35cImmOk.lab.status === 'done',
+    '35c: untracked files in immutablePaths (.env, .crunch-code/prohibitions.json) do not trigger untrackedTarget',
+    JSON.stringify({ status: r35cImmOk.lab.status, reason: r35cImmOk.lab.endReason }),
+  );
+
+  // Root untracked eval.js must NOT false-positive against tracked scripts/eval.js
+  const r35cNoFp = await runLab({
+    workspace: t35c,
+    track: 'audit',
+    scope: auditScope({
+      evaluator: { test: 'node scripts/eval.js', runs: 1, timeoutSec: 15 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: noopAuditDriver,
+  });
+  check(
+    r35cNoFp.lab.endReason !== 'untrackedTarget' && r35cNoFp.lab.status === 'done',
+    '35c: root untracked eval.js does not false-positive when evaluator calls tracked scripts/eval.js',
+    JSON.stringify({ status: r35cNoFp.lab.status, reason: r35cNoFp.lab.endReason }),
+  );
+
+  // allowedPaths directory ('src') detects new untracked file inside tracked directory
+  const r35cDir = await runLab({
+    workspace: t35c,
+    track: 'audit',
+    scope: auditScope({
+      allowedPaths: ['src'],
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+  });
+  check(
+    r35cDir.lab.endReason === 'untrackedTarget' &&
+      String(r35cDir.lab.error || '').includes('src/new_untracked.js') &&
+      r35cDir.lab.placesLeft === 0,
+    '35c: allowedPaths directory detects untracked file inside tracked directory',
+    JSON.stringify({ reason: r35cDir.lab.endReason, err: r35cDir.lab.error }),
+  );
+
+  // pytest nodeid syntax (tests/untracked_t.py::test_x) detected
+  const r35cPytest = await runLab({
+    workspace: t35c,
+    track: 'audit',
+    scope: auditScope({
+      evaluator: { test: 'pytest tests/untracked_t.py::test_x', runs: 1, timeoutSec: 15 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+  });
+  check(
+    r35cPytest.lab.endReason === 'untrackedTarget' &&
+      String(r35cPytest.lab.error || '').includes('tests/untracked_t.py') &&
+      r35cPytest.lab.placesLeft === 0,
+    '35c: evaluator command with pytest ::nodeid detects untracked test file',
+    JSON.stringify({ reason: r35cPytest.lab.endReason, err: r35cPytest.lab.error }),
+  );
+
+  // .gitignore'd evaluator script (not in git status dirty) detected
+  const r35cIgnored = await runLab({
+    workspace: t35c,
+    track: 'optimize',
+    scope: optScope({
+      evaluator: { bench: 'node ignored_eval.js', better: 'higher', runs: 1, timeoutSec: 15, minGain: 0.01 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+  });
+  check(
+    r35cIgnored.lab.endReason === 'untrackedTarget' &&
+      String(r35cIgnored.lab.error || '').includes('ignored_eval.js') &&
+      r35cIgnored.lab.placesLeft === 0,
+    '35c: .gitignore evaluator script absent from git worktree is detected as untrackedTarget',
+    JSON.stringify({ reason: r35cIgnored.lab.endReason, err: r35cIgnored.lab.error }),
+  );
+
+  const r35cEval = await runLab({
+    workspace: t35c,
+    track: 'optimize',
+    scope: optScope({
+      evaluator: { bench: 'node lab_eval_untracked.js', better: 'higher', runs: 1, timeoutSec: 15, minGain: 0.01 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+  });
+  check(
+    r35cEval.lab.endReason === 'untrackedTarget' &&
+      r35cEval.lab.status === 'failed' &&
+      r35cEval.lab.placesLeft === 0 &&
+      String(r35cEval.lab.error || '').includes('lab_eval_untracked.js'),
+    '35c: git worktree mode fails fast with untrackedTarget (not baselineFailed) when evaluator file is untracked',
+    JSON.stringify({ reason: r35cEval.lab.endReason, err: r35cEval.lab.error, left: r35cEval.lab.placesLeft }),
+  );
+
+  // Subdirectory workspace inside git repo (this.place.sub non-empty)
+  const subDir35c = path.join(t35c, 'packages', 'sub');
+  fs.mkdirSync(subDir35c, { recursive: true });
+  fs.writeFileSync(path.join(subDir35c, 'tracked.js'), 'export const y = 1;\n');
+  await gitRun(['add', 'packages/sub/tracked.js'], t35c);
+  await gitRun(['commit', '-m', 'add sub tracked'], t35c);
+  fs.writeFileSync(path.join(subDir35c, 'sub_eval_untracked.js'), 'console.log("ok");\n');
+  const r35cSub = await runLab({
+    workspace: subDir35c,
+    track: 'audit',
+    scope: {
+      approved: true,
+      immutablePaths: [],
+      evaluator: { test: 'node sub_eval_untracked.js', runs: 1, timeoutSec: 15 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    },
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+  });
+  check(
+    r35cSub.lab.endReason === 'untrackedTarget' &&
+      String(r35cSub.lab.error || '').includes('sub_eval_untracked.js') &&
+      r35cSub.lab.placesLeft === 0,
+    '35c: git worktree subdirectory workspace (place.sub) detects untracked evaluator file',
+    JSON.stringify({ reason: r35cSub.lab.endReason, err: r35cSub.lab.error }),
+  );
+
+  // Untracked subdirectory workspace itself (root missing in git HEAD worktree)
+  const untrackedSub35c = path.join(t35c, 'packages', 'untracked_sub');
+  fs.mkdirSync(untrackedSub35c, { recursive: true });
+  fs.writeFileSync(path.join(untrackedSub35c, 'index.js'), 'export const z = 1;\n');
+  const r35cUntrackedSub = await runLab({
+    workspace: untrackedSub35c,
+    track: 'audit',
+    scope: {
+      approved: true,
+      immutablePaths: [],
+      evaluator: { test: 'node -e "process.exit(0)"', runs: 1, timeoutSec: 15 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    },
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+  });
+  check(
+    r35cUntrackedSub.lab.endReason === 'untrackedTarget' &&
+      String(r35cUntrackedSub.lab.error || '').includes('packages/untracked_sub') &&
+      r35cUntrackedSub.lab.placesLeft === 0,
+    '35c: untracked subdirectory workspace missing from git HEAD worktree fails fast with untrackedTarget',
+    JSON.stringify({ reason: r35cUntrackedSub.lab.endReason, err: r35cUntrackedSub.lab.error }),
+  );
+
+  // Build-generated .gitignore artifact (dist/bench.js) present in workspace does NOT block when build produces it in worktree
+  const r35cBuild = await runLab({
+    workspace: t35c,
+    track: 'optimize',
+    scope: optScope({
+      immutablePaths: ['test.js', 'build.js'],
+      evaluator: { test: 'node test.js', bench: 'node build.js && node dist/bench.js', better: 'higher', runs: 1, timeoutSec: 15, minGain: 0.01 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: noopAuditDriver,
+  });
+  check(
+    r35cBuild.lab.endReason !== 'untrackedTarget' &&
+      r35cBuild.lab.status === 'done' &&
+      r35cBuild.lab.baselineScore === 10 &&
+      r35cBuild.lab.placesLeft === 0,
+    '35c: .gitignore build artifact (node build.js && node dist/bench.js) completes normally without false untrackedTarget',
+    JSON.stringify({ status: r35cBuild.lab.status, reason: r35cBuild.lab.endReason, base: r35cBuild.lab.baselineScore }),
+  );
+
+  // Previous output file (results.json) left untracked in workspace does NOT block evaluator writing --out results.json
+  const r35cOut = await runLab({
+    workspace: t35c,
+    track: 'optimize',
+    scope: optScope({
+      immutablePaths: ['test.js', 'bench_out.js'],
+      evaluator: { test: 'node test.js', bench: 'node bench_out.js --out results.json', better: 'higher', runs: 1, timeoutSec: 15, minGain: 0.01 },
+      budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+    }),
+    models: ['alpha/m1'],
+    refuters: ['beta/m2'],
+    driver: noopAuditDriver,
+  });
+  check(
+    r35cOut.lab.endReason !== 'untrackedTarget' &&
+      r35cOut.lab.status === 'done' &&
+      r35cOut.lab.baselineScore === 10 &&
+      r35cOut.lab.placesLeft === 0,
+    '35c: untracked previous output file (node bench_out.js --out results.json) completes normally without false untrackedTarget',
+    JSON.stringify({ status: r35cOut.lab.status, reason: r35cOut.lab.endReason, base: r35cOut.lab.baselineScore }),
+  );
+
+  // 35e: lab-ui.js formats branch files via fmtBranchFiles (no [object Object]) and renders partialPatch / partialPatchCut badges
+  const labUi35 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'lab-ui.js'), 'utf8');
+  const partyLoc35 = fs.readFileSync(path.join(process.cwd(), 'web', 'js', 'locales', 'party.js'), 'utf8');
+  check(
+    labUi35.includes('fmtBranchFiles') &&
+      !labUi35.includes("b.files.join(', ')") &&
+      !labUi35.includes("(b.files || []).join(', ')") &&
+      labUi35.includes("party.lab.tree.partialPatch") &&
+      labUi35.includes("party.lab.tree.partialPatchCut") &&
+      partyLoc35.includes("'party.lab.tree.partialPatch'") &&
+      partyLoc35.includes("'party.lab.tree.partialPatchCut'") &&
+      !partyLoc35.includes('消えた'),
+    '35e: lab-ui.js formats branch file objects with fmtBranchFiles and renders partialPatch / partialPatchCut badges with ja/en locales',
+  );
+
+  // 35d: proxy.js _handleConnect handles lightweight mock socket without pause() / on() / writable without TypeError
+  const p35dContract = freezeContract(
+    normalizeScope(
+      {
+        approved: true,
+        targetKind: 'authorized_external',
+        allowedOrigins: ['https://example.com'],
+        allowedHttpMethods: ['GET'],
+        rateLimit: { requestsPerMin: 20, maxBodyBytes: 65536 },
+        budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 },
+      },
+      { workspace: t35a, track: 'audit' },
+    ),
+    hashFiles(t35a, []),
+  );
+  const p35d = await startAllowlistProxy({ contract: p35dContract, lookup: async () => [{ address: '93.184.216.34', family: 4 }] });
+  try {
+    let minOut = '';
+    const minSock = { destroyed: false, write(s) { minOut += String(s); }, destroy() { this.destroyed = true; } };
+    await p35d._handleConnect({ url: '0x5db8d822:443', headers: {} }, minSock, null);
+    check(
+      minSock.destroyed === true && minOut.startsWith('HTTP/1.1 403') && minOut.includes('badOrigin'),
+      '35d: proxy _handleConnect accepts lightweight mock socket without pause/on/writable without TypeError',
+      minOut.split('\r\n')[0],
+    );
+  } finally {
+    await p35d.close();
+  }
 }
 
 finishLabTests();

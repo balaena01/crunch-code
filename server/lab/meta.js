@@ -511,9 +511,14 @@ export function saveMetaReflection(runDir, workspace, meta, opts = {}) {
   const maxEntries = Number.isInteger(opts.maxEntries) && opts.maxEntries > 0 ? opts.maxEntries : MAX_REPO_HISTORY;
   const repoKey = meta.repoKey || repoKeyOf(workspace);
   const record = { ...meta, repoKey };
+  const metaFile = runDir ? path.join(runDir, 'meta.json') : null;
 
-  if (runDir) {
-    writeAtomic(path.join(runDir, 'meta.json'), `${JSON.stringify(record, null, 2)}\n`);
+  if (metaFile) {
+    writeAtomic(metaFile, `${JSON.stringify(record, null, 2)}\n`);
+  }
+
+  if (opts.skipHistory === true) {
+    return { metaFile, historyFile: null, repoKey };
   }
 
   const metaDir = resolveMetaDir({ runDir, metaDir: opts.metaDir, dataDir: opts.dataDir });
@@ -522,7 +527,7 @@ export function saveMetaReflection(runDir, workspace, meta, opts = {}) {
   existing.push(record);
   const kept = existing.slice(-maxEntries);
   writeAtomic(histFile, `${kept.map((x) => JSON.stringify(x)).join('\n')}\n`);
-  return { metaFile: runDir ? path.join(runDir, 'meta.json') : null, historyFile: histFile, repoKey };
+  return { metaFile, historyFile: histFile, repoKey };
 }
 
 export function loadRepoMetaHistory(workspace, { limit = 5, metaDir = null, dataDir = DATA_DIR } = {}) {

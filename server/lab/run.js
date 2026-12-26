@@ -69,6 +69,89 @@ export function confirmPrompt({ goal, track, claim, evidence, refutation, platfo
   ].join('\n');
 }
 
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const normSlash = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+const toWorkspaceRel = (repoRel, sub) => {
+  const clean = normSlash(repoRel);
+  if (!clean) return '';
+  if (!sub) return clean;
+  const subPrefix = `${normSlash(sub).replace(/\/+$/, '')}/`;
+  const hit = process.platform === 'win32'
+    ? clean.toLowerCase().startsWith(subPrefix.toLowerCase())
+    : clean.startsWith(subPrefix);
+  return hit ? clean.slice(subPrefix.length) : '';
+};
+
+// Detect target / evaluator files that exist in the user's workspace but are absent from the checked-out git worktree
+// (e.g. untracked or gitignored files not present in HEAD).
+// Returns { missingTargets, missingEval }:
+//   missingTargets: missing workspace root or allowedPaths entries (fail fast before E-000)
+//   missingEval: evaluator command references missing from HEAD (only fail as untrackedTarget if E-000 fails and files remain absent)
+function findUntrackedTargets({ workspace, root, raw, track = 'audit', dirty = [], sub = '' }) {
+  if (!workspace || !root || !raw) return { missingTargets: [], missingEval: [] };
+  if (!fs.existsSync(root)) return { missingTargets: [normSlash(sub).replace(/\/+$/, '') || '.'], missingEval: [] };
+  const win = process.platform === 'win32';
+  const collector = () => {
+    const list = [];
+    const seen = new Set();
+    const add = (rel) => {
+      const clean = normSlash(rel).replace(/\/+$/, '');
+      if (!clean) return;
+      const key = win ? clean.toLowerCase() : clean;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    const missing = () => list.filter((rel) => fs.existsSync(path.join(workspace, rel)) && !fs.existsSync(path.join(root, rel)));
+    return { add, missing };
+  };
+  const targets = collector();
+  const evals = collector();
+  const dirtyRels = (Array.isArray(dirty) ? dirty : [])
+    .map((d) => toWorkspaceRel(d, sub).replace(/\/+$/, ''))
+    .filter(Boolean);
+  for (const p of Array.isArray(raw.allowedPaths) ? raw.allowedPaths : []) {
+    const dir = normSlash(p).replace(/\/+$/, '');
+    if (!dir) continue;
+    targets.add(dir);
+    let isDir = false;
+    try {
+      isDir = fs.statSync(path.join(workspace, dir)).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (isDir && dirtyRels.length) {
+      const dirCmp = win ? dir.toLowerCase() : dir;
+      const prefix = `${dirCmp}/`;
+      for (const rel of dirtyRels) {
+        const relCmp = win ? rel.toLowerCase() : rel;
+        if (relCmp === dirCmp || relCmp.startsWith(prefix)) targets.add(rel);
+      }
+    }
+  }
+  const evalCmds = [raw.evaluator?.test, ...(track === 'optimize' ? [raw.evaluator?.bench] : [])]
+    .map((c) => normSlash(c || '').trim())
+    .filter(Boolean);
+  if (evalCmds.length) {
+    if (dirtyRels.length) {
+      const flags = win ? 'i' : '';
+      for (const rel of dirtyRels) {
+        const re = new RegExp(`(?:^|[\\s"'=;(&|])(?:\\.\\/)*${escRe(rel)}(?=$|[\\s"'=;,&|):])`, flags);
+        if (evalCmds.some((cmd) => re.test(cmd))) evals.add(rel);
+      }
+    }
+    for (const cmd of evalCmds) {
+      for (const rawTok of cmd.split(/[\s"'=;(&|)]+/)) {
+        if (!rawTok || rawTok.startsWith('-') || rawTok.includes('://')) continue;
+        const tok = rawTok.replace(/^(?:\.\/)+/, '').replace(/::.*$/, '');
+        if (!tok || path.isAbsolute(tok) || /^[a-zA-Z]:\//.test(tok)) continue;
+        if (tok.includes('/') || /\.[a-zA-Z0-9]{1,6}$/.test(tok)) evals.add(tok);
+      }
+    }
+  }
+  return { missingTargets: targets.missing(), missingEval: evals.missing() };
+}
+
 export class LabRun {
   // host: LabHost; spec: { goal, contract (normalized, not frozen), slots: [{ modelRef, provider, tier }], refuters:
   // [{ ref, provider }], searchProvider? }; driver: { diverge, refute, confirm?, lit? }; emit: the turn's emit
@@ -388,6 +471,24 @@ export class LabRun {
       await this.place.prepare();
       // the base every branch starts from: its immutable files are what the contract locks
       const b0 = await this.place.open('g0-b0');
+      let missingEval = [];
+      if (this.place.mode === 'git') {
+        const checked = findUntrackedTargets({
+          workspace: this.raw.workspace,
+          root: b0.root,
+          raw: this.raw,
+          track: this.track,
+          dirty: this.place.dirty,
+          sub: this.place.sub,
+        });
+        missingEval = checked.missingEval;
+        if (checked.missingTargets.length > 0) {
+          await this.place.close('g0-b0');
+          this.endReason = 'untrackedTarget';
+          this.error = clip(maskText(`untracked files missing from git HEAD worktree: ${checked.missingTargets.slice(0, 5).join(', ')}`), 300);
+          throw new LabRefused('untrackedTarget', this.error);
+        }
+      }
       this.contract = freezeContract(this.raw, hashFiles(b0.root, this.raw.immutablePaths));
       await this.gate.init(this.contract);
       if (this.metaFeedback) {
@@ -407,18 +508,30 @@ export class LabRun {
       // Knowledge Intake (D7(a): runs external searchProvider only when contract.searchAllowed === true)
       const intake = await this.vault.intake({ goal: this.goal, track: this.track, queries: this.contract.searchQueries || [], workspace: this.contract.workspace });
       if (intake.fetched > 0) this.emit({ type: 'lab.vault', fetched: intake.fetched, entries: this.vault.entries.length, c: this.cascade() });
-      if (this.track === 'optimize') {
+      if (this.track === 'optimize' || (this.place.mode === 'git' && missingEval.length > 0 && this.contract.evaluator.test)) {
         const base = await verify({ id: 'E-000', branchId: 'g0-b0', root: b0.root, contract: this.contract, track: this.track, signal: this.ac.signal, base: true, repo: this.place.repo || null });
         this.evidence.set(base.evidence.id, base.evidence);
         writeJson(path.join(this.dir, 'evidence', 'E-000.json'), base.evidence);
         if (!base.ok) {
+          const stillMissing = missingEval.filter((rel) => !fs.existsSync(path.join(b0.root, rel)));
           await this.place.close('g0-b0');
+          if (this.ac.signal.aborted) {
+            this.endReason = this.gate.stopped || 'stopped';
+            throw new LabRefused(this.endReason, base.reason);
+          }
+          if (stillMissing.length > 0) {
+            this.endReason = 'untrackedTarget';
+            this.error = clip(maskText(`untracked files missing from git HEAD worktree: ${stillMissing.slice(0, 5).join(', ')}`), 300);
+            throw new LabRefused('untrackedTarget', this.error);
+          }
           this.endReason = 'baselineFailed';
           throw new LabRefused('baselineFailed', base.reason);
         }
-        this.baselineScore = base.score;
-        this.bestScore = base.score;
-        this.emit({ type: 'lab.baseline', score: base.score, c: this.cascade() });
+        if (this.track === 'optimize') {
+          this.baselineScore = base.score;
+          this.bestScore = base.score;
+          this.emit({ type: 'lab.baseline', score: base.score, c: this.cascade() });
+        }
       }
       await this.place.close('g0-b0');
       const ms = this.contract.budgets.timeLimitMin * 60000;
@@ -559,7 +672,10 @@ export class LabRun {
         });
         if (this.made) {
           const metaDir = this.host && this.host.metaDir ? this.host.metaDir : null;
-          saveMetaReflection(this.dir, ws, this.meta, metaDir ? { metaDir } : {});
+          saveMetaReflection(this.dir, ws, this.meta, {
+            ...(metaDir ? { metaDir } : {}),
+            skipHistory: this.generations.length === 0,
+          });
         }
       } catch {
         /* meta reflection must never break LAB run completion */
@@ -1098,7 +1214,21 @@ export class LabRun {
         this.branchProxies.delete(id);
         await branchProxy.close().catch(() => {});
       }
-      if (opened) await this.place.close(id).catch(() => {});
+      if (opened) {
+        if (this.track === 'optimize' && !Array.isArray(branch.files)) {
+          try {
+            const col = await this.place.collect(id);
+            if (col && Array.isArray(col.files) && col.files.length > 0) {
+              branch.files = col.files;
+              branch.partialPatch = true;
+              if (col.cut) branch.partialPatchCut = true;
+            }
+          } catch {
+            /* best effort */
+          }
+        }
+        await this.place.close(id).catch(() => {});
+      }
       writeJson(path.join(this.dir, 'branches', `${id}.json`), { ...branch, prompt: (this.prompts.get(id) || '').slice(0, 20000) });
     }
   }
@@ -1213,6 +1343,8 @@ export class LabRun {
         title: maskText(b.title),
         summary: maskText(b.summary || ''),
         files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
+        ...(b.partialPatch ? { partialPatch: true } : {}),
+        ...(b.partialPatchCut ? { partialPatchCut: true } : {}),
         evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
         evidenceItems: branchEvidenceItems(b),
         forbidden: (b.forbiddenPatterns || []).length,

@@ -51,6 +51,8 @@ function fmtScore(v) {
   return Math.abs(n) >= 100 ? n.toFixed(1) : Number.isInteger(n) ? String(n) : n.toFixed(3);
 }
 
+const fmtBranchFiles = (files) => (Array.isArray(files) ? files.map((f) => (f && typeof f === 'object' ? f.rel : f)).filter(Boolean).join(', ') : '');
+
 // ── 1-click report download ──────────────────────────────────────────────────
 export async function downloadLabReport(sessionId, runId, format = 'md', toastFn = () => {}) {
   try {
@@ -1055,6 +1057,7 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
           el('span', `lab-badge tier-${b.tier === 'local' ? 'local' : 'frontier'}`, b.tier === 'local' ? 'local' : 'frontier'),
           el('span', `lab-badge st-${b.status || 'running'}`, b.status || '-'),
         );
+        if (b.partialPatch) top.append(el('span', 'lab-badge warn', t(b.partialPatchCut ? 'party.lab.tree.partialPatchCut' : 'party.lab.tree.partialPatch')));
         if (b.status === 'running' && !d.over) {
           const stopB = el('button', 'chip mini lab-danger', t('party.lab.action.stopBranch'));
           stopB.type = 'button';
@@ -1081,7 +1084,8 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
           det.className = 'lab-branch-det';
           det.append(el('summary', '', t('party.lab.tree.log')));
           if (b.summary) det.append(el('p', '', b.summary));
-          if (b.files && b.files.length) det.append(el('div', 'lab-files', b.files.join(', ')));
+          const filesText = fmtBranchFiles(b.files);
+          if (filesText) det.append(el('div', 'lab-files', filesText));
           if (b.evidenceExcerpt) det.append(el('pre', 'lab-pre', b.evidenceExcerpt));
           const evNode = renderEvidenceItems(b.evidenceItems, d.id);
           if (evNode) det.append(evNode);
@@ -1223,7 +1227,7 @@ export function openLabDetail({ sessionId, runId = null, onFixFinding = null, sf
         info.append(
           el('b', '', `${b.id} (${b.lens || '-'} · ${b.model || '-'})`),
           el('span', 'lab-badge ok', `score ${fmtScore(b.score)}`),
-          el('small', '', (b.files || []).join(', ') || b.title || '-'),
+          el('small', '', fmtBranchFiles(b.files) || b.title || '-'),
         );
         row.append(info);
         if (d.over && d.track === 'optimize' && !d.stored) {

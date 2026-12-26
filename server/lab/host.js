@@ -282,6 +282,8 @@ export class LabHost {
         title: maskText(b.title),
         summary: maskText(b.summary || ''),
         files: Array.isArray(b.files) ? b.files.slice(0, 20) : [],
+        ...(b.partialPatch ? { partialPatch: true } : {}),
+        ...(b.partialPatchCut ? { partialPatchCut: true } : {}),
         evidenceExcerpt: evExcerpt(Array.isArray(b.evidenceIds) && b.evidenceIds.length ? b.evidenceIds[b.evidenceIds.length - 1] : null),
         evidenceItems: branchEvidenceItems(b),
         forbidden: (b.forbiddenPatterns || []).length,

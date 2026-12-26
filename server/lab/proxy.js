@@ -574,15 +574,17 @@ export class LabAllowlistProxy {
   }
 
   async _handleConnect(req, clientSocket, head) {
-    clientSocket.pause();
+    if (typeof clientSocket.pause === 'function') clientSocket.pause();
     let upSocket = null;
-    const canWriteClient = () => clientSocket.writable && !clientSocket.writableEnded && !clientSocket.destroyed;
-    clientSocket.on('error', () => {
-      if (upSocket && !upSocket.destroyed) upSocket.destroy();
-    });
-    clientSocket.on('close', () => {
-      if (upSocket && !upSocket.destroyed) upSocket.destroy();
-    });
+    const canWriteClient = () => clientSocket.writable !== false && !clientSocket.writableEnded && !clientSocket.destroyed && typeof clientSocket.write === 'function';
+    if (typeof clientSocket.on === 'function') {
+      clientSocket.on('error', () => {
+        if (upSocket && !upSocket.destroyed) upSocket.destroy();
+      });
+      clientSocket.on('close', () => {
+        if (upSocket && !upSocket.destroyed) upSocket.destroy();
+      });
+    }
     const startedAt = Date.now();
     const reqHeaders = maskHeaders(req.headers);
     const denyTunnel = (status, code, origin = '') => {

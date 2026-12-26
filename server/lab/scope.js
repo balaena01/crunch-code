@@ -20,7 +20,7 @@ import { inDataFolder, keyShapeOf } from '../tools.js';
 export const PROD_PORT = 3939;
 export const TRACKS = ['audit', 'optimize'];
 // hard caps of a contract's budgets (a request over them is refused, never cut down silently)
-export const BUDGET_CAPS = { maxGenerations: 10, branchWidth: 5, maxTotalBranches: 60, timeLimitMin: 240, stagnationLimit: 5 };
+export const BUDGET_CAPS = { maxGenerations: 10, branchWidth: 5, maxTotalBranches: 60, timeLimitMin: 1440, stagnationLimit: 5 };
 export const BUDGET_DEFAULTS = { maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 30, stagnationLimit: 2 };
 export const VALID_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'CONNECT'];
 export const DEFAULT_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS'];

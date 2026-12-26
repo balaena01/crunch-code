@@ -366,6 +366,8 @@ export function partyRead(store, s, run, modelLabel = (r) => r) {
         ...(b.questionId ? { questionId: b.questionId } : {}),
         ...(b.score != null ? { score: b.score } : {}),
         ...(b.title ? { title: short(b.title, 100) } : {}),
+        ...(b.partialPatch ? { partialPatch: true } : {}),
+        ...(b.partialPatchCut ? { partialPatchCut: true } : {}),
       })),
       cascade: {
         candidates: cascade.candidates || 0,

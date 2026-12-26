@@ -85,7 +85,7 @@ const party = {
         maxGenerations: { type: 'integer', minimum: 1, maximum: 10 },
         branchWidth: { type: 'integer', minimum: 1, maximum: 5 },
         maxTotalBranches: { type: 'integer', minimum: 1, maximum: 60 },
-        timeLimitMin: { type: 'number', minimum: 1, maximum: 240 },
+        timeLimitMin: { type: 'number', minimum: 1, maximum: 1440 },
         stagnationLimit: { type: 'integer', minimum: 1, maximum: 5 },
       },
     },
