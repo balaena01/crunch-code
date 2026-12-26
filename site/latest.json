@@ -1,24 +1,27 @@
 {
-  "version": "0.7.1",
-  "date": "2026-12-21",
+  "version": "0.8.0",
+  "date": "2026-12-27",
   "notes": {
     "ja": [
-      "TRACE の機密マスク強化（OPTIONS → TRACE）: 深く入れ子になった JSON 文字列に含まれるパスワードや秘密値が、深さ上限を超えた場合でもそのまま残らず安全に伏せられるようになった",
-      "エスケープ・配列・Cookie を含む機密値の保護強化: 多重エスケープ、Unicode エスケープ、三重引用符、数値パスワード、配列に入った秘密値、伏せ字の直後に別の秘密値が続く入力、Cookie ヘッダーの後半もまとめて伏せられるようになった",
-      "画面・ログ・LAB・デスクトップ側の機密マスク統一: 承認画面（BOSS）・セッション表示・GUI 操作引数・LAB の評価出力や VDP 出力・Windows デスクトップアプリのログにも同じ機密保護を広げた"
+      "/btw ちょい聞きコマンド（入力欄・スラッシュメニュー）: 会話の記録（LOG）や実行中の作業を邪魔せず、今の文脈のままちょっとした疑問だけを 1 往復で質問でき、読み終えたら Esc で閉じられる使い捨ての回答カードを表示できます",
+      "GameMaster の「ローカル LAB を自動承認」（GameMaster 設定 → 自律実行）: GameMaster がフルアクセスのとき、作業フォルダ内だけで安全に動くローカル LAB を開始前の確認カードなしでそのまま走らせ、長時間検証を待たずに任せられます",
+      "GameMaster の「禁則警告を GameMaster が解決」（GameMaster 設定 → 自律実行）: 監視中セッションの事前禁則警告のうち「GameMaster も止める」対象外のプロジェクト禁則を GameMaster が確認し、1 回限りの許可または中止を判断できます",
+      "Crunch Mouse v0.4.2 の画面文字待ち（GUI 自動操作）: 自動操作中のウィンドウに目的の文字が表示される（または表示されなくなる）まで待機でき、読み込みや処理の完了を無駄な連打なしで正確に待てます",
+      "LAB モードの最大 24 時間実行: LAB の制限時間の上限が 4 時間から 24 時間（1440 分）に広がり、重いベンチマークや夜間の最適化・監査ランを最後まで回せるようになった",
+      "LAB モードの途中変更パッチ自動保存: 最適化トラックで制限時間や停止により途中で終わった枝でも、そこまで進んでいた変更内容が「途中保存」パッチとして自動で残るようになった",
+      "LAB モードの未コミット対象ファイル案内: Git 管理フォルダで未コミットの対象ファイルや評価スクリプトが作業用の枝に入らないとき、不足しているファイル名を示して案内できるようになった",
+      "公式サイト（crunchcode.app）のデザイン刷新: 漫画調の新デザインに一新し、ARENA・BOSS・SWARM・LAB・GameMaster を触って試せる体験デモと旧デザイン（v2・Legacy）への切り替えを使えるようになった"
     ],
     "en": [
-      "TRACE secret masking (OPTIONS → TRACE): deeply nested JSON strings past the masking depth limit now fail closed instead of leaving passwords or secrets in plain text",
-      "Stronger secret detection for escapes, arrays, and cookies: now masks multi-escaped strings, Unicode escapes, triple-quoted values, numeric secrets, secret arrays, values appended right after placeholder tags, and trailing Cookie header entries",
-      "Unified redaction across UI, logs, LAB, and desktop: extended the same secret redaction to BOSS approval summaries, session views, GUI automation arguments, LAB evaluator/VDP outputs, and Windows desktop app logs"
+      "/btw quick side-question command (composer & slash menu): ask a one-turn side question in the current context without saving to LOG or disturbing running work, shown in a disposable card you can close with Esc",
+      "GameMaster \"Auto-approve local LAB\" (GameMaster Settings → Autonomy): when GameMaster is in Full access, safe workspace-only non-destructive local LAB runs can start without a confirmation card for unattended runs",
+      "GameMaster \"Let GameMaster resolve prohibition warnings\" (GameMaster Settings → Autonomy): lets GameMaster inspect watched sessions' pre-execution repository prohibition warnings (except rules that stop GameMaster too) and allow once or stop",
+      "Crunch Mouse v0.4.2 UI text wait (GUI automation): wait until target text appears or disappears in an assigned window so loading and transitions finish cleanly without repeated polling",
+      "LAB Mode 24-hour runs: raised the LAB time limit cap from 4 hours to 24 hours (1,440 min) so heavy benchmarks and overnight optimization or audit runs can run to completion",
+      "LAB Mode partial patch auto-save: optimization branches interrupted by the time limit or manual stop now automatically preserve their in-progress edits as a partial patch (while keeping verification checks before adoption)",
+      "LAB Mode untracked file guidance: starting a LAB run in a Git folder when target or evaluator files are still untracked now names the missing files right away instead of failing as an opaque baseline error",
+      "Official website (crunchcode.app) redesign: redesigned the site in a manga-inspired v3 theme with interactive ARENA, BOSS, SWARM, LAB, and GameMaster demos plus a switcher for v2 and Legacy designs"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.7.1",
-  "desktop": {
-    "win32_x64": {
-      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.7.1/CrunchCode_0.7.1_x64-setup.exe",
-      "sha256": "92468cfd95fd6be1295d23d30e7552831491c14b539800af653fdf07a3493897",
-      "size": 40568822
-    }
-  }
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.8.0"
 }

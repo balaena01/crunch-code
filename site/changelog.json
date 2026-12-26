@@ -1,5 +1,17 @@
 [
   {
+    "date": "2026-12-27",
+    "tag": "v0.8.0",
+    "items": [
+      {
+        "type": "start",
+        "release": "v0.8.0",
+        "ja": "Crunch Code v0.8.0 を公開した",
+        "en": "Crunch Code v0.8.0 is out"
+      }
+    ]
+  },
+  {
     "date": "2026-12-21",
     "tag": "v0.7.1",
     "items": [
