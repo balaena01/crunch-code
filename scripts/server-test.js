@@ -3505,7 +3505,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const writes = asks.filter((e) => e.tool === 'write_file');
     const end = endOf(t);
     const br = end.merge && end.merge.branch;
-    check(writes.length >= 2 && writes.every((e) => e.worker && e.worker.swarm && /^.{1,4} [A-E] · /.test(e.worker.label || '')) && asks.some((e) => e.tool === 'merge_worktree') && end.merge && end.merge.status === 'denied' && sg('rev-parse', 'HEAD').trim() === head && br && sg('branch', '--list', br).trim(),
+    check(writes.length >= 2 && writes.every((e) => e.worker && e.worker.swarm && /^.{1,4} (?:[A-Z]|[A-B][A-Z]|C[A-V]) · /.test(e.worker.label || '')) && asks.some((e) => e.tool === 'merge_worktree') && end.merge && end.merge.status === 'denied' && sg('rev-parse', 'HEAD').trim() === head && br && sg('branch', '--list', br).trim(),
       `in "ask" mode every write of an agent is a BOSS that names the agent, and a refused MERGE TITAN keeps the result on a branch (${writes.length} writes, ${JSON.stringify(writes[0] && writes[0].worker)}, merge ${JSON.stringify(end.merge)})`);
     if (br) sg('branch', '-D', br);
   }

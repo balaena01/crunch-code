@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { safeEnv } from './tools.js';
 import { DATA_DIR } from './settings.js';
+import { SWARM_AGENT_RE } from './swarm/names.js';
 import { decodePNG, encodePNG } from './characters/png.js';
 import { readMouseRelease, verifyMouseFetched, mouseExeFor, PLATFORM as MOUSE_PLATFORM } from './mouse-release.js';
 
@@ -179,14 +180,13 @@ function firstPngInDir(dirPath) {
 }
 
 const SWARM_RUN_RE = /^s[0-9a-f]{6}$/;
-const SWARM_WORKER_RE = /^[A-E]$/;
 const SESSION_ID_RE = /^[a-z0-9._-]{1,128}$/i;
 
 export function normalizeSwarmMouseIdentity(swarm) {
   if (!swarm || typeof swarm !== 'object') return null;
   const runId = String(swarm.runId || '').trim();
   const agentId = String(swarm.agentId || '').trim().toUpperCase();
-  if (!SWARM_RUN_RE.test(runId) || !SWARM_WORKER_RE.test(agentId)) return null;
+  if (!SWARM_RUN_RE.test(runId) || !SWARM_AGENT_RE.test(agentId)) return null;
   const sessionId = swarm.sessionId != null ? String(swarm.sessionId).trim() : '';
   if (sessionId && !SESSION_ID_RE.test(sessionId)) return null;
   return { runId, agentId, ...(sessionId ? { sessionId } : {}) };
@@ -383,7 +383,7 @@ export function cursorSessionLabel(session, swarm = null) {
     : typeof swarm?.agentId === 'string'
       ? swarm.agentId.trim().toUpperCase()
       : '';
-  if (SWARM_WORKER_RE.test(rawWorker)) return `${rawWorker} ${base}`;
+  if (SWARM_AGENT_RE.test(rawWorker)) return `${rawWorker} ${base}`;
   return base;
 }
 

@@ -21,6 +21,7 @@ import { CI_ERRORS } from './ci.js';
 import { msg } from '../i18n.js';
 import { nearLimit, limitHolds } from '../usage.js';
 import { swarmConfig } from '../swarm/run.js';
+import { swarmAgentId } from '../swarm/names.js';
 import { swarmLimits } from '../swarm/limits.js';
 import { STUDIO_DEFS, studioHandlers } from './studio.js';
 import { COMPUTER_USE_DEFS, computerUseHandlers } from './computer-use.js';
@@ -68,7 +69,7 @@ const party = {
   properties: {
     mode: { type: 'string', enum: ['swarm', 'lab', 'off'] },
     workflow: { type: 'string', description: 'Retired for RAID. Start pipeline workflows with workflow_run instead.' },
-    swarm: { type: 'object', description: "mode swarm only: agents (2 to 5; default GUILD → SETTINGS's number) and models (one model ref from models_list per AI, A first; A leads: give it the strongest model; a missing one is the session's model). Only models with swarm: true in models_list.", properties: { agents: { type: 'integer', minimum: 2, maximum: 5 }, models: { type: 'array', items: { type: 'string' } } } },
+    swarm: { type: 'object', description: "mode swarm only: agents (2 to 100; default GUILD → SETTINGS's number) and models (one model ref from models_list per AI, A first; A leads: give it the strongest model; a missing one is the session's model). Only models with swarm: true in models_list.", properties: { agents: { type: 'integer', minimum: 2, maximum: 100 }, models: { type: 'array', items: { type: 'string' } } } },
     lab: {
       type: 'object',
       description: 'mode lab only: track (audit|optimize), models, localModels, refuters, evaluator ({ test?, bench?, better?, runs?, timeoutSec?, minGain? }), scope ({ targetKind?, allowedPaths?, immutablePaths?, allowedOrigins?, allowedHttpMethods?, destructivePolicy?, rateLimit?, allowedWindows?, searchAllowed?, openProblems?, searchQueries?, allowSameProvider? }), maxGenerations, branchWidth, timeLimitMin, maxTotalBranches, stagnationLimit.',
@@ -425,7 +426,7 @@ export function handlers(deps) {
     if (!o.enabled) return null;
     if (o.kind === 'swarm') {
       const sw = o.swarm && typeof o.swarm === 'object' ? o.swarm : {};
-      const n = Number.isInteger(sw.agents) && sw.agents >= 2 && sw.agents <= 5 ? sw.agents : swarmCfg().agents;
+      const n = Number.isInteger(sw.agents) && sw.agents >= 2 && sw.agents <= 100 ? sw.agents : swarmCfg().agents;
       return { mode: 'swarm', agents: n, models: Array.from({ length: n }, (_, i) => (Array.isArray(sw.models) && sw.models[i]) || s.modelRef) };
     }
     if (o.kind === 'lab') {
@@ -564,20 +565,20 @@ export function handlers(deps) {
     }
     if (p.swarm != null && mode !== 'swarm') return { err: 'party.swarm goes with mode swarm.' };
     if (p.lab != null && mode !== 'lab') return { err: 'party.lab goes with mode lab.' };
-    // a Swarm: how many AIs (2 to 5; none given: GUILD → SETTINGS's number) and each one's model (A first: A leads)
+    // a Swarm: how many AIs (2 to 100; none given: GUILD → SETTINGS's number) and each one's model (A first: A leads)
     let swarm = null;
     if (mode === 'swarm') {
       const sw = p.swarm == null ? {} : p.swarm;
       if (typeof sw !== 'object' || Array.isArray(sw)) return { err: 'party.swarm is an object: { agents, models }.' };
       const n = sw.agents == null ? swarmCfg().agents : Number(sw.agents);
-      if (!(Number.isInteger(n) && n >= 2 && n <= 5)) return { err: 'party.swarm.agents is 2 to 5.' };
+      if (!(Number.isInteger(n) && n >= 2 && n <= 100)) return { err: 'party.swarm.agents is 2 to 100.' };
       const refs = sw.models == null ? [] : sw.models;
       if (!Array.isArray(refs) || refs.length > n) return { err: `party.swarm.models is a list of up to ${n} model refs from models_list, one per AI (A first: A leads); a missing one is the session's model.` };
       const models = [];
       for (let i = 0; i < n; i++) {
         const ref = refs[i] == null || refs[i] === '' ? null : String(refs[i]);
         const m = settings.resolve(ref || sessionRef);
-        const who = `AI ${'ABCDE'[i]}`;
+        const who = `AI ${swarmAgentId(i)}`;
         if (!m) return { err: `${who}: no model "${short(ref || sessionRef, 80)}". Read models_list.` };
         if (!swarmable(m)) return { err: `${who}: ${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label} cannot be a Swarm's AI yet. Pick a model with swarm: true in models_list.` };
         if (!m.ready) return { err: `${who}: ${m.label} is not ready.` };
@@ -619,7 +620,7 @@ export function handlers(deps) {
       const m = settings.resolve(ref);
       const u = m ? use(m.ref) : { usedMax: null };
       const name = m ? `${m.providerLabel ? `${m.providerLabel} · ` : ''}${m.label}` : String(ref);
-      return `${say('gmAsk.depart.agent', { name: 'ABCDE'[i], model: name, usage: u.usedMax == null ? say('gmAsk.depart.usageUnknown') : `${u.usedMax}%` })}${i === 0 ? say('gmAsk.depart.leader') : ''}`;
+      return `${say('gmAsk.depart.agent', { name: swarmAgentId(i), model: name, usage: u.usedMax == null ? say('gmAsk.depart.usageUnknown') : `${u.usedMax}%` })}${i === 0 ? say('gmAsk.depart.leader') : ''}`;
     });
     const { timeLimitMin: min, tasks, turns } = swarmLimits(swarmCfg(), lever.agents);
     const limits = [
@@ -811,7 +812,7 @@ export function handlers(deps) {
             // (the id only: a project workflow's title is a file of the user's folder, data)
             pt.wf ? `Its tasks come from the workflow ${pt.wf.id} (${wfBrief(pt.wf).phases} phases, ${wfBrief(pt.wf).tasks} tasks), not from the AI's plan.` : '',
             PARTY_NOTE[lever.mode],
-            ...(lever.mode === 'swarm' ? [`Its AIs: ${lever.models.map((r, i) => `${'ABCDE'[i]} ${r}`).join(', ')} (A leads).`] : []),
+            ...(lever.mode === 'swarm' ? [`Its AIs: ${lever.models.map((r, i) => `${swarmAgentId(i)} ${r}`).join(', ')} (A leads).`] : []),
             `The session's PARTY lever is ${line}: send its next tasks with party too (party { mode: "off" } for a normal turn).`,
           ].filter(Boolean)
         : pt.mode === 'off'

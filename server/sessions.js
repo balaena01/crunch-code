@@ -399,7 +399,7 @@ function anySignal(signals) {
 }
 
 // kind: 'raid' (PARTY Ⅰ–Ⅲ), 'swarm' (🐝: no planner, the agents organise themselves, server/swarm/), or 'lab' (server/lab/);
-// swarm: { agents: 2–5, models: [modelRef | null per agent] } (null: the session's model)
+// swarm: { agents: 2–100, models: [modelRef | null per agent] } (null: the session's model)
 const ORCH_OFF = { enabled: false, authority: null, workflowId: null, kind: 'raid', swarm: null, lab: null };
 const orchOf = (s) => ({ ...ORCH_OFF, ...(s.orch && typeof s.orch === 'object' ? s.orch : {}) });
 
@@ -439,9 +439,9 @@ function cleanOrch(cur, body) {
     if (sw === null) out.swarm = null;
     else {
       const agents = sw.agents == null ? null : Number(sw.agents);
-      if (agents != null && !(Number.isInteger(agents) && agents >= 2 && agents <= 5)) throw httpError(400, 'err.orch.field', { field: 'swarm.agents' });
+      if (agents != null && !(Number.isInteger(agents) && agents >= 2 && agents <= 100)) throw httpError(400, 'err.orch.field', { field: 'swarm.agents' });
       const models = sw.models == null ? [] : sw.models;
-      if (!Array.isArray(models) || models.length > 5 || models.some((m) => m !== null && (typeof m !== 'string' || !m || m.length > 200))) throw httpError(400, 'err.orch.field', { field: 'swarm.models' });
+      if (!Array.isArray(models) || models.length > 100 || models.some((m) => m !== null && (typeof m !== 'string' || !m || m.length > 200))) throw httpError(400, 'err.orch.field', { field: 'swarm.models' });
       models.forEach(requireCurrent);
       out.swarm = { agents, models: models.map((m) => m || null) };
     }

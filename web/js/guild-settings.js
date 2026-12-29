@@ -249,7 +249,7 @@ export class GuildSettings {
           }),
         ),
       );
-    swNum(t('guild.set.swarmAgents'), t('guild.set.swarmAgentsHelp'), 'agents', { min: 2, max: 5 });
+    swNum(t('guild.set.swarmAgents'), t('guild.set.swarmAgentsHelp'), 'agents', { min: 2, max: 100 });
     swNum(t('guild.set.swarmLimit'), t('guild.set.swarmLimitHelp'), 'timeLimitMin', { min: 1, max: 1440, allowEmpty: true, start: 60, placeholder: t('guild.none'), suffix: t('guild.min') });
     swNum(t('guild.set.swarmTaskLimit'), t('guild.set.swarmTaskLimitHelp'), 'taskLimit', { min: 1, max: 1000 });
     swNum(t('guild.set.swarmTurnLimit'), t('guild.set.swarmTurnLimitHelp'), 'turnLimit', { min: 1, max: 5000, allowEmpty: true, start: (sw.agents ?? CONFIG_DEFAULTS.swarm.agents) * 20, placeholder: t('guild.set.swarmTurnAuto') });

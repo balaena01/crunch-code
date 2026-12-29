@@ -433,7 +433,7 @@ async function swarmTurn(prompt, { st, result }) {
   const b = await board();
   const mine = (b.tasks || []).filter((x) => x.holder === me && x.status === 'running');
   for (const x of mine) await swarmCall('swarm_finish', { task: x.id, ok: true, summary: 'finished on wake' });
-  const m = prompt.match(/#(\d+) ([A-E]) → you/);
+  const m = prompt.match(/#(\d+) ([A-Z]{1,2}) → you/);
   if (m) await swarmCall('swarm_say', { to: m[2], re: Number(m[1]), text: `here (pid ${process.pid})` });
   await swarmCall('swarm_done');
   return end(`swarm-wake | resume=${flag('--resume') || 'none'} | pid=${process.pid} | inproc=${userTurns} | finished=${mine.map((x) => x.id).join(',') || 'none'}`);

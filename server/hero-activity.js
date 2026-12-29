@@ -1,7 +1,9 @@
+import { SWARM_AGENT_SET, SWARM_MAX_AGENTS } from './swarm/names.js';
+
 // A small addition to the existing session feed. Only read the active run and index rows,
 // never the conversation, the event log or the session's current model selection.
 const RECENT_TURNS = 3;
-const AGENTS = new Set(['A', 'B', 'C', 'D', 'E']);
+const AGENTS = SWARM_AGENT_SET;
 const validRef = (ref) => typeof ref === 'string' && /^[a-z0-9][a-z0-9-]{0,31}\/[^\s\\*]{1,200}$/i.test(ref)
   && !/\/\/|\/\.\.?(\/|$)|:\/|[\x00-\x1f]/.test(ref);
 const time = (at) => Number.isSafeInteger(at) && at > 0 && at <= 8640000000000000 ? at : null;
@@ -9,7 +11,7 @@ const positive = (n) => Number.isSafeInteger(n) && n > 0;
 
 function liveAgents(rows, swarm, run) {
   if (!swarm || swarm.turn !== run || swarm.over || swarm.suspended || run.party?.over) return;
-  for (const id of AGENTS) {
+  for (const id of swarm.agents ? [...swarm.agents.keys()] : []) {
     const a = swarm.agents?.get?.(id);
     if (!a || a.id !== id || !validRef(a.model?.ref)) continue;
     // An approval blocks its owner only. Another member may still be working.
@@ -33,7 +35,7 @@ function finished(rows, turn) {
     const agents = turn.swarm?.agents;
     if (!Array.isArray(agents)) return;
     const seen = new Set();
-    for (const a of agents.slice(0, 5)) {
+    for (const a of agents.slice(0, SWARM_MAX_AGENTS)) {
       if (!AGENTS.has(a?.id) || seen.has(a.id) || !validRef(a.model?.ref) || !positive(a.turns)) continue;
       seen.add(a.id);
       rows.push({ ref: a.model.ref, agent: a.id, state, at, turns: a.turns, groupEnd: true });

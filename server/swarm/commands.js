@@ -248,9 +248,10 @@ export async function allocPorts(n, from = 4300) {
   let base = from;
   for (let i = 0; i < n; i++) {
     for (let tries = 0; tries < 300 && base + 9 < 65536; tries++, base += 10) {
-      let ok = true;
-      for (let p = base; p < base + 10 && ok; p++) ok = await portFree(p);
-      if (ok) {
+      // the ten ports of a range are checked at once: a Swarm of 50–100 agents allocates up to 1000 ports
+      const free = await Promise.all(Array.from({ length: 10 }, (_, p) => portFree(base + p)));
+
+      if (free.every(Boolean)) {
         out.push({ from: base, to: base + 9 });
         base += 10;
         break;

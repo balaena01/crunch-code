@@ -17,8 +17,9 @@ import { swarmConfig } from './run.js';
 import { sseHead, writeSSE, httpError } from '../sessions.js';
 import { scratchDirOf } from '../tools.js';
 import { inspectResume, interruptedSwarm } from './resume.js';
+import { SWARM_AGENT_RE } from './names.js';
 
-const AGENT = /^[A-E]$/;
+const AGENT = SWARM_AGENT_RE;
 const RUN = /^s[0-9a-f]{6}$/;
 
 export function keepAlive(res, intervalMs = 15000) {

@@ -48,8 +48,9 @@ import { releaseTask } from './release.js';
 import { SwarmWindowWatcher } from './watch.js';
 import { swarmMouseAgentId } from '../computer-use.js';
 import { DETAIL_MAX, cleanCheck, cleanTitle, detectCheck, checkLine, goalTitle, checkCommandOf, checkDue, runCheck, lastCheckOf, resultLines } from './check.js';
+import { SWARM_AGENT_NAMES, SWARM_AGENT_SET, SWARM_MIN_AGENTS, SWARM_MAX_AGENTS } from './names.js';
 
-export const NAMES = ['A', 'B', 'C', 'D', 'E'];
+export const NAMES = SWARM_AGENT_NAMES;
 // savepoint*: the SAVE POINT (a folder that is not a git repository): days kept after its last action, the check's
 // limits (files, MB) and the size over which a file is not recorded (MB)
 export const SWARM_DEFAULTS = { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 80, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
@@ -118,7 +119,7 @@ export function swarmConfig(config) {
   const c = (config && config.swarm) || {};
   const int = (v, d, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d);
   return {
-    agents: int(c.agents, SWARM_DEFAULTS.agents, 2, 5),
+    agents: int(c.agents, SWARM_DEFAULTS.agents, SWARM_MIN_AGENTS, SWARM_MAX_AGENTS),
     timeLimitMin: int(c.timeLimitMin, SWARM_DEFAULTS.timeLimitMin, 0, 24 * 60),
     taskLimit: int(c.taskLimit, SWARM_DEFAULTS.taskLimit, 1, 1000),
     turnLimit: int(c.turnLimit, SWARM_DEFAULTS.turnLimit, 0, 5000),
@@ -153,7 +154,7 @@ export class Swarm {
     this.goalTitle = goalTitle(rawGoal);
     this.cfg = swarmConfig(host.config());
     const set = (s.orch && s.orch.swarm) || {};
-    this.n = Number.isInteger(set.agents) && set.agents >= 2 && set.agents <= 5 ? set.agents : this.cfg.agents;
+    this.n = Number.isInteger(set.agents) && set.agents >= SWARM_MIN_AGENTS && set.agents <= SWARM_MAX_AGENTS ? set.agents : this.cfg.agents;
     this.limits = swarmLimits(this.cfg, this.n);
     this.turnCount = 0;
     this.postsPending = 0;
@@ -166,7 +167,7 @@ export class Swarm {
     this.checks = [];
     this.fixRounds = 0;
     this.checking = false;
-    this.modelRefs = Array.isArray(set.models) ? set.models.slice(0, 5) : [];
+    this.modelRefs = Array.isArray(set.models) ? set.models.slice(0, SWARM_MAX_AGENTS) : [];
     this.agents = new Map(); // id → SwarmAgent
     this.tasks = new Map(); // kernel id → { title, by, deps, artifacts: {name: summary}, summary, paths: Set, doneBy }
     this.held = new Map(); // kernel id → { agent, epoch, deadline, renewed }
@@ -188,8 +189,10 @@ export class Swarm {
     this.stopped = false;
     this.limitReason = null;
     this.ac = new AbortController(); // every agent turn listens on this one signal
-    setMaxListeners(200, this.ac.signal);
+    // 50–100 agents each listen on these signals: raise the limit so Node does not warn
+    setMaxListeners(Math.max(200, this.n * 8), this.ac.signal);
     this.stopAc = new AbortController(); // STOP only (the time limit does not take back a merge BOSS)
+    setMaxListeners(Math.max(200, this.n * 8), this.stopAc.signal);
     this.ticked = -1;
     this.t0 = Date.now();
     this.resume = resume;
@@ -209,6 +212,7 @@ export class Swarm {
       this.limits = r.limits;
       this.modelRefs = r.models;
       this.n = r.models.length;
+      setMaxListeners(Math.max(200, this.n * 8), this.ac.signal, this.stopAc.signal);
       this.turnCount = r.turns;
       this.activeMs = r.activeMs;
       this.tasks = new Map(r.tasks.map(([id, m]) => [id, { ...m, paths: new Set() }]));
@@ -378,7 +382,7 @@ export class Swarm {
     const held = limitHolds(models);
     const near = nearLimit(models);
     // tests only: "[near:B]" in the goal says agent B's usage is at 95 %
-    const testNear = process.env.CRUNCH_TEST_HOOKS === '1' ? new Set([...this.goal.matchAll(/\[near:([A-E])\]/g)].map((x) => x[1])) : new Set();
+    const testNear = process.env.CRUNCH_TEST_HOOKS === '1' ? new Set([...this.goal.matchAll(/\[near:([A-Z]{1,2})\]/g)].filter((x) => SWARM_AGENT_SET.has(x[1])).map((x) => x[1])) : new Set();
     this.near = (a) => (testNear.has(a.id) ? { pct: 95, minutes: 300 } : near(a.model.ref));
     for (let i = 0; i < this.n; i++) {
       const ref = this.modelRefs[i] || null;

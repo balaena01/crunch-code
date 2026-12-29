@@ -3017,7 +3017,7 @@ class AssistantView {
     const span = document.createElement('span');
     span.className = 'sw-text';
     String(text)
-      .split(/\u0001([A-E])\u0001/)
+      .split(/\u0001([A-Z]{1,2})\u0001/)
       .forEach((part, i) => {
         if (!part) return;
         if (i % 2) {

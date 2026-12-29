@@ -17,6 +17,7 @@ import { keyed } from '../i18n.js';
 import { catalogList, cleanCustomTypes, typeDef } from './catalog.js';
 import { DEFAULT_BACKSTAGE, backstageOf, cleanBackstage } from '../backstage.js';
 import { SWARM_LIMIT_DEFAULTS } from '../swarm/limits.js';
+import { SWARM_MIN_AGENTS, SWARM_MAX_AGENTS } from '../swarm/names.js';
 import { isPipelineWorkflow, cleanPipelineWorkflow } from '../workflow/schema.js';
 import { DEFAULT_TASTER_CONFIG, PERSONA_MODES, stripWrappingQuotes, checkPersonaFilePath, writePersonaText, clearPersonaText, publicTasterConfig } from '../lab/taster.js';
 
@@ -322,7 +323,7 @@ export class OrchStore {
   cleanSwarm(v) {
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw keyed('err.orch.field', { field: 'swarm' });
     return {
-      agents: int(v.agents, 2, 5, 'swarm.agents'),
+      agents: int(v.agents, SWARM_MIN_AGENTS, SWARM_MAX_AGENTS, 'swarm.agents'),
       timeLimitMin: int(v.timeLimitMin ?? SWARM_LIMIT_DEFAULTS.timeLimitMin, 0, 24 * 60, 'swarm.timeLimitMin'),
       taskLimit: int(v.taskLimit ?? SWARM_LIMIT_DEFAULTS.taskLimit, 1, 1000, 'swarm.taskLimit'),
       turnLimit: int(v.turnLimit ?? SWARM_LIMIT_DEFAULTS.turnLimit, 0, 5000, 'swarm.turnLimit'),

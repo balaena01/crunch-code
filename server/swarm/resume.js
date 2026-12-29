@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Gate } from '../kernel/gate.js';
 import { detect, git } from '../orchestrator/worktree.js';
 import { loadSwarmRecord, SWARM_RUNS_DIR } from './events.js';
+import { SWARM_MAX_AGENTS } from './names.js';
 import { readMeta, SAVEPOINTS_DIR, folderKey } from './savepoint.js';
 
 const digest = (previous, line) => crypto.createHash('sha256').update(previous).update('\n').update(line).digest('hex');
@@ -102,7 +103,7 @@ export async function inspectResume(s, turn, settings, { keepGate = false, runId
   if (record.limitReason || record.turns >= record.limits?.turns || record.tasks?.length >= record.limits?.tasks ||
       (record.limits?.timeLimitMin && record.activeMs >= record.limits.timeLimitMin * 60000)) return no('limit');
   if (s.permission === 'read') return no('read-only');
-  if (!Array.isArray(record.models) || record.models.length < 2 || record.models.length > 5 ||
+  if (!Array.isArray(record.models) || record.models.length < 2 || record.models.length > SWARM_MAX_AGENTS ||
       record.models.length !== record.agents.length) return no('model');
   // The registry probes the original harnesses at boot. A LOG opened during that check can wait for it.
   const checking = new Set(record.models.map((ref) => settings.resolve(ref))

@@ -1165,7 +1165,7 @@ async function route(req, res, url) {
     const body = await readJson(req);
     return sendJson(res, 202, await swarms.continueTurn(store, store.get(swr[1]), body?.turn, reqLang(req)));
   }
-  const swm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/swarm(?:\/agents\/([A-E])(\/stream)?|\/scratch(\/file)?)?$/);
+  const swm = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/swarm(?:\/agents\/([A-Z]{1,2})(\/stream)?|\/scratch(\/file)?)?$/);
   if (swm && m === 'GET') {
     const [, id, agentId, stream, file] = swm;
     const s = store.get(id);

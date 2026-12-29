@@ -211,15 +211,15 @@ export class SwarmBoard {
     const key = `${w}|${h}|${n}|${hasList}`;
     if (this._L && this._L.key === key) return this._L;
     const narrow = w < 560;
-    const twoRow = n >= 6;
+    const rows = n <= 5 ? 1 : n <= 12 ? 2 : n <= 24 ? 3 : n <= 48 ? 4 : n <= 75 ? 5 : 6; const twoRow = rows >= 2;
     const R = twoRow ? clamp(Math.min(w * 0.088, h * 0.1), 17, 52) : clamp(Math.min(w * 0.1, h * 0.12), 20, 62);
     const core = { x: w / 2, y: twoRow ? Math.max(R + 30, h * 0.19) : Math.max(R + 40, h * 0.23), R };
-    const backN = twoRow ? Math.ceil(n / 2) : n;
-    const frontN = twoRow ? n - backN : 0;
+    const backN = rows > 2 ? Math.ceil(n / rows) : twoRow ? Math.ceil(n / 2) : n;
+    const frontN = rows === 2 ? n - backN : rows > 2 ? backN : 0;
     const padX = twoRow ? 14 : 0;
     const slot = (w - padX * 2) / Math.max(1, backN);
     const frontSlot = frontN ? (w - padX * 2) / frontN : slot;
-    const s = twoRow ? clamp(Math.min(Math.min(slot, frontSlot) * 0.22, h * 0.048), 9, 16) : clamp(Math.min(slot * 0.3, h * 0.07), 12, 24);
+    const s = rows > 2 ? clamp(Math.min(slot * 0.28, ((h * 0.34) / rows) * 0.34), 5, 13) : twoRow ? clamp(Math.min(Math.min(slot, frontSlot) * 0.22, h * 0.048), 9, 16) : clamp(Math.min(slot * 0.3, h * 0.07), 12, 24);
     const y0 = h * (twoRow ? 0.79 : 0.76);
     const listW = hasList ? clamp(w * (narrow ? 0.42 : 0.34), 130, 300) : 0;
     const list = hasList ? { x0: w - listW - 6, x1: w - 6, y0: y0 - 4, y1: h - 6 } : null;
@@ -228,7 +228,7 @@ export class SwarmBoard {
       y: twoRow ? h * 0.55 : h * 0.575,
       yBack: h * 0.455,
       yFront: h * 0.645,
-      twoRow,
+      twoRow, rows,
       compact: n >= 7,
       n,
       backN,
@@ -243,10 +243,11 @@ export class SwarmBoard {
     return this._L;
   }
 
-  // formation coordinates for agent A: single row (1–5) or staggered 2-row V-formation (6–10)
+  // formation coordinates for agent A: single row (1–5), staggered 2-row V (6–12), or grid (13–100)
   agentSlot(A) {
     const L = this.L();
     const ag = L.ag;
+    if (ag.rows > 2) { const row = Math.floor(A.i / ag.backN); const col = A.i % ag.backN; const cols = Math.min(ag.backN, ag.n - row * ag.backN); const rowSlot = (L.w - ag.padX * 2) / Math.max(1, cols); return { row, col, cols, slot: rowSlot, scale: clamp(1 - ag.rows * 0.06, 0.58, 0.85), baseX: clamp(ag.padX + rowSlot * (col + 0.5), 14, L.w - 14), baseY: L.h * 0.39 + ((row + 0.5) / ag.rows) * (L.h * 0.34) }; }
     if (!ag.twoRow) {
       return { row: 1, col: A.i, cols: ag.n, slot: ag.slot, scale: 1, baseX: ag.slot * (A.i + 0.5), baseY: ag.y };
     }

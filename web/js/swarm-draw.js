@@ -1022,11 +1022,12 @@ function drawFinalBurst(B, g, L, now) {
   }
 }
 
-// ── the agents as drones (drawn back-to-front in 2-row formation for 6–10 agents) ──
+// ── the agents as drones, drawn back to front ──
 function drawAgents(B, g, L, now) {
   const calm = B.calm;
   const compact = !!L.ag.compact;
   const twoRow = !!L.ag.twoRow;
+  const dense = (L.ag.rows || 1) > 2;
   // back row first, then front row (painter's depth order)
   const ordered = [...B.agents.values()].map((A) => ({ A, p: B.agentPos(A) })).sort((a, b) => a.p.y - b.p.y);
   for (const { A, p } of ordered) {
@@ -1143,36 +1144,44 @@ function drawAgents(B, g, L, now) {
       g.fillStyle = C.red;
       g.fillText('!', x + s * 0.75, y - s * 0.7);
     }
-    // its name, then what it does (shortened when 7+ agents share 2 rows)
     const maxW = (p.slot || L.ag.slot) - 6;
-    g.textAlign = 'center';
-    g.font = `${compact || L.narrow ? 9 : 11}px ${FONT_DISPLAY}`;
-    g.fillStyle = C.ink;
-    const nameTxt = compact ? (L.narrow ? `${A.id}` : `${A.id}·${A.tag.slice(0, 3)}`) : `${A.id} · ${A.tag}`;
-    g.fillText(fitText(g, nameTxt, maxW), x, p.y + s + (twoRow ? 10 : 12));
     const T = A.task != null ? B.tasks.get(A.task) : null;
-    let line;
-    let lc;
-    if (held) {
-      line = 'HELD';
-      lc = C.dim;
-    } else if (A.cond === 'error' && A.err > 0) {
-      line = 'ERR';
-      lc = C.red;
-    } else if (A.state === 'blocked') {
-      line = compact ? `W·t${A.waitsFor ?? ''}` : `WAIT${A.waitsFor != null ? ` t${A.waitsFor}` : ''}${T ? ` · t${T.id}` : ''}`;
-      lc = C.orange;
-    } else if (T) {
-      line = compact ? `${A.lock ? '✎' : ''}t${T.id}` : `${A.lock ? '✎ ' : ''}t${T.id} ${T.title}`;
-      lc = STATUS_COLOR[T.status] || C.ink;
+    g.textAlign = 'center';
+    if (dense) {
+      const error = A.cond === 'error' && A.err > 0;
+      const detail = held ? 'HELD' : error ? 'ERR' : T ? `t${T.id}` : '';
+      const label = detail ? `${A.id}·${detail}` : A.id;
+      g.font = `8px ${FONT_DISPLAY}`;
+      g.fillStyle = held ? C.dim : error ? C.red : C.ink;
+      g.fillText(g.measureText(label).width <= maxW ? label : A.id, x, p.y + s + 8);
     } else {
-      line = compact ? (A.state === 'working' ? 'RUN' : '') : A.state === 'working' ? 'WORKING' : A.cond === 'stalled' ? 'STALLED' : 'IDLE';
-      lc = A.state === 'working' ? C.cyan : C.dim;
-    }
-    if (line) {
-      g.font = `${compact || L.narrow ? 8 : 10}px ${FONT_BODY}`;
-      g.fillStyle = lc;
-      g.fillText(fitText(g, line, maxW), x, p.y + s + (twoRow ? 19 : 24));
+      g.font = `${compact || L.narrow ? 9 : 11}px ${FONT_DISPLAY}`;
+      g.fillStyle = C.ink;
+      const nameTxt = compact ? (L.narrow ? `${A.id}` : `${A.id}·${A.tag.slice(0, 3)}`) : `${A.id} · ${A.tag}`;
+      g.fillText(fitText(g, nameTxt, maxW), x, p.y + s + (twoRow ? 10 : 12));
+      let line;
+      let lc;
+      if (held) {
+        line = 'HELD';
+        lc = C.dim;
+      } else if (A.cond === 'error' && A.err > 0) {
+        line = 'ERR';
+        lc = C.red;
+      } else if (A.state === 'blocked') {
+        line = compact ? `W·t${A.waitsFor ?? ''}` : `WAIT${A.waitsFor != null ? ` t${A.waitsFor}` : ''}${T ? ` · t${T.id}` : ''}`;
+        lc = C.orange;
+      } else if (T) {
+        line = compact ? `${A.lock ? '✎' : ''}t${T.id}` : `${A.lock ? '✎ ' : ''}t${T.id} ${T.title}`;
+        lc = STATUS_COLOR[T.status] || C.ink;
+      } else {
+        line = compact ? (A.state === 'working' ? 'RUN' : '') : A.state === 'working' ? 'WORKING' : A.cond === 'stalled' ? 'STALLED' : 'IDLE';
+        lc = A.state === 'working' ? C.cyan : C.dim;
+      }
+      if (line) {
+        g.font = `${compact || L.narrow ? 8 : 10}px ${FONT_BODY}`;
+        g.fillStyle = lc;
+        g.fillText(fitText(g, line, maxW), x, p.y + s + (twoRow ? 19 : 24));
+      }
     }
     if (!L.narrow && !twoRow) {
       const u = A.usage && A.usage.level === 'near' && A.usage.pct != null ? `LIMIT ${A.usage.pct}%` : '';

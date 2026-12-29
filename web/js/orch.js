@@ -114,20 +114,28 @@ export class OrchMenu {
     const box = el('div', 'om-swarm');
     const cur = (session && session.orch && session.orch.swarm) || {};
     const def = Number((config && config.swarm && config.swarm.agents) || 3);
-    const n = Number.isInteger(cur.agents) ? cur.agents : def;
+    const n = Number.isInteger(cur.agents) && cur.agents >= 2 && cur.agents <= 100 ? cur.agents : def;
     const models = Array.isArray(cur.models) ? cur.models.slice() : [];
     const head = el('div', 'om-swarm-n');
     head.append(el('span', 'om-wf-label', t('orch.swarm.agents')));
-    for (const k of [2, 3, 4, 5]) {
+    for (const k of [2, 3, 4, 5, 10, 20]) {
       const b = el('button', `chip om-swarm-k${k === n ? ' on' : ''}`, String(k));
       b.type = 'button';
       b.setAttribute('aria-pressed', String(k === n));
       b.addEventListener('click', () => this.onSwarm && this.onSwarm({ agents: k, models: models.slice(0, k) }));
       head.append(b);
     }
+    const num = el('input', 'opt-input om-swarm-num');
+    num.type = 'number'; num.min = '2'; num.max = '100'; num.value = String(n);
+    num.addEventListener('change', () => {
+      const k = Math.max(2, Math.min(100, Math.trunc(Number(num.value)) || 2));
+      num.value = String(k);
+      if (this.onSwarm) this.onSwarm({ agents: k, models: models.slice(0, k) });
+    });
+    head.append(num);
     box.append(head);
     const rows = el('div', 'om-swarm-models');
-    const names = ['A', 'B', 'C', 'D', 'E'].slice(0, n);
+    const names = Array.from({ length: n }, (_, i) => (i < 26 ? String.fromCharCode(65 + i) : String.fromCharCode(65 + Math.floor(i / 26) - 1) + String.fromCharCode(65 + (i % 26))));
     const selects = names.map((name, i) => {
       const row = el('label', 'om-swarm-row');
       const sel = el('select', 'opt-select om-swarm-sel');

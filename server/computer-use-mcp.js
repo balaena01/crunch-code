@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DATA_DIR } from './settings.js';
+import { SWARM_AGENT_RE } from './swarm/names.js';
 import { isLocalRequest } from './security.js';
 import { Tokens, serveMcp, send, rpcError } from './mcp-serve.js';
 import {
@@ -1412,8 +1413,8 @@ export class ComputerUseHost {
       try {
         const res = await this.client.callTool('get_state', {}, { timeoutMs: 3000 });
         for (const o of normalizeAssignedWindows(res?.state?.window_owners)) {
-          const m = /^swarm:([^:]+):(s[0-9a-f]{6}):([A-E])$/.exec(o.agent_id);
-          if (m && m[2] === runId && (!sessionId || m[1] === sessionId)) {
+          const m = /^swarm:([^:]+):(s[0-9a-f]{6}):([^:]+)$/.exec(o.agent_id);
+          if (m && SWARM_AGENT_RE.test(m[3]) && m[2] === runId && (!sessionId || m[1] === sessionId)) {
             agents.add(o.agent_id);
           }
         }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../settings.js';
 import { formatKernelLog } from '../kernel/gate.js';
+import { SWARM_AGENT_RE } from './names.js';
 
 // each run's kernel log, for scripts/kernel-replay.mjs: DATA_DIR/swarm/runs/<id>/kernel.jsonl
 export const SWARM_RUNS_DIR = path.join(DATA_DIR, 'swarm', 'runs');
@@ -27,7 +28,7 @@ export function saveSwarmLog(id, version, log) {
 }
 
 // one agent's transcript (the AGENT LOG): DATA_DIR/swarm/runs/<id>/agents/<A>.json
-const AGENT_ID = /^[A-E]$/;
+const AGENT_ID = SWARM_AGENT_RE;
 const RUN_ID = /^s[0-9a-f]{6}$/;
 export function saveAgentLog(id, agent, value) {
   if (!RUN_ID.test(String(id)) || !AGENT_ID.test(String(agent))) return;

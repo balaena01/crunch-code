@@ -49,9 +49,10 @@
 .om-swarm-n { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .om-swarm-k { min-width: 30px; justify-content: center; }
 .om-swarm-k.on { color: var(--on); background: var(--lemon); border-color: var(--lemon); }
-.om-swarm-models { display: flex; flex-direction: column; gap: 4px; }
+.om-swarm-models { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
 .om-swarm-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.om-swarm-name { flex: none; width: 18px; font: 700 12px var(--mono); color: var(--lemon); text-align: center; }
+.om-swarm-name { flex: none; min-width: 22px; font: 700 12px var(--mono); color: var(--lemon); text-align: center; }
+.om-swarm-num { width: 52px; flex: none; }
 .om-swarm-row .opt-select { flex: 1 1 auto; min-width: 0; width: auto; font-family: var(--body); }
 .om-swarm-note { font-size: 10px; color: var(--dim); line-height: 1.4; }
 .orch-seg button.a-4.on { background: #ffd84f; }

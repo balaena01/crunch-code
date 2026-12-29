@@ -19,6 +19,8 @@
 //              (3 at most, one stopped, two stopped by the end). C leaves a change in a file B's task holds: put back
 //              when the shared branch comes in
 //   [agentsmd] B writes AGENTS.md (a built-in prohibition: the warning, even in FULL) and runs a command
+//   [scale]    A posts one task per agent (scale-<id>); each agent writes swarm-scale/<id>.txt for its task
+//              (the scale test: a Swarm of 5 to 100 agents)
 //   [bgkeep]   A starts two background commands (one runs until stopped, one ends after 8 s), then works on: a server
 //              stopped part-way must stop the first one at its next start
 // With Claude Code / Codex agents (stage 2; their side is in scripts/fixtures/fake-claude.mjs and fake-codex.mjs):
@@ -49,9 +51,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isCrunchShAvailable } from '../sh/client.js';
+import { SWARM_AGENT_RE } from './names.js';
 
 const STEP = () => (Number(process.env.CRUNCH_MOCK_SPEED) ? 20 : 120);
-const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd', 'bgkeep', 'sp'];
+const STORIES = ['mail', 'wake', 'reclaim', 'you', 'chatter', 'slow', 'limit', 'empty', 'cmd', 'agentsmd', 'bgkeep', 'sp', 'scale'];
 const WIN = process.platform === 'win32';
 
 function storyOf(goal) {
@@ -466,7 +469,8 @@ const PLAYS = {
   },
 
   async chatter(c, sw, n, why, notes) {
-    const from = (who) => [...(notes || [])].some((x) => x.kind === 'msg' && x.from === who) || /#\d+ [A-E] → you/.test(c.takeNotes());
+    const from = (who) => (notes || []).some((x) => x.kind === 'msg' && x.from === who) ||
+      [...c.takeNotes().matchAll(/#\d+ (\S+) → you/g)].some(([, id]) => SWARM_AGENT_RE.test(id));
     if (c.me === 'A' && n === 1) {
       await c.call('swarm_board');
       await c.call('swarm_post', { title: 'base' });
@@ -712,6 +716,28 @@ Object.assign(PLAYS, {
     const linked = fs.existsSync(path.join(sw.place.rootOf('A'), 'node_modules', 'x', 'index.js'));
     await c.step(10); // (a test changes a file in the folder meanwhile)
     await c.call('swarm_finish', { task: id, ok: true, summary: `linked=${linked} big=${big.ok ? 'taken' : 'refused'} fence=${fence.ok ? 'ran' : 'refused'}` });
+    await c.call('swarm_done');
+    return c.say('done');
+  },
+
+  // [scale]: the leader posts one task per agent (scale-<id>); each agent does its own and finishes
+  async scale(c, sw, n) {
+    if (n !== 1) return nothing(c);
+    if (c.me === sw.leader) {
+      await c.call('swarm_board');
+      for (const id of [...sw.agents.keys()]) await c.call('swarm_post', { title: `scale-${id}` });
+      const mine = idOf(sw, `scale-${c.me}`);
+      if (mine) await doTask(c, mine, `swarm-scale/${c.me}.txt`, c.me);
+      await c.call('swarm_done');
+      return c.say('done');
+    }
+    let mine = idOf(sw, `scale-${c.me}`);
+    for (let i = 0; i < 300 && !mine; i++) {
+      await c.step(1);
+      mine = idOf(sw, `scale-${c.me}`);
+    }
+    if (!mine) return nothing(c);
+    await doTask(c, mine, `swarm-scale/${c.me}.txt`, c.me);
     await c.call('swarm_done');
     return c.say('done');
   },
