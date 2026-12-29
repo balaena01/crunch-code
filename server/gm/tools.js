@@ -11,14 +11,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { approvalState, revokeAlways, gmWarningRefusal, answerApproval, warningOfPending, warningLiveHits, blockedReason, builtinHits } from '../approvals.js';
-import { checkOperation } from '../prohibitions.js';
-import { parseCommand } from '../prohibit-match.js';
+import { approvalState, revokeAlways, gmWarningRefusal, answerApproval, warningOfPending, warningLiveHits, blockedReason } from '../approvals.js';
+import { isLocalNonDestructiveLab } from '../lab/autonomy.js';
 import { changedFiles, lastCommitTimes, hunksOf, editsByFile, withLines, ownersOf, makePlan, prunePlans, keyOf } from './commits.js';
 import { gitRoot, gitBranch, DATA_DIR, retiredModel } from '../settings.js';
-import { resolveInside, GM_ROOT, describeForApproval } from '../tools.js';
-import { fenceWrites } from '../fence.js';
-import { commandRefusal } from '../lab/evaluator.js';
+import { resolveInside, GM_ROOT } from '../tools.js';
 import { TASK_FOOTER } from './prompts.js';
 import { CI_ERRORS } from './ci.js';
 import { msg } from '../i18n.js';
@@ -123,9 +120,32 @@ export const DEFS = [
   // the workflows themselves (server/orchestrator/store.js: the same saving and checks as GUILD → WORKFLOWS). Reading
   // asks nothing; saving is asked as GameMaster's permission mode says (as session_create); deleting every time
   { name: 'workflow_read', level: 'read', description: "One saved workflow in full: id, kind ('raid' or 'pipeline'), title, description, where it is kept (global or project) and its file, plus phases (RAID) or inputs/steps/requires (pipeline). Also lists task types (types). Read it before you change a workflow with workflow_save.", properties: { id: { type: 'string', description: 'A workflow id from workflows_list ("release-check"; "project:release-check" for a folder\'s repository one).' }, folder: { type: 'string', description: "For a project workflow: one of the user's folders (path or name; default: the user's default folder)." } }, required: ['id'] },
-  { name: 'workflow_save', level: 'normal', description: "Save a workflow (RAID with phases[] or pipeline with kind:'pipeline' and steps[]): a new one, or one that replaces the workflow with the same id (to change one, read it with workflow_read, then save it whole). The same check as GUILD → WORKFLOWS: a workflow that is not valid is refused with why, and nothing is written. scope: global or project (.crunch-code/workflows/<id>.json). id: lowercase letters, numbers and hyphens, up to 40 characters (\"project:<id>\" means scope project). For RAID give phases[]; for pipeline give kind:'pipeline' and steps[] (1–20 steps of kind cmd, sh_batch [mode: allSettled|failFast], sh_probe, agent, review [onBlocker: gate|fail], gate, wait). It is asked as your permission mode says.", properties: { id: { type: 'string', description: 'The workflow id: lowercase letters, numbers and hyphens (up to 40).' }, scope: { type: 'string', enum: ['global', 'project'] }, folder: { type: 'string', description: "scope project: one of the user's folders (path or name; default: the user's default folder)." }, kind: { type: 'string', enum: ['raid', 'pipeline'], description: 'Workflow kind: raid (default, uses phases) or pipeline (uses steps).' }, title: { type: 'string', description: 'Up to 60 characters (default: the id).' }, description: { type: 'string', description: 'Up to 300 characters.' }, inputs: { type: 'array', items: { type: 'object', properties: { key: str, label: str, default: str, required: { type: 'boolean' } }, required: ['key'] } }, steps: { type: 'array', items: { type: 'object', properties: { id: str, title: str, kind: { type: 'string', enum: ['cmd', 'sh_batch', 'sh_probe', 'agent', 'review', 'gate', 'wait'] }, cmd: str, cwd: str, timeoutSec: { type: 'integer' }, digest: { type: 'boolean' }, continueOnFail: { type: 'boolean' }, jobs: { type: 'array', items: { type: 'object', properties: { id: str, cmd: str, after: { type: 'array', items: str }, after_any: { type: 'array', items: str } }, required: ['cmd'] } }, target: str, wait: { type: 'integer' }, tcp: { type: 'boolean' }, method: str, prompt: str, modelRef: str, permission: str, titlePrefix: str, onBlocker: { type: 'string', enum: ['gate', 'fail'] }, mode: str, options: { type: 'array', items: str }, always: { type: 'boolean' }, waitKind: str, ref: str, workflow: str, seconds: { type: 'integer' }, timeoutMin: { type: 'integer' } }, required: ['id', 'kind'] } }, phases: { type: 'array', items: { type: 'object', properties: { title: str, tasks: { type: 'array', items: { type: 'object', properties: { key: str, type: str, title: str, count: { type: 'integer', minimum: 1, maximum: 4 }, spec: str, profile: str, dependsOn: { type: 'array', items: str } }, required: ['type'] } } }, required: ['tasks'] } } }, required: ['id', 'scope'] },
+  { name: 'workflow_save', level: 'normal', description: "Save a workflow (RAID with phases[] or pipeline with kind:'pipeline' and steps[]): a new one, or one that replaces the workflow with the same id (to change one, read it with workflow_read, then save it whole). The same check as GUILD → WORKFLOWS: a workflow that is not valid is refused with why, and nothing is written. scope: global or project (.crunch-code/workflows/<id>.json). id: lowercase letters, numbers and hyphens, up to 40 characters (\"project:<id>\" means scope project). For RAID give phases[]; for pipeline give kind:'pipeline' and steps[] (1–20 steps of kind cmd, sh_batch [mode: allSettled|failFast], sh_probe, agent, review [onBlocker: gate|fail|fix, maxRounds 1–6], lab [track: audit|optimize, Scope Contract], gate, wait). LAB commands must be literal or a whole @input.key binding. No {{...}} in commands. It is asked as your permission mode says.", properties: { id: { type: 'string', description: 'The workflow id: lowercase letters, numbers and hyphens (up to 40).' }, scope: { type: 'string', enum: ['global', 'project'] }, folder: { type: 'string', description: "scope project: one of the user's folders (path or name; default: the user's default folder)." }, kind: { type: 'string', enum: ['raid', 'pipeline'], description: 'Workflow kind: raid (default, uses phases) or pipeline (uses steps).' }, title: { type: 'string', description: 'Up to 60 characters (default: the id).' }, description: { type: 'string', description: 'Up to 300 characters.' }, inputs: { type: 'array', items: { type: 'object', properties: { key: str, label: str, default: str, required: { type: 'boolean' } }, required: ['key'] } }, steps: { type: 'array', items: { type: 'object', properties: { id: str, title: str, kind: { type: 'string', enum: ['cmd', 'sh_batch', 'sh_probe', 'agent', 'review', 'lab', 'gate', 'wait'] }, cmd: str, cwd: str, timeoutSec: { type: 'integer' }, digest: { type: 'boolean' }, continueOnFail: { type: 'boolean' }, jobs: { type: 'array', items: { type: 'object', properties: { id: str, cmd: str, after: { type: 'array', items: str }, after_any: { type: 'array', items: str } }, required: ['cmd'] } }, target: str, wait: { type: 'integer' }, tcp: { type: 'boolean' }, method: str, prompt: str, modelRef: str, permission: str, titlePrefix: str, onBlocker: { type: 'string', enum: ['gate', 'fail', 'fix'] },
+    maxRounds: { type: 'integer', minimum: 1, maximum: 6, description: 'Total audits, including the first (default 3).' },
+    fixPrompt: { type: 'string', maxLength: 8000 }, fixModelRef: str,
+    fixPermission: { type: 'string', enum: ['inherit', ...PERMS] },
+    onBlockerFallback: { type: 'string', enum: ['gate', 'fail'] },
+    track: { type: 'string', enum: ['audit', 'optimize'], description: 'Required for lab. Optimize requires evaluator.bench.' },
+    adopt: { type: 'boolean', description: 'Optimize only. Always ask before running and applying the verified winner to the workspace.' },
+    fromStep: { type: 'string', description: 'Seed isolated LAB branches with the winner of this earlier optimize LAB step.' },
+    goal: { type: 'string', maxLength: 8000 }, models: { type: 'array', items: str, minItems: 1, maxItems: 5 },
+    evaluator: { type: 'object', properties: {
+      test: str, bench: str, better: { type: 'string', enum: ['higher', 'lower'] },
+      runs: { type: 'integer', minimum: 1, maximum: 7 }, timeoutSec: { type: 'integer', minimum: 1, maximum: 1800 },
+      minGain: { type: 'number', minimum: 0, exclusiveMaximum: 1 },
+    } },
+    scope: { type: 'object', properties: {
+      targetKind: { type: 'string', enum: ['local_repo'] },
+      allowedPaths: { type: 'array', items: str, description: 'Relative paths or @input.key path lists.' },
+      immutablePaths: { type: 'array', items: str, description: 'Frozen relative paths or @input.key path lists (comma or newline separated).' },
+      destructivePolicy: { type: 'string', enum: ['read_only', 'workspace_write'] }, searchAllowed: { type: 'boolean' },
+    } },
+    maxGenerations: { type: 'integer', minimum: 1, maximum: 10 }, branchWidth: { type: 'integer', minimum: 1, maximum: 5 },
+    timeLimitMin: { type: 'integer', minimum: 1, maximum: 1440 }, maxTotalBranches: { type: 'integer', minimum: 1, maximum: 60 },
+    stagnationLimit: { type: 'integer', minimum: 1, maximum: 5 },
+    mode: str, options: { type: 'array', items: str }, always: { type: 'boolean' }, waitKind: str, ref: str, workflow: str, seconds: { type: 'integer' }, timeoutMin: { type: 'integer' } }, required: ['id', 'kind'] } }, phases: { type: 'array', items: { type: 'object', properties: { title: str, tasks: { type: 'array', items: { type: 'object', properties: { key: str, type: str, title: str, count: { type: 'integer', minimum: 1, maximum: 4 }, spec: str, profile: str, dependsOn: { type: 'array', items: str } }, required: ['type'] } } }, required: ['tasks'] } } }, required: ['id', 'scope'] },
   { name: 'workflow_delete', level: 'danger', description: "Delete a saved workflow for good (an id from workflows_list; \"project:<id>\" deletes that file in the folder's repository; folder: as for workflow_read). A session whose PARTY lever names it can no longer follow it (the card says which). The user is asked first, every time. " + DEFER, properties: { id: { type: 'string', description: 'A workflow id from workflows_list.' }, folder: { type: 'string', description: "For a project workflow: one of the user's folders (path or name; default: the user's default folder)." } }, required: ['id'] },
-  { name: 'workflow_run', level: 'normal', description: "Start a saved pipeline workflow (kind: 'pipeline') on a session (or pick/create a session in folder). Runs steps in order (cmd, sh_batch, sh_probe, agent, review, gate, wait) with persistent state and resume support. With dryRun: true, returns a step-by-step preview (resolved commands/prompts, warnings, FULL ACCESS gate skips) without asking or running anything.", properties: { workflowId: { type: 'string', description: 'A pipeline workflow id from workflows_list.' }, session: { type: 'string', description: 'Target session id or "#<n>".' }, folder: { type: 'string', description: "If session is omitted, run in an idle session for this folder (path or name; default: user's default folder)." }, objective: { type: 'string', description: 'Objective text for {{objective}}.' }, inputs: { type: 'object', description: 'Key-value input strings for {{input.<key>}}.' }, dryRun: { type: 'boolean', description: 'Preview resolved steps, warnings, and gate behavior without executing or saving a run.' } }, required: ['workflowId'] },
+  { name: 'workflow_run', level: 'normal', description: "Start a saved pipeline workflow (kind: 'pipeline') on a session (or pick/create a session in folder). Runs steps in order (cmd, sh_batch, sh_probe, agent, review (optional bounded auto-fix), lab (audit or optimize), gate, wait) with persistent state and resume support. With dryRun: true, returns a step-by-step preview (resolved commands/prompts, warnings, FULL ACCESS gate skips) without asking or running anything.", properties: { workflowId: { type: 'string', description: 'A pipeline workflow id from workflows_list.' }, session: { type: 'string', description: 'Target session id or "#<n>".' }, folder: { type: 'string', description: "If session is omitted, run in an idle session for this folder (path or name; default: user's default folder)." }, objective: { type: 'string', description: 'Objective text for {{objective}}.' }, inputs: { type: 'object', description: 'Key-value input strings for {{input.<key>}}.' }, dryRun: { type: 'boolean', description: 'Preview resolved steps, warnings, and gate behavior without executing or saving a run.' } }, required: ['workflowId'] },
   { name: 'workflow_run_status', level: 'read', description: 'Read the status of one pipeline workflow run (by runId) or list recent workflow runs (optionally filtered by session).', properties: { runId: { type: 'string', description: 'A workflow run id ("wr-...").' }, session: { type: 'string', description: 'Optional session id or "#<n>" to filter recent runs.' } } },
   { name: 'gm_review', level: 'normal', description: 'Manage a temporary READ ONLY Audit / Review session with another provider model (kind: review). action: start (create review session and start Round 1; auto-picks a different provider model if model is omitted), reply (send follow-up up to maxRounds), extend (request +4 more rounds up to 24; asked of the user every time, deferred), close (stop if running, record verdict/summary, and auto-archive while keeping the LOG).', properties: { action: { type: 'string', enum: ['start', 'reply', 'extend', 'close'] }, id: { type: 'string', description: 'For reply/extend/close: review session id or "#<n>".' }, folder: { type: 'string', description: "For start: one of the user's folders (path or name; default: user's default folder)." }, title: { type: 'string', description: 'For start: short title (default: "Audit Review").' }, model: { type: 'string', description: 'For start: optional model ref from models_list (default: auto-pick a ready model from a different provider).' }, prompt: { type: 'string', description: 'For start: what to audit or review.' }, maxRounds: { type: 'integer', minimum: 1, maximum: 6, description: 'For start: max rounds (1–6, default 4).' }, text: { type: 'string', description: 'For reply: follow-up message for the next review round.' }, reason: { type: 'string', description: 'For extend: why +4 more rounds are needed.' }, verdict: { type: 'string', enum: ['lgtm', 'fixed', 'aborted'], description: 'For close: final review verdict.' }, summary: { type: 'string', description: 'For close: short summary of findings/resolution (up to 300 characters).' } }, required: ['action'] },
   // CI after a push (server/gm/ci.js): only while the user has it on (GameMaster's menu)
@@ -493,338 +513,7 @@ export function handlers(deps) {
       },
     };
   };
-  const LAB_NET_PROGS = new Set([
-    'curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod',
-    'nc', 'ncat', 'netcat', 'ssh', 'scp', 'sftp', 'ftp', 'telnet',
-  ]);
-  const LAB_NET_CMD_RE = /\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|nc|ncat|netcat|ssh|scp|sftp|ftp|telnet)(?:\.exe)?\b/i;
-  const LAB_NET_URL_RE = /\b(?:https?|ftp):\/\//i;
-  const LAB_ANY_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
-  const LAB_CMD_SUB_RE = /\$\(|`/;
-  const LAB_SHELL_CTRL_RE = /[\r\n;|(){}<>`$\0]|(?:^|[^&])&(?:[^&]|$)/;
-  const LAB_RUNNER_LEAD_RE = /^(?:python|python3|py|pytest|node|npm|pnpm|yarn|cargo|go)$/i;
-  const LAB_NULL_TARGET_RE = /^(\/dev\/null|nul|\$null)$/i;
-  const LAB_UNSAFE_SCRIPT_RE = /(?:publish|release|deploy|push|install|prepublish)/i;
-  const LAB_NPM_SAFE_FLAGS = new Set(['--', '-q', '--quiet', '-s', '--silent', '-v', '--verbose', '--bail', '--run', '--color', '--no-color']);
-  const LAB_PYTEST_SAFE_FLAGS = new Set([
-    '-q', '--quiet', '-v', '-vv', '--verbose', '-x', '--exitfirst', '-s',
-    '--disable-warnings', '--no-header', '--no-summary', '--ff', '--lf',
-    '--tb=short', '--tb=line', '--tb=no', '--tb=native', '--tb=auto',
-    '--color=yes', '--color=no', '--color=auto',
-  ]);
-  const LAB_PY_LEAD_FLAGS = new Set(['-u', '-B', '-O', '-OO', '-E', '-s', '-S']);
-  const LAB_UNITTEST_SAFE_FLAGS = new Set(['discover', '-v', '--verbose', '-q', '--quiet', '-f', '--failfast', '-b', '--buffer']);
-  const LAB_NODE_SAFE_FLAGS = new Set(['--test', '--check', '--no-warnings', '--expose-gc', '--enable-source-maps']);
-  const LAB_CARGO_SAFE_FLAGS = new Set([
-    '--release', '--lib', '--bins', '--tests', '--benches', '--doc', '--all-targets', '--workspace',
-    '--locked', '--offline', '--frozen', '-q', '--quiet', '-v', '--verbose', '--no-fail-fast',
-    '--', '--nocapture', '--exact', '--include-ignored', '--ignored',
-  ]);
-  const LAB_CARGO_VAL_FLAGS = new Set(['-p', '--package', '--test', '--bench', '--bin']);
-  const LAB_GO_SAFE_FLAGS = new Set(['-v', '-short', '-race', '-failfast', '-benchmem', '-vet=off']);
-  const hasPathEscape = (v) => {
-    const s = String(v || '');
-    return path.isAbsolute(s) || /^[A-Za-z]:[\\/]|^\\\\|^\/\/|^~(?:[\\/]|$)|^[/\\]/.test(s) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s);
-  };
-  const isInsideVirtualBranch = (virtualRoot, target) => {
-    const raw = String(target || '').trim();
-    if (!raw || /[$%`\0]/.test(raw) || LAB_ANY_SCHEME_RE.test(raw) || hasPathEscape(raw)) return false;
-    const rel = path.relative(path.resolve(virtualRoot), path.resolve(virtualRoot, raw));
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-  };
-  const isRelativeBranchScript = (virtualRoot, arg, exts) => {
-    const raw = String(arg || '').trim();
-    if (!raw || raw.startsWith('-')) return false;
-    if (!isInsideVirtualBranch(virtualRoot, raw)) return false;
-    const low = raw.toLowerCase();
-    return exts.some((ext) => low.endsWith(ext));
-  };
-  const isSafeScriptArg = (virtualRoot, arg) => {
-    const s = String(arg == null ? '' : arg);
-    if (!s || s.startsWith('@') || /[$%`\0]/.test(s) || LAB_ANY_SCHEME_RE.test(s) || LAB_NET_URL_RE.test(s)) return false;
-    if (s.startsWith('-')) {
-      const eq = s.indexOf('=');
-      const flag = eq >= 0 ? s.slice(0, eq) : s;
-      const val = eq >= 0 ? s.slice(eq + 1) : null;
-      if (!/^--?[A-Za-z0-9][A-Za-z0-9_-]*$/.test(flag)) return false;
-      if (val !== null) {
-        if (hasPathEscape(val) || LAB_ANY_SCHEME_RE.test(val) || LAB_NET_URL_RE.test(val)) return false;
-        if (/[\\/]/.test(val) && !isInsideVirtualBranch(virtualRoot, val)) return false;
-      }
-      return true;
-    }
-    if (hasPathEscape(s)) return false;
-    if (/[\\/]/.test(s) && !isInsideVirtualBranch(virtualRoot, s)) return false;
-    return true;
-  };
-  const isSafePytestArgs = (virtualRoot, pArgs) => {
-    for (let i = 0; i < pArgs.length; i++) {
-      const a = pArgs[i];
-      if (!a || /[$%`\0]/.test(a)) return false;
-      if (LAB_PYTEST_SAFE_FLAGS.has(a)) continue;
-      if (/^--maxfail=\d+$/.test(a) || /^--durations=\d+$/.test(a)) continue;
-      if (a === '--maxfail') {
-        const next = pArgs[++i];
-        if (!next || !/^\d+$/.test(next)) return false;
-        continue;
-      }
-      if (a === '-k' || a === '-m') {
-        const next = pArgs[++i];
-        if (!next || !/^[A-Za-z0-9_.* ()-]+$/.test(next)) return false;
-        continue;
-      }
-      if (a.startsWith('-')) return false;
-      if (a === '.') continue;
-      const parts = a.split('::');
-      if (!isInsideVirtualBranch(virtualRoot, parts[0])) return false;
-      if (parts.length > 1 && parts.slice(1).some((p) => !p || /[$%`\0]|\.\./.test(p))) return false;
-    }
-    return true;
-  };
-  const isSafeUnittestArgs = (virtualRoot, uArgs) => {
-    for (let i = 0; i < uArgs.length; i++) {
-      const a = uArgs[i];
-      if (!a || /[$%`\0]/.test(a)) return false;
-      if (LAB_UNITTEST_SAFE_FLAGS.has(a) || a === '.') continue;
-      if (a === '-k' || a === '-p') {
-        const next = uArgs[++i];
-        if (!next || !/^[A-Za-z0-9_.*-]+$/.test(next) || next.includes('..')) return false;
-        continue;
-      }
-      if (a === '-s' || a === '-t') {
-        const next = uArgs[++i];
-        if (!next || (next !== '.' && !isInsideVirtualBranch(virtualRoot, next))) return false;
-        continue;
-      }
-      if (a.startsWith('-')) return false;
-      if (/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(a)) continue;
-      if (isInsideVirtualBranch(virtualRoot, a)) continue;
-      return false;
-    }
-    return true;
-  };
-  const isSafeNpmTail = (virtualRoot, tail) =>
-    tail.every((a) => LAB_NPM_SAFE_FLAGS.has(a) || (!a.startsWith('-') && isInsideVirtualBranch(virtualRoot, a)));
-  const isSafeNpmRunTail = (virtualRoot, tail) => {
-    let afterDash = false;
-    for (const a of tail) {
-      if (a === '--') {
-        afterDash = true;
-        continue;
-      }
-      if (!afterDash) {
-        if (!LAB_NPM_SAFE_FLAGS.has(a)) return false;
-      } else if (!LAB_NPM_SAFE_FLAGS.has(a) && (a.startsWith('-') || !isInsideVirtualBranch(virtualRoot, a))) {
-        return false;
-      }
-    }
-    return true;
-  };
-  const hasYarnPackageScript = (folder, script) => {
-    if (!folder) return false;
-    try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
-      return !!(
-        pkg &&
-        typeof pkg === 'object' &&
-        !Array.isArray(pkg) &&
-        pkg.scripts &&
-        typeof pkg.scripts === 'object' &&
-        !Array.isArray(pkg.scripts) &&
-        Object.prototype.hasOwnProperty.call(pkg.scripts, script) &&
-        typeof pkg.scripts[script] === 'string'
-      );
-    } catch {
-      return false;
-    }
-  };
-  const isAllowedLocalEvaluatorUnit = (u, virtualRoot, folder) => {
-    if (!u || !u.prog) return false;
-    if ((u.via || []).length > 0 || u.assign || u.funcDecl || u.callOp) return false;
-    const rawFirst = String(u.first || '').trim().replace(/^['"]|['"]$/g, '');
-    const srcLead = String(u.src || '').trim().split(/\s+/)[0].replace(/^['"]|['"]$/g, '');
-    if (!rawFirst || /[/\\:]/.test(rawFirst) || /[/\\:]/.test(srcLead)) return false;
-    const rawArgs = Array.isArray(u.args) ? u.args : [];
-    if (rawArgs.some((w) => w && (w.sub || (Array.isArray(w.subs) && w.subs.length)))) return false;
-    for (const r of Array.isArray(u.redirects) ? u.redirects : []) {
-      if (r && r.mode === 'write') {
-        const dst = String(r.word?.alt ?? r.word?.text ?? '').trim();
-        if (!LAB_NULL_TARGET_RE.test(dst) && !isInsideVirtualBranch(virtualRoot, dst)) return false;
-      }
-    }
-    const args = rawArgs.map((w) => String(w?.alt ?? w?.text ?? ''));
-    if (args.some((a) => a.startsWith('@'))) return false;
-    const prog = String(u.prog || '').toLowerCase();
-    if (LAB_NET_PROGS.has(prog)) return false;
-
-    if (prog === 'pytest') return isSafePytestArgs(virtualRoot, args);
-
-    if (prog === 'python' || prog === 'python3' || prog === 'py') {
-      for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === '-m') {
-          const mod = args[i + 1];
-          if (mod === 'pytest') return isSafePytestArgs(virtualRoot, args.slice(i + 2));
-          if (mod === 'unittest') return isSafeUnittestArgs(virtualRoot, args.slice(i + 2));
-          return false;
-        }
-        if (LAB_PY_LEAD_FLAGS.has(a) || (prog === 'py' && /^-3(?:\.\d+)?$/.test(a))) continue;
-        if (a.startsWith('-')) return false;
-        return isRelativeBranchScript(virtualRoot, a, ['.py']) && args.slice(i + 1).every((x) => isSafeScriptArg(virtualRoot, x));
-      }
-      return false;
-    }
-
-    if (prog === 'node') {
-      for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === '--test' || a === '--check') {
-          return args.slice(i + 1).every((x) => {
-            if (!x || /[$%`\0]/.test(x)) return false;
-            if (LAB_NODE_SAFE_FLAGS.has(x) || /^--test-concurrency=\d+$/.test(x)) return true;
-            if (x.startsWith('--test-name-pattern=')) {
-              const pat = x.slice('--test-name-pattern='.length);
-              return !!pat && !/[\\/]|\.\.|[$%`\0]/.test(pat) && !LAB_ANY_SCHEME_RE.test(pat);
-            }
-            return !x.startsWith('-') && isInsideVirtualBranch(virtualRoot, x);
-          });
-        }
-        if (LAB_NODE_SAFE_FLAGS.has(a)) continue;
-        if (a.startsWith('-')) return false;
-        return isRelativeBranchScript(virtualRoot, a, ['.js', '.mjs', '.cjs']) && args.slice(i + 1).every((x) => isSafeScriptArg(virtualRoot, x));
-      }
-      return false;
-    }
-
-    if (prog === 'npm' || prog === 'pnpm' || prog === 'yarn') {
-      const sub = args[0];
-      if (sub === 'test') return isSafeNpmTail(virtualRoot, args.slice(1));
-      if (sub === 'run' || sub === 'run-script') {
-        const script = args[1] || '';
-        if (!/^[A-Za-z0-9][A-Za-z0-9:._-]*$/.test(script) || LAB_UNSAFE_SCRIPT_RE.test(script)) return false;
-        if (prog === 'yarn' && !hasYarnPackageScript(folder, script)) return false;
-        return isSafeNpmRunTail(virtualRoot, args.slice(2));
-      }
-      return false;
-    }
-
-    if (prog === 'cargo') {
-      let idx = 0;
-      if (args[0] && /^\+[A-Za-z0-9._-]+$/.test(args[0])) idx = 1;
-      const sub = args[idx];
-      if (sub !== 'test' && sub !== 'bench') return false;
-      for (let i = idx + 1; i < args.length; i++) {
-        const a = args[i];
-        if (!a || /[$%`\0]/.test(a)) return false;
-        if (LAB_CARGO_SAFE_FLAGS.has(a) || /^--test-threads=\d+$/.test(a)) continue;
-        if (LAB_CARGO_VAL_FLAGS.has(a)) {
-          const next = args[++i];
-          if (!next || !/^[A-Za-z0-9_.-]+$/.test(next)) return false;
-          continue;
-        }
-        const eq = a.indexOf('=');
-        if (eq > 0 && LAB_CARGO_VAL_FLAGS.has(a.slice(0, eq))) {
-          if (!/^[A-Za-z0-9_.-]+$/.test(a.slice(eq + 1))) return false;
-          continue;
-        }
-        if (a.startsWith('-')) return false;
-        if (!/^[A-Za-z0-9_:.*-]+$/.test(a) || /^[A-Za-z]:/.test(a) || a.includes('..')) return false;
-      }
-      return true;
-    }
-
-    if (prog === 'go') {
-      if (args[0] !== 'test') return false;
-      const safeGoPat = (p) => !!p && /^[A-Za-z0-9_.*^$|()[\]+?/-]+$/.test(p) && !p.includes('..') && !LAB_ANY_SCHEME_RE.test(p);
-      for (let i = 1; i < args.length; i++) {
-        const a = args[i];
-        if (!a || /[$%`\0]/.test(a)) return false;
-        if (LAB_GO_SAFE_FLAGS.has(a)) continue;
-        if (/^-(?:count|parallel)=\d+$/.test(a) || /^-timeout=\d+(?:ms|[smh])$/.test(a)) continue;
-        if (a === '-count' || a === '-parallel') {
-          const next = args[++i];
-          if (!next || !/^\d+$/.test(next)) return false;
-          continue;
-        }
-        if (a === '-timeout') {
-          const next = args[++i];
-          if (!next || !/^\d+(?:ms|[smh])$/.test(next)) return false;
-          continue;
-        }
-        if (a === '-run' || a === '-bench') {
-          const next = args[++i];
-          if (!safeGoPat(next)) return false;
-          continue;
-        }
-        if (a.startsWith('-run=') || a.startsWith('-bench=')) {
-          if (!safeGoPat(a.slice(a.indexOf('=') + 1))) return false;
-          continue;
-        }
-        if (a.startsWith('-')) return false;
-        if (a === '.' || a === './...') continue;
-        if (a.startsWith('./')) {
-          const base = a.endsWith('/...') ? a.slice(0, -4) : a;
-          if (base === '.' || isInsideVirtualBranch(virtualRoot, base)) continue;
-        }
-        return false;
-      }
-      return true;
-    }
-
-    return false;
-  };
   const gmAutonomy = () => (typeof host.getAutonomy === 'function' ? host.getAutonomy() : { lab: false, prohibitions: false });
-  const isLocalNonDestructiveLab = async (contract, folder) => {
-    if (!contract || typeof contract !== 'object') return false;
-    if (contract.searchAllowed !== false) return false;
-    if (contract.targetKind !== 'local_repo' && contract.targetKind !== 'workspace') return false;
-    if (!Array.isArray(contract.allowedWindows) || contract.allowedWindows.length !== 0) return false;
-    if (!Array.isArray(contract.allowedOrigins) || contract.allowedOrigins.length !== 0) return false;
-    if (contract.destructivePolicy !== 'read_only' && contract.destructivePolicy !== 'deny') return false;
-    if (!Array.isArray(contract.allowedHttpMethods) || !contract.allowedHttpMethods.every((m) => m === 'GET' || m === 'HEAD' || m === 'OPTIONS')) return false;
-    const cmds = [contract.evaluator?.test, contract.evaluator?.bench].map((c) => String(c || '').trim()).filter(Boolean);
-    const repo = gitRoot(folder);
-    // Use a virtual isolated branch path (never created on disk) so writes targeting the real workspace fail fence checks.
-    const virtualRoot = path.join(os.tmpdir(), 'crunch-lab-branch-preview', 'b0');
-    for (const cmd of cmds) {
-      if (LAB_NET_URL_RE.test(cmd) || LAB_NET_CMD_RE.test(cmd) || LAB_CMD_SUB_RE.test(cmd) || LAB_SHELL_CTRL_RE.test(cmd)) return false;
-      const segs = cmd.split('&&').map((s) => s.trim());
-      if (!segs.length || segs.some((s) => !s)) return false;
-      try {
-        for (const seg of segs) {
-          const lead = seg.split(/\s+/)[0];
-          if (!LAB_RUNNER_LEAD_RE.test(lead)) return false;
-          for (const dialect of ['posix', 'cmd']) {
-            const segParsed = parseCommand(seg, dialect, virtualRoot);
-            if (!segParsed || !Array.isArray(segParsed.units) || segParsed.units.length !== 1) return false;
-            if (Array.isArray(segParsed.opaque) && segParsed.opaque.length > 0) return false;
-            if (Array.isArray(segParsed.assigns) && segParsed.assigns.length > 0) return false;
-            if (segParsed.funcs && segParsed.funcs.size > 0) return false;
-            if (segParsed.nest) return false;
-            if (!isAllowedLocalEvaluatorUnit(segParsed.units[0], virtualRoot, folder)) return false;
-          }
-        }
-        const parsed = parseCommand(cmd, 'both', virtualRoot);
-        if (!parsed || !Array.isArray(parsed.units) || parsed.units.length !== segs.length * 2) return false;
-        if (Array.isArray(parsed.opaque) && parsed.opaque.length > 0) return false;
-        if (Array.isArray(parsed.assigns) && parsed.assigns.length > 0) return false;
-        if (parsed.funcs && parsed.funcs.size > 0) return false;
-        if (parsed.nest) return false;
-        if (!parsed.units.every((u) => isAllowedLocalEvaluatorUnit(u, virtualRoot, folder))) return false;
-      } catch {
-        return false;
-      }
-      if (commandRefusal(cmd, { root: virtualRoot, contract, repo }) !== null) return false;
-      if (fenceWrites(cmd, 'both', virtualRoot, [virtualRoot]) !== null) return false;
-      const op = { kind: 'command', command: cmd, cwd: folder };
-      const repoGuard = checkOperation(folder, op, { gm: false });
-      if (repoGuard && Array.isArray(repoGuard.hits) && repoGuard.hits.length) return false;
-      if (builtinHits(op, { gm: false }).length || builtinHits(op, { gm: true }).length) return false;
-      const desc = await describeForApproval('run_command', { command: cmd }, folder);
-      if (!desc || desc.risk === 'high' || desc.sensitive || desc.alwaysAsk) return false;
-    }
-    return true;
-  };
   const labDeparture = (s, text, spec) => {
     const c = spec.contract;
     const b = c.budgets || {};

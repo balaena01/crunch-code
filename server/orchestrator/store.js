@@ -127,6 +127,38 @@ export const SEED_WORKFLOWS = [
       { id: 'verify', title: 'VERIFY', tasks: [{ key: 't', type: 'test', spec: null }, { key: 'v', type: 'review', dependsOn: ['i', 't'], spec: null }] },
     ],
   },
+  {
+    v: 1, id: 'lab-research-cycle', kind: 'pipeline',
+    title: 'Scorer audit → LAB optimization → audit → report review',
+    description: 'Prepare and freeze the scorer, compare candidates, then check the evidence. Choose additional LAB models in the editor if needed.',
+    inputs: [
+      { key: 'target', label: 'Target file', required: true },
+      { key: 'immutable', label: 'Frozen scorer / test paths', required: true },
+      { key: 'test', label: 'Test command', required: true },
+      { key: 'bench', label: 'Benchmark command (higher is better)', required: true },
+    ],
+    steps: [
+      { id: 'prepare', kind: 'agent', title: 'Prepare scorer and baseline',
+        prompt: 'For {{objective}} in {{input.target}}, create or update the scorer and anti-cheating tests at {{input.immutable}} and prepare the baseline candidate. Test: {{input.test}}. Benchmark: {{input.bench}}. Record reproducible results. Do not commit or push.' },
+      { id: 'scorer', kind: 'review', title: 'Audit scorer', onBlocker: 'fix', maxRounds: 3,
+        prompt: 'Independently check the scorer and tests at {{input.immutable}} and the baseline in {{input.target}} for loopholes, leakage and invalid measurements. Inspect the actual code. {{steps.prepare.out}}' },
+      { id: 'freeze', kind: 'gate', title: 'Freeze scorer', always: true,
+        prompt: 'Confirm that the scorer and tests at {{input.immutable}} are frozen and saved locally in the LAB baseline (HEAD for Git). Test: {{input.test}}. Benchmark: {{input.bench}}.' },
+      { id: 'optimize', kind: 'lab', title: 'Compare candidates', track: 'optimize', branchWidth: 3,
+        adopt: true, scope: { immutablePaths: ['@input.immutable'] },
+        goal: 'Optimize {{input.target}} for {{objective}}. Compare independent candidates. Keep the scorer and tests unchanged.',
+        evaluator: { test: '@input.test', bench: '@input.bench', better: 'higher' } },
+      { id: 'audit', kind: 'lab', title: 'Check counterexamples', track: 'audit', evaluator: { test: '@input.test' },
+        fromStep: 'optimize', scope: { immutablePaths: ['@input.immutable'] },
+        goal: 'Find counterexamples and boundary failures in the winning candidate and scorer for {{input.target}}. Check which version is available. Flag any missing evidence. Results: {{steps.optimize.out}}' },
+      { id: 'report', kind: 'agent', title: 'Run controls and write report',
+        prompt: 'Run controls and ablations for {{input.target}}. Write a report with measured scores, limitations and evidence links. Distinguish unavailable candidates from tested ones. Do not commit or push. Optimization: {{steps.optimize.out}}. Audit: {{steps.audit.out}}' },
+      { id: 'verify', kind: 'review', title: 'Verify report', onBlocker: 'fix', maxRounds: 2,
+        prompt: 'Independently verify the report numbers, evidence links, controls and ablations against the recorded results. {{steps.report.out}}' },
+      { id: 'finish', kind: 'gate', title: 'Final check', always: true,
+        prompt: 'Review the report and changes before any commit or push. This workflow ends here. {{steps.verify.out}}' },
+    ],
+  },
 ];
 
 // ── small validators ────────────────────────────────────────────────────
@@ -476,8 +508,15 @@ export class OrchStore {
 
   // ── workflows ───────────────────────────────────────────────────────
   seedWorkflows() {
-    if (fs.existsSync(WF_DIR)) return;
-    for (const wf of SEED_WORKFLOWS) writeJson(path.join(WF_DIR, `${wf.id}.json`), wf);
+    const marker = path.join(WF_DIR, '.seed-lab-research-cycle');
+    if (fs.existsSync(marker)) return;
+    const fresh = !fs.existsSync(WF_DIR);
+    // Upgrade existing installations once. Preserve edited workflows and subsequent deletions.
+    for (const wf of SEED_WORKFLOWS) {
+      const target = path.join(WF_DIR, `${wf.id}.json`);
+      if ((fresh || wf.id === 'lab-research-cycle') && !fs.lstatSync(target, { throwIfNoEntry: false })) writeJson(target, wf);
+    }
+    writeJson(marker, true);
   }
 
   // the folder of a workspace's project workflows: <repo>/.crunch-code/workflows (the workspace itself outside git)

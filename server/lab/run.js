@@ -19,7 +19,7 @@ import { freezeContract, hashFiles, tamperOf } from './scope.js';
 import { ClosedDoors } from './deadend.js';
 import { verify, normalizeExpectExit } from './evaluator.js';
 import { pickRefuter, refute } from './refuter.js';
-import { BranchPlace, DIVERGE_LENSES, LOCAL_LENSES, branchPrompt } from './branch.js';
+import { BranchPlace, DIVERGE_LENSES, LOCAL_LENSES, branchPrompt, sameImmutableTree } from './branch.js';
 import { ProblemSwarm } from './questions.js';
 import { ReferenceVault } from './vault.js';
 import { runChefTaster, formatTastingRecord } from './taster.js';
@@ -162,6 +162,8 @@ export class LabRun {
     this.turn = run;
     this.goal = String(spec.goal || '');
     this.raw = spec.contract;
+    this.strictImmutables = !!spec.strictImmutables;
+    this.seedPatch = spec.seedPatch;
     this.track = spec.contract ? spec.contract.track : '';
     this.slots = spec.slots && spec.slots.length ? spec.slots : [];
     this.explicitModelsCount = Number.isInteger(spec.explicitModelsCount) ? spec.explicitModelsCount : 0;
@@ -467,7 +469,10 @@ export class LabRun {
       this.swarm.file = path.join(this.dir, 'questions.jsonl');
       this.vault.dir = path.join(this.dir, 'vault');
       this.vault.file = path.join(this.vault.dir, 'index.jsonl');
-      this.place = new BranchPlace({ runId: this.id, workspace: this.raw.workspace, runDir: this.dir, gate: this.gate });
+      this.place = new BranchPlace({
+        runId: this.id, workspace: this.raw.workspace, runDir: this.dir, gate: this.gate,
+        seedPatch: this.seedPatch, immutablePaths: this.raw.immutablePaths, onSeedOpen: () => this.saveRun(),
+      });
       await this.place.prepare();
       // the base every branch starts from: its immutable files are what the contract locks
       const b0 = await this.place.open('g0-b0');
@@ -489,7 +494,34 @@ export class LabRun {
           throw new LabRefused('untrackedTarget', this.error);
         }
       }
-      this.contract = freezeContract(this.raw, hashFiles(b0.root, this.raw.immutablePaths));
+      const b0Digests = hashFiles(b0.root, this.raw.immutablePaths);
+      if (this.place.mode === 'git' || this.strictImmutables) {
+        const wsDigests = hashFiles(this.raw.workspace, this.raw.immutablePaths);
+        // Standalone LAB may protect optional files absent from Git. Workflow
+        // scorers and their dependencies must exist in both places.
+        const badImmutables = [];
+        for (const rel of this.raw.immutablePaths) {
+          const base = b0Digests[rel];
+          const current = wsDigests[rel];
+          if (base == null) {
+            if (this.strictImmutables) badImmutables.push(rel);
+            continue;
+          }
+          if (current === base) continue;
+          // Allow checkout line ending differences only after comparing both trees.
+          if (current == null || this.place.mode !== 'git' ||
+              !sameImmutableTree(path.join(b0.root, rel), path.join(this.raw.workspace, rel))) {
+            badImmutables.push(rel);
+          }
+        }
+        if (badImmutables.length) {
+          await this.place.close('g0-b0');
+          this.endReason = 'untrackedTarget';
+          this.error = clip(maskText(`Missing or changed immutable paths in LAB baseline: ${badImmutables.slice(0, 5).join(', ')}`), 300);
+          throw new LabRefused('untrackedTarget', this.error);
+        }
+      }
+      this.contract = freezeContract(this.raw, b0Digests);
       await this.gate.init(this.contract);
       if (this.metaFeedback) {
         try {
@@ -1244,6 +1276,9 @@ export class LabRun {
 
   // run.json (also what a restart reads to remove a cut-off run's places)
   record() {
+    const winner = this.gate.branches.get(this.bestBranchId);
+    const verified = this.over && this.status === 'done' && winner && !winner.tampered && !winner.disqualified &&
+      [...this.gate.findings.values()].some((f) => f.branchId === this.bestBranchId);
     return {
       id: this.id,
       sessionId: this.sessionId,
@@ -1265,6 +1300,7 @@ export class LabRun {
       startedAt: this.startedAt || null,
       currentGen: this.gen,
       bestBranchId: this.bestBranchId,
+      winnerPatchHash: verified ? this.place?.patchDigests.get(this.bestBranchId) : null,
       bestScore: this.bestScore,
       baselineScore: this.baselineScore,
       counts: this.counts,

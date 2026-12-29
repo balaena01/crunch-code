@@ -6,10 +6,10 @@
 import { api } from './api.js';
 import { t } from './i18n.js';
 import { API, PROFILE_ID, clone, h, select, field, iconBtn, typeLabel } from './guild-common.js';
-import { isPipelineWorkflow, stepKindLabel, workflowRequiresSh, pipelineFlowText, renderDryRunPreview } from './workflow-ui.js';
+import { isPipelineWorkflow, stepKindLabel, stepFlowLabel, workflowRequiresSh, pipelineFlowText, renderDryRunPreview } from './workflow-ui.js';
 
 const PIPE_STEP_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/;
-const PIPE_KINDS = ['cmd', 'sh_batch', 'sh_probe', 'agent', 'review', 'gate', 'wait'];
+const PIPE_KINDS = ['cmd', 'sh_batch', 'sh_probe', 'agent', 'review', 'lab', 'gate', 'wait'];
 const GM_WF_FOLDER_KEY = 'crunch.gm.workflowsFolder';
 const normPath = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase();
 const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || '');
@@ -29,6 +29,7 @@ function computePipelineRequires(steps) {
 }
 
 function defaultPipelineStep(kind, id) {
+  if (kind === 'lab') return { id, title: stepKindLabel(kind), kind, track: 'audit', goal: '{{objective}}', evaluator: {}, scope: {} };
   if (kind === 'sh_batch') return { id, title: 'Parallel batch', kind: 'sh_batch', mode: 'allSettled', jobs: [{ id: 'j1', cmd: 'echo ok' }] };
   if (kind === 'sh_probe') return { id, title: 'Probe endpoint', kind: 'sh_probe', target: 'http://127.0.0.1:3000', method: 'GET' };
   if (kind === 'agent') return { id, title: 'AI step', kind: 'agent', prompt: 'Summarize changes for {{objective}}', permission: 'inherit' };
@@ -83,12 +84,18 @@ function cleanPipelineForApi(raw) {
       if (String(st.modelRef || '').trim()) base.modelRef = String(st.modelRef).trim();
       if (st.permission && st.permission !== 'inherit') base.permission = st.permission;
       if (String(st.titlePrefix || '').trim()) base.titlePrefix = String(st.titlePrefix).trim();
+    } else if (base.kind === 'lab') {
+      for (const k of ['track', 'goal', 'models', 'scope', 'evaluator', 'maxGenerations', 'branchWidth', 'timeLimitMin', 'maxTotalBranches', 'stagnationLimit', 'always', 'adopt', 'fromStep']) {
+        if (st[k] !== undefined) base[k] = st[k];
+      }
     } else if (base.kind === 'review') {
       base.prompt = String(st.prompt || '').trim();
       if (String(st.modelRef || '').trim()) base.modelRef = String(st.modelRef).trim();
       const ts = optNum(st.timeoutSec);
       if (ts != null) base.timeoutSec = ts;
-      if (st.onBlocker === 'fail' || st.onBlocker === 'gate') base.onBlocker = st.onBlocker;
+      for (const k of ['onBlocker', 'maxRounds', 'fixPrompt', 'fixModelRef', 'fixPermission', 'onBlockerFallback']) {
+        if (st[k] !== undefined) base[k] = st[k];
+      }
     } else if (base.kind === 'gate') {
       base.mode = st.mode === 'choice' ? 'choice' : 'confirm';
       if (String(st.prompt || '').trim()) base.prompt = String(st.prompt).trim();
@@ -157,6 +164,13 @@ function checkPipelineWorkflow(wf, { idProblem }) {
       errors.push(t('guild.wf.pipeline.err.jobs', { id: label }));
     }
     if (st.kind === 'sh_probe' && !String(st.target || '').trim()) errors.push(t('guild.wf.pipeline.err.target', { id: label }));
+    if (st.kind === 'lab') {
+      if (st.fromStep && !wf.steps.slice(0, idx).some((s) => s?.kind === 'lab' && s.track === 'optimize' && s.id === st.fromStep)) {
+        errors.push(t('wf.lab.invalidSource', { id: label }));
+      }
+      if (st.track === 'optimize' && !String(st.evaluator?.bench || '').trim()) errors.push(t('wf.lab.needBench', { id: label }));
+      if ([st.evaluator?.test, st.evaluator?.bench].some((v) => String(v || '').includes('{{'))) errors.push(t('wf.lab.invalidCommand', { id: label }));
+    }
     if ((st.kind === 'agent' || st.kind === 'review') && !String(st.prompt || '').trim()) errors.push(t('guild.wf.pipeline.err.prompt', { id: label }));
     if (st.kind === 'gate' && st.mode === 'choice') {
       const opts = (Array.isArray(st.options) ? st.options : []).map((o) => String(o || '').trim()).filter(Boolean);
@@ -296,7 +310,7 @@ export class GuildWorkflows {
           h(
             'div.gd-flow-ph.pipe',
             { style: { '--i': i } },
-            h('span.wfr-kind', { class: `k-${st.kind || 'cmd'}` }, stepKindLabel(st.kind)),
+            h('span.wfr-kind', { class: `k-${st.kind || 'cmd'}` }, stepFlowLabel(st)),
             h('small.gd-pipe-flow-t', { title: st.title || st.id }, st.title || st.id || `#${i + 1}`),
           ),
         );
@@ -915,6 +929,8 @@ export class GuildWorkflows {
             !parsed.steps.every(
               (s) =>
                 isPlainObj(s) &&
+                (s.scope === undefined || isPlainObj(s.scope)) &&
+                (s.evaluator === undefined || isPlainObj(s.evaluator)) &&
                 (s.jobs === undefined || (Array.isArray(s.jobs) && s.jobs.every((j) => isPlainObj(j)))),
             ) ||
             (parsed.inputs !== undefined && (!Array.isArray(parsed.inputs) || !parsed.inputs.every((inp) => isPlainObj(inp))));
@@ -1225,7 +1241,8 @@ export class GuildWorkflows {
     }
 
     // Draft Dry Run Preview box (POST /api/workflow-runs/preview — works on unsaved drafts!)
-    ed.append(this.pipelineDryRunBox(key, () => (ro ? d.value : this.drafts[key] ? this.drafts[key].value : d.value)));
+    ed.append(this.pipelineDryRunBox(key, () => (ro ? d.value : this.drafts[key] ? this.drafts[key].value : d.value),
+      () => (it.isNew ? d.dest : it.source) === 'project' ? 'project' : 'global'));
 
     paint();
 
@@ -1311,6 +1328,25 @@ export class GuildWorkflows {
 
     const body = h('div.gd-pipe-step-body');
     const kind = st.kind || 'cmd';
+    const opts = (name) => ({ fid: `${fidp}.${name}`, disabled: ro });
+    const set = (obj, name) => (v) => {
+      if (v === '' || v === undefined) delete obj[name];
+      else obj[name] = v;
+      live();
+    };
+    const choice = (label, obj, name, values, fallback) => field(label, select(
+      values.map((value) => ({ value, label: value })), obj[name] || fallback, set(obj, name),
+      'gd-select', { disabled: ro, dataset: { fid: `${fidp}.${name}` } },
+    ));
+    const number = (label, name, fallback) => field(label, this.input(st[name],
+      (v) => set(st, name)(v.trim() ? Number(v) : undefined), { ...opts(name), placeholder: String(fallback) }));
+    const lines = (label, obj, name) => field(label, this.textarea(
+      Array.isArray(obj[name]) ? obj[name].join('\n') : '',
+      (v) => {
+        const list = v.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        set(obj, name)(list.length ? list : undefined);
+      }, { ...opts(name), rows: 2 },
+    ));
 
     if (kind === 'cmd') {
       body.append(
@@ -1578,6 +1614,45 @@ export class GuildWorkflows {
           ),
         ),
       );
+    } else if (kind === 'lab') {
+      const ev = st.evaluator ??= {};
+      const scope = st.scope ??= {};
+      const toggle = (label, obj, name) => {
+        const cb = h('input', { type: 'checkbox', disabled: ro });
+        cb.checked = !!obj[name];
+        cb.addEventListener('change', () => set(obj, name)(cb.checked));
+        return h('label.gd-pipe-cb', cb, h('span', label));
+      };
+      const track = choice(t('wf.lab.track'), st, 'track', ['audit', 'optimize'], 'audit');
+      const adopt = toggle(t('wf.lab.adopt'), st, 'adopt');
+      adopt.hidden = st.track !== 'optimize';
+      track.querySelector('select').addEventListener('change', () => {
+        adopt.hidden = st.track !== 'optimize';
+        if (adopt.hidden) {
+          adopt.querySelector('input').checked = false;
+          set(st, 'adopt')(undefined);
+        }
+      });
+      body.append(
+        h('div.gd-pipe-row2',
+          track,
+          choice(t('wf.lab.policy'), scope, 'destructivePolicy', ['read_only', 'workspace_write'], 'read_only')),
+        field(t('wf.lab.goal'), this.textarea(st.goal ?? '{{objective}}', set(st, 'goal'), { ...opts('goal'), maxLength: 8000 })),
+        h('div.gd-pipe-row3',
+          field(t('wf.lab.test'), this.input(ev.test, set(ev, 'test'), { ...opts('test'), mono: true, maxLength: 2000 })),
+          field(t('wf.lab.bench'), this.input(ev.bench, set(ev, 'bench'), { ...opts('bench'), mono: true, maxLength: 2000 })),
+          choice(t('wf.lab.better'), ev, 'better', ['lower', 'higher'], 'lower')),
+        h('small.gd-dim', t('wf.lab.commandHint')),
+        h('div.gd-pipe-row3',
+          lines(t('wf.lab.paths'), scope, 'allowedPaths'), lines(t('wf.lab.immutable'), scope, 'immutablePaths'),
+          lines(t('wf.lab.models'), st, 'models')),
+        h('div.gd-pipe-row3',
+          number(t('wf.lab.generations'), 'maxGenerations', 3), number(t('wf.lab.width'), 'branchWidth', 3),
+          number(t('wf.lab.minutes'), 'timeLimitMin', 30)),
+        h('div.gd-pipe-row2', toggle(t('wf.lab.search'), scope, 'searchAllowed'), toggle(t('wf.gate.always'), st, 'always')),
+        adopt,
+        field(t('wf.lab.fromStep'), this.input(st.fromStep, (v) => set(st, 'fromStep')(v.trim()), { ...opts('fromStep'), mono: true, maxLength: 24 })),
+      );
     } else if (kind === 'review') {
       body.append(
         field(
@@ -1612,11 +1687,12 @@ export class GuildWorkflows {
               [
                 { value: 'gate', label: t('guild.wf.pipeline.onBlockerGate') },
                 { value: 'fail', label: t('guild.wf.pipeline.onBlockerFail') },
+                { value: 'fix', label: t('wf.review.fix') },
               ],
               st.onBlocker || 'gate',
               (v) => {
                 st.onBlocker = v;
-                live();
+                restruct();
               },
               'gd-select',
               { disabled: ro },
@@ -1635,6 +1711,18 @@ export class GuildWorkflows {
           ),
         ),
       );
+      if (st.onBlocker === 'fix') {
+        body.append(
+          h('div.gd-pipe-row2',
+            number(t('wf.review.maxRounds'), 'maxRounds', 3),
+            choice(t('wf.review.fallback'), st, 'onBlockerFallback', ['gate', 'fail'], 'gate')),
+          field(t('wf.review.fixPrompt'), this.textarea(st.fixPrompt, set(st, 'fixPrompt'),
+            { ...opts('fixPrompt'), maxLength: 8000, rows: 2, placeholder: t('wf.review.fixDefault') })),
+          h('div.gd-pipe-row2',
+            field(t('wf.review.fixModel'), this.input(st.fixModelRef, set(st, 'fixModelRef'), { ...opts('fixModelRef'), list: dlId, maxLength: 120 })),
+            choice(t('wf.review.fixPerm'), st, 'fixPermission', ['inherit', 'read', 'ask', 'edit', 'full'], 'inherit')),
+        );
+      }
     } else if (kind === 'gate') {
       const alwaysCb = h('input', { type: 'checkbox', disabled: ro });
       alwaysCb.checked = !!st.always;
@@ -1770,7 +1858,7 @@ export class GuildWorkflows {
     return card;
   }
 
-  pipelineDryRunBox(key, getWf) {
+  pipelineDryRunBox(key, getWf, getSource) {
     if (this.ui.wfObjective == null) this.ui.wfObjective = '';
     const out = h('div.gd-pipe-dryrun-out', { role: 'status', 'aria-live': 'polite' });
     const objIn = this.input(
@@ -1802,6 +1890,7 @@ export class GuildWorkflows {
             }
             try {
               const res = await api('POST', '/api/workflow-runs/preview', {
+                workflowSource: getSource(),
                 ...(sameFolderSession ? { sessionId: s.id } : {}),
                 ...(ws ? { folder: ws } : {}),
                 workflow: wf,

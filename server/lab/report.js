@@ -707,11 +707,12 @@ const hashOf = (abs) => {
 // 'empty', files, conflicts }. immutablePaths (optional): defense-in-depth refusal if a patch touches a protected path
 const WIN = process.platform === 'win32';
 const normRel = (r) => (WIN ? String(r).toLowerCase() : String(r));
-const isSymlink = (abs) => {
+const unsafeEntry = (abs, status) => {
   try {
-    return fs.lstatSync(abs).isSymbolicLink();
+    const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+    return status === 'A' ? !!st : st?.isSymbolicLink();
   } catch {
-    return false;
+    return true;
   }
 };
 const touchesImmutable = (rel, immutables) => {
@@ -742,7 +743,7 @@ export function applyPatch({ patch, workspace, immutablePaths = [] }) {
     }
     seen.add(rk);
     const abs = path.join(workspace, rel);
-    if (isSymlink(abs) || f.baseHash === 'dirty' || hashOf(abs) !== f.baseHash) conflicts.push(rel);
+    if (unsafeEntry(abs, f.status) || f.baseHash === 'dirty' || hashOf(abs) !== f.baseHash) conflicts.push(rel);
     else plan.push({ abs, rel, f });
   }
   if (conflicts.length) return { status: 'conflict', files: [], conflicts };

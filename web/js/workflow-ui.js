@@ -14,6 +14,7 @@ export const STEP_KINDS = {
   sh_probe: { key: 'wf.kind.sh_probe', color: 'var(--mint)', icon: '◎' },
   agent: { key: 'wf.kind.agent', color: 'var(--pink)', icon: '✦' },
   review: { key: 'wf.kind.review', color: 'var(--cyan)', icon: '◈' },
+  lab: { key: 'wf.kind.lab', color: 'var(--mint)', icon: '◎' },
   gate: { key: 'wf.kind.gate', color: 'var(--lemon)', icon: '⏸' },
   wait: { key: 'wf.kind.wait', color: 'var(--orange)', icon: '⧗' },
 };
@@ -60,9 +61,16 @@ export function workflowRequiresSh(wf) {
   return Array.isArray(wf.steps) && wf.steps.some((s) => s && (s.kind === 'sh_batch' || s.kind === 'sh_probe'));
 }
 
+export function stepFlowLabel(step) {
+  const label = stepKindLabel(step?.kind);
+  if (step?.kind === 'lab') return `${label} · ${step.track || 'audit'}`;
+  if (step?.kind === 'review' && step.onBlocker === 'fix') return `${label} ↔ ${stepKindLabel('agent')} ×${step.maxRounds || 3}`;
+  return label;
+}
+
 export function pipelineFlowText(wf) {
   const steps = wf && Array.isArray(wf.steps) ? wf.steps : [];
-  return steps.map((s) => stepKindLabel(s && s.kind)).join(' → ');
+  return steps.map(stepFlowLabel).join(' → ');
 }
 
 export function pipelineFlowStrip(wf) {
@@ -70,7 +78,7 @@ export function pipelineFlowStrip(wf) {
   const steps = wf && Array.isArray(wf.steps) ? wf.steps : [];
   steps.forEach((s, i) => {
     if (i) wrap.append(el('span', 'wfr-flow-arrow', '→'));
-    const chip = el('span', `wfr-kind k-${s && s.kind ? s.kind : 'cmd'}`, stepKindLabel(s && s.kind));
+    const chip = el('span', `wfr-kind k-${s && s.kind ? s.kind : 'cmd'}`, stepFlowLabel(s));
     if (s && s.title) chip.title = s.title;
     wrap.append(chip);
   });
@@ -94,6 +102,25 @@ function fmtDuration(ms) {
   const min = Math.floor(sec / 60);
   const rem = sec % 60;
   return `${min}m ${String(rem).padStart(2, '0')}s`;
+}
+
+function labContractText(c) {
+  const ev = c.evaluator || {};
+  return [
+    `${t('wf.lab.track')} · ${c.track} · ${c.destructivePolicy}`,
+    ...(c.adopt ? [t('wf.lab.adopt')] : []),
+    ...(c.seedFrom ? [`${t('wf.lab.fromStep')} · ${c.seedFrom.stepId} · ${c.seedFrom.labRunId} · ${c.seedFrom.branchId} · ${c.seedFrom.files.join(', ')}`]
+      : c.fromStep ? [`${t('wf.lab.fromStep')} · ${c.fromStep}`] : []),
+    `${t('wf.lab.test')} · ${ev.test || '—'}`,
+    `${t('wf.lab.bench')} · ${ev.bench || '—'} (${ev.better || 'lower'})`,
+    `${t('wf.lab.paths')} · ${c.allowedPaths?.join(', ') || '—'}`,
+    `${t('wf.lab.immutable')} · ${c.immutablePaths?.join(', ') || '—'}`,
+    `${t('wf.lab.models')} · ${c.models?.join(', ') || t('wf.review.autoModel')}`,
+    t('wf.lab.limits', { gen: c.maxGenerations, width: c.branchWidth, min: c.timeLimitMin, total: c.maxTotalBranches, stop: c.stagnationLimit }),
+    t('wf.lab.scoring', { runs: ev.runs ?? 3, sec: ev.timeoutSec ?? 120, gain: ev.minGain ?? 0.01 }),
+    c.searchAllowed ? t('wf.lab.search') : t('wf.lab.noSearch'),
+    `${t('wf.lab.goal')} · ${c.goal}`,
+  ].join('\n');
 }
 
 // ── Shared inline Dry Run preview widget ───────────────────────────────
@@ -171,6 +198,11 @@ export function renderDryRunPreview(preview, { onOpenExtensions = null, onClose 
       line.append(el('span', 'wfp-prev-tag', modelTxt));
       if (st.sameProvider) line.append(el('span', 'wfp-prev-tag warn', t('wf.review.sameProvider')));
       if (st.onBlocker) line.append(el('span', 'wfp-prev-tag', t('wf.review.onBlocker', { mode: st.onBlocker })));
+      if (st.onBlocker === 'fix') line.append(el('span', 'wfp-prev-tag', t('wf.review.limit', { max: st.maxRounds, fallback: st.onBlockerFallback })));
+    }
+    if (st.kind === 'lab') {
+      if (st.always) line.append(el('span', 'wfp-prev-tag', t('wf.gate.always')));
+      if (!st.blockedReason) line.append(el('span', 'wfp-prev-tag', st.willSkipInFull ? t('wf.lab.auto') : t('wf.lab.pause')));
     }
     if (st.kind === 'gate' && st.willSkipInFull) {
       line.append(el('span', 'wfp-prev-tag', t('wf.preview.fullSkip')));
@@ -185,10 +217,15 @@ export function renderDryRunPreview(preview, { onOpenExtensions = null, onClose 
         .map((j) => `${j.id ? `[${j.id}] ` : ''}${j.resolvedCmd || ''}${Array.isArray(j.after) && j.after.length ? `  (after: ${j.after.join(', ')})` : ''}`)
         .join('\n');
       row.append(el('pre', 'wfp-prev-code', jobsPre));
+    } else if (st.kind === 'lab') {
+      row.append(el('pre', 'wfp-prev-code', labContractText(st)));
     } else if (st.resolvedCmd) {
       row.append(el('pre', 'wfp-prev-code', st.resolvedCmd));
     } else if (st.resolvedPrompt) {
       row.append(el('pre', 'wfp-prev-code', st.resolvedPrompt));
+      if (st.onBlocker === 'fix') {
+        row.append(el('pre', 'wfp-prev-code', `${t('wf.review.fixPrompt')} · ${st.fixModelRef || t('wf.review.autoModel')} · ${st.fixPermission}\n${st.fixPrompt}`));
+      }
     } else if (st.kind === 'wait') {
       const waitTxt =
         st.waitKind === 'timer'
@@ -464,6 +501,7 @@ function renderWorkflowRunCard(card) {
       const vKey = `wf.verdict.${vk}`;
       line.append(el('span', `wfr-verdict v-${vk}`, t(vKey) === vKey ? vk.toUpperCase() : t(vKey)));
     }
+    if (step.roundsUsed) line.append(el('span', 'wfr-meta-chip', t('wf.review.round', { n: step.roundsUsed })));
     if (step.reviewModelRef) {
       line.append(el('span', 'wfr-meta-chip', step.reviewModelRef));
     }
@@ -572,7 +610,8 @@ function renderWorkflowRunCard(card) {
     const gateStepId = gate.stepId || (activeGateStep && activeGateStep.id) || st.currentStepId || null;
     const gateBox = el('div', `wfr-gate${isReviewGate ? ' is-review' : ''}`);
     const gHead = el('div', 'wfr-gate-head');
-    gHead.append(el('b', '', `⏸ ${t(isReviewGate ? 'wf.gate.reviewTitle' : 'wf.gate.title')}`));
+    const gateTitle = gate.kind === 'lab' ? t('wf.lab.contract') : t(isReviewGate ? 'wf.gate.reviewTitle' : 'wf.gate.title');
+    gHead.append(el('b', '', `⏸ ${gateTitle}`));
     if (isReviewGate) {
       gHead.append(el('span', 'wfr-verdict v-blocker', t('wf.verdict.blocker')));
       if (gate.reviewSessionSeq != null) {
@@ -587,7 +626,9 @@ function renderWorkflowRunCard(card) {
       gateBox.append(el('div', 'wfr-gate-warn', t('wf.verdict.missingNote')));
     }
 
-    if (isReviewGate && gate.findings) {
+    if (gate.kind === 'lab' && gate.contract) {
+      gateBox.append(el('pre', 'wfr-gate-findings', labContractText(gate.contract)));
+    } else if (isReviewGate && gate.findings) {
       gateBox.append(el('pre', 'wfr-gate-findings', gate.findings));
     } else if (gate.prompt) {
       gateBox.append(el('div', 'wfr-gate-prompt', gate.prompt));

@@ -203,6 +203,11 @@ try {
     ),
   );
 
+  fs.writeFileSync(path.join(wfDir, 'ui-lab.json'), JSON.stringify({
+    kind: 'pipeline', title: 'Local LAB',
+    steps: [{ id: 'experiment', kind: 'lab', always: true, goal: 'Check baseline', track: 'optimize',
+      evaluator: { bench: 'node score.js' }, scope: { allowedPaths: ['src'] }, timeLimitMin: 19 }],
+  }));
   const ses = await request(port, 'POST', '/api/sessions', {
     title: 'Workflow UI E2E',
     workspace: server.ws,
@@ -619,6 +624,26 @@ try {
   );
   check(!!revDone, 'approving review BLOCKER gate completes remaining steps');
 
+  const labStart = await request(port, 'POST', `/api/sessions/${ses.id}/workflow-run`, { workflowId: 'project:ui-lab' });
+  const labSelector = `.wf-run-card[data-run-id="${labStart.run.id}"]`;
+  const labGate = await waitUntil(page, `(() => {
+    const c = document.querySelector('${labSelector}');
+    const gate = c?.querySelector('.wfr-gate');
+    return !!(gate && c.querySelector('.wfr-kind.k-lab') && gate.querySelector('.wfr-gate-approve') &&
+      ['Scope Contract', 'Check baseline', 'optimize', 'node score.js', 'src', 'read_only', '19'].every(x => gate.textContent.includes(x)));
+  })()`, 12000);
+  if (!labGate) {
+    const view = await request(port, 'GET', `/api/workflow-runs/${labStart.run.id}`);
+    const card = await page.eval(`(() => {
+      const c = document.querySelector('${labSelector}');
+      const gate = c?.querySelector('.wfr-gate');
+      return { status: c?.dataset.status, visible: !!gate, missing: ['Scope Contract', 'Check baseline', 'optimize', 'node score.js', 'src', 'read_only', '19'].filter(x => !gate?.textContent.includes(x)) };
+    })()`);
+    console.error('LAB gate state', view.run?.status, view.run?.errorCode, JSON.stringify(card));
+  }
+  check(!!labGate, 'LAB contract card shows scope, goal, evaluator and time limit before starting');
+  await request(port, 'POST', `/api/workflow-runs/${labStart.run.id}/gate`, { decision: 'cancel' });
+
   // ── 6. sh_batch job badges (ok/bad/skipped/reused) & Retry failed jobs only ──
   const batchCardCheck = await page.eval(`(async () => {
     const { createWorkflowRunCard } = await import('/js/workflow-ui.js');
@@ -1001,6 +1026,64 @@ try {
     `A16: valid JSON syncs cleanly into Form editor (title="${a16Synced?.title}", steps=${a16Synced?.steps})`,
   );
 
+  // Edit a review loop and LAB in the form. Preview and save the same draft.
+  await page.eval(`(() => {
+    const add = document.querySelector('.gd-pipe-add-kind');
+    add.value = 'lab';
+    add.dispatchEvent(new Event('change'));
+    document.querySelector('.gd-pipe-add-step').click();
+    return true;
+  })()`);
+  await waitUntil(page, `!!document.querySelector('[data-fid$=".st2.track"]')`);
+  await page.eval(`(() => {
+    const picker = document.querySelector('[data-step-idx="1"] option[value="fix"]').parentElement;
+    picker.value = 'fix';
+    picker.dispatchEvent(new Event('change'));
+    return true;
+  })()`);
+  await waitUntil(page, `!!document.querySelector('[data-fid$=".st1.maxRounds"]')`);
+  await page.eval(`(() => {
+    const put = (key, value) => {
+      const control = document.querySelector('[data-fid$=".' + key + '"]');
+      control.value = value;
+      control.dispatchEvent(new Event(control.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    };
+    put('st1.maxRounds', '4');
+    put('st1.fixPrompt', 'Repair {{input.branch}}');
+    put('st1.onBlockerFallback', 'fail');
+    put('st2.track', 'optimize');
+    put('st2.goal', 'Measure {{input.branch}}');
+    put('st2.test', 'node test.js');
+    put('st2.bench', 'node score.js');
+    put('st2.better', 'higher');
+    put('st2.allowedPaths', 'src\\ntests');
+    put('st2.destructivePolicy', 'workspace_write');
+    put('st2.maxGenerations', '5');
+    put('st2.branchWidth', '2');
+    put('st2.timeLimitMin', '17');
+    document.querySelectorAll('[data-step-idx="2"] .gd-pipe-step-body input[type="checkbox"]')[1].click();
+    document.querySelectorAll('[data-step-idx="2"] .gd-pipe-step-body input[type="checkbox"]')[2].click();
+    const add = document.querySelector('.gd-pipe-add-kind');
+    add.value = 'lab';
+    add.dispatchEvent(new Event('change'));
+    document.querySelector('.gd-pipe-add-step').click();
+    return true;
+  })()`);
+  await waitUntil(page, `!!document.querySelector('[data-fid$=".st3.fromStep"]')`);
+  await page.eval(`(() => {
+    const source = document.querySelector('[data-fid$=".st3.fromStep"]');
+    source.value = document.querySelector('[data-fid$=".st2.id"]').value;
+    source.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('.gd-pipe-dryrun-btn').click();
+    return true;
+  })()`);
+  const labDry = await waitUntil(page, `(() => {
+    const box = document.querySelector('.gd-pipe-dryrun-out .wfp-preview-box');
+    if (!box?.querySelector('.k-lab')) return null;
+    return ['Repair dev', 'fail', '4', 'Measure dev', 'optimize', 'node score.js', 'higher', 'src, tests', 'workspace_write', '17'].every(x => box.textContent.includes(x));
+  })()`, 6000);
+  check(!!labDry, 'draft preview renders LAB and bounded review fix fields with resolved inputs');
+
   // Save the edited pipeline and verify dirty banner clears
   await page.eval(`document.querySelector('.gd-save')?.click(); true`);
   const savedClean = await waitUntil(
@@ -1013,6 +1096,14 @@ try {
     6000,
   );
   check(!!savedClean, 'saving pipeline clears dirty banner and restores plain Run button');
+  const [, savedReview, savedLab, savedAudit] = JSON.parse(fs.readFileSync(path.join(wfDir, 'dev-ship.json'), 'utf8')).steps;
+  check(savedAudit?.track === 'audit' && savedAudit.fromStep === savedLab?.id, 'audit retains its winner source after saving');
+  check(savedReview?.onBlocker === 'fix' && savedReview.maxRounds === 4 && savedReview.onBlockerFallback === 'fail' &&
+    savedReview.fixPrompt === 'Repair {{input.branch}}' && savedLab?.track === 'optimize' && savedLab.always && savedLab.adopt &&
+    savedLab.evaluator.test === 'node test.js' && savedLab.evaluator.bench === 'node score.js' && savedLab.evaluator.better === 'higher' &&
+    savedLab.scope.allowedPaths.join() === 'src,tests' && savedLab.scope.destructivePolicy === 'workspace_write' &&
+    savedLab.maxGenerations === 5 && savedLab.branchWidth === 2 && savedLab.timeLimitMin === 17,
+    'form to API conversion persists LAB and review fix settings');
 
   // Verify existing RAID workflow still works without regression
   await page.eval(`document.querySelector('.gd-li:not(.is-pipe)')?.click(); true`);

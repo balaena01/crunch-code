@@ -10,6 +10,7 @@
 //   recover()                      after a restart: a cut-off run's worktrees and copies are removed
 // Errors are LabError (scope.js): status + key err.lab.<code>; routes/sessions.js turns them into HTTP answers.
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { LabRun, LAB_RUNS_DIR, LAB_RUN_ID } from './run.js';
 import { LabError, normalizeScope, TRACKS } from './scope.js';
@@ -17,7 +18,7 @@ import { LabRefused } from './gate.js';
 import { probeKernelInfoSync } from '../kernel/index.js';
 import { Gate } from '../kernel/gate.js';
 import { familyOf, tierOf } from './refuter.js';
-import { modelDriver, cleanupLabPlaces } from './branch.js';
+import { applyWinner, modelDriver, cleanupLabPlaces } from './branch.js';
 import { mockLabDriver } from './mocklab.js';
 import { auditReport, vdpBundle, readPatch, applyPatch, maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
 import { readGuiEvidenceImage } from './mouse.js';
@@ -86,10 +87,12 @@ export class LabHost {
 
   // body: { goal, track, scope: { approved: true, immutablePaths, evaluator, budgets, … }, models?: [ref],
   // localModels?: [ref], refuters?: [ref] } → the spec startTurn carries
-  prepare(s, body = {}) {
+  prepare(s, body = {}, { origin } = {}) {
+    if (body.seedPatch !== undefined && origin !== 'workflow') throw new LabError('adoptUnverified', {}, 403);
     const goal = typeof body.goal === 'string' ? body.goal.trim() : '';
     if (!goal) throw new LabError('needGoal');
-    if (goal.length > GOAL_MAX) throw new LabError('goalTooLong', { max: GOAL_MAX });
+    const max = origin === 'workflow' ? 8000 : GOAL_MAX;
+    if (goal.length > max) throw new LabError('goalTooLong', { max });
     const track = body.track === undefined ? 'audit' : body.track;
     if (!TRACKS.includes(track)) throw new LabError('badTrack');
     if (s.kind && s.kind !== 'chat') throw new LabError('badSession', {}, 409);
@@ -159,6 +162,8 @@ export class LabHost {
     return {
       goal,
       contract,
+      strictImmutables: origin === 'workflow',
+      ...(origin === 'workflow' && body.seedPatch ? { seedPatch: body.seedPatch } : {}),
       slots: cappedSlots,
       refuters,
       metaFeedback,
@@ -364,6 +369,23 @@ export class LabHost {
 
   // the branch's change written into the user's folder: only after the run, only a verified untampered branch (the
   // gate), only when the user's files are still what the branch started from
+  winnerPatch(sessionId, runId, branchId) {
+    const hit = this.find(sessionId, runId);
+    const rec = hit?.lab?.record() || hit?.rec;
+    if (!rec || rec.id !== runId || rec.sessionId !== sessionId || rec.status !== 'done' || rec.track !== 'optimize' ||
+        rec.bestBranchId !== branchId || !rec.winnerPatchHash || !/^g\d{1,3}-b\d{1,3}$/.test(branchId)) {
+      throw new LabError('adoptUnverified', { branch: branchId }, 409);
+    }
+    const dir = hit.lab?.dir || hit.dir;
+    const file = path.join(dir, 'patches', branchId + '.json');
+    const patch = fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() && readPatch(dir, branchId);
+    if (!patch || patch.name !== branchId || patch.cut || !patch.files?.length ||
+        createHash('sha256').update(JSON.stringify(patch)).digest('hex') !== rec.winnerPatchHash) {
+      throw new LabError('adoptTampered', { branch: branchId }, 409);
+    }
+    return patch;
+  }
+
   adopt(sessionId, runId, branchId) {
     const hit = this.find(sessionId, runId);
     if (!hit) throw new LabError('runGone', {}, 404);
@@ -379,8 +401,9 @@ export class LabHost {
       if (err instanceof LabRefused) throw new LabError(err.code === 'tampered' ? 'adoptTampered' : 'adoptUnverified', { branch: id }, 409);
       throw err;
     }
-    const patch = readPatch(lab.dir, id);
-    const res = applyPatch({ patch, workspace: lab.raw.workspace, immutablePaths: lab.contract ? lab.contract.immutablePaths : [] });
+    const winner = id === lab.bestBranchId;
+    const patch = winner ? this.winnerPatch(sessionId, runId, id) : readPatch(lab.dir, id);
+    const res = (winner ? applyWinner : applyPatch)({ patch, workspace: lab.raw.workspace, immutablePaths: lab.contract ? lab.contract.immutablePaths : [] });
     if (res.status === 'conflict') throw new LabError('adoptConflict', { files: res.conflicts.slice(0, 8).join(', ') }, 409);
     lab.adopted = { branch: id, files: res.files, at: Date.now() };
     lab.saveRun();

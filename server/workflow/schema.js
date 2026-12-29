@@ -2,17 +2,19 @@
 // Coexists with legacy RAID workflows (phases[]) inside server/orchestrator/store.js.
 import path from 'node:path';
 import { keyed } from '../i18n.js';
+import { BUDGET_CAPS, checkCommand } from '../lab/scope.js';
 
 export const STEP_ID = /^[a-z0-9][a-z0-9_-]{0,23}$/;
 export const BATCH_JOB_ID = /^[a-z0-9][a-z0-9_]{0,23}$/;
 export const INPUT_KEY = /^[a-z0-9][a-z0-9_-]{0,23}$/;
-export const PIPELINE_STEP_KINDS = ['cmd', 'sh_batch', 'sh_probe', 'agent', 'gate', 'wait', 'review'];
+export const PIPELINE_STEP_KINDS = ['cmd', 'sh_batch', 'sh_probe', 'agent', 'gate', 'wait', 'review', 'lab'];
 export const SH_REQUIRED_KINDS = new Set(['sh_batch', 'sh_probe']);
 export const PERMISSION_RANK = { read: 0, ask: 1, edit: 2, full: 3 };
 export const WF_ENV_VALUE_MAX = 2048;
 export const WF_ENV_TOTAL_MAX = 16000;
 export const BATCH_MODES = ['allSettled', 'failFast'];
-export const REVIEW_ON_BLOCKER = ['gate', 'fail'];
+export const REVIEW_ON_BLOCKER = ['gate', 'fail', 'fix'];
+export const LAB_INPUT = /^@input\.([a-z0-9][a-z0-9_-]{0,23})$/;
 const AGENT_PERMS = ['inherit', 'read', 'ask', 'edit', 'full'];
 
 export function isPartnerRef(ref) {
@@ -148,6 +150,91 @@ function cleanShBatchJobs(raw, where) {
   return jobs;
 }
 
+function boundedString(value, max, where) {
+  if (typeof value !== 'string' || value.length > max || value.includes('\0')) throw bad(`${where}: string up to ${max} characters`);
+  return value.trim();
+}
+
+function integer(value, max, where) {
+  if (!Number.isInteger(value) || value < 1 || value > max) throw bad(`${where}: integer 1–${max}`);
+  return value;
+}
+
+export function labCommand(value, where) {
+  const cmd = boundedString(value, 2000, where);
+  if (cmd.includes('{{') || checkCommand(cmd)) throw bad(`${where}: invalid command or template`);
+  return cmd;
+}
+
+export function labPath(value, where) {
+  const p = boundedString(value, 500, where).replace(/\\/g, '/');
+  if (!p || p.includes('{{') || p.includes(':') || p.startsWith('/') || p.split('/').some((part) => part === '.' || part === '..')) {
+    throw bad(`${where}: relative paths only`);
+  }
+  return p.split('/').filter(Boolean).join('/');
+}
+
+function cleanLab(raw, base, where) {
+  if (!['audit', 'optimize'].includes(raw.track)) throw bad(`${where}.track: audit or optimize required`);
+  base.track = raw.track;
+  if (raw.adopt !== undefined) {
+    if (base.track !== 'optimize' || typeof raw.adopt !== 'boolean') throw bad(`${where}.adopt: boolean for optimize only`);
+    base.adopt = raw.adopt;
+  }
+  if (raw.fromStep !== undefined) {
+    if (typeof raw.fromStep !== 'string' || !STEP_ID.test(raw.fromStep)) throw bad(`${where}.fromStep: invalid step id`);
+    base.fromStep = raw.fromStep;
+  }
+  base.goal = raw.goal === undefined ? '{{objective}}' : boundedString(raw.goal, 8000, `${where}.goal`);
+  if (!base.goal) throw bad(`${where}.goal: empty`);
+  if (raw.models !== undefined) {
+    if (!Array.isArray(raw.models) || !raw.models.length || raw.models.length > 5) throw bad(`${where}.models: 1–5 models`);
+    base.models = raw.models.map((v) => {
+      const ref = boundedString(v, 200, `${where}.models`);
+      if (!ref || isPartnerRef(ref)) throw bad(`${where}.models: invalid or partner model`);
+      return ref;
+    });
+  }
+  for (const key of ['scope', 'evaluator']) {
+    const obj = raw[key];
+    if (obj !== undefined && (!obj || typeof obj !== 'object' || Array.isArray(obj))) throw bad(`${where}.${key}: object required`);
+  }
+  const ev = raw.evaluator || {};
+  const evaluator = {};
+  for (const k of ['test', 'bench']) {
+    if (ev[k] !== undefined) evaluator[k] = labCommand(ev[k], `${where}.evaluator.${k}`);
+  }
+  if (base.track === 'optimize' && !evaluator.bench) throw bad(`${where}.evaluator.bench: required for optimize`);
+  if (ev.better !== undefined) {
+    if (!['higher', 'lower'].includes(ev.better)) throw bad(`${where}.evaluator.better: higher or lower`);
+    evaluator.better = ev.better;
+  }
+  if (ev.runs !== undefined) evaluator.runs = integer(ev.runs, 7, `${where}.evaluator.runs`);
+  if (ev.timeoutSec !== undefined) evaluator.timeoutSec = integer(ev.timeoutSec, 1800, `${where}.evaluator.timeoutSec`);
+  if (ev.minGain !== undefined) {
+    if (!Number.isFinite(ev.minGain) || ev.minGain < 0 || ev.minGain >= 1) throw bad(`${where}.evaluator.minGain: expected 0 <= value < 1`);
+    evaluator.minGain = ev.minGain;
+  }
+  base.evaluator = evaluator;
+  const scope = raw.scope || {};
+  if (scope.targetKind !== undefined && scope.targetKind !== 'local_repo') throw bad(`${where}.scope.targetKind: local_repo only`);
+  const policy = scope.destructivePolicy === undefined ? 'read_only' : scope.destructivePolicy;
+  if (!['read_only', 'workspace_write'].includes(policy)) throw bad(`${where}.scope.destructivePolicy`);
+  if (scope.searchAllowed !== undefined && typeof scope.searchAllowed !== 'boolean') throw bad(`${where}.scope.searchAllowed`);
+  base.scope = { targetKind: 'local_repo', destructivePolicy: policy, searchAllowed: scope.searchAllowed === true };
+  for (const k of ['allowedPaths', 'immutablePaths']) {
+    if (scope[k] === undefined) continue;
+    if (!Array.isArray(scope[k]) || scope[k].length > 50) throw bad(`${where}.scope.${k}: at most 50 paths`);
+    base.scope[k] = scope[k].map((v) => labPath(v, `${where}.scope.${k}`));
+  }
+  for (const [k, max] of Object.entries(BUDGET_CAPS)) {
+    if (raw[k] !== undefined) base[k] = integer(raw[k], max, `${where}.${k}`);
+  }
+  if (raw.always !== undefined && typeof raw.always !== 'boolean') throw bad(`${where}.always: boolean`);
+  if (raw.always) base.always = true;
+  return base;
+}
+
 function cleanStep(raw, idx, seenIds) {
   const where = `step ${idx + 1}`;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw bad(where);
@@ -266,6 +353,8 @@ function cleanStep(raw, idx, seenIds) {
     return base;
   }
 
+  if (kind === 'lab') return cleanLab(raw, base, where);
+
   if (kind === 'review') {
     const prompt = text(raw.prompt, 8000).trim();
     if (!prompt) throw bad(`${where}: prompt required`);
@@ -279,8 +368,27 @@ function cleanStep(raw, idx, seenIds) {
     if (timeoutSec != null) base.timeoutSec = timeoutSec;
     if (raw.onBlocker != null && raw.onBlocker !== '') {
       const ob = String(raw.onBlocker).trim();
-      if (!REVIEW_ON_BLOCKER.includes(ob)) throw bad(`${where}: onBlocker "${ob}" (use gate or fail)`);
+      if (!REVIEW_ON_BLOCKER.includes(ob)) throw bad(`${where}: onBlocker "${ob}" (use gate, fail or fix)`);
       base.onBlocker = ob;
+    }
+    if (raw.maxRounds !== undefined) base.maxRounds = integer(raw.maxRounds, 6, `${where}.maxRounds`);
+    if (raw.fixPrompt !== undefined) base.fixPrompt = boundedString(raw.fixPrompt, 8000, `${where}.fixPrompt`);
+    if (raw.fixModelRef !== undefined) {
+      const ref = boundedString(raw.fixModelRef, 120, `${where}.fixModelRef`);
+      if (isPartnerRef(ref)) throw bad(`${where}.fixModelRef: partner model`);
+      if (ref) base.fixModelRef = ref;
+    }
+    if (raw.fixPermission !== undefined) {
+      if (!AGENT_PERMS.includes(raw.fixPermission)) throw bad(`${where}.fixPermission`);
+      base.fixPermission = raw.fixPermission;
+    }
+    if (raw.onBlockerFallback !== undefined) {
+      if (!['gate', 'fail'].includes(raw.onBlockerFallback)) throw bad(`${where}.onBlockerFallback: gate or fail`);
+      base.onBlockerFallback = raw.onBlockerFallback;
+    }
+    if (base.onBlocker === 'fix') {
+      base.maxRounds ??= 3;
+      base.onBlockerFallback ??= 'gate';
     }
     return base;
   }
@@ -494,8 +602,23 @@ function validateWorkflowTemplates(steps, inputs) {
       }
     } else if (st.kind === 'sh_probe') {
       validateTemplateText(st.target, { inputKeys, prevStepIds, where: `${where}.target` });
+    } else if (st.kind === 'lab') {
+      validateTemplateText(st.goal, { inputKeys, prevStepIds, where: `${where}.goal` });
+      if (st.fromStep && !steps.slice(0, i).some((s) => s.id === st.fromStep && s.kind === 'lab' && s.track === 'optimize')) {
+        throw bad(`${where}.fromStep: expected an earlier optimize LAB`);
+      }
+      for (const k of ['allowedPaths', 'immutablePaths']) {
+        for (const p of st.scope[k] || []) {
+          if (p.startsWith('@input.') && !inputKeys.has(LAB_INPUT.exec(p)?.[1])) throw bad(`${where}.scope.${k}: invalid input reference`);
+        }
+      }
+      for (const k of ['test', 'bench']) {
+        const cmd = st.evaluator[k] || '';
+        if (cmd.startsWith('@input.') && !inputKeys.has(LAB_INPUT.exec(cmd)?.[1])) throw bad(`${where}.evaluator.${k}: invalid input reference`);
+      }
     } else if (st.kind === 'agent' || st.kind === 'review') {
       validateTemplateText(st.prompt, { inputKeys, prevStepIds, where: `${where}.prompt` });
+      if (st.fixPrompt) validateTemplateText(st.fixPrompt, { inputKeys, prevStepIds, where: `${where}.fixPrompt` });
     } else if (st.kind === 'gate') {
       if (st.prompt) validateTemplateText(st.prompt, { inputKeys, prevStepIds, where: `${where}.prompt` });
     } else if (st.kind === 'wait' && st.waitKind === 'ci') {

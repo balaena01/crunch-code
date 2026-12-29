@@ -1188,7 +1188,7 @@ export class SessionStore {
     const s = this.get(id);
     if (!this.lab) throw httpError(503, 'err.lab.unavailable');
     if (this.runs.has(id)) throw httpError(409, 'err.turnRunning');
-    const spec = this.lab.prepare(s, body || {});
+    const spec = this.lab.prepare(s, body || {}, { origin: opts.origin });
     const text = `LAB (${spec.contract.track}): ${spec.goal}`;
     return this.startTurn(id, { content: spec.goal, display: { text } }, { ...opts, lab: spec });
   }

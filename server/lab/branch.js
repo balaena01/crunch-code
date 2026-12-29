@@ -9,11 +9,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { DATA_DIR } from '../settings.js';
+import { safeEnv } from '../tools.js';
 import { detect, Worktrees, cleanupRecorded, removeWorktree } from '../orchestrator/worktree.js';
 import { extractJson, askJson, WRITE_TOOLS as STRUCTURED_WRITE_TOOLS } from '../orchestrator/structured.js';
 import { runCompletion } from '../agent.js';
-import { maskText } from './report.js';
+import { applyPatch, maskText } from './report.js';
 import { formatPriorPitfallsBlock } from './meta.js';
 import { LabError, relInside } from './scope.js';
 import { commandRefusal, normalizeExpectExit } from './evaluator.js';
@@ -27,9 +30,12 @@ export const ALL_LENSES = ['leap', 'attack', 'deep', 'invent', 'test', 'check', 
 export const LOCAL_LENSES = new Set(['leap', 'lit']);
 const WIN = process.platform === 'win32';
 const SKIP = new Set(['.git', 'node_modules']);
+const HASH_MAX_FILES = 5000; // Match hashTarget in scope.js.
+const execGitFile = promisify(execFile);
 const COPY_MAX_FILES = 20000;
 const COPY_MAX_BYTES = 300 * 1024 * 1024;
 const PATCH_MAX_BYTES = 4 * 1024 * 1024;
+const BASE_CHECK_MAX_BYTES = 16 * 1024 * 1024;
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const slash = (p) => String(p).replace(/\\/g, '/');
 const normRel = (r) => (WIN ? String(r).toLowerCase() : String(r));
@@ -94,20 +100,135 @@ function copyTree(src, dst) {
 }
 
 const hashOf = (abs) => {
+  // Copy-mode change detection runs before the patch size check.
+  let fd;
   try {
-    return sha(fs.readFileSync(abs));
+    fd = fs.openSync(abs, 'r');
+    const hash = crypto.createHash('sha256');
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let n;
+    while ((n = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) hash.update(chunk.subarray(0, n));
+    return hash.digest('hex');
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 };
 
+function sameContentAllowingEol(a, b) {
+  if (a.equals(b)) return true;
+  if (a.includes(0) || b.includes(0)) return false;
+  // Compare bytes directly so invalid UTF-8 sequences stay distinct.
+  let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === 13 && a[i + 1] === 10) i++;
+    if (b[j] === 13 && b[j + 1] === 10) j++;
+    if (a[i++] !== b[j++]) return false;
+  }
+  return i === a.length && j === b.length;
+}
+
+// Git status can omit ignored files and edits to paths with index flags.
+export function sameImmutableTree(b0Abs, wsAbs) {
+  let files = 0;
+  let bytes = 0;
+  const names = (dir) => fs.readdirSync(dir).filter((name) => !SKIP.has(name)).sort();
+  function compare(a, b) {
+    const left = fs.lstatSync(a);
+    const right = fs.lstatSync(b);
+    if (left.isSymbolicLink() && right.isSymbolicLink()) {
+      return fs.readlinkSync(a, 'buffer').equals(fs.readlinkSync(b, 'buffer'));
+    }
+    if (left.isDirectory() && right.isDirectory()) {
+      const entries = names(a);
+      const other = names(b);
+      if (entries.length !== other.length || entries.some((name, i) => name !== other[i])) return false;
+      return entries.every((name) => compare(path.join(a, name), path.join(b, name)));
+    }
+    if (!left.isFile() || !right.isFile() || ++files > HASH_MAX_FILES) return false;
+    if (bytes + left.size + right.size > COPY_MAX_BYTES) return false;
+    const aBuf = fs.readFileSync(a);
+    if (bytes + aBuf.length + right.size > COPY_MAX_BYTES) return false;
+    const bBuf = fs.readFileSync(b);
+    bytes += aBuf.length + bBuf.length;
+    return bytes <= COPY_MAX_BYTES && sameContentAllowingEol(aBuf, bBuf);
+  }
+  try {
+    return compare(b0Abs, wsAbs);
+  } catch {
+    return false;
+  }
+}
+
+function conflict() {
+  throw new LabError('adoptConflict', { files: 'LAB patch' }, 409);
+}
+
+// Check every component before writing. A copy omits links, so check its source too.
+function checkPath(root, rel, directory = false) {
+  if (typeof rel !== 'string' || /[\\:\0]/.test(rel) || relInside(root, rel) !== rel) conflict();
+  if (!fs.lstatSync(root).isDirectory()) conflict();
+  const target = path.join(root, rel);
+  let cur = root;
+  for (const part of rel.split('/')) {
+    if (!part || /[. ]$/.test(part) || /^(?:\.git|git~1)$/i.test(part)) conflict();
+    cur = path.join(cur, part);
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (st.isSymbolicLink()) conflict();
+    if (directory || cur !== target) {
+      if (!st.isDirectory()) conflict();
+    } else if (!st.isFile() || st.nlink > 1) conflict();
+  }
+}
+
+export function applyWinner({ patch, workspace, immutablePaths = [], copySource = null, gitSeedWorktree = false }) {
+  if (patch?.cut || !Array.isArray(patch?.files) || !patch.files.length) conflict();
+  const seen = new Set();
+  const remaining = [];
+  const expected = new Map();
+  for (const f of patch.files) {
+    checkPath(workspace, f.rel);
+    if (copySource) checkPath(copySource, f.rel);
+    const key = normRel(f.rel);
+    if (seen.has(key) || immutablePaths.some((p) => {
+      const frozen = normRel(slash(p));
+      return key === frozen || key.startsWith(frozen + '/') || frozen.startsWith(key + '/');
+    })) conflict();
+    seen.add(key);
+    if (!['A', 'M', 'D'].includes(f.status) || (f.status === 'A' ? f.baseHash !== null : !/^[a-f0-9]{64}$/.test(f.baseHash))) conflict();
+    const buf = f.status === 'D' ? null : Buffer.from(f.content, 'base64');
+    const after = buf ? sha(buf) : null;
+    if ((buf && buf.toString('base64') !== f.content) || (f.afterHash !== undefined && f.afterHash !== after)) conflict();
+    const abs = path.join(workspace, f.rel);
+    expected.set(abs, after);
+    if (gitSeedWorktree) {
+      // Only a fresh checkout of the recorded commit may have different EOL
+      // bytes. Recheck its own bytes at write time without changing the patch.
+      const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (f.status === 'A' ? !!st : !st?.isFile()) conflict();
+      const baseHash = st ? hashOf(abs) : null;
+      if (st && !baseHash) conflict();
+      remaining.push({ ...f, baseHash });
+    } else if (!copySource || hashOf(abs) !== after) remaining.push(f);
+  }
+  if (remaining.length && applyPatch({ patch: { files: remaining }, workspace, immutablePaths }).status !== 'applied') conflict();
+  for (const [abs, digest] of expected) if (hashOf(abs) !== digest) conflict();
+  return { status: 'applied', files: patch.files.map((f) => f.rel) };
+}
+
 export class BranchPlace {
   // runId: the LAB run; workspace: the user's folder; runDir: DATA_DIR/lab/runs/<id>; gate: tracks every place
-  constructor({ runId, workspace, runDir, gate }) {
+  constructor({ runId, workspace, runDir, gate, seedPatch, immutablePaths = [], onSeedOpen }) {
     this.runId = runId;
     this.workspace = workspace;
     this.runDir = runDir;
     this.gate = gate;
+    this.seedPatch = seedPatch;
+    this.immutablePaths = immutablePaths;
+    this.onSeedOpen = onSeedOpen;
+    this.patchDigests = new Map();
     this.root = path.join(LAB_WORKTREES, `lab-${runId}`);
     this.open_ = new Map(); // name → { path, root }
     this.record = { worktrees: [], branches: [], junctions: [] };
@@ -120,16 +241,128 @@ export class BranchPlace {
       this.mode = 'git';
       this.repo = iso.repo;
       this.sub = iso.sub || '';
+      this.headCommit = iso.baseCommit;
       this.base = iso.baseCommit;
       this.dirty = iso.dirty || [];
-      this.wt = new Worktrees({ repo: iso.repo, runId: `lab-${this.runId}`, record: this.record, linkIgnoredDirs: ['node_modules'] });
+      this.wt = new Worktrees({ repo: iso.repo, runId: `lab-${this.runId}`, record: this.record });
+      if (this.seedPatch) await this.seedGit();
+      this.startDirty = await this.changedPaths();
+      if (!this.startDirty) conflict();
+      this.wt.links = ['node_modules'];
     } else {
       this.mode = 'copy';
       this.base = path.join(this.root, '_base');
       this.gate.trackPlace(this.base);
       copyTree(this.workspace, this.base);
+      if (this.seedPatch) applyWinner({ patch: this.seedPatch, workspace: this.base, copySource: this.workspace, immutablePaths: this.immutablePaths });
     }
     return this;
+  }
+
+  // An adopted seed may already be in the working tree. The index must still
+  // match the original HEAD. Let Git handle checkout filters and line endings.
+  async changedPaths(repoPaths = []) {
+    const changed = new Set();
+    for (const [flags, ref] of [[[], this.base], [['--cached'], this.headCommit]]) {
+      const result = await this.wt.g(['--literal-pathspecs', 'diff', ...flags, '--no-ext-diff', '--name-only', '-z', ref, '--', ...repoPaths]);
+      if (result.code !== 0) return null;
+      for (const rel of result.stdout.split('\0')) if (rel) changed.add(normRel(rel));
+    }
+    return changed;
+  }
+
+  async readBaseBlob(repoRel, maxBytes = BASE_CHECK_MAX_BYTES) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > BASE_CHECK_MAX_BYTES) return null;
+    try {
+      const tree = await this.wt.g(['--literal-pathspecs', 'ls-tree', '-l', '-z', this.base, '--', repoRel]);
+      if (tree.code !== 0) return null;
+      const entry = /^(?:100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64}) +(\d+)\t([^\0]+)\0$/.exec(tree.stdout);
+      if (!entry || entry[3] !== repoRel) return null;
+      const size = Number(entry[2]);
+      if (size > maxBytes) return null;
+      // Worktrees.g decodes stdout as text. Keep the original blob bytes here.
+      const { stdout } = await execGitFile('git', ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true', 'cat-file', 'blob', entry[1]], {
+        cwd: this.repo, encoding: 'buffer', windowsHide: true, maxBuffer: maxBytes + 1024,
+        env: { ...safeEnv(), GIT_TERMINAL_PROMPT: '0', GIT_MERGE_AUTOEDIT: 'no', GIT_OPTIONAL_LOCKS: '0' },
+      });
+      return stdout.length === size ? stdout : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async gitBaseHashes(changes) {
+    const paths = changes.map(({ rel }) => slash(path.join(this.sub, rel)));
+    // Snapshot before awaiting Git. An edit during the checks must never become
+    // the expected content for adoption. applyPatch checks these hashes again.
+    const hashes = changes.map(() => 'dirty');
+    const snapshots = [];
+    let snapBytes = 0;
+    for (const { rel, status } of changes) {
+      try {
+        const abs = path.join(this.workspace, rel);
+        const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+        let buf = null;
+        if (status !== 'A' && st?.isFile() && !st.isSymbolicLink()) {
+          if (!(st.size >= 0 && snapBytes + st.size <= BASE_CHECK_MAX_BYTES)) return { hashes, cut: true };
+          buf = fs.readFileSync(abs);
+          if (snapBytes + buf.length > BASE_CHECK_MAX_BYTES) return { hashes, cut: true };
+          snapBytes += buf.length;
+        }
+        snapshots.push({ st, buf });
+      } catch {
+        snapshots.push(null);
+      }
+    }
+    const index = await this.wt.g(['--literal-pathspecs', 'ls-files', '-v', '-z', '--', ...paths]);
+    if (index.code !== 0) return { hashes, cut: true };
+    const flagged = new Set();
+    for (const entry of index.stdout.split('\0')) {
+      if (!entry) continue;
+      if (entry[1] !== ' ') return { hashes, cut: true };
+      if (entry[0] !== 'H') flagged.add(normRel(entry.slice(2)));
+    }
+    const live = await this.changedPaths(paths);
+    if (!live) return { hashes, cut: true };
+    // Workspace snapshots and Git blobs share one cumulative read budget.
+    let remaining = BASE_CHECK_MAX_BYTES - snapBytes;
+    for (const [i, repoRel] of paths.entries()) {
+      const key = normRel(repoRel);
+      const snapshot = snapshots[i];
+      if (!snapshot) continue;
+      try {
+        if (flagged.has(key) || this.startDirty.has(key) || live.has(key)) continue;
+        if (changes[i].status === 'A') {
+          if (!snapshot.st) hashes[i] = null;
+        } else if (snapshot.buf) {
+          const blob = await this.readBaseBlob(repoRel, remaining);
+          if (!blob || blob.length > remaining) return { hashes, cut: true };
+          remaining -= blob.length;
+          if (sameContentAllowingEol(blob, snapshot.buf)) hashes[i] = sha(snapshot.buf);
+        }
+      } finally {
+        snapshot.buf = null;
+      }
+    }
+    return { hashes, cut: false };
+  }
+
+  async seedGit() {
+    if (!this.seedPatch.baseCommit || this.seedPatch.baseCommit !== this.base) conflict();
+    try {
+      const temp = await this.open('_seed');
+      this.onSeedOpen?.();
+      if (this.sub) checkPath(temp.path, slash(this.sub), true);
+      const { files } = applyWinner({ patch: this.seedPatch, workspace: temp.root, immutablePaths: this.immutablePaths, gitSeedWorktree: true });
+      const opts = ['-c', 'core.hooksPath=' + path.join(this.runDir, 'no-hooks')];
+      if ((await this.wt.g([...opts, '--literal-pathspecs', 'add', '--', ...files], temp.root)).code) conflict();
+      if ((await this.wt.g([...opts, ...this.wt.ident('LAB seed'), 'commit', '-q', '-m', 'LAB seed'], temp.path)).code) conflict();
+      const commit = await this.wt.sha(`crunch-code/lab-${this.runId}/_seed`);
+      if (!commit || commit === this.base) conflict();
+      this.base = commit;
+    } finally {
+      await this.close('_seed');
+    }
   }
 
   // name: the branch id (g1-b2) → { path (the branch's work folder), name }
@@ -184,13 +417,15 @@ export class BranchPlace {
       }
       for (const rel of before) if (!after.has(rel)) changes.push({ rel, status: 'D' });
     }
+    const baseCheck = this.mode === 'git' && changes.length ? await this.gitBaseHashes(changes) : null;
     const patch = { name, mode: this.mode, files: [] };
+    if (this.mode === 'git') patch.baseCommit = this.base;
+    if (baseCheck?.cut) patch.cut = true;
     let bytes = 0;
-    for (const ch of changes) {
+    for (const [i, ch] of changes.entries()) {
+      if (patch.cut) break;
       const abs = path.join(o.root, ch.rel);
-      // what the user's file was when the branch's change was made: adopt refuses when it is no longer that
-      let baseHash = this.mode === 'copy' ? hashOf(path.join(this.base, ch.rel)) : hashOf(path.join(this.workspace, ch.rel));
-      if (this.mode === 'git' && this.dirty.includes(slash(path.join(this.sub, ch.rel)))) baseHash = 'dirty';
+      const baseHash = baseCheck ? baseCheck.hashes[i] : hashOf(path.join(this.base, ch.rel));
       const entry = { rel: ch.rel, status: ch.status, baseHash };
       if (ch.status !== 'D') {
         let buf;
@@ -198,6 +433,10 @@ export class BranchPlace {
           // refuse symlinks and paths resolving outside the branch root (no symlink exfiltration into patches)
           const lst = fs.lstatSync(abs);
           if (lst.isSymbolicLink() || !lst.isFile()) continue;
+          if (lst.size > PATCH_MAX_BYTES || bytes + lst.size > PATCH_MAX_BYTES) {
+            patch.cut = true;
+            break;
+          }
           const realRoot = fs.realpathSync(o.root);
           const realAbs = fs.realpathSync(abs);
           if (!relInside(realRoot, realAbs)) continue;
@@ -205,18 +444,21 @@ export class BranchPlace {
         } catch {
           continue;
         }
-        bytes += buf.length;
-        if (bytes > PATCH_MAX_BYTES) {
+        if (bytes + buf.length > PATCH_MAX_BYTES) {
           patch.cut = true;
           break;
         }
+        bytes += buf.length;
         entry.content = buf.toString('base64');
+        entry.afterHash = sha(buf);
         entry.bytes = buf.length;
       }
       patch.files.push(entry);
     }
     fs.mkdirSync(path.join(this.runDir, 'patches'), { recursive: true });
-    fs.writeFileSync(path.join(this.runDir, 'patches', `${name}.json`), JSON.stringify(patch));
+    const data = JSON.stringify(patch);
+    fs.writeFileSync(path.join(this.runDir, 'patches', `${name}.json`), data);
+    this.patchDigests.set(name, sha(data));
     return { files: patch.files.map((f) => ({ rel: f.rel, status: f.status, bytes: f.bytes || 0 })), cut: !!patch.cut };
   }
 
@@ -282,6 +524,11 @@ export async function cleanupLabPlaces(record) {
   if (!record || !record.id) return;
   const runId = `lab-${record.id}`;
   await cleanupRecorded({ repo: record.repo || null, record: record.places || { worktrees: [], branches: [], junctions: [] }, runId }).catch(() => {});
+  // Generic recovery preserves committed work. The recorded seed is disposable.
+  if (record.repo && /^l[0-9a-f]{8}$/.test(record.id)) {
+    const branches = (record.places?.branches || []).filter((b) => b.task === '_seed' && b.name === `crunch-code/${runId}/_seed`);
+    if (branches.length) await new Worktrees({ repo: record.repo, runId, record: { branches } }).deleteBranches();
+  }
   try {
     fs.rmSync(path.join(LAB_WORKTREES, runId), { recursive: true, force: true });
   } catch {

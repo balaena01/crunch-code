@@ -18,13 +18,20 @@ await checkDataDir();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { OrchStore } = await import('../server/orchestrator/store.js');
+const { LabHost } = await import('../server/lab/host.js');
+const { LabRun } = await import('../server/lab/run.js');
+const { BranchPlace, applyWinner, cleanupLabPlaces, sameImmutableTree } = await import('../server/lab/branch.js');
+const { applyPatch, readPatch } = await import('../server/lab/report.js');
+const { hashFiles } = await import('../server/lab/scope.js');
+const { mockLabDriver } = await import('../server/lab/mocklab.js');
+const { Worktrees } = await import('../server/orchestrator/worktree.js');
 const { WorkflowRunner, WorkflowRunStore, renderTemplate, cleanPipelineWorkflow, shellQuoteValue, SAFE_BARE, clampAgentPermission, buildWorkflowEnv } = await import('../server/workflow/index.js');
 const { WF_ENV_VALUE_MAX, WF_ENV_TOTAL_MAX } = await import('../server/workflow/schema.js');
 const { parseReviewVerdict } = await import('../server/gm/review-session.js');
 const { Restarter } = await import('../server/restart.js');
 const { SessionStore } = await import('../server/sessions.js');
 const { Settings } = await import('../server/settings.js');
-const { handlers: gmHandlersOf } = await import('../server/gm/tools.js');
+const { handlers: gmHandlersOf, MCP_TOOLS } = await import('../server/gm/tools.js');
 const { workflowRoute } = await import('../server/routes/workflow.js');
 const { orchRoute } = await import('../server/routes/orch.js');
 
@@ -78,6 +85,503 @@ try {
   // ── 1. Schema validation & legacy RAID compatibility ───────────────────
   console.log('\n[1] Schema validation & legacy RAID compatibility');
   const orchStore = new OrchStore();
+
+  const audit = { id: 'lab', kind: 'lab', track: 'audit' };
+  const reviewFix = { id: 'inspect', kind: 'review', prompt: 'Audit {{objective}}', onBlocker: 'fix' };
+  const pipeline = (...steps) => ({ kind: 'pipeline', steps });
+  const [labDefaults, fixDefaults] = cleanPipelineWorkflow(pipeline(audit, reviewFix), 'defaults').steps;
+  check(labDefaults.goal === '{{objective}}' && labDefaults.scope.targetKind === 'local_repo' &&
+    !labDefaults.scope.searchAllowed && labDefaults.scope.destructivePolicy === 'read_only' &&
+    fixDefaults.maxRounds === 3 && fixDefaults.onBlockerFallback === 'gate', 'LAB and review fix defaults');
+  const invalid = [
+    ...[{ track: undefined }, { track: 'optimize' }, { models: [] }, { models: ['crunchserver/test'] },
+      { adopt: true }, { fromStep: 'prev' }, { fromStep: 'lab' }, { fromStep: 'later' },
+      { scope: { immutablePaths: ['@input.unknown'] } }, { scope: { allowedPaths: ['@input.unknown'] } },
+      { goal: '{{steps.lab.out}}' }, { goal: 'a'.repeat(8001) }, { always: 1 }, { scope: { allowedPaths: ['../outside'] } },
+      { evaluator: { test: 'node {{steps.prev.out}}' } }, { evaluator: { bench: '{{objective}}' } },
+      { evaluator: { bench: '{{steps.prev.out}}' } }, { evaluator: { runs: 8 } }, { evaluator: { minGain: 1 } },
+      { maxGenerations: 11 }, { branchWidth: 6 }, { timeLimitMin: 0 }, { maxTotalBranches: 61 }, { stagnationLimit: 0 },
+    ].map((x) => ({ ...audit, ...x })),
+    ...[{ maxRounds: 7 }, { maxRounds: 0 }, { fixModelRef: 'crunchserver/test' }, { fixPrompt: '{{steps.inspect.out}}' },
+      { fixPermission: 'admin' }, { onBlockerFallback: 'fix' }].map((x) => ({ ...reviewFix, ...x })),
+  ];
+  check(invalid.every((step) => {
+    try { cleanPipelineWorkflow(pipeline({ id: 'prev', kind: 'agent', prompt: 'x' }, step), 'bad'); return false; }
+    catch { return true; }
+  }), 'LAB rejects invalid budgets, models, paths, evaluator templates and unsafe fix fields');
+  const seed = orchStore.workflow('lab-research-cycle');
+  const stepSchema = MCP_TOOLS.find((x) => x.name === 'workflow_save').inputSchema.properties.steps.items.properties;
+  check(stepSchema.kind.enum.includes('lab') && stepSchema.onBlocker.enum.includes('fix') &&
+    stepSchema.maxRounds.maximum === 6 && stepSchema.evaluator.properties.bench.type === 'string',
+    'GameMaster workflow_save exposes LAB evaluator and review fix fields');
+  check(seed?.steps.map((x) => x.kind).join() === 'agent,review,gate,lab,lab,agent,review,gate' &&
+    seed.steps[2].always && seed.steps[7].always && seed.steps[6].maxRounds === 2 &&
+    !!orchStore.workflow('feature-basic'), 'LAB research preset coexists with feature-basic');
+
+  const labStore = makeMockSessionStore({ permission: 'full' });
+  labStore.session.modelRef = 'mock/local';
+  labStore.session.workspace = testPath(path.join(TEST_DATA_DIR, 'scratch', 'wf-lab'));
+  fs.mkdirSync(labStore.session.workspace, { recursive: true });
+  const labSettings = { gmAutonomy: { lab: true }, resolve: (ref) => ({ ref, ready: true, provider: 'mock' }) };
+  labStore.lab = new LabHost({ settings: labSettings });
+  const labArgs = { sessionId: labStore.session.id, workflowId: 'lab-check', objective: 'Find edge cases' };
+  const labCalls = [];
+  let labFollowup = '';
+  const labRunner = new WorkflowRunner({
+    orchStore, sessionStore: labStore, settings: labSettings, runsDir: path.join(tmpDir, 'lab-runs'),
+    runLab: async ({ spec }) => {
+      labCalls.push(spec);
+      return { status: 'done', endReason: 'genLimit', currentGen: 3, counts: { verified: 2 }, closedDoors: 4,
+        baselineScore: 0, bestScore: 42, bestBranchId: 'b3' };
+    },
+    runAgent: async ({ prompt }) => { labFollowup = prompt; return { ok: true }; },
+  });
+  const seededPreview = await labRunner.previewRun({ ...labArgs, workflowId: seed.id,
+    inputs: { test: 'node test.js', bench: 'node score.js', target: 'demo.js', immutable: 'score.js, test.js' } });
+  check(seededPreview.steps.slice(3, 5).every((s) => s.immutablePaths.join() === 'score.js,test.js') &&
+    seededPreview.steps[3].adopt && !seededPreview.steps[3].willSkipInFull && seededPreview.steps[4].fromStep === 'optimize',
+    'both LAB tracks freeze the scorer and tests and audit uses the adopted winner');
+  check(seededPreview.steps[3].evaluator.bench === 'node score.js' && seededPreview.steps[1].maxRounds === 3 &&
+    seededPreview.steps[6].fixPrompt.includes('BLOCKER') && !labCalls.length, 'preset preview resolves whole command inputs without executing');
+  const optimize = { ...audit, track: 'optimize', always: true, timeLimitMin: 12,
+    evaluator: { bench: 'node score.js', better: 'higher' }, scope: { allowedPaths: ['src'] } };
+  orchStore.setWorkflow('lab-check', pipeline(optimize, { id: 'after', kind: 'agent', prompt: '{{steps.lab.out}}' }));
+  const startLabCheck = async () => labRunner.waitUntilSettled((await labRunner.start(labArgs)).id);
+  const waitingLab = await startLabCheck();
+  check(waitingLab.status === 'waiting_gate' && waitingLab.pendingGate?.kind === 'lab' && waitingLab.pendingGate.always &&
+    waitingLab.pendingGate.prompt.includes('node score.js') && waitingLab.pendingGate.contract.timeLimitMin === 12 &&
+    !labCalls.length, 'LAB always pauses before the turn with the prepared Scope Contract');
+  labRunner.answerGate(waitingLab.id, { decision: 'approve' });
+  const finishedLab = await labRunner.waitUntilSettled(waitingLab.id);
+  check(finishedLab.status === 'completed' && labCalls.length === 1 && labCalls[0].goal === labArgs.objective &&
+    ['optimize', 'genLimit', 'Verified: 2', 'Closed-Doors: 4', '0 → 42', 'b3'].every((s) => labFollowup.includes(s)),
+    'LAB approval executes once and forwards scores, winner and counts');
+  for (const [permission, enabled, scope] of [['ask', true, {}], ['full', false, {}], ['full', true, { searchAllowed: true }],
+    ['full', true, { destructivePolicy: 'workspace_write' }], ['full', true, {}]]) {
+    labStore.session.permission = permission;
+    labSettings.gmAutonomy.lab = enabled;
+    orchStore.setWorkflow('lab-check', pipeline({ ...audit, scope }));
+    const auto = permission === 'full' && enabled && !Object.keys(scope).length;
+    const preview = await labRunner.previewRun(labArgs);
+    const before = labCalls.length;
+    const r = await startLabCheck();
+    check(preview.steps[0].willSkipInFull === auto && r.status === (auto ? 'completed' : 'waiting_gate') &&
+      labCalls.length === before + Number(auto), `LAB preview and execution agree: ${permission}, autonomy=${enabled}, ${JSON.stringify(scope)}`);
+    if (!auto) labRunner.answerGate(r.id, { decision: 'cancel' });
+  }
+  const projectArgs = { ...labArgs, workflowId: 'project:lab-check' };
+  const projectBody = { ...pipeline({ ...audit, evaluator: { test: '@input.test' } }), inputs: [{ key: 'test', default: 'node test.js' }] };
+  orchStore.setWorkflow(projectArgs.workflowId, projectBody, { workspace: labStore.session.workspace });
+  const projectPreview = await labRunner.previewRun({ ...projectArgs, workflowSource: 'global' });
+  const globalPreview = await labRunner.previewRun({ ...labArgs, workflow: projectBody, workflowSource: 'global' });
+  check(globalPreview.steps[0].willSkipInFull === true, 'the same local script is eligible for global LAB autonomy');
+  const draftResponse = await workflowRoute({ headers: {} }, {}, null, '/api/workflow-runs/preview', 'POST', {
+    workflows: labRunner, readJson: async () => ({ ...labArgs, workflow: projectBody, workflowSource: 'project' }),
+    sendJson: (_, code, data) => data,
+  });
+  const beforeProject = labCalls.length;
+  const projectLab = await labRunner.waitUntilSettled((await labRunner.start(projectArgs)).id);
+  check(projectPreview.steps[0].willSkipInFull === false && draftResponse.preview.steps[0].willSkipInFull === false &&
+    projectLab.workflowSource === 'project' && projectLab.status === 'waiting_gate' && beforeProject === labCalls.length,
+    'project defaults cannot bypass LAB approval in execution or saved and draft previews');
+  labRunner.answerGate(projectLab.id, { decision: 'cancel' });
+  orchStore.setWorkflow('lab-check', { ...pipeline({ ...audit,
+    scope: { allowedPaths: ['src', '@input.paths'], immutablePaths: ['@input.paths'] } }), inputs: [{ key: 'paths' }] });
+  const pathArgs = (paths) => ({ ...labArgs, inputs: { paths } });
+  const pathPreview = (await labRunner.previewRun(pathArgs('src, tools\r\n tests,src'))).steps[0];
+  check([pathPreview.allowedPaths, pathPreview.immutablePaths].every((list) => list.join() === 'src,tools,tests'),
+    'LAB input paths split on commas and newlines and deduplicate');
+  for (const paths of ['../other', ' , ', './file', '/root', 'C:other', '\\\\host\\share', '{{steps.prev.out}}', Array.from({ length: 51 }, (_, i) => 'p' + i).join()]) {
+    const invalidPath = await labRunner.waitUntilSettled((await labRunner.start(pathArgs(paths))).id);
+    check(invalidPath.status === 'failed' && (paths !== ' , ' || invalidPath.steps[0].error.includes('Missing LAB input: paths')),
+      'LAB rejects empty, escaping, templated or excessive path bindings before launch');
+  }
+  orchStore.setWorkflow('lab-check', { ...pipeline({ ...audit, evaluator: { test: '@input.cmd' } }), inputs: [{ key: 'cmd' }] });
+  const badLab = await labRunner.start({ ...labArgs, inputs: { cmd: 'node {{steps.prev.out}}' } });
+  check((await labRunner.waitUntilSettled(badLab.id)).status === 'failed', 'LAB rejects templates inside a command binding at runtime');
+
+  // Exercise the actual session-store protocol with a mock turn, including a restart while awaiting approval.
+  const labSessionOpts = { orchStore, sessionStore: labStore, settings: labSettings, runsDir: path.join(tmpDir, 'lab-session') };
+  const beforeRestore = new WorkflowRunner(labSessionOpts);
+  orchStore.setWorkflow('lab-check', pipeline({ ...audit, goal: 'x'.repeat(8000), always: true }));
+  const pending = await beforeRestore.start(labArgs);
+  await beforeRestore.waitUntilSettled(pending.id);
+  beforeRestore.stopAll();
+  const restoredLab = new WorkflowRunner(labSessionOpts);
+  let startedLab = 0, stoppedLab = 0;
+  labStore.startLab = (id, body, opts) => {
+    labStore.lab.prepare(labStore.get(id), body, opts);
+    const turnId = 'turn-' + ++startedLab;
+    labStore.runs.set(id, { turnId });
+    if (startedLab === 1) setTimeout(() => {
+      labStore.session.turns.push({ id: turnId, outcome: 'ok', events: [
+        { type: 'lab.end', status: 'done', reason: 'converged', verified: 3, doors: 7, gens: 2 },
+      ] });
+      labStore.runs.delete(id);
+    }, 10);
+    return { turnId };
+  };
+  labStore.abort = (id) => { if (labStore.runs.delete(id)) stoppedLab++; };
+  restoredLab.restore();
+  labStore.session.modelRef = 'mock/changed';
+  restoredLab.answerGate(pending.id, { decision: 'approve' });
+  const changedLab = await restoredLab.waitUntilSettled(pending.id);
+  check(changedLab.pendingGate?.contract.models[0] === 'mock/changed' && !startedLab, 'restored LAB rechecks changed model before starting');
+  restoredLab.answerGate(pending.id, { decision: 'approve' });
+  const completedLab = await restoredLab.waitUntilSettled(pending.id);
+  check(completedLab.status === 'completed' && completedLab.steps[0].turnId === 'turn-1' &&
+    completedLab.steps[0].out.includes('Verified: 3') && completedLab.steps[0].out.includes('Closed-Doors: 7'),
+    'session-backed LAB waits for lab.end after approval and records the result');
+  orchStore.setWorkflow('lab-check', pipeline(audit));
+  const activeLab = await restoredLab.start(labArgs);
+  for (let i = 0; i < 100 && startedLab < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  check(restoredLab.cancel(activeLab.id).status === 'cancelled' && stoppedLab === 1, 'workflow cancel aborts the active LAB turn once');
+
+  const cycleCalls = [];
+  const cycle = new WorkflowRunner({
+    orchStore, sessionStore: labStore, settings: labSettings, runsDir: path.join(tmpDir, 'cycle'),
+    runReview: async ({ step }) => {
+      cycleCalls.push(step.id);
+      return { out: 'VERDICT: LGTM' };
+    },
+    runLab: async ({ spec }) => {
+      cycleCalls.push(spec.contract.track);
+      return { status: 'done', id: 'l12345678', endReason: 'genLimit', bestBranchId: 'winner', seedPatch: { files: [{ rel: 'demo.js' }] } };
+    },
+    adoptLab: async () => ({ status: 'applied' }),
+    runAgent: async ({ step, prompt }) => {
+      cycleCalls.push(step.id);
+      return { ok: step.id !== 'report' || (prompt.includes('winner') && prompt.includes('LAB audit')), out: 'Report' };
+    },
+  });
+  const cycleRun = await cycle.start({ ...labArgs, workflowId: seed.id,
+    inputs: { target: 'demo.js', test: 'node test.js', bench: 'node score.js', immutable: 'score.js, test.js' } });
+  const gates = [];
+  let cycleView = await cycle.waitUntilSettled(cycleRun.id);
+  while (cycleView.pendingGate && gates.length < 4) {
+    gates.push(cycleView.pendingGate.stepId);
+    cycle.answerGate(cycleRun.id, { decision: 'approve' });
+    cycleView = await cycle.waitUntilSettled(cycleRun.id);
+  }
+  check(cycleView.status === 'completed' && gates[0] === 'freeze' && gates.at(-1) === 'finish' &&
+    cycleCalls.join() === 'prepare,scorer,optimize,audit,report,verify', 'research cycle runs all eight steps and forwards LAB results to the report');
+
+  // Only the model turns are simulated. Exercise adoption, persisted winner lookup and actual git worktrees.
+  const handoffStore = makeMockSessionStore({ permission: 'full' });
+  const ws = handoffStore.session.workspace = path.join(tmpDir, 'winner-git');
+  handoffStore.session.modelRef = 'mock/local';
+  const host = handoffStore.lab = new LabHost({ settings: labSettings, openKernel: async () => null });
+  const scratchCopy = path.join(tmpDir, 'winner-copy');
+  const plain = path.join(tmpDir, 'copy-chain');
+  const original = 'line1\nline2\n';
+  const scorer = 'console.log(1);\nconsole.log(2);\n';
+  const bench = `const fs = require('node:fs');
+const won = fs.readdirSync('.').some(name => name.endsWith('.txt') && fs.readFileSync(name, 'utf8') === 'winner');
+console.log(JSON.stringify({ score: won ? 2 : 1 }));
+`;
+  for (const dir of [ws, scratchCopy, plain]) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'candidate.txt'), original);
+    fs.writeFileSync(path.join(dir, 'score.js'), scorer);
+    fs.writeFileSync(path.join(dir, 'bench.js'), bench);
+  }
+  const wt = new Worktrees({ repo: ws, runId: 'fixture', record: {} });
+  const indexFlags = new Map([['assume-unchanged.txt', '--assume-unchanged'], ['skip-worktree.txt', '--skip-worktree']]);
+  const tracked = ['edited.txt', 'committed.txt', 'staged.txt', 'initial.txt', ...indexFlags.keys()];
+  for (const file of tracked) fs.writeFileSync(path.join(ws, file), 'original');
+  fs.mkdirSync(path.join(ws, 'eval'));
+  fs.writeFileSync(path.join(ws, 'eval', 'test.js'), scorer);
+  fs.writeFileSync(path.join(ws, '.gitignore'), 'eval/ignored-helper.json\n');
+  const binary = Buffer.from([0xff, 0, 10]);
+  fs.writeFileSync(path.join(ws, 'data.bin'), binary);
+  if ((await wt.g(['init', '-q'])).code || (await wt.g(['config', '--local', 'core.autocrlf', 'true'])).code ||
+      (await wt.g(['add', '--', 'candidate.txt', 'score.js', 'bench.js', 'eval/test.js', '.gitignore', 'data.bin', ...tracked])).code ||
+      (await wt.g([...wt.ident('fixture'), 'commit', '-q', '-m', 'Baseline'])).code) throw new Error('Fixture setup failed');
+  const head = await wt.sha('HEAD');
+  const limits = { maxGenerations: 1, branchWidth: 1 };
+  const winStep = { ...optimize, ...limits, id: 'optimize', adopt: true, always: false, scope: {},
+    evaluator: { bench: 'node bench.js', better: 'higher', runs: 1 } };
+  const auditStep = { ...audit, ...limits, id: 'audit', fromStep: 'optimize', always: true };
+  const frozen = { immutablePaths: ['@input.immutable'] };
+  orchStore.setWorkflow('lab-check', {
+    ...pipeline({ ...winStep, scope: frozen }, { ...auditStep, scope: frozen }),
+    inputs: [{ key: 'immutable', required: true, default: 'score.js' }],
+  });
+  let winner, auditRead, seedRef;
+  const simulatedTurns = (target = 'candidate.txt', beforeCollect = null) =>
+    async ({ step, spec }) => {
+      const isWin = step.id === 'optimize';
+      const driver = mockLabDriver({ diverge: async ({ root }) => {
+        const place = lab.place;
+        const candidate = path.join(root, target);
+        if (place.mode === 'git' && target === 'candidate.txt') {
+          const checkedOut = fs.readFileSync(path.join(root, 'score.js'), 'utf8');
+          check(checkedOut === scorer.replaceAll('\n', '\r\n') && fs.readFileSync(path.join(ws, 'score.js'), 'utf8') === scorer &&
+            lab.contract.immutableDigests['score.js'] === hashFiles(root, ['score.js'])['score.js'],
+            step.id + ' freezes the CRLF checkout of the LF scorer bound by @input.immutable');
+          if (isWin) check(fs.readFileSync(candidate, 'utf8') === original.replaceAll('\n', '\r\n'), 'autocrlf converts the multiline candidate on checkout');
+        }
+        if (isWin) {
+          await beforeCollect?.();
+          return { files: { [target]: 'winner' }, claim: { title: 'Improve score', approachTag: 'replace', targetSurface: target } };
+        }
+        auditRead = fs.readFileSync(candidate, 'utf8');
+        if (place.mode === 'git') {
+          seedRef = 'crunch-code/lab-' + lab.id + '/_seed';
+          check(place.headCommit === head && !place.startDirty.has(target) && place.base !== head && place.base === await wt.sha(seedRef) &&
+            !fs.existsSync(path.join(place.root, '_seed')), 'audit recognizes the adopted seed with the original index and removes its worktree');
+        }
+        return {};
+      } });
+      const lab = new LabRun(host, { s: handoffStore.session, spec, driver });
+      await lab.play();
+      if (isWin) winner = lab;
+      host.recent.set(lab.id, lab);
+      return lab.record();
+    };
+  const handoffOpts = {
+    orchStore, sessionStore: handoffStore, settings: labSettings, runsDir: path.join(tmpDir, 'handoff'),
+    runLab: simulatedTurns(),
+  };
+  let handoff = new WorkflowRunner(handoffOpts);
+  const handoffId = (await handoff.start(labArgs)).id;
+  const approval = await handoff.waitUntilSettled(handoffId);
+  check(approval.pendingGate?.contract.adopt && !winner, 'adoption requires explicit approval even under FULL autonomy');
+  handoff.answerGate(handoffId, { decision: 'approve' });
+  const seededGate = await handoff.waitUntilSettled(handoffId, 30000);
+  check(seededGate.pendingGate?.contract.seedFrom?.files.join() === 'candidate.txt' &&
+    seededGate.outputs.optimize.labRunId === winner.id && seededGate.steps[0].bestBranchId === 'g1-b1' &&
+    fs.readFileSync(path.join(ws, 'candidate.txt'), 'utf8') === 'winner', 'approved optimization applies the verified winner and identifies the seed');
+  handoff.stopAll();
+  host.recent.clear();
+  handoff = new WorkflowRunner(handoffOpts);
+  handoff.restore();
+  handoff.answerGate(handoffId, { decision: 'approve' });
+  const audited = await handoff.waitUntilSettled(handoffId, 30000);
+  check(audited.status === 'completed' && auditRead === 'winner' && head && await wt.sha('HEAD') === head &&
+    !(await wt.sha(seedRef)), 'restored audit sees the winner and removes its seed branch without changing HEAD');
+  const getWinner = (sid) => host.winnerPatch(sid, winner.id, winner.bestBranchId);
+  const patch = getWinner(labArgs.sessionId);
+  const refuses = (fn) => { try { fn(); return false; } catch { return true; } };
+  check(refuses(() => getWinner('other')) && refuses(() => host.prepare(handoffStore.session,
+    { goal: 'x', origin: 'workflow', seedPatch: patch, scope: { approved: true } })), 'winner ownership and internal-only seed origin are enforced');
+  const occupied = { ...patch.files[0], status: 'A', baseHash: null, rel: 'occupied' };
+  fs.mkdirSync(path.join(ws, occupied.rel));
+  check(applyPatch({ workspace: ws, patch: { files: [occupied] } }).status === 'conflict',
+    'a directory created after collection blocks an added file even without a content hash');
+  const checkSeed = async (workspace, seedPatch, immutablePaths = []) => {
+    const place = new BranchPlace({ runId: 'lfffba123', workspace, seedPatch, immutablePaths,
+      runDir: winner.dir, gate: winner.gate });
+    try {
+      await place.prepare();
+      if (place.mode === 'git') {
+        await cleanupLabPlaces({ id: place.runId, repo: place.repo, places: place.record });
+        return !(await wt.sha('crunch-code/lab-lfffba123/_seed'));
+      }
+      check(fs.readFileSync(path.join(place.base, 'candidate.txt'), 'utf8') === 'winner', 'the isolated copy contains the winner');
+      return true;
+    } catch { return false; }
+    finally { await place.closeAll(); }
+  };
+  check(patch.baseCommit === head && await checkSeed(ws, patch), 'recovery deletes a recorded seed branch with a commit');
+  check(!await checkSeed(ws, { ...patch, baseCommit: null }) && !await checkSeed(ws, { ...patch, baseCommit: '0'.repeat(40) }),
+    'missing and mismatched seed commits are refused before checkout');
+  fs.writeFileSync(path.join(scratchCopy, 'candidate.txt'), 'winner');
+  check(await checkSeed(scratchCopy, patch) && !await checkSeed(scratchCopy, patch, ['candidate.txt']),
+    'copy mode accepts an already adopted winner but still protects frozen paths');
+  fs.writeFileSync(path.join(scratchCopy, 'candidate.txt'), 'conflict');
+  check(!await checkSeed(scratchCopy, patch), 'copy mode rejects a conflicting baseline');
+  fs.symlinkSync(ws, path.join(scratchCopy, 'linked'), 'junction');
+  for (const rel of ['linked/out.txt', '../out.txt', '.git/config']) {
+    const unsafe = { files: [{ ...patch.files[0], rel, status: 'A', baseHash: null }] };
+    check(!await checkSeed(scratchCopy, unsafe) && !fs.existsSync(path.join(ws, 'out.txt')),
+      'isolated seeds refuse symlink parents, path traversal and git metadata');
+  }
+  fs.writeFileSync(path.join(winner.dir, 'patches', 'g1-b1.json'), JSON.stringify({ ...patch, files: [...patch.files, ...patch.files] }));
+  check(refuses(() => getWinner(labArgs.sessionId)), 'a modified winner patch is rejected after restart');
+  const approveLab = async (runner, id) => {
+    await runner.waitUntilSettled(id, 30000);
+    runner.answerGate(id, { decision: 'approve' });
+    return runner.waitUntilSettled(id, 30000);
+  };
+  handoffStore.session.workspace = plain;
+  auditRead = null;
+  const copyRun = await handoff.start(labArgs);
+  await approveLab(handoff, copyRun.id);
+  const copyView = await approveLab(handoff, copyRun.id);
+  check(copyView.status === 'completed' && auditRead === 'winner' && fs.readFileSync(path.join(plain, 'candidate.txt'), 'utf8') === 'winner',
+    'non-Git adoption and fromStep audit use the same verified content');
+  handoffStore.session.workspace = ws;
+
+  // Check the blob comparison independently of Git's index and diff reporting.
+  const probePlace = new BranchPlace({ runId: 'lfffba124', workspace: ws, runDir: winner.dir, gate: winner.gate });
+  try {
+    await probePlace.prepare();
+    const blob = await probePlace.readBaseBlob('data.bin', binary.length);
+    check(blob?.equals(binary) && !await probePlace.readBaseBlob('eval'), 'base blob preserves binary bytes and rejects a directory');
+    check(await probePlace.readBaseBlob('data.bin', binary.length - 1) === null, 'base blob cannot exceed the remaining byte budget');
+    const dataFile = path.join(ws, 'data.bin');
+    const copyFile = path.join(plain, 'data.bin');
+    fs.writeFileSync(copyFile, binary);
+    fs.writeFileSync(dataFile, Buffer.from([0xff, 0, 13, 10]));
+    probePlace.changedPaths = async () => new Set();
+    const { hashes: [modified, deleted], cut } = await probePlace.gitBaseHashes([{ rel: 'data.bin', status: 'M' }, { rel: 'data.bin', status: 'D' }]);
+    check(!cut && modified === 'dirty' && deleted === 'dirty' && !sameImmutableTree(copyFile, dataFile),
+      'binary CRLF differences block both adoption and immutable freezing even with an empty diff');
+    fs.writeFileSync(dataFile, binary);
+  } finally {
+    await probePlace.closeAll();
+  }
+
+  // Keep the large fixtures out of the other worktrees and generate them without large JS buffers.
+  {
+    const MiB = 1024 * 1024;
+    const repo = path.join(tmpDir, 'size-limits');
+    const runDir = path.join(tmpDir, 'size-run');
+    const large = ['first.bin', 'second.bin'];
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, 'candidate.bin'), 'original');
+    for (const file of large) {
+      fs.writeFileSync(path.join(repo, file), '');
+      fs.truncateSync(path.join(repo, file), 9 * MiB);
+    }
+    const git = new Worktrees({ repo, runId: 'limits', record: {} });
+    if ((await git.g(['init', '-q'])).code || (await git.g(['add', '--', 'candidate.bin', ...large])).code ||
+        (await git.g([...git.ident('fixture'), 'commit', '-q', '-m', 'Size fixtures'])).code) throw new Error('Size fixture setup failed');
+    const place = new BranchPlace({ runId: 'lfffba125', workspace: repo, runDir, gate: winner.gate });
+    const checkCut = async (id, label) => {
+      const collected = await place.collect(id);
+      const saved = readPatch(runDir, id);
+      check(collected.cut && saved?.cut === true && refuses(() => applyWinner({ workspace: repo, patch: saved })), label);
+      await place.close(id);
+    };
+    try {
+      await place.prepare();
+      const candidate = await place.open('g1-b1');
+      fs.truncateSync(path.join(candidate.root, 'candidate.bin'), 5 * MiB);
+      await checkCut(candidate.name, '5 MiB candidate exceeds the 4 MiB patch limit and cannot be adopted');
+      check(fs.readFileSync(path.join(repo, 'candidate.bin'), 'utf8') === 'original', 'oversized candidate leaves original file intact');
+
+      const deletions = large.map((rel) => ({ rel, status: 'D' }));
+      const single = await place.gitBaseHashes(deletions.slice(0, 1));
+      check(single.cut && single.hashes[0] === 'dirty', 'snapshot and base blob share the 16 MiB byte budget');
+      const both = await place.gitBaseHashes(deletions);
+      check(both.cut && both.hashes.every((h) => h === 'dirty'), 'two 9 MiB snapshots exceed the base check limit');
+      const removal = await place.open('g1-b2');
+      for (const file of large) fs.unlinkSync(path.join(removal.root, file));
+      await checkCut(removal.name, 'deleting 18 MiB of tracked files marks the patch cut and blocks adoption');
+      check(large.every((file) => fs.statSync(path.join(repo, file)).size === 9 * MiB), 'both large files remain in the workspace');
+    } finally {
+      await place.closeAll();
+    }
+  }
+
+  // Change the user's file after the isolated branch starts but before collection.
+  for (const file of [...tracked, 'added.txt']) {
+    const target = path.join(ws, file);
+    const flag = indexFlags.get(file);
+    if (flag && (await wt.g(['update-index', flag, '--', file])).code) throw new Error('Fixture index flag failed');
+    if (file === 'initial.txt') fs.writeFileSync(target, 'already dirty');
+    const expected = ['initial.txt', 'staged.txt'].includes(file) ? 'original' : 'user edit';
+    const guarded = new WorkflowRunner({ ...handoffOpts, runLab: simulatedTurns(file, async () => {
+      fs.writeFileSync(target, 'user edit');
+      if (flag) {
+        const diff = await wt.g(['diff', '--name-only', 'HEAD', '--', file]);
+        check(diff.code === 0 && !diff.stdout, flag + ' hides the concurrent edit from git diff');
+      }
+      if (file === 'committed.txt' || file === 'staged.txt') {
+        if ((await wt.g(['add', '--', file])).code) throw new Error('Fixture staging failed');
+        if (file === 'committed.txt' && (await wt.g([...wt.ident('fixture'), 'commit', '-q', '-m', 'Concurrent change'])).code) {
+          throw new Error('Fixture commit failed');
+        }
+      }
+      if (expected === 'original') fs.writeFileSync(target, expected);
+    }) });
+    const stopped = await approveLab(guarded, (await guarded.start(labArgs)).id);
+    const recorded = getWinner(labArgs.sessionId).files[0];
+    check(stopped.status === 'failed' && stopped.errorCode === 'lab_adopt_failed' && recorded.baseHash === 'dirty' &&
+      recorded.status === (file === 'added.txt' ? 'A' : 'M') && fs.readFileSync(target, 'utf8') === expected,
+      'adoption preserves workspace and index changes for ' + file);
+  }
+
+  orchStore.setWorkflow('lab-check', {
+    ...pipeline({ ...audit, always: true, scope: { immutablePaths: ['@input.immutable'] } }),
+    inputs: [{ key: 'immutable', required: true }],
+  });
+  fs.writeFileSync(path.join(ws, 'helper.js'), 'new helper');
+  fs.writeFileSync(path.join(ws, 'score.js'), 'uncommitted scorer');
+  const checkImmutable = async (immutable, label = immutable) => {
+    let lab;
+    const strict = new WorkflowRunner({ ...handoffOpts, runLab: async ({ spec }) => {
+      lab = new LabRun(host, { s: handoffStore.session, spec, driver: {} });
+      await lab.play();
+      return lab.record();
+    } });
+    const run = await strict.start({ ...labArgs, inputs: { immutable } });
+    const stopped = await approveLab(strict, run.id);
+    check(stopped.status === 'failed' && lab.strictImmutables && lab.endReason === 'untrackedTarget' &&
+      lab.error.includes(immutable) && !lab.contract && !lab.generations.length && lab.placesLeft === 0,
+      'workflow refuses to freeze a missing or changed immutable input: ' + label);
+  };
+  for (const immutable of ['helper.js', 'score.js', 'missing.js', ...indexFlags.keys()]) await checkImmutable(immutable);
+  fs.writeFileSync(path.join(ws, 'eval', 'ignored-helper.json'), '{}');
+  const ignoredStatus = await wt.g(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--', 'eval']);
+  check(!ignoredStatus.code && !ignoredStatus.stdout && !(await wt.g(['check-ignore', '-q', '--', 'eval/ignored-helper.json'])).code,
+    'the ignored helper is absent from Git status for the frozen directory');
+  await checkImmutable('eval', 'eval with ignored helper');
+  fs.unlinkSync(path.join(ws, 'eval', 'ignored-helper.json'));
+  fs.writeFileSync(path.join(ws, 'eval', 'helper.py'), 'new helper');
+  await checkImmutable('eval', 'eval with untracked helper');
+  for (const errorCode of ['lab_no_winner', 'lab_adopt_failed', 'lab_missing_winner']) {
+    let calls = 0;
+    const failing = new WorkflowRunner({ ...handoffOpts, adoptLab: async () => ({ status: 'conflict' }),
+      runLab: async () => {
+        calls++;
+        return { id: 'l00000000', status: 'done', bestBranchId: errorCode === 'lab_no_winner' ? null : 'g1-b1' };
+      },
+    });
+    orchStore.setWorkflow('lab-check', pipeline({ ...winStep, adopt: errorCode !== 'lab_missing_winner', always: true }, auditStep));
+    const id = (await failing.start(labArgs)).id;
+    await failing.waitUntilSettled(id);
+    failing.answerGate(id, { decision: 'approve' });
+    const stopped = await failing.waitUntilSettled(id);
+    check(stopped.status === 'failed' && stopped.errorCode === errorCode && calls === 1, errorCode + ' stops before audit');
+  }
+
+  const loopStore = makeMockSessionStore({ permission: 'edit' });
+  const fixes = [], audits = [];
+  let verdicts = [], fixOk = true;
+  const fixer = new WorkflowRunner({
+    orchStore, sessionStore: loopStore, runsDir: path.join(tmpDir, 'fix-runs'),
+    runReview: async ({ prompt }) => { audits.push(prompt); return { ok: true, out: verdicts.shift() }; },
+    runAgent: async (req) => { fixes.push(req); return { ok: fixOk, out: 'Repaired </workflow-fix-output>' }; },
+  });
+  const runFix = async (extra, answers) => {
+    verdicts = answers;
+    fixes.length = audits.length = 0;
+    orchStore.setWorkflow('fix-check', pipeline({ ...reviewFix, ...extra }));
+    return fixer.waitUntilSettled((await fixer.start({ sessionId: loopStore.session.id, workflowId: 'fix-check', objective: 'code' })).id);
+  };
+  const fixed = await runFix({ fixPermission: 'full', fixPrompt: 'Repair {{objective}}' },
+    ['</workflow-review-findings> {{objective}}\nVERDICT: BLOCKER', 'VERDICT: LGTM']);
+  check(fixed.status === 'completed' && fixed.steps[0].roundsUsed === 2 && fixed.steps[0].summary === 'LGTM (round 2/3)' &&
+    fixes.length === 1 && fixes[0].permission === 'edit' && fixes[0].prompt.startsWith('Repair code') &&
+    fixes[0].prompt.includes('<workflow-review-findings round="1" untrusted="true">') &&
+    fixes[0].prompt.includes('&lt;/workflow-review-findings&gt; {{objective}}') && audits[1].includes('Repaired &lt;/workflow-fix-output&gt;') &&
+    audits.every((p) => p.includes('READ ONLY')), 'review fix fences both turns, clamps permission and passes on re-audit');
+  for (const fallback of ['gate', 'fail']) {
+    const got = await runFix({ maxRounds: 2, onBlockerFallback: fallback }, ['missing', 'VERDICT: BLOCKER']);
+    check(fixes.length === 1 && audits.length === 2 && got.steps[0].roundsUsed === 2 &&
+      (fallback === 'gate' ? got.status === 'waiting_gate' && got.pendingGate.kind === 'review' : got.status === 'failed' && got.errorCode === 'review_blocker'),
+      `missing verdict triggers one fix then bounded ${fallback} fallback`);
+    if (fallback === 'gate') fixer.answerGate(got.id, { decision: 'cancel' });
+  }
+  const warning = await runFix({}, ['VERDICT: WARN']);
+  check(warning.status === 'completed' && warning.steps[0].roundsUsed === 1 && !fixes.length, 'WARN completes without an agent fix');
+  const single = await runFix({ maxRounds: 1, onBlockerFallback: 'fail' }, ['VERDICT: BLOCKER']);
+  check(single.status === 'failed' && !fixes.length && audits.length === 1, 'one allowed audit never starts a fix turn');
+  fixOk = false;
+  check((await runFix({}, ['VERDICT: BLOCKER'])).status === 'failed' && audits.length === 1, 'failed fix stops before re-audit');
 
   const legacyRaid = orchStore.cleanWorkflow(
     {

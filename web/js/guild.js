@@ -247,7 +247,8 @@ export class Guild {
     if (k === 'models') return '/api/models';
     if (k === 'kernel') return '/api/kernel';
     if (k === 'roster') return `${API}/roster${s.id ? `?session=${encodeURIComponent(s.id)}` : ''}`;
-    if (k === 'workflows') return `${API}/workflows${s.workspace ? `?workspace=${encodeURIComponent(s.workspace)}` : ''}`;
+    // GameMaster's private folder is not a project. ensureWfFolders selects a registered folder after loading.
+    if (k === 'workflows') return `${API}/workflows${s.workspace && s.kind !== 'gm' ? `?workspace=${encodeURIComponent(s.workspace)}` : ''}`;
     return `${API}/${k}`;
   }
 
