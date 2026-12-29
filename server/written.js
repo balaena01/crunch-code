@@ -42,9 +42,10 @@ export function noteWrite(abs, { scope = '', by = 'app', at = Date.now() } = {})
   if (!abs) return;
   prune(at);
   const k = keyOf(abs);
-  const list = byKey.get(k) || [];
+  const cut = Math.min(at - RECENT_MS, keepFrom - 5000);
+  const list = (byKey.get(k) || []).filter((w) => w.at >= cut);
   list.push({ at, by, scope });
-  if (list.length > 8) list.shift();
+  if (list.length > 64) list.shift();
   byKey.set(k, list);
 }
 // a folder written whole (removed, renamed, copied): every file below it counts as written

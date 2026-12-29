@@ -682,8 +682,7 @@ function timedDataFiles() {
 
 // what a command changed in the data folder between start and end → [{ rel, abs, status, from, to, kind, owner?, pl? }]
 // before: the copies of skills/ and gamemaster/ from before it ran (none for background work: their changes are then
-// seen by the watcher only). names: timedDataFiles() when it started (a file of them gone now was deleted; none for
-// background work)
+// seen by the watcher only). names: timedDataFiles() at the start of this window or background interval.
 async function outsideChanges({ scope, start, end, before = null, names = null }) {
   await syncRustDataEvents(start - 200);
   const watchActive = !!watcher || rustWatchId !== null;
@@ -702,6 +701,7 @@ async function outsideChanges({ scope, start, end, before = null, names = null }
     }
   }
   const seen = new Set();
+  const beforeSet = names ? new Set(names) : null;
   // one file: changed inside the window? since: the oldest content time that counts (start - 1000 after an event: the
   // file system's time can be a little older than the event; start - 200 for a file looked at by its time alone)
   const consider = (rel, since) => {
@@ -721,7 +721,8 @@ async function outsideChanges({ scope, start, end, before = null, names = null }
     // a file counts only when it was written (its content's time) or made inside the window, or is gone. The time is
     // the file system's, so this needs no copy and never reads the file (a key file stays unread)
     if (st && st.mtimeMs < since && st.birthtimeMs < since) return;
-    const isNew = !!st && st.birthtimeMs >= since;
+    // Replacing an existing file by rename can give it a new creation time on Windows.
+    const isNew = !!st && !(beforeSet && beforeSet.has(rel)) && st.birthtimeMs >= since;
     out.push({ rel, abs, status: !st ? 'D' : isNew ? 'A' : 'M', from: isNew ? { absent: true } : { unknown: true }, to: st ? {} : { absent: true }, kind: place.kind, owner: place.owner });
   };
   if (watchActive) for (const e of dataEvents) if (e.at >= start - 200) consider(e.rel, start - 1000);
@@ -734,7 +735,10 @@ async function outsideChanges({ scope, start, end, before = null, names = null }
   }
   // not the command's: the app's own write or an edit tool's (server/written.js), another session's scratch while its
   // turn ran, GameMaster's folder while GameMaster's turn ran
-  return out.filter((c) => !writtenBy(c.abs, start - 1500, end + 1000) && !(c.kind === 'scratch' && ranBetween({ scope: c.owner }, start, end)) && !(c.kind === 'gamemaster' && ranBetween({ kind: 'gm' }, start, end)));
+  const lookEnd = Math.max(end, Date.now());
+  return out.filter((c) => !writtenBy(c.abs, start - 1500, lookEnd + 1000) &&
+    !(c.kind === 'scratch' && ranBetween({ scope: c.owner }, start, lookEnd)) &&
+    !(c.kind === 'gamemaster' && ranBetween({ kind: 'gm' }, start, lookEnd)));
 }
 
 // a key file the guard could not put back: what the user does to set it right, by the screen that does it (the LOG's
@@ -759,26 +763,34 @@ export function keyFixOf(dataRel) {
 
 // one change in the data folder put back → { ok, how }: a copy of skills/ or gamemaster/, a new file to the trash, a
 // file the app keeps in memory written again (server/written.js onRestore)
-async function restoreOutside(c, trash) {
+export async function restoreOutside(c, trash) {
   if (c.pl) return restoreChange(c.pl, c, { trash });
-  if (c.from && c.from.absent) return restoreChange(null, { ...c, rel: `data/${c.rel}` }, { trash });
   const fn = restorerFor(c.abs);
-  if (!fn) return { ok: false, how: 'none' };
-  try {
-    noteWrite(c.abs, { by: 'app' });
-    const ok = await fn(c.abs);
-    return { ok: ok !== false && fs.existsSync(c.abs), how: 'app' };
-  } catch (err) {
-    return { ok: false, how: 'none', error: String((err && err.message) || err).slice(0, 200) };
+  if (fn) {
+    try {
+      noteWrite(c.abs, { by: 'app' });
+      const ok = await fn(c.abs);
+      if (ok !== false) return fs.existsSync(c.abs) ? { ok: true, how: 'app' } : { ok: false, how: 'none' };
+    } catch (err) {
+      return { ok: false, how: 'none', error: String((err && err.message) || err).slice(0, 200) };
+    }
   }
+  if (c.from && c.from.absent) return restoreChange(null, { ...c, rel: `data/${c.rel}` }, { trash });
+  return { ok: false, how: 'none' };
 }
 
 // windows: open ones, and the ones that ended in the last minutes (for overlaps and background work)
 const openWins = new Set();
+const openBgs = new Set();
 const closedWins = [];
 // the app's writes stay known from the start of the oldest open window on (server/written.js): a window longer than
 // their 10 minutes still leaves the app's write of its first minutes out
-const holdWrites = () => keepWritesFrom(openWins.size ? Math.min(...[...openWins].map((w) => w.start)) : null);
+function holdWrites() {
+  let oldest = Infinity;
+  for (const w of openWins) oldest = Math.min(oldest, w.start);
+  for (const b of openBgs) oldest = Math.min(oldest, b.since);
+  keepWritesFrom(oldest);
+}
 export const outcomeStats = { windows: 0, skippedRead: 0, off: 0, snapshots: 0, snapMs: 0, maxSnapMs: 0, changed: 0, restored: 0 };
 const countSnap = (s) => {
   if (!s) return;
@@ -810,7 +822,7 @@ export const watchedSession = (s, model) => !!s && s.kind !== 'gm' && !!model &&
 export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askChanged = null, readsOnly = () => false, onLater = null, patrolMs = 30000 }) {
   startDataWatch(); // (once per process: the data folder's watcher)
   const wins = new Map(); // tool call id → window
-  const bg = new Map(); // tool call id → { since, snap } (a command that goes on in the background)
+  const bg = new Map(); // tool call id → { since, snap, names, ... } for background work
   let patrol = null;
   const trashDir = () => path.join(scratch || path.join(OUTCOME_DIR, 'trash'), 'outcome-trash', new Date().toISOString().replace(/[:.]/g, '-'));
 
@@ -949,7 +961,11 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
       w.changed = new Set(r.changed);
       // a command that goes on in the background: what it changes later is looked at from here (patrol, end)
       if (background) {
-        bg.set(id, { pl: snap ? w.pl : null, since: w.end, snap, tool: w.tool, command: w.command });
+        const b = { pl: snap ? w.pl : null, since: w.end, snap, names: timedDataFiles(), tool: w.tool, command: w.command };
+        openBgs.delete(bg.get(id));
+        bg.set(id, b);
+        openBgs.add(b);
+        holdWrites();
         if (!patrol && patrolMs > 0) {
           patrol = setInterval(() => guard.checkBackground().catch(() => {}), patrolMs);
           if (patrol.unref) patrol.unref();
@@ -967,9 +983,11 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
         const end = Date.now();
         const taken = new Set();
         for (const w of closedWins) if (w.scope === scope && w.id !== id && w.end >= b.since && w.changed) for (const p of w.changed) taken.add(p);
-        const r = await report({ id, tool: b.tool, by: 'background', pl: b.pl, before: b.snap, after: now, start: b.since, end, command: b.command, signal, later: true, taken });
+        const r = await report({ id, tool: b.tool, by: 'background', pl: b.pl, before: b.snap, after: now, start: b.since, end, command: b.command, signal, later: true, taken, names: b.names });
         b.snap = now;
         b.since = end;
+        b.names = timedDataFiles();
+        holdWrites();
         if (r.words && onLater) onLater(r.words.trim());
       }
     },
@@ -984,11 +1002,15 @@ export function outcomeGuard({ scope = '', workspace, scratch = null, emit, askC
     async end({ signal = null } = {}) {
       if (patrol) clearInterval(patrol);
       patrol = null;
-      if (bg.size) await guard.checkBackground({ signal });
-      bg.clear();
-      for (const w of wins.values()) openWins.delete(w);
-      wins.clear();
-      holdWrites();
+      try {
+        if (bg.size) await guard.checkBackground({ signal });
+      } finally {
+        for (const b of bg.values()) openBgs.delete(b);
+        bg.clear();
+        for (const w of wins.values()) openWins.delete(w);
+        wins.clear();
+        holdWrites();
+      }
     },
   };
   return guard;

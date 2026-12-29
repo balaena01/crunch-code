@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { placeOf, snapshot, changesBetween, diffOf, restoreChange, outcomeGuard, outcomeStats, noteWrite, dataWatchOn, keyFixOf, watchedSession } from '../../server/outcome.js';
+import { placeOf, snapshot, changesBetween, diffOf, restoreChange, restoreOutside, outcomeGuard, outcomeStats, noteWrite, dataWatchOn, keyFixOf, watchedSession } from '../../server/outcome.js';
 import { turnGuard } from '../../server/harness/turn-guard.js';
 import { askChanged, answerApproval, setWorkspaceOf, readsOnlyCommand, writesNothingCommand, requestApproval, checkProhibited } from '../../server/approvals.js';
 import { noteTurn, onRestore, recordAppWrites, writtenBy, writesKeptFrom } from '../../server/written.js';
@@ -485,7 +485,12 @@ async function dataChecks(check, root) {
   const r7 = await run('ask', 'deny', () => cmd([[D('stats-oc.json'), '{"x":1}']]));
   const f7 = r7.files[shown('stats-oc.json')];
   check(logOnly(r7, f7, 'state') && read(D('stats-oc.json')) === '{"x":1}', `the app's state file changed: in the LOG only, no warning, the file stays (${why(r7)})`);
-  const rs1 = await run('ask', null, () => cmd([[keyFile, '{"oc":"changed after a save"}\n']]));
+  // A command replaces the file with a newly created one. Its name predates the window.
+  const rs1 = await run('ask', null, () => {
+    const tmp = `${keyFile}.command.tmp`;
+    cmd([[tmp, '{"oc":"changed after a save"}\n']]);
+    execFileSync(process.execPath, ['-e', "require('node:fs').renameSync(process.argv[1], process.argv[2])", tmp, keyFile], { windowsHide: true });
+  });
   const fs1 = rs1.files[shown('config.json')];
   check(!rs1.ask && rs1.auto && rs1.auto.reason === 'outcome:keys' && fs1 && fs1.status === 'M' && fs1.restored && read(keyFile) === '{"oc":"before"}\n', `a key file the app saved by renaming a temp file over it, then changed by a command: found and put back without asking (${why(rs1)})`);
   await sleep(1600); // (the guard just put config.json back: the app's own write, which hides a change for 1.5 s)
@@ -569,6 +574,87 @@ async function dataChecks(check, root) {
     const wr = await g.before('ro2', { details: await cmdDetails(`ls -la ${fwd(D('sessions'))} > ${fwd(D('sessions', 'list.txt'))}`, repo) });
     await g.end();
     check(ro === null && wr !== null, `a command that only reads gets no window, also when it names the data folder ("cat …; ls -la <data>/sessions | grep …"); one that writes there gets one (${ro === null}, ${wr !== null})`);
+  }
+  const saveConfig = (value) => {
+    const temp = `${keyFile}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify({ oc: value }));
+    fs.renameSync(temp, keyFile);
+  };
+  // Even if a replacement was classified as new, the in-memory copy takes priority.
+  {
+    const trash = D('outcome', 'trash', 'oc-rename');
+    saveConfig('replacement');
+    const added = (rel) => ({ rel, abs: D(rel), status: 'A', from: { absent: true } });
+    const restored = await restoreOutside(added('config.json'), trash);
+    check(restored.ok && restored.how === 'app' && read(keyFile) === '{"oc":"before"}\n' &&
+      !fs.existsSync(path.join(trash, 'data', 'config.json')), 'a replacement marked new is restored from memory without trashing config.json');
+    const rel = 'sessions/oc-unknown.json';
+    let declined = false;
+    onRestore(D('sessions'), (abs) => {
+      declined = abs === D(rel);
+      return false;
+    }, { prefix: true });
+    fs.writeFileSync(D(rel), '{}');
+    const moved = await restoreOutside(added(rel), trash);
+    check(declined && moved.ok && moved.how === 'trash' && !fs.existsSync(D(rel)) &&
+      read(path.join(trash, 'data', rel)) === '{}', 'a prefix restorer can decline an unknown new file for trash');
+  }
+  // Let earlier writes leave the 1.5 second margin. Save during the data scan, after the command ended.
+  await sleep(1600);
+  {
+    const events = [];
+    let warnings = 0;
+    const g = outcomeGuard({ scope, workspace: repo, patrolMs: 0, emit: (e) => events.push(e),
+      askChanged: ({ paths }) => { warnings++; return { decision: 'restore', paths }; } });
+    const w = await g.before('late-save');
+    const stat = fs.statSync;
+    const now = Date.now;
+    let savedAt = 0;
+    try {
+      fs.statSync = (file, ...args) => {
+        if (file === keyFile && w.end && !savedAt) {
+          savedAt = w.end + 1300;
+          Date.now = () => savedAt;
+          saveConfig('late');
+        }
+        return stat(file, ...args);
+      };
+      await g.after('late-save');
+    } finally {
+      fs.statSync = stat;
+      Date.now = now;
+      await g.end();
+    }
+    check(savedAt > w.end + 1200 && !warnings && !events.some((e) => e.files?.some((f) => f.dataRel === 'config.json')) &&
+      read(keyFile) === '{"oc":"late"}', 'an app rename during comparison 1.3 seconds after command end produces no warning');
+  }
+  {
+    const events = [];
+    let warnings = 0;
+    const g = outcomeGuard({ scope, workspace: repo, patrolMs: 0, emit: (e) => events.push(e),
+      askChanged: ({ paths }) => { warnings++; return { decision: 'restore', paths }; } });
+    await sleep(2900); // let the simulated future write leave the 1.5 second margin too
+    const w = await g.before('bg-save', { background: true });
+    await g.after('bg-save');
+    const held = writesKeptFrom() === w.end;
+    saveConfig('background');
+    await sleep(30); // the next interval must start on a later Windows clock tick
+    noteWrite(D('scratch', scope, 'prune'), { at: w.end + 12 * 60000 });
+    const kept = !!writtenBy(keyFile, w.end, Date.now());
+    await g.checkBackground();
+    const advanced = writesKeptFrom() > w.end;
+    await g.end();
+    check(held && kept && advanced && writesKeptFrom() === Infinity,
+      `background history survives pruning and advances (held ${held}, kept ${kept}, advanced ${advanced}, freed ${writesKeptFrom() === Infinity})`);
+    check(!warnings &&
+      !events.some((e) => e.files?.some((f) => f.dataRel === 'config.json')) && read(keyFile) === '{"oc":"background"}',
+      `background monitoring excludes the app rename (warnings ${warnings})`);
+    const busy = D('scratch', scope, 'busy');
+    const at = Date.now();
+    for (let i = 0; i <= 64; i++) noteWrite(busy, { at: at + i });
+    check(!writtenBy(busy, at, at) && writtenBy(busy, at + 1, at + 1), 'a frequently saved file keeps its last 64 writes');
+    noteWrite(busy, { at: at + 11 * 60000 });
+    check(!writtenBy(busy, at, at + 64), 'expired writes are removed even between global pruning passes');
   }
   // a window longer than 10 minutes: the app's write of its first minutes is still the app's (written.js keeps the
   // writes from the start of the oldest open window on); once it closes, the old writes go
