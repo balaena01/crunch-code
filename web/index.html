@@ -38,6 +38,7 @@
   <link rel="stylesheet" href="/ultimate.css">
   <link rel="stylesheet" href="/music.css">
   <link rel="stylesheet" href="/monitor.css">
+  <link rel="stylesheet" href="/bookmarks.css">
 </head>
 <body>
   <dialog id="ult-arrival" aria-labelledby="ult-arrival-title" aria-describedby="ult-arrival-status">
@@ -122,7 +123,7 @@
       <!-- open foldables (mobile.js html.is-duo): LOG column (mini top bar, LOG, composer) -->
       <div class="duo-log" id="duo-log"></div>
       <section class="panel log-panel">
-        <div class="panel-title"><span>LOG</span><span class="log-session" id="log-session" hidden></span></div>
+        <div class="panel-title"><span>LOG</span><span class="log-session" id="log-session" hidden></span><button type="button" class="log-bm-btn" id="btn-bookmarks" data-i18n-title="bm.open.title" data-i18n-aria-label="bm.open.aria"><i class="log-bm-ic" aria-hidden="true"></i><em class="log-bm-txt" data-i18n="bm.open.label">Bookmarks</em><b class="log-bm-count" id="bookmarks-count" hidden>0</b></button></div>
         <div class="music-mini" id="music-mini" hidden></div>
         <div id="studio" class="studio" hidden></div>
         <div id="transcript" class="transcript"></div>
@@ -289,6 +290,7 @@
   <div class="modal guild" id="guild" hidden></div>
   <div class="modal usage" id="usage" hidden></div>
   <div class="modal tailnet-modal" id="tailnet" hidden></div>
+  <div class="modal bookmarks" id="bookmarks" hidden></div>
   <aside class="worker-log" id="worker-log" hidden></aside>
 
   <div id="toast" class="toast"></div>

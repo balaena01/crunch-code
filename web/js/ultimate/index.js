@@ -51,6 +51,7 @@ const paths = {
   close:'M5 5L19 19M19 5L5 19',
   pin:'M14 3L21 10L18 11L14 15V19L5 10H9L13 6ZM10 14L3 21',
   draft:'M4 16L16 4L20 8L8 20H4ZM13 7L17 11',
+  bookmark:'M6 3H18V21L12 16L6 21Z',
 };
 const icon = (key) => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[key]}"/></svg>`;
 const label = (key) => t('ult.'+key);
@@ -58,7 +59,7 @@ const button = (key, pic = key) => `<button type="button" class="ult-key" data-a
 const games = ['double','holdem','slot'];
 const playing = view => games.includes(view);
 
-export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions, hub, focusSession, newSession, sessionTools, exit, message, closeViewer, arena, sfx, xboss, focus, openLog }) {
+export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions, hub, focusSession, newSession, sessionTools, openBookmarks, exit, message, closeViewer, arena, sfx, xboss, focus, openLog }) {
   const html = document.documentElement;
   const $ = (id) => document.getElementById(id);
   const stage = document.createElement('div');
@@ -354,7 +355,7 @@ export function mountTavern({ settings, casino, getSession, gm, gmTodo, sessions
   let view = 'desk';
   const navigation=sessionNavigation({
     panel,board,host:find('talk'),hub,getSession,phone,icon,signal:signal.signal,
-    gm,focusSession,newSession,sessions,message,...sessionTools,
+    gm,focusSession,newSession,sessions,openBookmarks,message,...sessionTools,
   });
   function camera() {
     if (document.querySelector('.modal:not([hidden]),#encounter:not([hidden])')) navigation.close();

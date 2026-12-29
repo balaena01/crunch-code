@@ -39,6 +39,7 @@ const PREFIX = {
   'trajectory.js': ['traj.'],
   'computer-use.js': ['cu.'],
   'extensions.js': ['ext.'],
+  'bookmarks.js': ['bm.'],
 };
 const JA = /[぀-ヿ一-鿿]/;
 const problems = [];

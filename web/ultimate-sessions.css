@@ -65,6 +65,9 @@ html[data-tavern] #app .log-panel .panel-title {
 }
 .ult-current[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
 #app .ult-session-head .ult-session-more { width: 42px; flex: none; padding: 0; }
+#app .ult-session-head .ult-bookmarks { position: relative; min-width: 42px; flex: none; padding: 0 8px; gap: 4px; }
+#app .ult-session-head .ult-bookmarks.has-items svg { color: var(--u-amber); fill: color-mix(in srgb, var(--u-amber) 32%, transparent); }
+#app .ult-session-head .ult-bm-count { font: 800 11px/1.2 var(--u-ui); font-style: normal; color: var(--u-amber); font-variant-numeric: tabular-nums; }
 #app :is(.ult-session-head,.ult-rail) .ult-last {
   flex: 0 0 auto; max-width: 35%; background: linear-gradient(120deg,#402d1f,#221d17);
   color: #fff2da; border-color: #b3834e;
@@ -182,6 +185,7 @@ html[data-tavern-phone] #app .log-panel .panel-title { padding: 0 3px 0 9px; gap
 html[data-tavern-phone] #app .ult-session-head button { min-height: 44px; }
 html[data-tavern-phone] #app .ult-session-head .ult-current { font-size: 13px; padding-inline: 4px; border: 0; background: none; }
 html[data-tavern-phone] #app .ult-session-head .ult-session-more { width: 44px; background: none; border: 0; }
+html[data-tavern-phone] #app .ult-session-head .ult-bookmarks { min-width: 44px; padding: 0 6px; background: none; border: 0; }
 html[data-tavern-phone] #app .ult-rail {
   order: 5; height: var(--rail); padding: 2px 4px; gap: 4px; border-bottom: 0; border-top: var(--u-border);
 }

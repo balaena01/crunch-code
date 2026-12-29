@@ -34,7 +34,7 @@ import { t } from './i18n.js';
 import { questionCard } from './question.js';
 import { ic } from './icons.js';
 import { fmtBig } from './theme.js';
-import { kindName, weekRows, rateBar, paintRate } from './gm-review.js';
+import { kindName, weekRows } from './gm-review.js';
 
 const ARM_MS = 800;
 const HOLD_HIGH = 900;
@@ -95,12 +95,10 @@ export class GmCards {
     this.made = 0; // cards made: the order of cards that came at the same time
     // the weekly review of how it tells you (its session's gm.review.card: server/gm/host.js reviewTick): one card
     this.week = null;
-    // a turn drawn to its end in the LOG (web/js/transcript.js finish): its "Useful" / "Noisy" buttons, if it is a turn
-    // of GameMaster's woken by notices that told you something
+    // a turn drawn to its end in the LOG (web/js/transcript.js finish): keep its view for openObservation()
     this.logViews = new WeakMap();
     if (this.transcript) this.transcript.onFinish = (view) => {
       this.logViews.set(view.root, view);
-      this.rateOne(view.root);
     };
   }
 
@@ -246,7 +244,6 @@ export class GmCards {
     if (fresh && !quiet && this.sfx && this.sfx.crossCard) this.sfx.crossCard();
     this.syncLoot({ quiet });
     this.syncWeek({ quiet });
-    this.syncRates();
     // the candidates: read when the chat is drawn (first, or its LOG drawn again)
     if (!this.candsAt || redrawn || [...this.cands.values()].some((c) => !c.root.isConnected)) {
       this.candsAt = Date.now();
@@ -492,47 +489,6 @@ export class GmCards {
     c.stateEl.textContent = how === 'applied' ? t('gmaster.week.done.applied', { kinds: (answered.kinds || []).map(kindName).join(' · ') }) : how === 'kept' ? t('gmaster.week.done.kept') : t('gmaster.week.done.gone');
     c.acts.textContent = '';
     this.fold(c);
-  }
-
-  // ── "Useful" / "Noisy" under its turns woken by notices (docs/internal/gm-always-on.md 6) ──
-  // Its session's gm.review.rates (server/gm/notify.js rates): { turn id: useful | noisy | '' } of its newest woken turns
-  // that told you something. Such a turn in the LOG (a .msg.ai with data-turn: web/js/transcript.js finish) gets the
-  // buttons at its bottom right; the others (its answers to you, an older turn) get none. A press is sent as PATCH
-  // /api/gm { rate: { turn, v } } and kept in its outbox; the weekly review reads it
-  rates() {
-    const g = this.hub.all().find((s) => s.kind === 'gm');
-    const r = g && g.gm && g.gm.review && g.gm.review.rates;
-    return r && typeof r === 'object' ? r : null;
-  }
-
-  syncRates() {
-    const rates = this.rates();
-    if (!rates || !this.transcript || !this.transcript.root) return;
-    for (const m of this.transcript.root.querySelectorAll('.msg.ai[data-turn]')) this.rateOne(m, rates);
-  }
-
-  rateOne(root, rates = this.rates()) {
-    if (!root || !rates || !this.onScreen()) return;
-    const id = root.dataset.turn;
-    if (!id || !Object.prototype.hasOwnProperty.call(rates, id)) return;
-    let bar = root.querySelector(':scope > .gmaster-rate');
-    if (!bar) {
-      bar = rateBar(rates[id], (v) => this.rate(id, v));
-      root.appendChild(bar);
-      return;
-    }
-    // (the server's state, unless a press of this page is on its way)
-    if (bar.dataset.busy !== '1') paintRate(bar, rates[id]);
-  }
-
-  async rate(turnId, v) {
-    try {
-      await api('PATCH', '/api/gm', { rate: { turn: turnId, v } });
-      if (this.sfx && this.sfx.tick) this.sfx.tick();
-    } catch (err) {
-      this.toast(t('gmaster.rate.failed', { error: err.message }));
-      throw err;
-    }
   }
 
   // ── LOOT: a turn of one of its sessions ended while nobody watched it, its loot not collected yet ──

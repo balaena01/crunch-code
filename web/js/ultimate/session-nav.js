@@ -39,7 +39,7 @@ function describe(el,title) {
 }
 
 export function sessionNavigation({ panel, board, host, hub, getSession, phone, icon, signal,
-  groupMenu, gm, focusSession, newSession, sessions, closeSessions, renameSession, closeSession, setSessionGroup, hasDraft, jumpAttention, message }) {
+  groupMenu, gm, focusSession, newSession, sessions, openBookmarks, closeSessions, renameSession, closeSession, setSessionGroup, hasDraft, jumpAttention, message }) {
   const title=panel.querySelector('.panel-title');
   const original=title.querySelector('#log-session');
   const head=node('div','ult-session-head');
@@ -55,6 +55,28 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
   };
   const tabBody='<span class="ult-tab-body"><span class="ult-tab-name"><small></small><b></b></span><span class="ult-tags"></span></span>';
   const current=button('ult-current','sessions','switch',tabBody+icon('down'));
+  const bookmarksBtn=node('button','ult-bookmarks',icon('bookmark')+'<em class="ult-bm-count" hidden></em>');
+  bookmarksBtn.type='button';
+  describe(bookmarksBtn,t('bm.open.title'));
+  const bookmarksBadge=bookmarksBtn.querySelector('.ult-bm-count');
+  const sourceCount=document.getElementById('bookmarks-count');
+  const syncBookmarksBadge=()=>{
+    const n=sourceCount && !sourceCount.hidden ? Number(sourceCount.textContent) || 0 : 0;
+    bookmarksBadge.textContent=n>0?String(n):'';
+    bookmarksBadge.hidden=n<=0;
+    bookmarksBtn.classList.toggle('has-items',n>0);
+  };
+  let bookmarksWatch=null;
+  if (sourceCount) {
+    bookmarksWatch=new MutationObserver(syncBookmarksBadge);
+    bookmarksWatch.observe(sourceCount,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+  }
+  syncBookmarksBadge();
+  bookmarksBtn.addEventListener('click',()=>{
+    close();
+    if (openBookmarks) openBookmarks();
+    else document.getElementById('btn-bookmarks')?.click();
+  });
   const more=button('ult-session-more','more','sessionActions');
   more.setAttribute('aria-haspopup','menu');
   const toggle=button('ult-toggle','swap','switch','<b>'+label('switch')+'</b>');
@@ -79,7 +101,7 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
   search.append(query,dismiss);
   footer.append(add,all,next);
   quick.append(search,list,footer);
-  head.append(current,more);
+  head.append(current,bookmarksBtn,more);
   title.append(head);
   rail.append(toggle,pins);
   title.after(rail);
@@ -461,6 +483,7 @@ export function sessionNavigation({ panel, board, host, hub, getSession, phone, 
     if (gm.isOpen) gm.close();
   }
   signal.addEventListener('abort',()=>{
+    if (bookmarksWatch) bookmarksWatch.disconnect();
     dismissMenus();
     for (const el of [head,rail,quick,point]) el.remove();
   },{once:true});

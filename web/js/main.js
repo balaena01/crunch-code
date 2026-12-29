@@ -64,6 +64,7 @@ import { RestartUi } from './restart.js';
 import { updateUi } from './update.js';
 import { StorageBar } from './storage-bar.js';
 import { TailnetPanel } from './tailnet.js';
+import { BookmarksUi } from './bookmarks.js';
 import { Splitter } from './split.js';
 import { orchConfig, setOrchConfig, charList, setCharList, busy, setBusyState, focusId, setFocusId, streamCtl, setStreamCtl, abortCtl, setAbortCtl, model, setModel, setServerVision, turn, setTurn, settings, setSettings, appShake, setAppShake, setLastCelebration, logPage, setLogPage, recPage, setRecPage, setLastScore, queueEditId, setQueueEditId, catchingUp, setCatchingUpState } from './app-state.js';
 import { $ } from './dom.js';
@@ -2497,7 +2498,7 @@ function renderHistory(d) {
   const quiet = transcript.quiet;
   transcript.quiet = true; // old turns: their pictures don't make くじら call out, and nothing is measured
   try {
-    drawTurns(d.turns, canRewindSession(s));
+    drawTurns(d.turns, canRewindSession(s), d.turnsFrom || 0);
     for (const rw of Array.isArray(s.rewinds) ? s.rewinds : []) {
       transcript.addRewindBanner(rewindBanner(rw));
     }
@@ -2512,12 +2513,13 @@ function renderHistory(d) {
   requestAnimationFrame(() => transcript.scroll(true));
 }
 
-function drawTurns(turns, canRewind = false) {
-  for (const rec of turns) {
+function drawTurns(turns, canRewind = false, startIndex = 0) {
+  turns.forEach((rec, i) => {
+    const turnId = rec.id || `idx:${startIndex + i}`;
     const disp = rec.display || {};
     transcript.addUser(disp.text || (disp.todos && disp.todos.length ? '' : (disp.files || []).length ? '' : '(attachments)'), disp.info || { power: 0, mult: 1, lines: 0 }, historyAttachments(disp.attachments, disp.todos), { queued: rec.origin === 'queue', from: disp.from || null, notices: disp.notices || null, partner: disp.partner || '', files: disp.files || [], at: rec.startedAt, turnId: rec.id, canRewind });
     const v = transcript.startAssistant(rec.model ? `${rec.model.label}${rec.effort ? ` · ◎${rec.effort}` : ''}` : model);
-    v.turnId = rec.id; // a tool output left out (lean) is asked for with it
+    v.turnId = turnId; // a tool output left out (lean) and bookmarks use it (deterministic fallback for legacy turns)
     v.stored = true; // a turn that ended: a partner's waiting time is not counted on (transcript.js partner)
     v.drawStored(rec.events, viewEvent); // only the blocks it shows are built (transcript.js)
     if (rec.outcome === 'interrupted' && rec.kind === 'swarm') {
@@ -2527,7 +2529,7 @@ function drawTurns(turns, canRewind = false) {
     else if (rec.outcome === 'aborted') v.error('aborted');
     v.palette(rec.battle ? rec.battle.color : 0); // the colour stage kept with the stored turn (older turns: the lowest colour stage)
     v.finish({ ...turnStats(rec), at: rec.endedAt, outcome: rec.outcome }); // (at: its time in the row's bottom right corner)
-  }
+  });
 }
 
 // A long session opens with only its newest turns; the older ones come a page at a time as you scroll up
@@ -2571,7 +2573,7 @@ async function loadOlder() {
     const d = await api('GET', `/api/sessions/${id}/turns?before=${from}&limit=${HISTORY_PAGE}&lean=1`);
     if (logPage !== page || focusId !== id) return;
     if (!Array.isArray(d?.turns)) throw new Error(t('main.history.incomplete'));
-    transcript.prepend(() => drawTurns(d.turns, canRewindSession(hub.get(id))));
+    transcript.prepend(() => drawTurns(d.turns, canRewindSession(hub.get(id)), d.from || 0));
     logPage.from = d.from;
     // a short page may leave the line still in view (no new intersection to wake the observer): go on
     const r = $('transcript').querySelector(':scope > .history-more');
@@ -4311,7 +4313,7 @@ async function applyUltimate(openLog = false) {
         groupMenu, renameSession, closeSession, setSessionGroup, jumpAttention,
         hasDraft: id => drafts.has(id), closeSessions: () => switcher.close(),
       },
-      sessions: () => switcher.open(), closeViewer: () => diffView.close({ quiet: true }),
+      sessions: () => switcher.open(), openBookmarks: () => bookmarksUi.open(), closeViewer: () => diffView.close({ quiet: true }),
       message: (text) => toast(text, C.cyan), focus: focusInput,
       exit: () => {
         settings.ultimate = false;
@@ -4400,6 +4402,53 @@ $('btn-usage').addEventListener('click', () => {
   usage.open();
 });
 const tailnetPanel = new TailnetPanel($('tailnet'), { btn: $('btn-tailnet'), sfx, toast, colors: C });
+let bmJumpSeq = 0;
+async function openBookmarkedTurn(sessionId, turnId) {
+  const seq = ++bmJumpSeq;
+  if (mobile.on) mobile.go(1, false);
+  else if (mobile.duo) mobile.closeDuoMenu(false);
+  await focusSession(sessionId);
+  if (seq !== bmJumpSeq || focusId !== sessionId) return;
+  if (!turnId) return;
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  const until = performance.now() + 8000;
+  let page = '';
+  while (performance.now() < until) {
+    await frame();
+    if (seq !== bmJumpSeq || focusId !== sessionId) return;
+    if (focusLoading === sessionId || transcript.sid !== sessionId) continue;
+    const row = [...transcript.root.querySelectorAll('.msg.ai[data-turn]')].find((n) => n.dataset.turn === turnId);
+    if (!row) {
+      const more = transcript.el.querySelector(':scope > .history-more');
+      if (!more) return;
+      if (page !== more.textContent) {
+        page = more.textContent;
+        more.click();
+      }
+      continue;
+    }
+    await frame();
+    if (seq !== bmJumpSeq || focusId !== sessionId || !row.isConnected) return;
+    transcript.follow = false;
+    row.scrollIntoView({ block: 'center', inline: 'nearest' });
+    row.classList.add('bm-jump-hit');
+    setTimeout(() => row.classList.remove('bm-jump-hit'), 2500);
+    return;
+  }
+}
+const bookmarksUi = new BookmarksUi({
+  modal: $('bookmarks'),
+  btn: $('btn-bookmarks'),
+  countEl: $('bookmarks-count'),
+  transcript,
+  hub,
+  focused: () => focusId,
+  openSession: (sid, tid) => openBookmarkedTurn(sid, tid),
+  sfx,
+  toast,
+  colors: C,
+  replay: REPLAY,
+});
 $('btn-tailnet').addEventListener('click', () => {
   sfx.init();
   tailnetPanel.open();
@@ -4474,6 +4523,7 @@ window.addEventListener('keydown', (e) => {
   } else if (guild.isOpen) guild.close();
   else if (usage.isOpen) usage.close();
   else if (tailnetPanel.isOpen) tailnetPanel.close();
+  else if (bookmarksUi.isOpen) bookmarksUi.close();
   else if (grimoire.isOpen) grimoire.close();
   else if (workerLog.isOpen) workerLog.close();
   else if (openPopover()) openPopover().close();
@@ -4630,6 +4680,7 @@ async function boot() {
   updates.init(); // a new version the server already knows of
   hub.start();
   loadOrchConfig();
+  bookmarksUi.load();
   await hub.ready;
   let last = null;
   try {

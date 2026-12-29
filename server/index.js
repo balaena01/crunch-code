@@ -46,6 +46,8 @@ import { WorkflowRunner } from './workflow/index.js';
 import { swarmRoute } from './routes/swarm.js';
 import { sessionRoute } from './routes/sessions.js';
 import { groupRoute } from './routes/groups.js';
+import { bookmarksRoute } from './routes/bookmarks.js';
+import { Bookmarks } from './bookmarks.js';
 import { appRoute, pageRoute } from './routes/app.js';
 import { gmRoute } from './routes/gm.js';
 import { savepointRoute } from './routes/savepoints.js';
@@ -614,6 +616,9 @@ function migrateLegacySessions() {
 }
 migrateLegacySessions();
 const store = new SessionStore({ dir: SESSIONS_DIR, runner: runTurn, settings });
+// Bookmarks (DATA_DIR/bookmarks.json): independent snapshots of bookmarked AI replies
+const bookmarks = new Bookmarks(path.join(DATA_DIR, 'bookmarks.json'), { store });
+onRestore(bookmarks.file, () => bookmarks.save());
 // Re-broadcast sessions to connected /api/events clients when background harness probing
 // finishes or readiness changes, so idle clients reconnected right after a restart do not
 // stay stuck with stale modelReady: false.
@@ -1106,6 +1111,10 @@ async function route(req, res, url) {
     const gr2 = await groupRoute(req, res, url, p, m, deps);
     if (gr2 !== NEXT) return gr2;
   }
+  if (p === '/api/bookmarks' || p.startsWith('/api/bookmarks/')) {
+    const bmr = await bookmarksRoute(req, res, url, p, m, deps);
+    if (bmr !== NEXT) return bmr;
+  }
   if (p.startsWith('/api/orchestrator/')) return orchRoute(req, res, url, p, m, deps);
   // ── a session's RAID: snapshot, party gate, task cancel, live worker transcripts ──
   const om = p.match(/^\/api\/sessions\/([a-f0-9]{6,32})\/orch(?:\/(party|tasks\/(t\d{1,3})\/cancel|dispatches\/([a-z]\d{1,4})\/stream))?$/);
@@ -1343,7 +1352,7 @@ const updates = new UpdateCheck({ file: path.join(DATA_DIR, 'update.json'), vers
 
 // what the route files (server/routes/, Issue #8) take from here, made once; each route takes the names it uses
 // (made here, after restarter and updates, and before server.listen: route() runs only after that)
-const deps = { store, settings, harnesses, orchestrator, shHost, workflows, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, tailnetDoor, computerUse, extensions, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
+const deps = { store, bookmarks, settings, harnesses, orchestrator, shHost, workflows, studio, equipments, push, gm, swarms, battle, progress, casino, restarter, updates, storage, trajectory, tailnetDoor, computerUse, extensions, MIME, readJson, sendJson, wrap, backstageView, rulesFolder, rulesView, publicConfig, publicSettings, workspaceList, localModels, diagnostics };
 
 server.on('error', (err) => {
   // a restart: the old server may hold the port a moment longer (this is the new one), or this one takes its port

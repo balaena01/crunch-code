@@ -312,7 +312,8 @@ export class Transcript {
     this.sid = null; // the session shown here: pictures in the log are fetched from its folders
     this.onQuestion = null; // (sessionId, body) → Promise: an answer from a choice card (main.js posts it)
     this.replyDraft = null;
-    this.onFinish = null; // (view) → a turn was drawn to its end, with its id (web/js/gm-cards.js rateOne)
+    this.onFinish = null; // (view) → a turn was drawn to its end, with its id (web/js/gm-cards.js)
+    this.onTurnFinish = null; // (view) → bookmark button hook for every finished turn (web/js/bookmarks.js)
     this.quiet = false; // true while old turns are drawn: their pictures don't call for attention
     // Following the newest line is decided by what you did, not measured after a line was added (a tall block
     // used to look like "you scrolled away"): scrolling up yourself stops it, scrolling back down to the
@@ -3308,10 +3309,18 @@ class AssistantView {
     // stats.at: when the turn ended (ms): its time at the right end of the line (stampOf)
     const when = timeEl(stats.at);
     if (when) this.foot.appendChild(when);
-    // the turn's id on its element, and whoever listens (web/js/gm-cards.js: the buttons under GameMaster's reports)
-    if (this.turnId && this.extras) {
+    // the turn's id on its element (deterministic fallback when an older turn has no turnId),
+    // and listeners (gm-cards.js logViews, bookmarks.js toggle button)
+    if (this.extras) {
+      if (!this.turnId) {
+        const container = this.root.parentElement || (this.tr && this.tr.root);
+        const nodes = container ? [...container.querySelectorAll('.msg.ai')] : [];
+        const idx = nodes.indexOf(this.root);
+        this.turnId = `idx:${idx >= 0 ? idx : nodes.length}`;
+      }
       this.root.dataset.turn = this.turnId;
       if (this.tr.onFinish) this.tr.onFinish(this);
+      if (this.tr.onTurnFinish) this.tr.onTurnFinish(this);
     }
     this.tr.scroll();
   }
