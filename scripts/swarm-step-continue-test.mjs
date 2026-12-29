@@ -3,14 +3,17 @@
 import './lib/test-env.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
+import { getEventListeners } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { runAgentTurn } from '../server/agent.js';
+import { Settings } from '../server/settings.js';
+import { swarmLimits } from '../server/swarm/limits.js';
 import { Swarm, SWARM_DEFAULTS, STEP_LIMIT_STREAK_MAX, swarmConfig } from '../server/swarm/run.js';
 import { SwarmAgent } from '../server/swarm/agent.js';
 import { systemText, commandDef, wakePrompt } from '../server/swarm/prompts.js';
-import { DEFAULT_CONFIG as STORE_CONFIG_DEFAULTS, OrchStore } from '../server/orchestrator/store.js';
+import { DEFAULT_CONFIG as STORE_CONFIG_DEFAULTS, ORCH_DIR, OrchStore } from '../server/orchestrator/store.js';
 import { trackParty, partyRead } from '../server/gm/party.js';
 
 await checkDataDir();
@@ -35,10 +38,8 @@ function makeTempWorkdir(name) {
 }
 
 // ── 1. server/agent.js emits stepLimitReached: true only when maxSteps is exceeded ──
-async function testAgentStepLimitFlag() {
-  console.log('\n[1] server/agent.js stepLimitReached signal');
+async function runMockSteps(maxSteps, toolSteps) {
   const workdir = makeTempWorkdir('agent');
-  let mode = 'limit';
   let reqCount = 0;
   let lastReqHadTools = null;
 
@@ -51,14 +52,14 @@ async function testAgentStepLimitFlag() {
       lastReqHadTools = Array.isArray(parsed.tools) && parsed.tools.length > 0;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
-      if (mode === 'limit' && reqCount <= 2) {
+      if (reqCount <= toolSteps) {
         send({
           choices: [{
             delta: {
               tool_calls: [{
                 index: 0,
                 id: `call_${reqCount}`,
-                function: { name: 'list_dir', arguments: '{"path":"."}' },
+                function: { name: 'mock_step', arguments: '{}' },
               }],
             },
             finish_reason: null,
@@ -80,56 +81,42 @@ async function testAgentStepLimitFlag() {
   const ac = new AbortController();
 
   try {
-    // Case 1A: hits maxSteps = 2 -> step 3 runs without tools -> turn.end has stepLimitReached: true
-    mode = 'limit';
-    reqCount = 0;
-    const evsLimit = [];
+    const events = [];
     await runAgentTurn({
       config: {
         apiKey: 'mock-key',
         baseURL,
         model: 'mock-api-model',
         workspace: workdir,
-        maxSteps: 2,
+        maxSteps,
         permission: 'full',
         crunchSh: false,
+        extraTools: [{
+          def: { type: 'function', function: { name: 'mock_step', parameters: { type: 'object', properties: {} } } },
+          run: async () => ({ ok: true, summary: 'done', output: 'done' }),
+        }],
       },
-      messages: [{ role: 'user', content: 'check directory' }],
-      emit: (ev) => evsLimit.push(ev),
+      messages: [{ role: 'user', content: 'run mock steps' }],
+      emit: (ev) => events.push(ev),
       signal: ac.signal,
       approve: async () => 'allow',
     });
-    const endLimit = evsLimit.find((e) => e.type === 'turn.end');
-    check(reqCount === 3, 'maxSteps=2 runs 2 tool steps + 1 final summary step');
-    check(lastReqHadTools === false, 'step past maxSteps sends no tools');
-    check(Boolean(endLimit && endLimit.stepLimitReached === true), 'turn.end includes stepLimitReached: true when maxSteps is exceeded');
-
-    // Case 1B: normal completion within maxSteps -> turn.end omits stepLimitReached
-    mode = 'normal';
-    reqCount = 0;
-    const evsNormal = [];
-    await runAgentTurn({
-      config: {
-        apiKey: 'mock-key',
-        baseURL,
-        model: 'mock-api-model',
-        workspace: workdir,
-        maxSteps: 2,
-        permission: 'full',
-        crunchSh: false,
-      },
-      messages: [{ role: 'user', content: 'say hi' }],
-      emit: (ev) => evsNormal.push(ev),
-      signal: ac.signal,
-      approve: async () => 'allow',
-    });
-    const endNormal = evsNormal.find((e) => e.type === 'turn.end');
-    check(reqCount === 1, 'normal turn finishes in 1 step');
-    check(Boolean(endNormal && !endNormal.stepLimitReached), 'turn.end does not set stepLimitReached on normal completion');
+    return { reqCount, lastReqHadTools, events, end: events.find((e) => e.type === 'turn.end'), listeners: getEventListeners(ac.signal, 'abort').length };
   } finally {
     server.close();
     fs.rmSync(workdir, { recursive: true, force: true });
   }
+}
+
+async function testAgentStepLimitFlag() {
+  console.log('\n[1] server/agent.js stepLimitReached signal');
+  const limited = await runMockSteps(2, 2);
+  check(limited.reqCount === 3, 'maxSteps=2 runs 2 tool steps + 1 final summary step');
+  check(limited.lastReqHadTools === false, 'step past maxSteps sends no tools');
+  check(limited.end?.stepLimitReached === true, 'turn.end includes stepLimitReached: true when maxSteps is exceeded');
+  const normal = await runMockSteps(2, 0);
+  check(normal.reqCount === 1, 'normal turn finishes in 1 step');
+  check(normal.end && !normal.end.stepLimitReached, 'turn.end does not set stepLimitReached on normal completion');
 }
 
 // Helper to build a lightweight Swarm instance with real scheduler / afterTurn / modelTurn
@@ -388,31 +375,116 @@ function testShellDialectPrompts() {
   check(/step limit/i.test(wakeEn) && wakeEn.includes('swarm_done'), 'en wakePrompt(continued) mentions step limit and swarm_done');
 }
 
-// ── 9. Raised stepsPerTurn defaults & limits (80 default, 300 max) ──
-function testStepsPerTurnLimits() {
-  console.log('\n[9] Raised stepsPerTurn defaults & clamp limits');
-  check(SWARM_DEFAULTS.stepsPerTurn === 80, `SWARM_DEFAULTS.stepsPerTurn is 80 (got ${SWARM_DEFAULTS.stepsPerTurn})`);
-  check(STORE_CONFIG_DEFAULTS.swarm.stepsPerTurn === 80, `store CONFIG_DEFAULTS.swarm.stepsPerTurn is 80 (got ${STORE_CONFIG_DEFAULTS.swarm.stepsPerTurn})`);
-  check(swarmConfig({}).stepsPerTurn === 80, 'swarmConfig defaults stepsPerTurn to 80');
-  check(swarmConfig({ swarm: { stepsPerTurn: 300 } }).stepsPerTurn === 300, 'swarmConfig accepts stepsPerTurn=300');
-  check(swarmConfig({ swarm: { stepsPerTurn: 301 } }).stepsPerTurn === 80, 'swarmConfig rejects stepsPerTurn=301 back to default 80');
-  check(swarmConfig({ swarm: { stepsPerTurn: 4 } }).stepsPerTurn === 4, 'swarmConfig keeps min stepsPerTurn=4');
-
+// ── 9. Optional per-turn step limit ──
+async function testStepsPerTurnLimits() {
+  console.log('\n[9] Swarm step defaults and bounds');
   const store = new OrchStore();
-  const base = { ...STORE_CONFIG_DEFAULTS.swarm };
-  check(store.cleanSwarm({ ...base, stepsPerTurn: 300 }).stepsPerTurn === 300, 'OrchStore.cleanSwarm accepts stepsPerTurn=300');
-  let rejected301 = false;
-  try {
-    store.cleanSwarm({ ...base, stepsPerTurn: 301 });
-  } catch {
-    rejected301 = true;
+  const base = STORE_CONFIG_DEFAULTS.swarm;
+  check(SWARM_DEFAULTS.stepsPerTurn === 0 && base.stepsPerTurn === 0 && swarmConfig({}).stepsPerTurn === 0, 'Swarm defaults to unlimited steps');
+  for (const stepsPerTurn of [0, 4, 80, 1000]) {
+    check(swarmConfig({ swarm: { stepsPerTurn } }).stepsPerTurn === stepsPerTurn &&
+      store.cleanSwarm({ ...base, stepsPerTurn }).stepsPerTurn === stepsPerTurn, `runtime and store accept ${stepsPerTurn}`);
   }
-  check(rejected301, 'OrchStore.cleanSwarm rejects stepsPerTurn=301');
+  for (const stepsPerTurn of [null, '']) {
+    check(store.cleanSwarm({ ...base, stepsPerTurn }).stepsPerTurn === 0, 'clearing the field removes the limit');
+  }
+  for (const stepsPerTurn of [3, 5.7, 1001]) {
+    let rejected = false;
+    try { store.cleanSwarm({ ...base, stepsPerTurn }); } catch (e) { rejected = e.key === 'err.orch.range'; }
+    check(rejected && swarmConfig({ swarm: { stepsPerTurn } }).stepsPerTurn === 0, `store rejects ${stepsPerTurn} and runtime falls back to 0`);
+  }
+
+  const read = fs.readFileSync;
+  const configFile = path.join(ORCH_DIR, 'config.json');
+  for (const [v, stepsPerTurn, expected] of [[undefined, 80, 0], [2, 80, 0], [2, 40, 40], [3, 80, 80]]) {
+    const saved = JSON.stringify({ v, linkIgnoredDirs: [], swarm: { stepsPerTurn } });
+    fs.readFileSync = (file, ...args) => file === configFile ? saved : read(file, ...args);
+    try {
+      const cfg = store.config;
+      check(cfg.swarm.stepsPerTurn === expected && (v === undefined ? cfg.linkIgnoredDirs.length > 0 : cfg.linkIgnoredDirs.length === 0),
+        `config v${v ?? 'unset'} reads ${stepsPerTurn} as ${expected} and respects the v2 folder rule`);
+    } finally {
+      fs.readFileSync = read;
+    }
+  }
+
+  const record = {
+    goal: 'resume', cfg: SWARM_DEFAULTS, models: Array(100).fill('mock/worker'), tasks: [], criteria: [],
+    limits: swarmLimits(SWARM_DEFAULTS, 100), turns: 1, activeMs: 0, clock: 0, savedAt: Date.now(),
+  };
+  const resumed = new Swarm({ config: () => ({}) }, {
+    s: { id: 'resume' }, run: { ac: new AbortController() }, content: record.goal, resume: { record, dump: { now: 0 } },
+  });
+  const signals = [resumed.ac.signal, resumed.stopAc.signal];
+  const listeners = Array.from({ length: 800 }, () => () => {});
+  let warned = false;
+  const onWarning = (e) => {
+    if (e.name === 'MaxListenersExceededWarning' && signals.includes(e.target)) warned = true;
+  };
+  process.on('warning', onWarning);
+  try {
+    for (const signal of signals) for (const fn of listeners) signal.addEventListener('abort', fn);
+    await new Promise(setImmediate);
+    check(resumed.n === 100 && !warned, 'resuming 100 agents supports 800 listeners on both abort signals');
+  } finally {
+    process.off('warning', onWarning);
+    for (const signal of signals) for (const fn of listeners) signal.removeEventListener('abort', fn);
+  }
 }
 
-// ── 10. GM party.js stalled notice formats { ref, label } model without [object Object] ──
+// ── 10. Unlimited ordinary turns and Swarm turns ──
+async function testUnlimitedTurns() {
+  console.log('\n[10] Unlimited steps and turns');
+  const result = await runMockSteps(0, 15);
+  const tools = result.events.filter((ev) => ev.type === 'tool.result' && ev.ok);
+  check(tools.length === 15, `maxSteps=0 completes 15 tool steps (got ${tools.length})`);
+  check(result.reqCount === 16 && result.lastReqHadTools, `tools stay available through request 16 (got ${result.reqCount})`);
+  check(result.end && !result.end.stepLimitReached && result.end.messages.at(-1)?.content === 'done summary', 'ordinary turn completes normally');
+  check(result.listeners === 0, 'completed steps release their abort listeners');
+
+  const previous = process.env.CRUNCH_MAX_STEPS;
+  delete process.env.CRUNCH_MAX_STEPS;
+  try {
+    const settings = new Settings();
+    settings.save = () => {};
+    check(settings.maxSteps === 0, 'Settings defaults to unlimited steps');
+    for (const value of [200, 0, 1000, null, 1, '']) {
+      settings.setMaxSteps(value);
+      check(settings.maxSteps === Number(value), `setMaxSteps accepts ${JSON.stringify(value)}`);
+    }
+    for (const value of [5.7, -1, 1001, NaN]) {
+      let rejected = false;
+      try { settings.setMaxSteps(value); } catch (e) { rejected = e.key === 'err.maxStepsRange'; }
+      check(rejected && settings.maxSteps === 0, `setMaxSteps rejects ${value} without changing the setting`);
+    }
+  } finally {
+    if (previous !== undefined) process.env.CRUNCH_MAX_STEPS = previous;
+  }
+
+  check(swarmLimits({ ...SWARM_DEFAULTS, turnLimit: 0 }, 2).turns === 0, 'zero turn limit stays unlimited');
+  const tasks = [{ id: 1, owner: 'A', status: 'running', epoch: 0, deps: [] }];
+  const { sw, cleanup } = makeTestSwarm({
+    tasks, turnLimit: 0, stepsPerTurn: 0,
+    runner: async ({ emit, maxSteps }) => {
+      check(maxSteps === 0, 'Swarm passes zero steps to the worker');
+      tasks[0].status = 'done';
+      sw.kernelOps++;
+      emit({ type: 'turn.end', messages: [{ role: 'assistant', content: 'Done' }] });
+    },
+  });
+  try {
+    sw.turnCount = 40; // already at the former automatic limit for two agents
+    sw.schedule();
+    const status = await sw.ended;
+    check(status === 'done' && sw.turnCount === 41 && !sw.limitReason, 'Swarm finishes past the old turn limit');
+  } finally {
+    cleanup();
+  }
+}
+
+// ── 11. GM party.js stalled notice formats { ref, label } model without [object Object] ──
 function testGmPartyModelFormatting() {
-  console.log('\n[10] server/gm/party.js formats object model safely');
+  console.log('\n[11] server/gm/party.js formats object model safely');
   const run = { kind: 'swarm' };
   trackParty(run, {
     type: 'swarm.start',
@@ -448,7 +520,8 @@ await testZeroProgressStepLimitGuard();
 await testGlobalTurnLimitStopsContinue();
 await testVoluntaryIdleStallUnchanged();
 testShellDialectPrompts();
-testStepsPerTurnLimits();
+await testStepsPerTurnLimits();
+await testUnlimitedTurns();
 testGmPartyModelFormatting();
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed`);

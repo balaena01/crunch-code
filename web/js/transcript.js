@@ -2683,7 +2683,8 @@ class AssistantView {
         const place = [ev.branch ? t('orch.sw.branch', { branch: ev.branch }) : '', verified, ev.lease ? t('orch.sw.lease', { s: ev.lease }) : ''].filter(Boolean);
         const time = ev.limits?.timeLimitMin ?? ev.timeLimitMin;
         place.push(time ? t('orch.sw.limit', { m: time }) : t('orch.sw.noLimit'));
-        if (ev.limits) place.push(t('orch.sw.taskLimit', { n: ev.limits.tasks }), t('orch.sw.turnLimit', { n: ev.limits.turns }));
+        if (ev.limits) place.push(t('orch.sw.taskLimit', { n: ev.limits.tasks }));
+        if (ev.limits?.turns > 0) place.push(t('orch.sw.turnLimit', { n: ev.limits.turns }));
         // a git folder: the folders GUILD → SETTINGS links into every worktree (a SAVE POINT says its own in savepoint.made)
         if (ev.place && ev.place.kind === 'git' && (ev.place.linked || []).length) place.push(t('orch.sw.spLinked', { list: ev.place.linked.join(', ') }));
         card.querySelector('.sw-place').textContent = place.join(' · ');

@@ -49,6 +49,7 @@ function streamCompletion({ config, body, signal, onFirst, onDelta, searchPrivat
     const fail = (err) => {
       if (settled) return;
       settled = true;
+      signal.removeEventListener('abort', onAbort);
       clearTimeout(timer);
       req.destroy();
       reject(err);
@@ -143,6 +144,7 @@ function streamCompletion({ config, body, signal, onFirst, onDelta, searchPrivat
           // a stream that stops without [DONE] or a finish reason was cut off: not a finished reply
           if (!done && !out.finishReason) return fail(keyed('err.model.cutOff', {}, 'the reply was cut off before it finished'));
           settled = true;
+          signal.removeEventListener('abort', onAbort);
           clearTimeout(timer);
           resolve(out);
         });
@@ -151,9 +153,9 @@ function streamCompletion({ config, body, signal, onFirst, onDelta, searchPrivat
     );
     quiet(FIRST_BYTE_MS, 'err.model.noStart');
     const onAbort = () => fail(new Error('aborted'));
-    if (signal.aborted) onAbort();
-    signal.addEventListener('abort', onAbort, { once: true });
     req.on('error', fail);
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
     req.write(JSON.stringify(body));
     req.end();
   });
@@ -363,8 +365,9 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
   // (an orchestrator worker's report is its last text; without it the task had no summary).
   let stepLimitReached = false;
   let steerOnly = false;
-  for (let step = 1; step <= config.maxSteps + 1; step++) {
-    const last = step > config.maxSteps;
+  const stepCap = Number.isInteger(config.maxSteps) && config.maxSteps > 0 ? config.maxSteps : 0;
+  for (let step = 1; !stepCap || step <= stepCap + 1; step++) {
+    const last = stepCap > 0 && step > stepCap;
     if (last) stepLimitReached = true;
     // the instructions sent while the turn runs: the model reads them from this step on
     if (step > 1 && inbox) {
@@ -519,7 +522,7 @@ export async function runAgentTurn({ config, messages, emit, signal, approve = r
     if (!toolCalls.length) {
       emit({ type: 'step.end', step });
       // an instruction came while the model wrote this answer: one more step reads it (inside the step limit)
-      if (inbox && inbox.size > 0 && step < config.maxSteps && !signal.aborted) {
+      if (inbox && inbox.size > 0 && (!stepCap || step < stepCap) && !signal.aborted) {
         steerOnly = true;
         continue;
       }

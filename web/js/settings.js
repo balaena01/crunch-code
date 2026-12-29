@@ -544,11 +544,11 @@ export class OptionsMenu {
     });
     this.row(t('opt.models.default'), s.locks.defaultModel ? t('opt.models.lockedEnv', { name: s.locks.defaultModel }) : t('opt.models.defaultHelp'), sel);
     const steps = el('input', 'opt-text short');
-    Object.assign(steps, { type: 'number', min: 1, max: 50, value: s.maxSteps });
+    Object.assign(steps, { type: 'number', min: 1, max: 1000, placeholder: t('opt.models.maxStepsNone'), value: s.maxSteps > 0 ? String(s.maxSteps) : '' });
     steps.disabled = !!s.locks.maxSteps;
     steps.addEventListener('change', async () => {
       try {
-        await api('PUT', '/api/settings', { maxSteps: Number(steps.value) });
+        await api('PUT', '/api/settings', { maxSteps: steps.value === '' ? 0 : Number(steps.value) });
         this.tick();
       } catch (err) {
         this.flash(err.message);

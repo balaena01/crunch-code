@@ -626,7 +626,7 @@ export function handlers(deps) {
     const limits = [
       say('gmAsk.depart.time', { v: min > 0 ? say('gmAsk.depart.minutes', { n: min }) : say('gmAsk.depart.none') }),
       say('gmAsk.depart.tasks', { n: tasks }),
-      say('gmAsk.depart.turns', { n: turns }),
+      say('gmAsk.depart.turns', { n: turns > 0 ? turns : say('gmAsk.depart.none') }),
     ];
     const where = gitRoot(s.workspace) ? say('gmAsk.depart.git', { branch: gitBranch(s.workspace) || '?' }) : say('gmAsk.depart.sp');
     const lines = [say('gmAsk.depart.head'), '', say('gmAsk.depart.goal', { goal: short(String(text).replace(/\s+/g, ' '), 240) }), say('gmAsk.depart.agents', { n: lever.agents }), ...who.map((x) => `  ${x}`), ...limits, where];

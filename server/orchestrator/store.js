@@ -75,9 +75,8 @@ export function writeJson(p, value) {
 }
 
 // ── defaults ────────────────────────────────────────────────────────────
-// the version a saved config.json carries. 2: its linkIgnoredDirs is the user's ([] means no folder). 1 (or none):
-// saved when the default was [] and every save wrote it, so an empty list there reads as SHARED_DIRS_DEFAULT
-export const CONFIG_V = 2;
+// Version 2 preserves empty linkIgnoredDirs. Version 3 preserves an explicit 80 steps per turn.
+export const CONFIG_V = 3;
 export const SHARED_DIRS_DEFAULT = ['node_modules'];
 export const DEFAULT_CONFIG = {
   v: CONFIG_V,
@@ -102,7 +101,7 @@ export const DEFAULT_CONFIG = {
   // agent turn, the lease in seconds (a holder that does nothing this long loses a task that could run); the SAVE
   // POINT of a folder that is not a git repository: days kept after its last action, the SAVE POINT check's limits
   // (files, MB), the size in MB over which a file is not recorded
-  swarm: { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 80, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
+  swarm: { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 0, leaseSec: 180, savepointDays: 7, savepointFiles: 20000, savepointMB: 500, savepointBigMB: 5 },
   lab: { taster: { ...DEFAULT_TASTER_CONFIG } },
 };
 
@@ -209,9 +208,11 @@ export class OrchStore {
     // Swarm settings saved before Swarm stage 4 (no taskLimit in them) hold timeLimitMin 0: that was the default then
     // ("no limit"), and every save of any setting wrote it. It reads as today's default (60 minutes). A 0 saved since
     // stage 4 (taskLimit is there) is kept: "no limit" chosen in GUILD → SETTINGS
-    const swarm = saved0.taskLimit == null && saved0.timeLimitMin === 0 ? { ...saved0, timeLimitMin: SWARM_LIMIT_DEFAULTS.timeLimitMin } : saved0;
+    const swarm = { ...saved0 };
+    if (saved0.taskLimit == null && saved0.timeLimitMin === 0) swarm.timeLimitMin = SWARM_LIMIT_DEFAULTS.timeLimitMin;
+    if (!(Number(s.v) >= CONFIG_V) && saved0.stepsPerTurn === 80) swarm.stepsPerTurn = 0;
     // shared folders: an empty list saved before version 2 was the old default, not the user's choice
-    const oldEmpty = !(Number(s.v) >= CONFIG_V) && Array.isArray(s.linkIgnoredDirs) && !s.linkIgnoredDirs.length;
+    const oldEmpty = !(Number(s.v) >= 2) && Array.isArray(s.linkIgnoredDirs) && !s.linkIgnoredDirs.length;
     const savedTaster = s.lab && typeof s.lab === 'object' && s.lab.taster && typeof s.lab.taster === 'object' ? s.lab.taster : {};
     return {
       ...DEFAULT_CONFIG,
@@ -327,7 +328,7 @@ export class OrchStore {
       timeLimitMin: int(v.timeLimitMin ?? SWARM_LIMIT_DEFAULTS.timeLimitMin, 0, 24 * 60, 'swarm.timeLimitMin'),
       taskLimit: int(v.taskLimit ?? SWARM_LIMIT_DEFAULTS.taskLimit, 1, 1000, 'swarm.taskLimit'),
       turnLimit: int(v.turnLimit ?? SWARM_LIMIT_DEFAULTS.turnLimit, 0, 5000, 'swarm.turnLimit'),
-      stepsPerTurn: int(v.stepsPerTurn, 4, 300, 'swarm.stepsPerTurn'),
+      stepsPerTurn: v.stepsPerTurn === 0 || v.stepsPerTurn == null || v.stepsPerTurn === '' ? 0 : int(v.stepsPerTurn, 4, 1000, 'swarm.stepsPerTurn'),
       leaseSec: int(v.leaseSec, 30, 3600, 'swarm.leaseSec'),
       savepointDays: int(v.savepointDays == null ? 7 : v.savepointDays, 1, 90, 'swarm.savepointDays'),
       savepointFiles: int(v.savepointFiles == null ? 20000 : v.savepointFiles, 1, 10000000, 'swarm.savepointFiles'),
@@ -422,7 +423,7 @@ export class OrchStore {
         permission: oneOf(p.permission == null ? 'inherit' : p.permission, PERMISSIONS, 'permission'),
         rolePrompt: text(p.rolePrompt, 4000),
         goodAt: (Array.isArray(p.goodAt) ? p.goodAt : []).filter((t) => types.has(t)).slice(0, 12),
-        maxSteps: nullableInt(p.maxSteps, 1, 50, 'maxSteps'),
+        maxSteps: nullableInt(p.maxSteps, 1, 1000, 'maxSteps'),
         timeoutMs: nullableInt(p.timeoutMs, 1000, 24 * 3600 * 1000, 'timeoutMs'),
         tools: p.tools !== false,
         // its own equipment (GUILD → EQUIPMENTS ids): a worker with this profile wears these instead of the

@@ -252,7 +252,7 @@ export class GuildProfiles {
           'div.gd-form3',
           field(
             t('guild.prof.maxSteps'),
-            this.stepper(p.maxSteps, { min: 1, max: 50, allowEmpty: true, start: 20, placeholder: t('guild.default'), fid: 'p.steps' }, (n) => {
+            this.stepper(p.maxSteps, { min: 1, max: 1000, allowEmpty: true, start: 20, placeholder: t('guild.default'), fid: 'p.steps' }, (n) => {
               p.maxSteps = n;
               touch();
             }),

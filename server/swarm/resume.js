@@ -100,7 +100,7 @@ export async function inspectResume(s, turn, settings, { keepGate = false, runId
       ![record.activeMs, record.turns, record.clock, record.savedAt, record.limits.timeLimitMin, record.limits.tasks, record.limits.turns]
         .every((value) => Number.isSafeInteger(value) && value >= 0) ||
       !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(record.sharedHead)) return no('state');
-  if (record.limitReason || record.turns >= record.limits?.turns || record.tasks?.length >= record.limits?.tasks ||
+  if (record.limitReason || (record.limits?.turns > 0 && record.turns >= record.limits.turns) || record.tasks?.length >= record.limits?.tasks ||
       (record.limits?.timeLimitMin && record.activeMs >= record.limits.timeLimitMin * 60000)) return no('limit');
   if (s.permission === 'read') return no('read-only');
   if (!Array.isArray(record.models) || record.models.length < 2 || record.models.length > SWARM_MAX_AGENTS ||

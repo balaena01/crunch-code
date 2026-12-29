@@ -53,7 +53,7 @@ import { SWARM_AGENT_NAMES, SWARM_AGENT_SET, SWARM_MIN_AGENTS, SWARM_MAX_AGENTS 
 export const NAMES = SWARM_AGENT_NAMES;
 // savepoint*: the SAVE POINT (a folder that is not a git repository): days kept after its last action, the check's
 // limits (files, MB) and the size over which a file is not recorded (MB)
-export const SWARM_DEFAULTS = { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 80, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
+export const SWARM_DEFAULTS = { agents: 3, ...SWARM_LIMIT_DEFAULTS, stepsPerTurn: 0, leaseSec: 180, savepointDays: SP_DEFAULTS.days, savepointFiles: SP_DEFAULTS.files, savepointMB: SP_DEFAULTS.mb, savepointBigMB: SP_DEFAULTS.bigMB };
 const MERGE_WAIT = 10 * 60 * 1000; // how long the MERGE TITAN waits for an answer
 const MERGER = '@merge';
 const SUMMARY_MAX = 500; // characters of a task's summary (swarm_finish)
@@ -123,7 +123,7 @@ export function swarmConfig(config) {
     timeLimitMin: int(c.timeLimitMin, SWARM_DEFAULTS.timeLimitMin, 0, 24 * 60),
     taskLimit: int(c.taskLimit, SWARM_DEFAULTS.taskLimit, 1, 1000),
     turnLimit: int(c.turnLimit, SWARM_DEFAULTS.turnLimit, 0, 5000),
-    stepsPerTurn: int(c.stepsPerTurn, SWARM_DEFAULTS.stepsPerTurn, 4, 300),
+    stepsPerTurn: c.stepsPerTurn === 0 ? 0 : int(c.stepsPerTurn, SWARM_DEFAULTS.stepsPerTurn, 4, 1000),
     leaseSec: int(c.leaseSec, SWARM_DEFAULTS.leaseSec, 30, 3600),
     savepointDays: int(c.savepointDays, SWARM_DEFAULTS.savepointDays, 1, 90),
     savepointFiles: int(c.savepointFiles, SWARM_DEFAULTS.savepointFiles, 1, 10000000),
@@ -1490,7 +1490,7 @@ export class Swarm {
   launch(agent, why) {
     if (this.ending || this.ac.signal.aborted || this.limitReason) return false;
     this.turnCount++;
-    if (this.turnCount >= this.limits.turns) this.reachLimit('turns');
+    if (this.limits.turns > 0 && this.turnCount >= this.limits.turns) this.reachLimit('turns');
     agent.state = 'working';
     agent.turnN++;
     this.checkpoint();
@@ -2069,7 +2069,7 @@ export class Swarm {
         lang: this.lang, replyLang: resolveReplyLang(this.lang, this.lang),
         onStart: () => {
           this.turnCount++;
-          if (this.turnCount >= this.limits.turns) this.reachLimit('turns');
+          if (this.limits.turns > 0 && this.turnCount >= this.limits.turns) this.reachLimit('turns');
           this.emit({ type: 'swarm.verifying', turns: this.turnCount });
         },
         tasks: [...this.tasks.values()].map(({ title, summary }) => ({ title, summary })) });

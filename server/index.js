@@ -569,7 +569,7 @@ async function runTurn({ messages, emit, signal, approve, workspace = DEFAULT_WO
     }
   }
   if (m.provider === 'mock') return runMockTurn({ messages, emit: trajEmit, signal, approve, replyLang, equipKit, workspace, inbox, ask, extraTools });
-  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps || settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, sessionId, shClient: shHost.client, crunchSh: useSh, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
+  const config = { apiKey: m.apiKey, baseURL: m.baseURL, model: m.model, vision: m.vision, workspace, maxSteps: maxSteps ?? settings.maxSteps, effort, replyLang, permission, equipKit, guardWrite, extraTools, scratch, sessionId, shClient: shHost.client, crunchSh: useSh, ...(folders && folders.length ? { folders } : {}), ...(swarmTools || {}), ...(ask ? { ask } : {}), ...(watched ? { watched: true } : {}) };
   return runAgentTurn({ config, messages, emit: trajEmit, signal, approve, inbox });
   };
   try {

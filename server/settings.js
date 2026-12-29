@@ -222,7 +222,7 @@ export class Settings {
   }
 
   get maxSteps() {
-    return Number(envOf('MAX_STEPS') || this.file.maxSteps || 12);
+    return Number(envOf('MAX_STEPS') ?? this.file.maxSteps ?? 0);
   }
 
   // ── providers ────────────────────────────────────────────────────────
@@ -378,8 +378,8 @@ export class Settings {
 
   setMaxSteps(n) {
     if (this.env.locks.maxSteps) throw keyed('err.maxStepsLocked');
-    const v = Math.round(Number(n));
-    if (!(v >= 1 && v <= 50)) throw keyed('err.maxStepsRange');
+    const v = n === null || n === '' ? 0 : n;
+    if (!Number.isInteger(v) || v < 0 || v > 1000) throw keyed('err.maxStepsRange');
     this.file.maxSteps = v;
     this.save();
   }

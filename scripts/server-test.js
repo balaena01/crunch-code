@@ -3629,13 +3629,13 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
   // 10. the three Swarm limits (GUILD → SETTINGS) and the reason in the report
   {
     const cfg = (await request('GET', '/api/orchestrator/config')).json;
-    const bad = await request('PUT', '/api/orchestrator/config', { swarm: { agents: 9 } });
-    check(cfg?.swarm?.timeLimitMin === 60 && cfg.swarm.taskLimit === 30 && cfg.swarm.turnLimit === 0 && cfg.swarm.agents === 3 && bad.status === 400, 'Swarm defaults to 60 minutes, 30 tasks and automatic turns; invalid settings are rejected');
+    const bad = await request('PUT', '/api/orchestrator/config', { swarm: { agents: 101 } });
+    check(cfg?.swarm?.timeLimitMin === 60 && cfg.swarm.taskLimit === 30 && cfg.swarm.turnLimit === 0 && cfg.swarm.stepsPerTurn === 0 && cfg.swarm.agents === 3 && bad.status === 400, 'Swarm defaults to 60 minutes, 30 tasks and unlimited turns and steps. Invalid settings are rejected');
     const S = await newSes('edit');
     done.push(S.id);
     const t = await swarmTurn(S.id, 'slow work [limit]');
     const timeReport = of(t, 'text.delta').map((e) => e.text).join('');
-    check(endOf(t).status === 'limit' && endOf(t).limitReason === 'time' && endOf(t).limits?.turns === 60 && (of(t, 'stream.end')[0] || {}).outcome === 'ok' && /時間の上限|time limit/.test(timeReport), `the time limit stops ongoing work and is reported (${JSON.stringify(endOf(t))})`);
+    check(endOf(t).status === 'limit' && endOf(t).limitReason === 'time' && endOf(t).limits?.turns === 0 && (of(t, 'stream.end')[0] || {}).outcome === 'ok' && /時間の上限|time limit/.test(timeReport), `the time limit stops ongoing work and is reported (${JSON.stringify(endOf(t))})`);
     for (const [reason, settings, goal, count, pattern] of [
       ['tasks', { taskLimit: 2 }, 'post work [task-cap]', (r) => of(r, 'swarm.post').length === 2, /タスク数の上限|task limit/],
       ['turns', { taskLimit: 30, turnLimit: 1 }, 'run work [turn-cap]', (r) => of(r, 'swarm.agent').filter((e) => e.state === 'working').length === 1 && endOf(r).turns === 1, /ターン合計の上限|total turn limit/],
@@ -3808,13 +3808,20 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
       const noVersion = await dirs();
       put({ v: 1, linkIgnoredDirs: ['vendor'] });
       const oldList = await dirs();
+      const readSwarm = async () => (await request('GET', '/api/orchestrator/config')).json.swarm;
+      put({ v: 2, linkIgnoredDirs: [], swarm: { stepsPerTurn: 80 } });
+      check((await readSwarm()).stepsPerTurn === 0 && (await dirs()).length === 0, 'v2 migrates the old step default but preserves empty shared folders');
+      put({ v: 2, swarm: { stepsPerTurn: 40 } });
+      check((await readSwarm()).stepsPerTurn === 40, 'v2 keeps custom step limits');
+      put({ v: 3, swarm: { stepsPerTurn: 80 } });
+      check((await readSwarm()).stepsPerTurn === 80, 'v3 keeps an explicit 80 steps per turn');
       const cleared = await request('PUT', '/api/orchestrator/config', { linkIgnoredDirs: [] });
       const afterClear = await dirs();
       const savedV = JSON.parse(fs.readFileSync(cfgFile, 'utf8')).v;
       const { savepointLinkDirs, LINK_DIRS } = await import('../server/swarm/savepoint.js');
       const sp = [savepointLinkDirs([]), savepointLinkDirs(['node_modules']), savepointLinkDirs(['vendor'])];
       check(JSON.stringify(fresh) === '["node_modules"]' && JSON.stringify(oldEmpty) === '["node_modules"]' && JSON.stringify(noVersion) === '["node_modules"]' &&
-        JSON.stringify(oldList) === '["vendor"]' && cleared.status === 200 && JSON.stringify(afterClear) === '[]' && savedV === 2 &&
+        JSON.stringify(oldList) === '["vendor"]' && cleared.status === 200 && JSON.stringify(afterClear) === '[]' && savedV === 3 &&
         sp[0] === LINK_DIRS && sp[1] === LINK_DIRS && sp[2].join() === 'vendor',
       `"Shared folders": node_modules by default, an old empty list reads as the default, an empty list saved now stays empty, a SAVE POINT keeps its three folders for the default (${JSON.stringify({ fresh, oldEmpty, noVersion, oldList, afterClear, savedV, sp })})`);
     } finally {
@@ -3899,7 +3906,7 @@ async function swarmTurnChecks({ makeRepo, replayFile }) {
     const id = (evs.find((e) => e.type === 'swarm.start') || {}).id;
     const want = (a) => path.join(dataDir, 'scratch', sid, `${id}-${a}`);
     const end = evs.find((e) => e.type === 'swarm.end') || {};
-    check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && g.tools && g.inbox && g.steps === 80 && g.cmd && g.ports && /outside your working folder/.test(g.outside || '')) && end.status === 'empty',
+    check(got.length === 2 && got[0].scratch === want('A') && got[1].scratch === want('B') && got.every((g) => g.told && g.wrote && g.tools && g.inbox && g.steps === 0 && g.cmd && g.ports && /outside your working folder/.test(g.outside || '')) && end.status === 'empty',
       `an agent of our own loop gets the Swarm's tools and rules (run_command with background, its ports), its inbox and its own scratch folder; it writes there without swarm_acquire, and nowhere else outside its folder (${JSON.stringify({ got, end: end.status })})`);
     fs.rmSync(path.join(dataDir, 'scratch', sid), { recursive: true, force: true });
   }

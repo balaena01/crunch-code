@@ -171,7 +171,7 @@ export async function appRoute(req, res, url, p, m, { store, settings, harnesses
   if (p === '/api/settings' && m === 'PUT') {
     const body = await readJson(req, 64 * 1024);
     wrap(() => {
-      if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps);
+      if (body.maxSteps !== undefined) settings.setMaxSteps(body.maxSteps === null || body.maxSteps === '' ? 0 : body.maxSteps);
       if (body.usageAuto !== undefined) settings.setUsageAuto(body.usageAuto === true);
       if (body.crunchSh !== undefined) settings.setCrunchSh(body.crunchSh === true);
       if (body.computerUseMcp !== undefined) {
