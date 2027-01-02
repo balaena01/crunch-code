@@ -1,34 +1,29 @@
 {
-  "version": "0.8.0",
-  "date": "2026-12-27",
+  "version": "0.9.0",
+  "date": "2027-01-02",
   "notes": {
     "ja": [
-      "/btw ちょい聞きコマンド（入力欄・スラッシュメニュー）: 会話の記録（LOG）や実行中の作業を邪魔せず、今の文脈のままちょっとした疑問だけを 1 往復で質問でき、読み終えたら Esc で閉じられる使い捨ての回答カードを表示できます",
-      "GameMaster の「ローカル LAB を自動承認」（GameMaster 設定 → 自律実行）: GameMaster がフルアクセスのとき、作業フォルダ内だけで安全に動くローカル LAB を開始前の確認カードなしでそのまま走らせ、長時間検証を待たずに任せられます",
-      "GameMaster の「禁則警告を GameMaster が解決」（GameMaster 設定 → 自律実行）: 監視中セッションの事前禁則警告のうち「GameMaster も止める」対象外のプロジェクト禁則を GameMaster が確認し、1 回限りの許可または中止を判断できます",
-      "Crunch Mouse v0.4.2 の画面文字待ち（GUI 自動操作）: 自動操作中のウィンドウに目的の文字が表示される（または表示されなくなる）まで待機でき、読み込みや処理の完了を無駄な連打なしで正確に待てます",
-      "LAB モードの最大 24 時間実行: LAB の制限時間の上限が 4 時間から 24 時間（1440 分）に広がり、重いベンチマークや夜間の最適化・監査ランを最後まで回せるようになった",
-      "LAB モードの途中変更パッチ自動保存: 最適化トラックで制限時間や停止により途中で終わった枝でも、そこまで進んでいた変更内容が「途中保存」パッチとして自動で残るようになった",
-      "LAB モードの未コミット対象ファイル案内: Git 管理フォルダで未コミットの対象ファイルや評価スクリプトが作業用の枝に入らないとき、不足しているファイル名を示して案内できるようになった",
-      "公式サイト（crunchcode.app）のデザイン刷新: 漫画調の新デザインに一新し、ARENA・BOSS・SWARM・LAB・GameMaster を触って試せる体験デモと旧デザイン（v2・Legacy）への切り替えを使えるようになった"
+      "SWARM の同時起動上限を最大 100 体へ拡大（PARTY → SWARM）: これまで最大 5 体だった並列 AI チームを最大 100 体（A〜CV）まで同時に動かせるようになり、大規模な並列調査や分割実装を一気に回せるようになった",
+      "SWARM のタスクキャンセルと詰まり回復（PARTY → SWARM）: 不要・重複したタスクや担当回数上限に達して止まったタスクをリーダー AI が取り消して未コミット変更を戻し、代わりのタスクを出し直して自動で作業を続けられるようになった",
+      "WORKFLOWS の LAB ステップと研究サイクルのひな形（GUILD → WORKFLOWS）: 複数世代で最適化や監査を行う LAB をワークフローの 1 ステップとして組み込め、最適化で勝った変更を次のステップへ引き継いで自動検証までつなげられます",
+      "WORKFLOWS の「自動修正して再監査」ループ（GUILD → WORKFLOWS）: 別プロバイダの独立監査（REVIEW）で重大な指摘（BLOCKER）が出たとき、修正用 AI に直しを任せて自動で再監査する流れ（最大 6 回）をワークフローに設定できるようになった",
+      "会話ログの「ブックマーク」（ログの各回答右下・サイドバー）: 残したい AI の回答をワンクリックでタイトル付き保存でき、元のセッションを削除した後も一覧から検索・Markdown コピー・元ターンへの移動ができます",
+      "ステップ数・ターン数・制限時間の初期値を「無制限」に変更（通常会話 / SWARM / LAB）: 通常会話のステップ上限、SWARM のターン上限、LAB の枝ステップ上限と制限時間の初期値が無制限になり、長い作業や夜間ランが途中の既定上限で止まらなくなった",
+      "監査フローの誘導・難読化対策を標準で有効化（GameMaster / LAB / SWARM / WORKFLOWS）: 監査やレビューを任せるとき、対象ファイルに紛れた指示文を無視し、難読化や圧縮された層もほどいて確認する安全策が最初から動くようになった",
+      "そのほか — POSIX case..esac のコマンド判定修正（crunch-sh v0.1.10 同梱）: シェルの case 文でパターン文字列と実際に実行されるコマンドを正しく区別できるようになった",
+      "そのほか — サーバーとログの安定性・伏せ字保護を強化: クラッシュログの秘密情報・ユーザーパスの自動伏せ字、通信異常や子プロセス終了時のクラッシュ防止、外部使用量エラー本文の非表示化、および作業結果チェック時の鍵ファイル保護を修正した"
     ],
     "en": [
-      "/btw quick side-question command (composer & slash menu): ask a one-turn side question in the current context without saving to LOG or disturbing running work, shown in a disposable card you can close with Esc",
-      "GameMaster \"Auto-approve local LAB\" (GameMaster Settings → Autonomy): when GameMaster is in Full access, safe workspace-only non-destructive local LAB runs can start without a confirmation card for unattended runs",
-      "GameMaster \"Let GameMaster resolve prohibition warnings\" (GameMaster Settings → Autonomy): lets GameMaster inspect watched sessions' pre-execution repository prohibition warnings (except rules that stop GameMaster too) and allow once or stop",
-      "Crunch Mouse v0.4.2 UI text wait (GUI automation): wait until target text appears or disappears in an assigned window so loading and transitions finish cleanly without repeated polling",
-      "LAB Mode 24-hour runs: raised the LAB time limit cap from 4 hours to 24 hours (1,440 min) so heavy benchmarks and overnight optimization or audit runs can run to completion",
-      "LAB Mode partial patch auto-save: optimization branches interrupted by the time limit or manual stop now automatically preserve their in-progress edits as a partial patch (while keeping verification checks before adoption)",
-      "LAB Mode untracked file guidance: starting a LAB run in a Git folder when target or evaluator files are still untracked now names the missing files right away instead of failing as an opaque baseline error",
-      "Official website (crunchcode.app) redesign: redesigned the site in a manga-inspired v3 theme with interactive ARENA, BOSS, SWARM, LAB, and GameMaster demos plus a switcher for v2 and Legacy designs"
+      "SWARM limit raised to 100 parallel agents (PARTY → SWARM): run up to 100 parallel AI agents (A–CV) at once, up from 5, for large parallel research and split implementation work",
+      "SWARM task cancellation and stall recovery (PARTY → SWARM): the leader AI can cancel unnecessary, duplicate, or retry-capped tasks, revert their uncommitted changes, and reissue replacement tasks to keep work running automatically",
+      "WORKFLOWS LAB step and research-cycle template (GUILD → WORKFLOWS): include a multi-generation LAB optimization or audit run as a workflow step, passing the winning optimization changes to the next step for automatic verification",
+      "WORKFLOWS \"auto-fix and re-review\" loop (GUILD → WORKFLOWS): when an independent cross-provider REVIEW flags a BLOCKER, configure a workflow to hand the fix to an AI and re-run the review automatically (up to 6 rounds)",
+      "Conversation log Bookmarks (bottom-right of each reply & sidebar): save any AI reply with a title in one click; search the list, copy as Markdown, or jump to the original turn, with bookmarks kept even after the original session is deleted",
+      "Unlimited defaults for steps, turns, and time limits (normal chat / SWARM / LAB): normal chat step limit, SWARM turn limit, and LAB branch step and time limits now default to unlimited so long tasks and overnight runs do not stop at a default cap",
+      "Prompt-injection and obfuscation defenses on by default in audits (GameMaster / LAB / SWARM / WORKFLOWS): audits and reviews now automatically ignore instructions embedded in target files and unpack obfuscated or compressed layers before inspecting them",
+      "Other — Fixed POSIX case..esac command detection (ships with crunch-sh v0.1.10): shell case statements now accurately distinguish pattern strings from commands that actually run",
+      "Other — Server and log stability and redaction improvements: added automatic redaction of secrets and user paths in crash logs, prevented crashes on network errors or child process exits, hid raw external usage error bodies, and protected key files during work-result checks"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.8.0",
-  "desktop": {
-    "win32_x64": {
-      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.8.0/CrunchCode_0.8.0_x64-setup.exe",
-      "sha256": "186295ce8107944a9bc57b1412f9fad81676c01ec67785c63f63f8261d0f2bcf",
-      "size": 40576328
-    }
-  }
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.9.0"
 }
