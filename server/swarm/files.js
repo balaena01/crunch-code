@@ -24,7 +24,17 @@ export class GitPlace {
     this.links = Array.isArray(links) ? links : [];
     this.wts = new Worktrees({ repo: iso.repo, runId: `swarm-${id}`, record: this.record, linkIgnoredDirs: this.links });
     this.roots = new Map(); // agent → { wt, root, branch }
+    this.wtLocks = new Map(); // agent → promise tail (serializes worktree index/working-tree git ops)
     this.int = null;
+  }
+
+  // Serialize worktree-local git index/checkout/commit operations for one agent (leaf lock; never calls back into Swarm).
+  withWorktreeLock(agent, fn) {
+    if (!agent) return Promise.resolve().then(fn);
+    const prev = this.wtLocks.get(agent) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.wtLocks.set(agent, run.catch(() => {}));
+    return run;
   }
 
   // the linked folders' names that are linked now (a worktree's junctions)
@@ -66,34 +76,45 @@ export class GitPlace {
   async sync(agent) {
     const r = this.roots.get(agent);
     if (!r) return '';
-    const m = await this.wts.merge(r.wt, this.int.branch, 'Crunch Code Swarm: bring in finished work', agent);
-    if (m.ok) return '';
-    await this.wts.abortMerge(r.wt);
-    return ` Could not bring in the newest finished work (${m.conflicts.join(', ') || m.error || '?'}); you see an older version.`;
+    return this.withWorktreeLock(agent, async () => {
+      const m = await this.wts.merge(r.wt, this.int.branch, 'Crunch Code Swarm: bring in finished work', agent);
+      if (m.ok) return '';
+      await this.wts.abortMerge(r.wt);
+      return ` Could not bring in the newest finished work (${m.conflicts.join(', ') || m.error || '?'}); you see an older version.`;
+    });
   }
 
   // a path from git (relative to the repository) → relative to the folder (null when it is outside the folder)
   relOfGit(gp) {
     const sub = this.iso.sub ? this.iso.sub.replace(/\\/g, '/').replace(/\/+$/, '') : '';
     if (!sub) return gp;
-    return gp === sub ? '' : gp.startsWith(`${sub}/`) ? gp.slice(sub.length + 1) : null;
+    const ng = process.platform === 'win32' ? gp.toLowerCase() : gp;
+    const ns = process.platform === 'win32' ? sub.toLowerCase() : sub;
+    return ng === ns ? '' : ng.startsWith(`${ns}/`) ? gp.slice(sub.length + 1) : null;
   }
 
   // the agent's worktree: every path with a change not committed (tracked or new), relative to the repository
-  async changed(agent) {
+  async changed(agent, { strict = false } = {}) {
     const r = this.roots.get(agent);
     if (!r) return [];
-    const s = await this.wts.g(['status', '--porcelain=v1', '-z', '--untracked-files=all'], r.wt);
-    if (s.code) return [];
-    const parts = s.stdout.split('\0');
-    const out = [];
-    for (let i = 0; i < parts.length; i++) {
-      const e = parts[i];
-      if (e.length < 4) continue;
-      out.push(e.slice(3).replace(/\\/g, '/'));
-      if (e[0] === 'R' || e[0] === 'C') i++; // a rename carries its old path next
-    }
-    return out;
+    return this.withWorktreeLock(agent, async () => {
+      const s = await this.wts.g(['status', '--porcelain=v1', '-z', '--untracked-files=all'], r.wt);
+      if (s.code) {
+        if (strict) throw new Error(`git status failed: ${(s.stderr || s.stdout).trim().slice(0, 200) || `exit ${s.code}`}`);
+        return [];
+      }
+      const parts = s.stdout.split('\0');
+      const out = [];
+      for (let i = 0; i < parts.length; i++) {
+        const e = parts[i];
+        if (e.length < 4) continue;
+        out.push(e.slice(3).replace(/\\/g, '/'));
+        if (e[0] === 'R') {
+          if (i + 1 < parts.length && parts[i + 1]) out.push(parts[++i].replace(/\\/g, '/'));
+        } else if (e[0] === 'C') i++; // a copy carries its source path next
+      }
+      return out;
+    });
   }
 
   // the paths the shared branch changed since the agent's worktree last took it in (what the next sync brings)
@@ -105,35 +126,50 @@ export class GitPlace {
   }
 
   // these paths (relative to the repository) back to the agent's last commit: a tracked file is checked out again, a
-  // new one is taken out of the index and removed (a folder too, inside the worktree only)
+  // new one is taken out of the index and removed (a folder too, inside the worktree only); throws on non-zero git exit
   async revert(agent, gitPaths) {
     const r = this.roots.get(agent);
-    if (!r) return [];
-    const done = [];
-    for (const f of gitPaths) {
-      const abs = path.join(r.wt, f);
-      if (path.relative(r.wt, abs).startsWith('..') || /(^|\/)\.git(\/|$)/.test(f)) continue;
-      const t = await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt);
-      if (!t.code) await this.wts.g(['checkout', 'HEAD', '--', f], r.wt);
-      else {
-        await this.wts.g(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', f], r.wt);
-        fs.rmSync(abs, { recursive: true, force: true });
+    if (!r || !gitPaths.length) return [];
+    return this.withWorktreeLock(agent, async () => {
+      const done = [];
+      for (const f of gitPaths) {
+        const abs = path.join(r.wt, f);
+        if (path.relative(r.wt, abs).startsWith('..') || /(^|\/)\.git(\/|$)/.test(f)) continue;
+        const t = await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt);
+        if (!t.code) {
+          const co = await this.wts.g(['checkout', 'HEAD', '--', f], r.wt);
+          if (co.code) throw new Error(`git checkout failed for ${f}: ${(co.stderr || co.stdout).trim().slice(0, 200) || `exit ${co.code}`}`);
+        } else {
+          const rm = await this.wts.g(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', f], r.wt);
+          if (rm.code) throw new Error(`git rm --cached failed for ${f}: ${(rm.stderr || rm.stdout).trim().slice(0, 200) || `exit ${rm.code}`}`);
+          fs.rmSync(abs, { recursive: true, force: true });
+        }
+        done.push(f);
       }
-      done.push(f);
-    }
-    return done;
+      return done;
+    });
   }
 
-  // these paths (relative to the folder), back to the agent's last commit
+  // these paths (relative to the folder), back to the agent's last commit; throws on non-zero git exit
   async undo(agent, rels) {
     const r = this.roots.get(agent);
-    if (!r) return;
-    for (const rel of rels) {
-      const f = this.gitPath(rel);
-      const t = await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt);
-      if (!t.code) await this.wts.g(['checkout', 'HEAD', '--', f], r.wt);
-      else fs.rmSync(path.join(r.wt, f), { force: true });
-    }
+    if (!r || !rels.length) return;
+    return this.withWorktreeLock(agent, async () => {
+      for (const rel of rels) {
+        const f = this.gitPath(rel);
+        const abs = path.join(r.wt, f);
+        if (path.relative(r.wt, abs).startsWith('..') || /(^|\/)\.git(\/|$)/.test(f)) continue;
+        const t = await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt);
+        if (!t.code) {
+          const co = await this.wts.g(['checkout', 'HEAD', '--', f], r.wt);
+          if (co.code) throw new Error(`git checkout failed for ${f}: ${(co.stderr || co.stdout).trim().slice(0, 200) || `exit ${co.code}`}`);
+        } else {
+          const rm = await this.wts.g(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', f], r.wt);
+          if (rm.code) throw new Error(`git rm --cached failed for ${f}: ${(rm.stderr || rm.stdout).trim().slice(0, 200) || `exit ${rm.code}`}`);
+          fs.rmSync(abs, { recursive: true, force: true });
+        }
+      }
+    });
   }
 
   // a task finished ok: commit only the paths it held, then put that commit on the shared branch.
@@ -141,23 +177,28 @@ export class GitPlace {
   async commitTask(agent, rels, message) {
     const r = this.roots.get(agent);
     if (!r || !rels.length) return { ok: true, note: 'no files changed', files: [] };
-    // a held path the agent never wrote (not on disk, not in its last commit) would make `git add` fail for all
-    const files = [];
-    for (const rel of rels) {
-      const f = this.gitPath(rel);
-      if (fs.existsSync(path.join(r.wt, f)) || !(await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt)).code) files.push(f);
-    }
-    if (!files.length) return { ok: true, note: 'no files changed', files: [] };
-    // the index back to the last commit, then only the held paths staged: nothing else goes into the commit
-    const reset = await this.wts.g(['reset', '-q'], r.wt);
-    if (reset.code) return { ok: false, why: `reset failed: ${(reset.stderr || reset.stdout).trim().slice(0, 200)}` };
-    const add = await this.wts.g(['--literal-pathspecs', 'add', '--', ...files], r.wt);
-    if (add.code) return { ok: false, why: `staging failed: ${(add.stderr || add.stdout).trim().slice(0, 200)}` };
-    const q = await this.wts.g(['diff', '--cached', '--quiet'], r.wt);
-    if (q.code === 0) return { ok: true, note: 'no files changed', files: [] };
-    const c = await this.wts.g([...this.wts.ident(agent), 'commit', '-q', '--no-verify', '-m', message], r.wt);
-    if (c.code) return { ok: false, why: `commit failed: ${(c.stderr || c.stdout).trim().slice(0, 200)}` };
-    const sha = (await this.wts.g(['rev-parse', 'HEAD'], r.wt)).stdout.trim();
+    const local = await this.withWorktreeLock(agent, async () => {
+      // a held path the agent never wrote (not on disk, not in its last commit) would make `git add` fail for all
+      const files = [];
+      for (const rel of rels) {
+        const f = this.gitPath(rel);
+        if (fs.existsSync(path.join(r.wt, f)) || !(await this.wts.g(['cat-file', '-e', `HEAD:${f}`], r.wt)).code) files.push(f);
+      }
+      if (!files.length) return { ok: true, note: 'no files changed', files: [], sha: null };
+      // the index back to the last commit, then only the held paths staged: nothing else goes into the commit
+      const reset = await this.wts.g(['reset', '-q'], r.wt);
+      if (reset.code) return { ok: false, why: `reset failed: ${(reset.stderr || reset.stdout).trim().slice(0, 200)}` };
+      const add = await this.wts.g(['--literal-pathspecs', 'add', '--', ...files], r.wt);
+      if (add.code) return { ok: false, why: `staging failed: ${(add.stderr || add.stdout).trim().slice(0, 200)}` };
+      const q = await this.wts.g(['diff', '--cached', '--quiet'], r.wt);
+      if (q.code === 0) return { ok: true, note: 'no files changed', files: [], sha: null };
+      const c = await this.wts.g([...this.wts.ident(agent), 'commit', '-q', '--no-verify', '-m', message], r.wt);
+      if (c.code) return { ok: false, why: `commit failed: ${(c.stderr || c.stdout).trim().slice(0, 200)}` };
+      const sha = (await this.wts.g(['rev-parse', 'HEAD'], r.wt)).stdout.trim();
+      return { ok: true, files, sha };
+    });
+    if (!local.ok || !local.sha) return local.ok ? { ok: true, note: local.note, files: local.files } : local;
+    const { files, sha } = local;
     const pick = await this.wts.g([...this.wts.ident(agent), 'cherry-pick', sha], this.int.path);
     if (pick.code) {
       const u = await this.wts.g(['diff', '--name-only', '--diff-filter=U'], this.int.path);

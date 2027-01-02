@@ -195,7 +195,7 @@ async function postFix(sw, r) {
     `Output (the end):\n${(r.output || '(no output)').slice(-900)}`,
   ].join('\n').slice(0, DETAIL_MAX);
   const p = await sw.gate.move(['post', CHECKER, 3], CHECKER);
-  sw.tasks.set(p.id, { title, by: 'CHECK', deps: [], artifacts: {}, summary: '', paths: new Set(), detail, fix: sw.fixRounds });
+  sw.tasks.set(p.id, { title, by: 'CHECK', deps: [], artifacts: {}, summary: '', paths: new Set(), dirtyPaths: new Set(), detail, fix: sw.fixRounds });
   sw.emit({ type: 'swarm.post', agent: 'CHECK', task: p.id, title, deps: [], check: true });
 }
 

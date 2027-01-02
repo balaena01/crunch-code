@@ -45,6 +45,7 @@ import { SWARM_LIMIT_DEFAULTS, swarmLimits } from './limits.js';
 import { verifySwarmGoal } from './verification.js';
 import { cleanText } from '../diagnostics.js';
 import { releaseTask } from './release.js';
+import { cancelTask } from './cancel.js';
 import { SwarmWindowWatcher } from './watch.js';
 import { swarmMouseAgentId } from '../computer-use.js';
 import { DETAIL_MAX, cleanCheck, cleanTitle, detectCheck, checkLine, goalTitle, checkCommandOf, checkDue, runCheck, lastCheckOf, resultLines } from './check.js';
@@ -70,8 +71,25 @@ const short = (s, n) => {
 // a title compared for "the same work": case, spaces and punctuation do not count
 const sameTitle = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const INACTIVE = new Set(['done', 'failed', 'cancelled']); // there is no retry tool for a failed task
-// a path (relative to the repository) under one of these (a held file, or a held folder)
-const covered = (f, held) => [...held].some((h) => f === h || f.startsWith(`${h}/`));
+const capExhausted = (t) => !!t && t.status === 'todo' && !t.owner && Number(t.cap) > 0 && Number(t.attempts) >= Number(t.cap);
+const finalAttempt = (t) => !!t && Number(t.cap) > 0 && Number(t.attempts) >= Number(t.cap);
+// Normalize a relative path (or fs: key) consistently, folding case on win32 so JS checks match the kernel.
+export function normRel(p, { caseInsensitive = process.platform === 'win32' } = {}) {
+  const s = path.posix.normalize(String(p || '').replace(/\\/g, '/')).replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!s || s === '.') return '';
+  return caseInsensitive ? s.toLowerCase() : s;
+}
+// a path (relative to the repository or folder) under one of these (a held file, or a held folder)
+export function coveredNorm(f, held, opts) {
+  const nf = normRel(f, opts);
+  if (!nf) return false;
+  for (const h of held) {
+    const nh = normRel(h, opts);
+    if (nh && (nf === nh || nf.startsWith(`${nh}/`))) return true;
+  }
+  return false;
+}
+const covered = (f, held) => coveredNorm(f, held);
 const GIT_PART = /(^|\/)\.git(\/|$)/i;
 // the harnesses a Swarm agent can be (stage 2): Claude Code, Codex, and Grok Build (ACP); Gemini CLI not yet
 const SWARM_HARNESSES = new Set(['claude-code', 'codex', 'grok']);
@@ -83,7 +101,7 @@ const inside = (dir, p) => {
 };
 
 // the tools that name a task (task: its number)
-const TASK_TOOLS = new Set(['swarm_claim', 'swarm_start', 'swarm_acquire', 'swarm_publish', 'swarm_finish', 'swarm_await', 'swarm_resume', 'swarm_release']);
+const TASK_TOOLS = new Set(['swarm_claim', 'swarm_start', 'swarm_acquire', 'swarm_publish', 'swarm_finish', 'swarm_await', 'swarm_resume', 'swarm_release', 'swarm_cancel']);
 // a tool's arguments with the names models often use instead (task_id, message, path…) taken as ours, and a task
 // number given as text made a number
 export function toolArgs(tool, args) {
@@ -171,15 +189,19 @@ export class Swarm {
     this.agents = new Map(); // id → SwarmAgent
     this.tasks = new Map(); // kernel id → { title, by, deps, artifacts: {name: summary}, summary, paths: Set, doneBy }
     this.held = new Map(); // kernel id → { agent, epoch, deadline, renewed }
+    this.committing = new Map(); // agent id → Map(task id → Set(paths being committed in mergeTask))
     this.waiting = new Set(); // "task:epoch" claimed or awaited with something missing: its holder hears when it is there
     this.readyNoted = new Set();
     this.offered = new Map(); // task → Set of agents woken for it that did not take it
+    this.capNotified = new Set(); // task ids whose claim-limit exhaustion was reported to the leader
     this.lost = new Map(); // "<agent>:<task>" → the epoch it held before the kernel took the task back
     this.msgs = []; // { n, from, to, re, task, text, t }
     this.kernelOps = 0; // accepted kernel operations so far (the message wakes' limit counts from it)
     this.errors = [];
     this.mergeFails = [];
     this.chain = Promise.resolve(); // merges onto the shared branch, one at a time, in the order tasks finished
+    this.depLock = Promise.resolve(); // serializes dependency mutations (swarm_post, swarm_await, swarm_cancel)
+    this.agentLocks = new Map(); // agent id → promise tail (serializes worktree undo/acquire/write/sync)
     this.merger = null;
     this.scratch = new Map();
     this.othersGo = false;
@@ -215,7 +237,17 @@ export class Swarm {
       setMaxListeners(Math.max(200, this.n * 8), this.ac.signal, this.stopAc.signal);
       this.turnCount = r.turns;
       this.activeMs = r.activeMs;
-      this.tasks = new Map(r.tasks.map(([id, m]) => [id, { ...m, paths: new Set() }]));
+      const dumpById = new Map((resume.dump?.tasks || []).map((t) => [t.id, t]));
+      this.tasks = new Map(r.tasks.map(([id, m]) => {
+        const kt = dumpById.get(id);
+        const meta = { ...m, paths: new Set(), dirtyPaths: new Set() };
+        if (kt && kt.status === 'cancelled' && !meta.cancelled) {
+          meta.cancelled = { by: r.leader || '', reason: '', at: r.savedAt || Date.now() };
+          meta.final = true;
+          meta.failed = false;
+        }
+        return [id, meta];
+      }));
       this.merger = r.merger;
       this.othersGo = true;
       this.clockBase = Math.max(resume.dump.now, r.clock) + Math.max(0, Date.now() - r.savedAt);
@@ -303,11 +335,11 @@ export class Swarm {
         id: this.id, status, goal: this.goal, sessionId: this.sessionId, turnId: this.turn.turnId,
         repo: this.iso?.repo || null, record: this.place?.record || {}, agents: [...this.agents.values()].map((a) => a.view()),
         workspace: this.s.workspace, folderStamp: this.folderStamp, sharedSeed: this.sharedSeed, sharedHead: this.sharedHead,
-        savepoint: this.sp?.id || null, ready: this.ready || false, ...(this.resume ? { continuedFrom: this.resume.runId } : {}),
+        savepoint: this.sp?.id || null, ready: this.ready || false, ...(this.finalizing ? { finalizing: true } : {}), ...(this.resume ? { continuedFrom: this.resume.runId } : {}),
         version: this.gate?.info.version, journal: this.journal, merger: this.merger, leader: this.leader,
         models: [...this.agents.values()].map((a) => a.model.ref), lang: this.lang, cfg: this.cfg, criteria: this.criteria,
         check: this.check, title: this.title, goalTitle: this.goalTitle, checks: this.checks, fixRounds: this.fixRounds, gitLinks: this.gitLinks || [],
-        tasks: [...this.tasks].map(([id, { paths, ...meta }]) => [id, meta]), limits: this.limits, turns: this.turnCount,
+        tasks: [...this.tasks].map(([id, { paths, dirtyPaths, dirtyAgent, ...meta }]) => [id, meta]), limits: this.limits, turns: this.turnCount,
         activeMs: this.activeMs + (this.activeSince ? Date.now() - this.activeSince : 0), clock: this.now(),
         savedAt: Date.now(), limitReason: this.limitReason,
       });
@@ -541,7 +573,15 @@ export class Swarm {
       const meta = this.tasks.get(t.id);
       this.emit({ type: 'swarm.post', agent: meta.by, task: t.id, title: meta.title, deps: meta.deps, ...(meta.fix ? { check: true } : {}), restored: true });
       if (['done', 'failed', 'cancelled'].includes(t.status)) {
-        this.emit({ type: 'swarm.status', agent: meta.doneBy || meta.by, task: t.id, status: t.status, summary: meta.summary, restored: true });
+        this.emit({
+          type: 'swarm.status',
+          agent: t.status === 'cancelled' ? (meta.cancelled?.by || this.leader || meta.by) : (meta.doneBy || meta.by),
+          task: t.id,
+          status: t.status,
+          summary: meta.summary,
+          ...(t.status === 'cancelled' && meta.cancelled?.reason ? { reason: meta.cancelled.reason } : {}),
+          restored: true,
+        });
       }
     }
   }
@@ -611,22 +651,29 @@ export class Swarm {
       if (held.agent !== agent.id) continue;
       await this.gate.withTask(task, async () => {
         if (this.held.get(task) !== held) return;
-        const r = await this.move(agent, ['release', agent.id, task, held.epoch], task).catch(() => ({ error: 'gone' }));
-        if (r.error) return;
-        this.held.delete(task);
-        const meta = this.tasks.get(task);
-        await this.place.undo(agent.id, meta ? [...meta.paths] : []).catch(() => {});
-        if (meta) meta.paths.clear();
-        this.emit({ type: 'swarm.status', task, status: 'todo', agent: agent.id, why });
-        this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
+        await this.withAgentWorktree(agent.id, async () => {
+          if (this.held.get(task) !== held) return;
+          const r = await this.move(agent, ['release', agent.id, task, held.epoch], task).catch(() => ({ error: 'gone' }));
+          if (r.error) return;
+          this.held.delete(task);
+          const meta = this.tasks.get(task);
+          const { undoFiles } = await this.resolveUndoPaths(agent.id, [...(meta?.paths || []), ...(meta?.dirtyPaths || [])], { excludeTask: task });
+          if (undoFiles.length) await this.place.undo(agent.id, undoFiles).catch(() => {});
+          if (meta) {
+            if (meta.paths) meta.paths.clear();
+            if (meta.dirtyPaths) meta.dirtyPaths.clear();
+          }
+          this.emit({ type: 'swarm.status', task, status: 'todo', agent: agent.id, why });
+          this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
+        });
       });
     }
   }
 
   // the tab's line: successful tasks / all, agents at work
   activity() {
-    const all = [...this.tasks.keys()].length;
-    const done = [...this.tasks.values()].filter((m) => m.final && !m.failed).length;
+    const all = [...this.tasks.values()].filter((m) => !m.cancelled).length;
+    const done = [...this.tasks.values()].filter((m) => m.final && !m.failed && !m.cancelled).length;
     const work = [...this.agents.values()].filter((a) => a.state === 'working').length;
     this.turn.phase = 'swarm';
     this.turn.activity = `🐝 SWARM ✓${done}/${all} · ${work}/${this.agents.size}`;
@@ -696,23 +743,217 @@ export class Swarm {
     return this.gate.withTask(task, async () => {
       const h = this.held.get(task);
       if (!h || h.agent === agent.id) return false;
-      await this.clock();
-      const r = await this.move(agent, ['expire', agent.id, task], task);
-      if (r.error) return false;
-      this.held.delete(task);
-      this.lost.set(`${h.agent}:${task}`, h.epoch);
-      const meta = this.tasks.get(task);
-      await this.place.undo(h.agent, meta ? [...meta.paths] : []);
-      const old = this.agent(h.agent);
-      // a late write of the old holder to these paths is put back if it ever holds them again (swarm_acquire)
-      if (old && meta) for (const p of meta.paths) old.lostPaths.add(p);
-      if (meta) meta.paths.clear();
-      if (old) old.addNote('lost', `Task ${task}${meta && meta.title ? ` "${meta.title}"` : ''} was taken back by the kernel: you did nothing on it for longer than its lease (${Math.round(this.lease / 1000)} s), and ${agent.id} claimed it. Your changes for it were undone; do not work on it any more.`, { task });
-      this.emit({ type: 'swarm.expired', task, from: h.agent, by: agent.id });
-      this.emit({ type: 'swarm.status', task, status: 'todo', agent: h.agent, why: 'expired' });
-      this.emit({ type: 'swarm.lock', agent: h.agent, task, key: '', on: false });
-      return true;
+      return this.withAgentWorktree(h.agent, async () => {
+        if (this.held.get(task) !== h) return false;
+        await this.clock();
+        const r = await this.move(agent, ['expire', agent.id, task], task);
+        if (r.error) return false;
+        this.held.delete(task);
+        this.lost.set(`${h.agent}:${task}`, h.epoch);
+        const meta = this.tasks.get(task);
+        const old = this.agent(h.agent);
+        const { undoFiles, lostPaths } = await this.resolveUndoPaths(h.agent, [...(meta?.paths || []), ...(meta?.dirtyPaths || [])], { excludeTask: task });
+        // a late write of the old holder to these paths is put back if it ever holds them again (swarm_acquire)
+        if (old) for (const p of lostPaths) old.lostPaths.add(p);
+        if (undoFiles.length) await this.place.undo(h.agent, undoFiles);
+        if (meta) {
+          if (meta.paths) meta.paths.clear();
+          if (meta.dirtyPaths) meta.dirtyPaths.clear();
+        }
+        if (old) old.addNote('lost', `Task ${task}${meta && meta.title ? ` "${meta.title}"` : ''} was taken back by the kernel: you did nothing on it for longer than its lease (${Math.round(this.lease / 1000)} s), and ${agent.id} claimed it. Your changes for it were undone; do not work on it any more.`, { task });
+        this.emit({ type: 'swarm.expired', task, from: h.agent, by: agent.id });
+        this.emit({ type: 'swarm.status', task, status: 'todo', agent: h.agent, why: 'expired' });
+        this.emit({ type: 'swarm.lock', agent: h.agent, task, key: '', on: false });
+        return true;
+      });
     });
+  }
+
+  // Strict lock hierarchy: Level 1 (withDepLock) -> Level 2 (gate.withTask) -> Level 3 (withAgentWorktree).
+  withDepLock(fn) {
+    const prev = this.depLock || Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.depLock = run.catch(() => {});
+    return run;
+  }
+
+  withAgentWorktree(agentId, fn) {
+    if (!agentId) return Promise.resolve().then(fn);
+    const prev = this.agentLocks.get(agentId) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    this.agentLocks.set(agentId, run.catch(() => {}));
+    return run;
+  }
+
+  trackCommitting(agentId, task, paths) {
+    if (!agentId || !paths?.length) return;
+    let map = this.committing.get(agentId);
+    if (!map) {
+      map = new Map();
+      this.committing.set(agentId, map);
+    }
+    map.set(task, new Set(paths));
+  }
+
+  untrackCommitting(agentId, task) {
+    const map = this.committing.get(agentId);
+    if (!map) return;
+    map.delete(task);
+    if (!map.size) this.committing.delete(agentId);
+  }
+
+  // Once a task commits its files in agentId's worktree, prune those committed paths from other tasks' dirtyPaths.
+  pruneCommittedDirtyPaths(agentId, doneTaskId, committedRels = [], committedGitFiles = []) {
+    const rels = [...committedRels];
+    if (this.place && typeof this.place.relOfGit === 'function') {
+      for (const gf of committedGitFiles) {
+        const rel = this.place.relOfGit(gf);
+        if (rel) rels.push(rel);
+      }
+    }
+    if (!rels.length) return;
+    for (const [id, m] of this.tasks) {
+      if (id === doneTaskId || !m?.dirtyPaths?.size) continue;
+      const owner = this.held.get(id)?.agent || m.dirtyAgent;
+      if (owner && owner !== agentId) continue;
+      for (const p of [...m.dirtyPaths]) {
+        if (coveredNorm(p, rels)) m.dirtyPaths.delete(p);
+      }
+    }
+  }
+
+  // Prune concrete git paths that were reverted (e.g. during incoming sync) from awaiting tasks' dirtyPaths.
+  pruneDirtyGitPaths(agentId, gitPaths = []) {
+    if (!agentId || !gitPaths.length) return;
+    const relOfGit = (gp) => (this.place && typeof this.place.relOfGit === 'function' ? this.place.relOfGit(gp) : gp);
+    const rels = gitPaths.map((g) => relOfGit(g)).filter(Boolean);
+    if (!rels.length) return;
+    for (const [id, m] of this.tasks) {
+      if (!m?.dirtyPaths?.size) continue;
+      const owner = this.held.get(id)?.agent || m.dirtyAgent;
+      if (owner !== agentId) continue;
+      for (const p of [...m.dirtyPaths]) {
+        if (coveredNorm(p, rels)) m.dirtyPaths.delete(p);
+      }
+    }
+  }
+
+  // Record concrete file `rel` as dirty for `task` in `agentId`'s worktree, transferring ownership from any
+  // other awaiting/paused task of the same agent.
+  claimDirtyFile(agentId, task, rel) {
+    const k = normRel(rel);
+    if (!agentId || !k) return;
+    const meta = this.tasks.get(task);
+    if (meta) {
+      if (!meta.dirtyPaths) meta.dirtyPaths = new Set();
+      meta.dirtyAgent = agentId;
+      if (![...meta.dirtyPaths].some((p) => normRel(p) === k)) meta.dirtyPaths.add(rel);
+    }
+    for (const [id, m] of this.tasks) {
+      if (id === task || !m?.dirtyPaths?.size) continue;
+      const owner = this.held.get(id)?.agent || m.dirtyAgent;
+      if (owner !== agentId) continue;
+      for (const p of [...m.dirtyPaths]) {
+        if (normRel(p) === k) m.dirtyPaths.delete(p);
+      }
+    }
+  }
+
+  // Snapshot concrete dirty files currently covered by `task`'s held `paths` before releasing locks (swarm_await),
+  // skipping files already owned by another active, committing, or awaiting task of the same agent.
+  async snapshotDirtyForTask(agentId, task) {
+    const meta = this.tasks.get(task);
+    if (!meta?.paths?.size || !this.place || typeof this.place.changed !== 'function') return;
+    const heldPaths = [...meta.paths];
+    const otherProt = this.otherTaskProtectedPaths(agentId, task);
+    const dirtyGit = await this.place.changed(agentId).catch(() => []);
+    const relOfGit = (gp) => (typeof this.place.relOfGit === 'function' ? this.place.relOfGit(gp) : gp);
+    for (const gp of dirtyGit) {
+      const fileRel = relOfGit(gp);
+      if (!fileRel) continue;
+      if (coveredNorm(fileRel, heldPaths) && !coveredNorm(fileRel, otherProt)) {
+        if (!meta.dirtyPaths) meta.dirtyPaths = new Set();
+        meta.dirtyAgent = agentId;
+        const k = normRel(fileRel);
+        if (![...meta.dirtyPaths].some((p) => normRel(p) === k)) meta.dirtyPaths.add(fileRel);
+      }
+    }
+  }
+
+  // All folder-relative paths currently protected for `agentId`: held by other active tasks or being committed.
+  protectedPathsOf(agentId) {
+    const out = [];
+    if (!agentId) return out;
+    for (const [task, h] of this.held) {
+      if (h.agent !== agentId) continue;
+      for (const p of this.tasks.get(task)?.paths || []) out.push(p);
+    }
+    const comm = this.committing.get(agentId);
+    if (comm) {
+      for (const set of comm.values()) for (const p of set) out.push(p);
+    }
+    return out;
+  }
+
+  // All folder-relative paths owned by other active, committing, or awaiting tasks of `agentId`
+  // (excluding `excludeTask` when given). Used to protect uncommitted work during lostPaths revert and swarm_revert.
+  otherTaskProtectedPaths(agentId, excludeTask = null) {
+    const out = [];
+    if (!agentId) return out;
+    for (const [id, h] of this.held) {
+      if (id === excludeTask || h.agent !== agentId) continue;
+      for (const p of this.tasks.get(id)?.paths || []) out.push(p);
+    }
+    const comm = this.committing.get(agentId);
+    if (comm) {
+      for (const [id, set] of comm) {
+        if (id === excludeTask) continue;
+        for (const p of set) out.push(p);
+      }
+    }
+    for (const [id, m] of this.tasks) {
+      if (id === excludeTask || !m || m.final || m.cancelled || m.failed || !m.dirtyPaths?.size) continue;
+      const owner = this.held.get(id)?.agent || m.dirtyAgent;
+      if (owner !== agentId) continue;
+      for (const p of m.dirtyPaths) out.push(p);
+    }
+    return out;
+  }
+
+  // Resolve concrete uncommitted files to undo for a task of `agentId` and paths to add to `lostPaths`.
+  // Queries actual changed files in the worktree and protects paths held, committing, or dirty in other tasks
+  // of the same agent (`otherTaskProtectedPaths`).
+  async resolveUndoPaths(agentId, candidatePaths, { excludeTask = null, strict = false } = {}) {
+    const cands = [...new Set((candidatePaths || []).filter(Boolean))];
+    if (!cands.length || !agentId) return { undoFiles: [], lostPaths: [] };
+    const prot = this.otherTaskProtectedPaths(agentId, excludeTask);
+    const hasChanged = !!(this.place && typeof this.place.changed === 'function');
+    const changedGit = hasChanged ? await this.place.changed(agentId, { strict }) : [];
+    const relOfGit = (gp) => (this.place && typeof this.place.relOfGit === 'function' ? this.place.relOfGit(gp) : gp);
+    const undoFiles = [];
+    const seen = new Set();
+    for (const gp of changedGit) {
+      const rel = relOfGit(gp);
+      if (!rel) continue;
+      const key = normRel(rel);
+      if (!key || seen.has(key)) continue;
+      if (coveredNorm(rel, cands) && !coveredNorm(rel, prot)) {
+        seen.add(key);
+        undoFiles.push(rel);
+      }
+    }
+    const lostPaths = [...undoFiles];
+    const lostSeen = new Set(lostPaths.map((p) => normRel(p)));
+    for (const p of cands) {
+      const k = normRel(p);
+      if (!k || lostSeen.has(k)) continue;
+      const overlapsProt = coveredNorm(p, prot) || prot.some((pr) => coveredNorm(pr, [p]));
+      if (!overlapsProt) {
+        lostSeen.add(k);
+        lostPaths.push(p);
+      }
+    }
+    return { undoFiles, lostPaths };
   }
 
   // one operation through the gate; the reason comes back to the agent when it is refused
@@ -732,13 +973,17 @@ export class Swarm {
   }
 
   refusedText(error, agent = null, task = null) {
-    if (agent && task != null && this.lost.has(`${agent.id}:${task}`))
+    if (error !== 'capReached' && agent && task != null && this.lost.has(`${agent.id}:${task}`))
       return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this operation (${error}). You no longer hold task ${task}: you did nothing on it for longer than its lease, so the kernel took it back, and your changes for it were undone. Read swarm_board.` };
     // the refusals agents met most, said in so many words (a general line made them try the same thing again)
+    const capMsg = agent && agent.id === this.leader
+      ? `Task ${task ?? ''} reached its claim limit and can never be claimed again. Cancel any active dependent tasks first with swarm_cancel, cancel task ${task ?? ''} with swarm_cancel, and post replacement task(s) with swarm_post.`
+      : `Task ${task ?? ''} reached its claim limit and can never be claimed again. Do not retry swarm_claim; ask the leader (${this.leader}) with swarm_say (to: "${this.leader}") to cancel task ${task ?? ''} with swarm_cancel and post a replacement task.`;
     const why = {
       holdsLocks: `Task ${task ?? ''} already holds its paths: a task takes all of them in one swarm_acquire. To write other files, finish this task (swarm_finish) and post a new task for them, or ask the agent whose task holds them.`,
       depsNotMet: `Task ${task ?? ''} waits for another task (its dependencies are not met). Claim other work, or end your turn: you are woken when it can start.`,
       notOwner: `You do not hold task ${task ?? ''}. Read swarm_board: claim it first if nobody holds it.`,
+      capReached: capMsg,
     }[error];
     return { ok: false, summary: `refused: ${error}`, output: `The kernel refused this operation (${error}). It was not carried out. ${why || 'Read swarm_board and use a different operation.'}` };
   }
@@ -789,7 +1034,7 @@ export class Swarm {
     const tasks = (await this.boardTasks({ record: !!this.journal })).map((t) => {
       const meta = this.tasks.get(t.id) || {};
       const h = this.held.get(t.id);
-      return { id: t.id, title: meta.title || '', ...(meta.detail ? { detail: meta.detail } : {}), ...(meta.fix ? { posted_by: 'Crunch Code (the check failed)' } : {}), ...(meta.released ? { given_back: `by ${meta.released.by}${meta.released.from !== meta.released.by ? ` (${meta.released.from}'s work)` : ''}: ${meta.released.reason}` } : {}), status: t.status, holder: t.owner, ...(h ? { lease_left_s: Math.max(0, Math.ceil((h.deadline - this.now()) / 1000)) } : {}), deps: t.deps.map((d) => ({ task: d.on, kind: d.kind === 'art' ? 'artifact' : d.kind, ...(d.name ? { name: d.name } : {}) })), paths: meta.paths ? [...meta.paths] : [], artifacts: meta.artifacts || {}, summary: meta.summary || '' };
+      return { id: t.id, title: meta.title || '', ...(meta.detail ? { detail: meta.detail } : {}), ...(meta.fix ? { posted_by: 'Crunch Code (the check failed)' } : {}), ...(meta.released ? { given_back: `by ${meta.released.by}${meta.released.from !== meta.released.by ? ` (${meta.released.from}'s work)` : ''}: ${meta.released.reason}` } : {}), ...(meta.cancelled ? { cancelled: `by ${meta.cancelled.by}: ${meta.cancelled.reason}` } : {}), status: t.status, holder: t.owner, attempts: t.attempts, cap: t.cap, ...(capExhausted(t) ? { claim_exhausted: true } : {}), ...(h ? { lease_left_s: Math.max(0, Math.ceil((h.deadline - this.now()) / 1000)) } : {}), deps: t.deps.map((d) => ({ task: d.on, kind: d.kind === 'art' ? 'artifact' : d.kind, ...(d.name ? { name: d.name } : {}) })), paths: meta.paths ? [...meta.paths] : [], artifacts: meta.artifacts || {}, summary: meta.summary || '' };
     });
     const c = this.checkCommand();
     const last = this.checks[this.checks.length - 1];
@@ -900,10 +1145,42 @@ export class Swarm {
         if (this.tasks.size + this.postsPending >= this.limits.tasks) return { ok: false, summary: 'task limit', output: 'No more tasks fit in this run.' };
         const full = String(title || '').trim();
         const t0 = full.slice(0, 120);
+        const board = await this.boardTasks();
+        const byId = new Map(board.map((x) => [x.id, x]));
         // the same work posted twice (agents reading the board at the same time): not a kernel rule, ours
-        const same = [...this.tasks.entries()].find(([, m]) => m.title && sameTitle(m.title) === sameTitle(t0));
+        // (cancelled or claim-exhausted tasks may have their title reused by a replacement task)
+        const same = [...this.tasks.entries()].find(([id, m]) => {
+          if (!m.title || sameTitle(m.title) !== sameTitle(t0)) return false;
+          const bt = byId.get(id);
+          return bt?.status !== 'cancelled' && !capExhausted(bt);
+        });
         if (same && sameTitle(t0)) return { ok: false, summary: `same as t${same[0]}`, output: `Not posted: task ${same[0]} already has this title. Claim it, or post different work.` };
         const ds = (Array.isArray(deps) ? deps : []).slice(0, 6).map((d) => (d.kind === 'artifact' ? `art:${Number(d.task)}:${String(d.name || 'result').replace(/[\t:\r\n]/g, ' ')}` : `${d.kind === 'soft' ? 'soft' : 'hard'}:${Number(d.task)}`));
+        const parsed = ds.map((x) => {
+          const [kind, on, ...name] = x.split(':');
+          return { on: Number(on), kind, ...(name.length ? { name: name.join(':') } : {}) };
+        });
+        const blockingDeps = parsed.filter((d) => d.kind === 'hard' || d.kind === 'art');
+        if (blockingDeps.length) {
+          const bad = blockingDeps.filter((d) => byId.get(d.on)?.status === 'cancelled');
+          if (bad.length) {
+            const list = bad.map((d) => `t${d.on}${d.kind === 'art' ? ` (artifact ${d.name})` : ''}`).join(', ');
+            return {
+              ok: false,
+              summary: 'cancelled dependency',
+              output: `Not posted: cannot add a hard or artifact dependency on cancelled task ${list}. Remove that dependency or depend on an active/done task.`,
+            };
+          }
+          const exhausted = blockingDeps.filter((d) => capExhausted(byId.get(d.on)));
+          if (exhausted.length) {
+            const list = exhausted.map((d) => `t${d.on}${d.kind === 'art' ? ` (artifact ${d.name})` : ''}`).join(', ');
+            return {
+              ok: false,
+              summary: 'exhausted dependency',
+              output: `Not posted: cannot add a hard or artifact dependency on claim-exhausted task ${list} (reached its claim limit and can never be claimed again). Have the leader (${this.leader}) cancel it with swarm_cancel and depend on a replacement task instead.`,
+            };
+          }
+        }
         this.postsPending++;
         let r;
         try {
@@ -913,15 +1190,11 @@ export class Swarm {
         }
         if (r.error) return this.refusedText(r.error);
         const t = r.res.id;
-        const parsed = ds.map((x) => {
-          const [kind, on, ...name] = x.split(':');
-          return { on: Number(on), kind, ...(name.length ? { name: name.join(':') } : {}) };
-        });
         // the detail: what whoever takes it must know (the files, the shapes agreed, the rules); a title cut at 120
         // characters keeps its rest there
         const cut = full.length > 120 ? full.slice(120).trim() : '';
         const more = cleanText(scrubToken(agent, [cut ? `…${cut}` : '', String(detail || '').trim()].filter(Boolean).join('\n')), { secrets: [agent.model.apiKey] }).slice(0, DETAIL_MAX);
-        this.tasks.set(t, { title: t0, by: agent.id, deps: parsed, artifacts: {}, summary: '', paths: new Set(), ...(more ? { detail: more } : {}) });
+        this.tasks.set(t, { title: t0, by: agent.id, deps: parsed, artifacts: {}, summary: '', paths: new Set(), dirtyPaths: new Set(), ...(more ? { detail: more } : {}) });
         this.emit({ type: 'swarm.post', agent: agent.id, task: t, title: t0, deps: parsed });
         if (this.tasks.size >= this.limits.tasks) this.reachLimit('tasks');
         return { ok: true, summary: `posted t${t}`, output: `Posted task ${t}.${cut ? ' Its title was cut at 120 characters; the rest is in its detail on the board.' : ''}` };
@@ -937,7 +1210,7 @@ export class Swarm {
             const left = Math.max(1, Math.ceil((h.deadline - this.now()) / 1000));
             return { ok: false, summary: `held by ${h.agent}`, output: `The kernel refused the claim: task ${task} is held by agent ${h.agent}. If ${h.agent} does nothing for ${left} more seconds, its lease runs out and you can claim it.` };
           }
-          if (r.error) return this.refusedText(r.error);
+          if (r.error) return this.refusedText(r.error, agent, task);
           this.lost.delete(`${agent.id}:${task}`);
           this.held.set(task, { agent: agent.id, epoch: r.res.epoch, deadline: this.now() + this.lease, renewed: this.now() });
           this.emit({ type: 'swarm.status', task, status: 'claimed', agent: agent.id });
@@ -970,30 +1243,66 @@ export class Swarm {
         const notRec = this.place.notRecorded ? await this.place.notRecorded(agent.id, rels) : [];
         if (notRec.length && !this.spMode) return { ok: false, summary: 'linked', output: `In a folder linked to the user's folder (${this.place.linkedNames().join(', ')}: GUILD → SETTINGS links it into every worktree): ${notRec.join(', ')}. You may read it; it cannot be written in this Swarm.` };
         if (notRec.length) return { ok: false, summary: 'not recorded', output: `Not part of the SAVE POINT (a big file, a folder the user left out, a dependency or build folder, or a .gitignore entry): ${notRec.join(', ')}. You may read it in the folder (${notRec.map((x) => path.join(this.place.folder, x)).join(', ')}); it cannot be written in this Swarm.` };
-        const r = await this.move(agent, ['acquire', agent.id, task, this.epochOf(agent, task), ...rels.map((x) => `x:${this.keyOf(x)}`)], task);
-        if (r.error) return this.refusedText(r.error, agent, task);
-        if (r.res.granted === false) {
-          this.emit({ type: 'swarm.refused', agent: agent.id, move: 'acquire', task, error: 'busy' });
-          return this.refusedText('busy: another task holds one of these paths; wait or choose other paths');
-        }
-        const meta = this.tasks.get(task);
-        if (meta) for (const x of rels) meta.paths.add(x);
-        this.emit({ type: 'swarm.lock', agent: agent.id, task, key: rels.join(', '), on: true });
-        // a path of a task the kernel took back from this agent, changed again after that (a late write): back to its
-        // last commit before it counts as this task's work
-        const late = rels.filter((x) => agent.lostPaths.has(x));
-        let lateNote = '';
-        if (late.length) {
-          for (const x of late) agent.lostPaths.delete(x);
-          const dirty = new Set(await this.place.changed(agent.id));
-          const back = await this.place.revert(agent.id, late.map((x) => this.place.gitPath(x)).filter((g) => dirty.has(g)));
-          if (back.length) {
-            this.emit({ type: 'swarm.stray', agent: agent.id, files: back.map((g) => this.place.relOfGit(g)), action: 'reverted', why: 'lost' });
-            lateNote = ` ${back.map((g) => this.place.relOfGit(g)).join(', ')} had changes written after the kernel took an earlier task of yours back; they were put back to your last commit first.`;
+        return this.withAgentWorktree(agent.id, async () => {
+          const r = await this.move(agent, ['acquire', agent.id, task, this.epochOf(agent, task), ...rels.map((x) => `x:${this.keyOf(x)}`)], task);
+          if (r.error) return this.refusedText(r.error, agent, task);
+          if (r.res.granted === false) {
+            this.emit({ type: 'swarm.refused', agent: agent.id, move: 'acquire', task, error: 'busy' });
+            return this.refusedText('busy: another task holds one of these paths; wait or choose other paths');
           }
-        }
-        const note = await this.syncAgent(agent);
-        return { ok: true, summary: `holds ${rels.join(', ')}`, output: `Task ${task} holds ${rels.join(', ')} for writing.${lateNote}${note}` };
+          const meta = this.tasks.get(task);
+          if (meta) {
+            if (!meta.paths) meta.paths = new Set();
+            if (!meta.dirtyPaths) meta.dirtyPaths = new Set();
+            meta.dirtyAgent = agent.id;
+            for (const x of rels) meta.paths.add(x);
+          }
+          this.emit({ type: 'swarm.lock', agent: agent.id, task, key: rels.join(', '), on: true });
+          // A path of an earlier task taken back/cancelled from this agent, changed again after that (a late write):
+          // revert ONLY concrete dirty files covered by both `rels` and `agent.lostPaths` that are not protected by
+          // another active, awaiting, or committing task of this agent.
+          let lateNote = '';
+          if (agent.lostPaths.size) {
+            const overlapsLost = rels.some((x) => coveredNorm(x, agent.lostPaths) || [...agent.lostPaths].some((lp) => coveredNorm(lp, [x])));
+            if (overlapsLost) {
+              const otherProt = this.otherTaskProtectedPaths(agent.id, task);
+              const relOfGit = (gp) => (this.place && typeof this.place.relOfGit === 'function' ? this.place.relOfGit(gp) : gp);
+              try {
+                const dirtyGit = await this.place.changed(agent.id, { strict: true });
+                const toRevert = [];
+                const seen = new Set();
+                for (const gp of dirtyGit) {
+                  const fileRel = relOfGit(gp);
+                  if (!fileRel) continue;
+                  const k = normRel(fileRel);
+                  if (!k || seen.has(k)) continue;
+                  if (coveredNorm(fileRel, rels) && coveredNorm(fileRel, agent.lostPaths) && !coveredNorm(fileRel, otherProt)) {
+                    seen.add(k);
+                    toRevert.push(gp);
+                  }
+                }
+                const back = toRevert.length ? await this.place.revert(agent.id, toRevert) : [];
+                // Only clear lostPaths entries that were fully resolved (covered by `rels` and not overlapping otherProt)
+                // AFTER revert() succeeded.
+                for (const lp of [...agent.lostPaths]) {
+                  const protectedOverlap = coveredNorm(lp, otherProt) || otherProt.some((p) => coveredNorm(p, [lp]));
+                  if (coveredNorm(lp, rels) && !protectedOverlap) agent.lostPaths.delete(lp);
+                }
+                if (back.length) {
+                  const shown = back.map((g) => relOfGit(g) || g);
+                  this.emit({ type: 'swarm.stray', agent: agent.id, files: shown, action: 'reverted', why: 'lost' });
+                  lateNote = ` ${shown.join(', ')} had changes written after an earlier task of yours was taken back or cancelled; they were put back to your last commit first.`;
+                }
+              } catch (err) {
+                const msgErr = short((err && err.message) || err, 200);
+                this.errors.push({ agent: agent.id, message: `revert lostPaths for t${task} failed: ${msgErr}` });
+                lateNote = ` Warning: could not revert leftover changes from an earlier cancelled/released task (${msgErr}); inspect your worktree before editing.`;
+              }
+            }
+          }
+          const note = await this._syncAgent(agent);
+          return { ok: true, summary: `holds ${rels.join(', ')}`, output: `Task ${task} holds ${rels.join(', ')} for writing.${lateNote}${note}` };
+        });
       },
       swarm_publish: async ({ task, name, summary = '' }) => {
         const n = String(name || 'result').replace(/[\t\r\n]/g, ' ').slice(0, 60);
@@ -1023,31 +1332,71 @@ export class Swarm {
         if (r.error) return this.refusedText(r.error, agent, task);
         const sum = short(summary, SUMMARY_MAX);
         if (meta) Object.assign(meta, { summary: sum, doneBy: agent.id, final: true, failed: !ok });
+        // Protect committing paths BEFORE removing from `held`, so a concurrent cancel/release of another task
+        // cannot undo files waiting to be committed in `mergeTask`.
+        if (ok && paths.length) this.trackCommitting(agent.id, task, paths);
         this.held.delete(task);
         this.emit({ type: 'swarm.status', task, status: ok ? 'done' : 'failed', agent: agent.id, ...(sum ? { summary: sum } : {}) });
         this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
         this.activity();
         if (!ok) {
-          await this.place.undo(agent.id, paths);
+          await this.withAgentWorktree(agent.id, async () => {
+            const { undoFiles } = await this.resolveUndoPaths(agent.id, [...paths, ...(meta?.dirtyPaths || [])], { excludeTask: task });
+            if (undoFiles.length) await this.place.undo(agent.id, undoFiles);
+            if (meta) {
+              if (meta.paths) meta.paths.clear();
+              if (meta.dirtyPaths) meta.dirtyPaths.clear();
+            }
+          });
           await this.checkReady();
           return { ok: true, summary: `t${task} failed`, output: `Task ${task} is failed; its changes were undone.` };
         }
         // the merge runs in the order tasks finished; a later sync waits for it
-        const job = this.chain.then(() => this.mergeTask(agent, task, paths));
+        const job = this.chain.then(async () => {
+          try {
+            const res = await this.mergeTask(agent, task, paths);
+            if (res.ok) this.pruneCommittedDirtyPaths(agent.id, task, paths, res.files || []);
+            return res;
+          } finally {
+            this.untrackCommitting(agent.id, task);
+          }
+        });
         this.chain = job.catch(() => {});
         const m = await job.catch((err) => ({ ok: false, note: String((err && err.message) || err) }));
+        if (m.ok && meta) {
+          if (meta.paths) meta.paths.clear();
+          if (meta.dirtyPaths) meta.dirtyPaths.clear();
+        }
         await this.checkReady();
         return { ok: true, summary: `finished t${task}`, output: `Task ${task} is done. ${m.ok ? m.note : `It was not merged: ${m.note}.`}` };
       },
       swarm_await: async ({ task, on, kind, name }) => {
-        const dep = kind === 'artifact' ? `art:${Number(on)}:${String(name || 'result').replace(/[\t:\r\n]/g, ' ')}` : `hard:${Number(on)}`;
+        const onId = Number(on);
+        const dep = kind === 'artifact' ? `art:${onId}:${String(name || 'result').replace(/[\t:\r\n]/g, ' ')}` : `hard:${onId}`;
+        const board = await this.boardTasks();
+        const target = board.find((x) => x.id === onId);
+        if (target?.status === 'cancelled') {
+          return {
+            ok: false,
+            summary: 'cancelled dependency',
+            output: `Cannot await task ${onId}: task ${onId} is already cancelled and will never complete. Choose another task or continue without waiting on t${onId}.`,
+          };
+        }
+        if (capExhausted(target)) {
+          return {
+            ok: false,
+            summary: 'exhausted dependency',
+            output: `Cannot await task ${onId}: task ${onId} reached its claim limit (${target.attempts}/${target.cap}, capReached) and can never be claimed again. Have the leader (${this.leader}) cancel it with swarm_cancel and wait on a replacement task instead.`,
+          };
+        }
         const r = await this.move(agent, ['await', agent.id, task, this.epochOf(agent, task), dep], task);
         if (r.error) return this.refusedText(r.error);
+        await this.withAgentWorktree(agent.id, () => this.snapshotDirtyForTask(agent.id, task));
         this.tasks.get(task)?.paths.clear();
         this.emit({ type: 'swarm.lock', agent: agent.id, task, key: '', on: false });
-        this.emit({ type: 'swarm.status', task, status: 'blocked', agent: agent.id, waitsFor: Number(on) });
+        this.emit({ type: 'swarm.status', task, status: 'blocked', agent: agent.id, waitsFor: onId });
         await this.noteWaiting(task);
-        return { ok: true, summary: `t${task} waits for t${on}`, output: `Task ${task} is paused until task ${on} is ready. Its path locks were released. You may end your turn now: you are woken when it is there. Then call swarm_resume and acquire any paths you still need.` };
+        return { ok: true, summary: `t${task} waits for t${onId}`, output: `Task ${task} is paused until task ${onId} is ready. Its path locks were released. You may end your turn now: you are woken when it is there. Then call swarm_resume and acquire any paths you still need.` };
       },
       swarm_resume: async ({ task }) => {
         const r = await this.move(agent, ['resume', agent.id, task, this.epochOf(agent, task)], task);
@@ -1057,6 +1406,8 @@ export class Swarm {
       },
       // written work goes back only by the leader, with a reason (release.js)
       swarm_release: async (args) => releaseTask(this, agent, args),
+      // obsolete/duplicate/replaced task cancelled by the leader, with a reason (cancel.js)
+      swarm_cancel: async (args) => cancelTask(this, agent, args),
       swarm_say: async ({ text, to, re, task }) => {
         // (models often begin with their own name, which the board already shows: "B: …" becomes "…")
         const t = String(text || '').replace(/\s+/g, ' ').trim().replace(new RegExp(`^(${agent.id}\\s*[:：]\\s*)+`), '');
@@ -1087,21 +1438,62 @@ export class Swarm {
         if (!rels.length) return { ok: false, summary: 'no paths', output: 'Give at least one path.' };
         if (rels.some((x) => !x)) return { ok: false, summary: 'outside', output: 'Every path must be inside your working folder.' };
         if (rels.some((x) => GIT_PART.test(x))) return { ok: false, summary: '.git', output: "A path in .git is git's own." };
-        const held = this.heldGitPaths(agent);
-        const gps = rels.map((x) => this.place.gitPath(x));
-        const mine = gps.filter((g) => covered(g, held));
-        if (mine.length) return { ok: false, summary: 'held', output: `A task of yours holds ${mine.map((g) => this.place.relOfGit(g)).join(', ')}: to undo your work on it, write the file again (or give the task back with swarm_release).` };
-        const done = await this.place.revert(agent.id, gps);
-        for (const g of done) agent.strays.delete(g);
-        const shown = done.map((g) => this.place.relOfGit(g));
-        if (shown.length) this.emit({ type: 'swarm.stray', agent: agent.id, files: shown.slice(0, 8), more: Math.max(0, shown.length - 8), action: 'undone' });
-        return { ok: true, summary: `put back ${shown.length}`, output: shown.length ? `Put back as in your last commit: ${shown.join(', ')}.` : 'Nothing to put back.' };
+        return this.withAgentWorktree(agent.id, async () => {
+          // Protect all paths held by active tasks, committing in mergeTask, or dirty in awaiting/paused tasks.
+          const prot = this.otherTaskProtectedPaths(agent.id, null);
+          const overlap = rels.filter((r) => coveredNorm(r, prot) || prot.some((p) => coveredNorm(p, [r])));
+          if (overlap.length) {
+            const conflicting = prot.filter((p) => coveredNorm(p, rels) || rels.some((r) => coveredNorm(r, [p])));
+            const shown = [...new Set([...overlap, ...conflicting])].slice(0, 8);
+            return {
+              ok: false,
+              summary: 'held',
+              output: `A task of yours holds or is committing ${shown.join(', ')}: to undo your work on it, write the file again (or give the task back with swarm_release).`,
+            };
+          }
+          const relOfGit = (gp) => (this.place && typeof this.place.relOfGit === 'function' ? this.place.relOfGit(gp) : gp);
+          let dirtyGit;
+          try {
+            dirtyGit = await this.place.changed(agent.id, { strict: true });
+          } catch (err) {
+            const msgErr = short((err && err.message) || err, 200);
+            return { ok: false, summary: 'revert failed', output: `Could not inspect changed files (${msgErr}). Nothing was reverted.` };
+          }
+          const toRevert = [];
+          const seen = new Set();
+          for (const gp of dirtyGit) {
+            const fileRel = relOfGit(gp);
+            if (!fileRel) continue;
+            const k = normRel(fileRel);
+            if (!k || seen.has(k)) continue;
+            if (coveredNorm(fileRel, rels) && !coveredNorm(fileRel, prot)) {
+              seen.add(k);
+              toRevert.push(gp);
+            }
+          }
+          if (!toRevert.length) return { ok: true, summary: 'put back 0', output: 'Nothing to put back.' };
+          let done;
+          try {
+            done = await this.place.revert(agent.id, toRevert);
+          } catch (err) {
+            const msgErr = short((err && err.message) || err, 200);
+            this.errors.push({ agent: agent.id, message: `swarm_revert failed: ${msgErr}` });
+            return { ok: false, summary: 'revert failed', output: `Could not revert files (${msgErr}).` };
+          }
+          for (const g of done) {
+            for (const s of [...agent.strays]) if (normRel(s) === normRel(g)) agent.strays.delete(s);
+          }
+          const shown = done.map((g) => relOfGit(g) || g);
+          if (shown.length) this.emit({ type: 'swarm.stray', agent: agent.id, files: shown.slice(0, 8), more: Math.max(0, shown.length - 8), action: 'undone' });
+          return { ok: true, summary: `put back ${shown.length}`, output: shown.length ? `Put back as in your last commit: ${shown.join(', ')}.` : 'Nothing to put back.' };
+        });
       },
       // a background command of this agent (run_command background: true)
       stop_background: async ({ n }) => this.bg.stop(agent.id, Number(n)),
     };
     const quiet = new Set(['swarm_board', 'swarm_post', 'swarm_say', 'swarm_set_criteria']);
-    const changesLocks = new Set(['swarm_start', 'swarm_acquire', 'swarm_finish', 'swarm_await', 'swarm_resume', 'swarm_release']);
+    const depOps = new Set(['swarm_post', 'swarm_await', 'swarm_cancel']);
+    const changesLocks = new Set(['swarm_start', 'swarm_acquire', 'swarm_finish', 'swarm_await', 'swarm_resume', 'swarm_release', 'swarm_cancel']);
     for (const k of Object.keys(H)) {
       const fn = H[k];
       H[k] = async (args) => {
@@ -1115,7 +1507,8 @@ export class Swarm {
           this.touch(agent);
           return fn(input);
         };
-        const res = await (changesLocks.has(k) ? this.gate.withTask(input.task, act) : act());
+        const runLocked = () => (changesLocks.has(k) ? this.gate.withTask(input.task, act) : act());
+        const res = await (depOps.has(k) ? this.withDepLock(runLocked) : runLocked());
         // the first agent moves alone until it did something besides reading, posting and talking
         if (this.leader === agent.id && !quiet.has(k)) this.letOthersGo();
         this.schedule();
@@ -1144,8 +1537,7 @@ export class Swarm {
 
   // the kernel key of a path: relative to the folder, so it is the same in every agent's worktree
   keyOf(rel) {
-    const k = path.posix.normalize(rel);
-    return `fs:${process.platform === 'win32' ? k.toLowerCase() : k}`;
+    return `fs:${normRel(rel)}`;
   }
 
   // a task finished ok: commit the files it held, put that commit on the shared branch, tell the kernel
@@ -1163,7 +1555,7 @@ export class Swarm {
     this.sharedHead = await this.place.wts.sha(this.place.int.branch);
     this.tasks.get(task).integrated = true;
     this.emit({ type: 'swarm.merge', agent: agent.id, task, files: c.files.length });
-    return { ok: true, note: c.note };
+    return { ok: true, note: c.note, files: c.files };
   }
 
   // A wrapper keeps a successful write distinct from a path the kernel did not cover.
@@ -1173,9 +1565,14 @@ export class Swarm {
       if (h.agent !== agent.id) continue;
       const written = await this.gate.withTask(task, async () => {
         if (this.ending || this.ac.signal.aborted || this.held.get(task) !== h) return null;
-        await this.clock();
-        if (!(await this.gate.covers(task, h.epoch, key)) || this.ending || this.ac.signal.aborted) return null;
-        return { result: await run() };
+        return this.withAgentWorktree(agent.id, async () => {
+          if (this.ending || this.ac.signal.aborted || this.held.get(task) !== h) return null;
+          await this.clock();
+          if (!(await this.gate.covers(task, h.epoch, key)) || this.ending || this.ac.signal.aborted) return null;
+          const result = await run();
+          this.claimDirtyFile(agent.id, task, rel);
+          return { result };
+        });
       });
       if (written) return written;
     }
@@ -1200,12 +1597,26 @@ export class Swarm {
   }
 
   // ── commands (stage 1b) ───────────────────────────────────────────────
-  // the paths (relative to the repository) the agent's tasks hold now
-  heldGitPaths(agent) {
+  // the paths (relative to the repository) the agent's tasks hold now, plus committing paths (and optionally
+  // awaiting tasks' concrete dirtyPaths for checkStrays)
+  heldGitPaths(agent, { includeAwaitingDirty = false } = {}) {
     const out = new Set();
+    const toGit = (p) => (this.place && typeof this.place.gitPath === 'function' ? this.place.gitPath(p) : p);
     for (const [task, h] of this.held) {
       if (h.agent !== agent.id) continue;
-      for (const p of (this.tasks.get(task) || { paths: [] }).paths) out.add(this.place.gitPath(p));
+      for (const p of (this.tasks.get(task) || { paths: [] }).paths) out.add(toGit(p));
+    }
+    const comm = this.committing.get(agent.id);
+    if (comm) {
+      for (const set of comm.values()) for (const p of set) out.add(toGit(p));
+    }
+    if (includeAwaitingDirty) {
+      for (const [id, m] of this.tasks) {
+        if (!m || m.final || m.cancelled || m.failed || !m.dirtyPaths?.size) continue;
+        const owner = this.held.get(id)?.agent || m.dirtyAgent;
+        if (owner !== agent.id) continue;
+        for (const p of m.dirtyPaths) out.add(toGit(p));
+      }
     }
     return out;
   }
@@ -1213,18 +1624,30 @@ export class Swarm {
   // the shared branch into the agent's worktree. A change the agent left in a file it does not hold, that this would
   // overwrite, is put back to its last commit first (and the agent hears it) → '' or a note for the agent
   async syncAgent(agent) {
+    return this.withAgentWorktree(agent.id, () => this._syncAgent(agent));
+  }
+
+  async _syncAgent(agent) {
     await this.chain;
     let note = '';
     const dirty = await this.place.changed(agent.id);
     if (dirty.length) {
       const held = this.heldGitPaths(agent);
-      const coming = new Set(await this.place.incoming(agent.id));
-      const hit = dirty.filter((f) => coming.has(f) && !covered(f, held));
+      const coming = new Set((await this.place.incoming(agent.id)).map((f) => normRel(f)));
+      const hit = dirty.filter((f) => coming.has(normRel(f)) && !coveredNorm(f, held));
       if (hit.length) {
-        const back = await this.place.revert(agent.id, hit);
-        for (const g of back) agent.strays.delete(g);
-        const shown = back.map((g) => this.place.relOfGit(g));
-        if (shown.length) {
+        let back = [];
+        try {
+          back = await this.place.revert(agent.id, hit);
+        } catch (err) {
+          note = ` Could not put back stray changes (${short((err && err.message) || err, 160)}).`;
+        }
+        if (back.length) {
+          this.pruneDirtyGitPaths(agent.id, back);
+          for (const g of back) {
+            for (const s of [...agent.strays]) if (normRel(s) === normRel(g)) agent.strays.delete(s);
+          }
+          const shown = back.map((g) => this.place.relOfGit(g));
           this.emit({ type: 'swarm.stray', agent: agent.id, files: shown.slice(0, 8), more: Math.max(0, shown.length - 8), action: 'reverted', why: 'sync' });
           note = ` Your changes to ${shown.join(', ')} (no task of yours holds them) were put back to your last commit: a finished task changed them, and its version comes in now.`;
         }
@@ -1236,8 +1659,8 @@ export class Swarm {
   // after a command: files it changed that none of the agent's tasks holds, not told yet → the words added after the
   // command's result ('' when there are none)
   async checkStrays(agent) {
-    const held = this.heldGitPaths(agent);
-    const strays = (await this.place.changed(agent.id)).filter((f) => !covered(f, held) && !GIT_PART.test(f));
+    const held = this.heldGitPaths(agent, { includeAwaitingDirty: true });
+    const strays = (await this.place.changed(agent.id)).filter((f) => !coveredNorm(f, held) && !GIT_PART.test(f));
     const now = new Set(strays);
     for (const f of [...agent.strays]) if (!now.has(f)) agent.strays.delete(f); // put back or committed since
     const fresh = strays.filter((f) => !agent.strays.has(f));
@@ -1392,11 +1815,52 @@ export class Swarm {
       if (a.state !== 'new' || (a.id !== this.leader && !this.othersGo)) continue;
       launched = this.launch(a, 'start') || launched;
     }
-    const tasks = await this.boardTasks();
+    let tasks = await this.boardTasks();
     if (this.ending) return;
-    const byId = new Map(tasks.map((t) => [t.id, t]));
-    const unfinished = tasks.some((t) => !INACTIVE.has(t.status));
+    let byId = new Map(tasks.map((t) => [t.id, t]));
     const idle = (a) => a.state === 'idle' || a.state === 'stalled';
+    const expiredOf = (t) => {
+      const h = this.held.get(t.id);
+      if (!h || h.deadline > this.now()) return false;
+      const holder = this.agent(h.agent);
+      if (!holder || holder.state === 'working' || holder.pendingApprovals) return false;
+      return t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId));
+    };
+    // Auto-reclaim expired final-attempt tasks so they become claim-exhausted `todo` instead of waking workers into capReached.
+    let reclaimed = false;
+    for (const t of tasks) {
+      if (!expiredOf(t) || !finalAttempt(t)) continue;
+      const h = this.held.get(t.id);
+      const lead = this.agent(this.leader);
+      const actor = lead && h?.agent !== lead.id ? lead : [...this.agents.values()].find((a) => a.id !== h?.agent);
+      if (actor && await this.reclaim(actor, t.id)) reclaimed = true;
+    }
+    if (reclaimed) {
+      if (this.ending) return;
+      tasks = await this.boardTasks();
+      if (this.ending) return;
+      byId = new Map(tasks.map((t) => [t.id, t]));
+    }
+    // Notify the leader once for each claim-exhausted task before waking idle agents with notes.
+    for (const t of tasks) {
+      if (!capExhausted(t) || this.capNotified.has(t.id)) continue;
+      const lead = this.agent(this.leader);
+      if (!lead) continue;
+      this.capNotified.add(t.id);
+      const meta = this.tasks.get(t.id) || {};
+      const title = meta.title ? ` "${meta.title}"` : '';
+      const depsOnT = tasks.filter(
+        (u) => u.id !== t.id && u.status !== 'done' && u.status !== 'cancelled'
+          && (u.deps || []).some((d) => d.on === t.id && (d.kind === 'hard' || d.kind === 'art' || d.kind === 'artifact')),
+      );
+      if (depsOnT.length > 0) {
+        const depIds = depsOnT.map((u) => 't' + u.id).join(', ');
+        lead.addNote('remind', `Task ${t.id}${title} reached its claim limit (${t.attempts}/${t.cap}, capReached) and can never be claimed again. Active tasks depending on it (${depIds}) cannot run either: cancel ${depIds} first with swarm_cancel, then cancel task ${t.id} with swarm_cancel, and post replacement task(s) with swarm_post.`, { task: t.id });
+      } else {
+        lead.addNote('remind', `Task ${t.id}${title} reached its claim limit (${t.attempts}/${t.cap}, capReached) and can never be claimed again. Cancel task ${t.id} with swarm_cancel and post a replacement task with swarm_post if its work is still needed.`, { task: t.id });
+      }
+    }
+    const unfinished = tasks.some((t) => !INACTIVE.has(t.status));
     // 2. an idle agent with a note for it
     for (const a of list) {
       if (!idle(a)) continue;
@@ -1420,15 +1884,8 @@ export class Swarm {
     // 3. free work: a task nobody holds, or a runnable one whose holder is not working and let its lease run out.
     // The agents at work that hold nothing will look for work themselves; idle agents are woken only for what is
     // left beyond them, one per task, the one woken longest ago first
-    const expiredOf = (t) => {
-      const h = this.held.get(t.id);
-      if (!h || h.deadline > this.now()) return false;
-      const holder = this.agent(h.agent);
-      if (!holder || holder.state === 'working' || holder.pendingApprovals) return false;
-      return t.status === 'running' || (t.status === 'claimed' && depsMet(t, byId));
-    };
-    // (a task that waits for another one is not offered: the agent woken for it could not start it)
-    const free = tasks.filter((t) => (t.status === 'todo' && !this.held.has(t.id) && depsMet(t, byId)) || expiredOf(t));
+    // (a task that waits for another one or exhausted its claim limit is not offered: the agent woken for it could not start or claim it)
+    const free = tasks.filter((t) => (t.status === 'todo' && !this.held.has(t.id) && !capExhausted(t) && depsMet(t, byId)) || (expiredOf(t) && !finalAttempt(t)));
     const holdsAny = (a) => [...this.held.values()].some((h) => h.agent === a.id);
     const seekers = list.filter((a) => a.state === 'new' || (a.state === 'working' && a.offer == null && !holdsAny(a))).length;
     const offers = new Set(list.filter((a) => a.state === 'working' && a.offer != null).map((a) => a.offer));
@@ -1463,7 +1920,11 @@ export class Swarm {
     });
     const watching = !!this.windowWatcher?.hasActive();
     if (!launched && !runsOut && !watching && !list.some((a) => a.state === 'working' || (a.state === 'new' && (a.id === this.leader || this.othersGo)))) {
-      const status = !tasks.length ? 'empty' : tasks.every((t) => t.status === 'done') && !this.mergeFails.length ? 'done' : 'left';
+      const status = !tasks.length
+        ? 'empty'
+        : tasks.some((t) => t.status === 'done') && tasks.every((t) => t.status === 'done' || t.status === 'cancelled') && !this.mergeFails.length
+          ? 'done'
+          : 'left';
       // every task done: the check runs on the shared result first (once for each state of it)
       if (status === 'done' && this.checkDue()) {
         this.runCheck();
@@ -1866,7 +2327,7 @@ export class Swarm {
   // its write-back plan, and the card lists what is written, what is not (changed while the Swarm ran), what goes
   async askMerge(changed) {
     const { branch } = this.iso;
-    const done = [...this.tasks.entries()].filter(([, m]) => m.doneBy && m.final);
+    const done = [...this.tasks.entries()].filter(([, m]) => m.doneBy && m.final && !m.failed && !m.cancelled);
     const L = (key, vars) => msg(this.uiLang, key, vars);
     // what the goal check and the check command found comes first: the card is where the user decides
     const head = this.resultLines(L);
@@ -1927,9 +2388,18 @@ export class Swarm {
     await this.bg.stopAll(this.stopped ? 'stop' : 'end').catch(() => {});
     await this.chain;
     if (this.suspended) return this.endSuspended();
+    // Mark finalizing and detach the resume journal hook BEFORE sending cleanup cancel moves,
+    // so even if saveRecord('finishing') fails, cleanup cancellations never enter kernel.jsonl.
+    this.finalizing = true;
+    this.saveRecord('finishing');
+    if (this.gate) this.gate.onRecord = null;
     let tasks = [];
+    const preCancelled = new Set();
     try {
       tasks = await this.boardTasks();
+      for (const t of tasks) {
+        if (t.status === 'cancelled' || (t.status !== 'done' && this.tasks.get(t.id)?.cancelled)) preCancelled.add(t.id);
+      }
       for (const t of tasks) {
         if (t.status === 'done' || t.status === 'cancelled') continue;
         const agent = t.owner || this.tasks.get(t.id)?.doneBy || MERGER;
@@ -1942,8 +2412,14 @@ export class Swarm {
       const kernelDown = err?.code === 'kernelDown';
       if (!kernelDown && this.gate) this.errors.push({ agent: '-', message: short((err && err.message) || err, 300) });
       if (status === 'done') status = kernelDown ? 'kernel-down' : 'failed';
+      if (!tasks.length) {
+        for (const [id, m] of this.tasks) {
+          if (m.cancelled) preCancelled.add(id);
+          tasks.push({ id, status: m.cancelled ? 'cancelled' : m.failed ? 'failed' : m.final ? 'done' : 'todo' });
+        }
+      }
     }
-    if (status === 'done' && (tasks.some((t) => t.status !== 'done') || this.mergeFails.length)) status = 'left';
+    if (status === 'done' && (!tasks.some((t) => t.status === 'done') || tasks.some((t) => t.status !== 'done' && !preCancelled.has(t.id)) || this.mergeFails.length)) status = 'left';
     if (status === 'done' && !this.stopped && !this.limitReason) {
       this.verification = await this.verifyGoal();
       if (this.verification.status !== 'unchecked') status = this.verification.status;
@@ -1956,7 +2432,6 @@ export class Swarm {
     else if (this.kernelLost) status = 'kernel-down';
     else if (this.limitReason && ['done', 'met', 'partial', 'left', 'empty'].includes(status)) status = 'limit';
     this.over = true;
-    this.finalizing = true;
     this.saveRecord('finishing');
     this.cleanupListeners();
     if (this.merger) {
@@ -1987,9 +2462,9 @@ export class Swarm {
     }
     // a SAVE POINT whose snapshot was never made (the start failed): nothing to keep
     if (this.sp && !this.place) this.dropSavePoint();
+    const savedEnd = this.saveRecord(status);
     const log = this.gate ? this.gate.log : [];
-    saveSwarmLog(this.id, this.gate?.info.version, log);
-    this.saveRecord(status);
+    if (savedEnd) saveSwarmLog(this.id, this.gate?.info.version, log);
     for (const a of this.agents.values()) {
       if (a.state === 'working') a.state = 'idle';
       this.saveAgent(a);
@@ -2000,10 +2475,11 @@ export class Swarm {
     for (const r of rejects) byError[r.error] = (byError[r.error] || 0) + 1;
     if (this.gate) recordKernelRun({ mode: 'enforced', checked: log.filter((e) => e.res).length, byError }, 'swarm');
     const counts = { moves: log.filter((e) => e.res && !/^(?:covers\t|held\t|dump$)/.test(e.line)).length, covers: log.filter((e) => e.line.startsWith('covers\t')).length, refused: rejects.length };
-    const reported = new Map(tasks.map((t) => [t.id, this.tasks.get(t.id)?.failed ? 'failed' : t.status]));
+    const reported = new Map(tasks.map((t) => [t.id, preCancelled.has(t.id) ? 'cancelled' : this.tasks.get(t.id)?.failed ? 'failed' : t.status]));
     const done = tasks.filter((t) => t.status === 'done').length;
-    const failed = [...reported.values()].filter((status) => status === 'failed').length;
-    const tally = { done, failed, left: tasks.length - done - failed };
+    const failed = [...reported.values()].filter((s) => s === 'failed').length;
+    const cancelled = tasks.filter((t) => preCancelled.has(t.id)).length;
+    const tally = { done, failed, left: tasks.length - done - failed - cancelled, ...(cancelled ? { cancelled } : {}) };
     const result = { limits: this.limits, turns: this.turnCount, limitReason: status === 'limit' ? this.limitReason : null, verification: this.verification };
     this.summary = { status, merge, ...result, mockNotes: this.mockNotes || null, mergeFails: this.mergeFails, errors: this.errors.slice(0, 10), ...counts, refusals: rejects.map((r) => r.error), tasks: tasks.map((t) => t.status), log };
     if (this.gate) this.gate.close();
@@ -2039,7 +2515,8 @@ export class Swarm {
   // the merge commit: the leader's title, or the goal's first line that says something (check.js goalTitle)
   commitMessage() {
     const subject = this.title || this.goalTitle || short(this.goal, 60);
-    const body = this.tasks.size ? `\n\n${[...this.tasks.values()].filter((m) => m.final && !m.failed).map((m) => `- ${short(m.title, 100)}`).join('\n')}` : '';
+    const doneLines = [...this.tasks.values()].filter((m) => m.final && !m.failed && !m.cancelled).map((m) => `- ${short(m.title, 100)}`);
+    const body = doneLines.length ? `\n\n${doneLines.join('\n')}` : '';
     return `Crunch Code Swarm: ${subject} (${this.id})${body}`;
   }
 
@@ -2072,7 +2549,7 @@ export class Swarm {
           if (this.limits.turns > 0 && this.turnCount >= this.limits.turns) this.reachLimit('turns');
           this.emit({ type: 'swarm.verifying', turns: this.turnCount });
         },
-        tasks: [...this.tasks.values()].map(({ title, summary }) => ({ title, summary })) });
+        tasks: [...this.tasks.values()].filter((m) => !m.cancelled).map(({ title, summary }) => ({ title, summary })) });
     } finally {
       clearTimeout(timer);
       this.stopAc.signal.removeEventListener('abort', onStop);
@@ -2106,7 +2583,12 @@ export class Swarm {
     if (rows.length) lines.push('');
     for (const [id, m] of rows) {
       const t = statusOf.get(id) || '';
-      lines.push(`- ${t === 'done' ? '✓' : t === 'failed' ? '✗' : '·'} t${id} ${m.title}${m.doneBy ? ` · ${m.doneBy}` : ''}${m.summary ? ` — ${m.summary}` : t && t !== 'done' ? ` (${t})` : ''}`);
+      if (t === 'cancelled' && m.cancelled) {
+        const why = m.cancelled.reason ? `: ${short(m.cancelled.reason, 120)}` : '';
+        lines.push(`- · t${id} ${m.title} (cancelled${why})`);
+      } else {
+        lines.push(`- ${t === 'done' ? '✓' : t === 'failed' ? '✗' : '·'} t${id} ${m.title}${m.doneBy ? ` · ${m.doneBy}` : ''}${m.summary ? ` — ${m.summary}` : t && t !== 'done' ? ` (${t})` : ''}`);
+      }
     }
     // what the agents wrote to the user (swarm_say to "you"): the newest five
     const toYou = this.msgs.filter((m) => m.to === 'you' && m.from !== 'you').slice(-5);

@@ -14,6 +14,7 @@ const SYSTEM = {
     '- swarm_finish: 終える（ok と短い要約）。ok なら、終える時点で持つパスの変更が共有ブランチに入る。',
     '- swarm_await: 実行中のタスクを止め、パスを返して別のタスクを待つ。そろったら swarm_resume し、必要なパスを取り直す。',
     '- swarm_release: 取ったタスクを戻す（そのタスクで書いた変更は消える）。書いた変更のあるタスクを戻せるのはリーダーだけで、理由（reason）が要る。リーダーは、ほかの AI のタスクも理由を付けて戻せる。リーダー以外は、戻してほしいときリーダーに頼む。',
+    '- swarm_cancel: 不要・重複・差し替えになったタスクをキャンセルする（そのタスクで書いた変更は破棄する）。リーダーだけが理由（reason）を付けて呼べる。done のタスクや、ほかの未完了タスクが hard / artifact 依存しているタスクはキャンセルできない。リーダー以外は、キャンセルしてほしいときリーダーに頼む。',
     '- swarm_say: 盤面に短く書く。to に AI の名前（A など）を書くと、その AI 宛て（作業中でも届く）。to がなければ全員宛て。to: "you" はユーザー宛て。re に返事をする書き込みの番号、task に関係するタスクの番号を付けられる。',
     '- swarm_done: 今は自分の仕事がないときに呼ぶ。',
     '知らせ: 「あなた宛ての書き込み」「あなたが待っていたものが来た」「あなたのタスクが取り戻された」の3つは、作業中でも [Swarm → あなた] で始まる文で届く。届いていない知らせは、次の swarm_* の結果の後ろにも付く。',
@@ -35,6 +36,7 @@ const SYSTEM = {
     '- swarm_finish: end the task (ok and a short summary). With ok, changes to paths the task holds at finish go into the shared branch.',
     '- swarm_await: pause a running task and release its paths. When the other task is ready, call swarm_resume and acquire the paths you still need.',
     "- swarm_release: give a task back (the changes you wrote for it are undone). Only the leader gives back a task with written changes, with a reason (reason); the leader can give back another agent's task that way too. Others ask the leader.",
+    '- swarm_cancel: cancel a task that is no longer needed, duplicated, or replaced (uncommitted changes for it are undone). Only the leader can call it, with a reason (reason). A done task or a task that other active tasks depend on (hard / artifact) cannot be cancelled. Others ask the leader.',
     '- swarm_say: write a short message on the board. With to set to an agent\'s name (A …) it is for that agent (it reaches the agent even while it works); without to it is for everyone; to "you" is for the user. re: the number of the message you answer; task: the task it is about.',
     '- swarm_done: call when nothing is left for you right now.',
     'Notes: three things reach you even while you work, as text that starts with [Swarm → you]: a message to you, something you waited for is there, a task of yours was taken back. A note you have not got yet is also added after the result of your next swarm_* operation.',
@@ -78,7 +80,7 @@ export function systemText(lang, { lease, scratch = false, crunchSh = false } = 
 // Claude Code / Codex / Grok Build agents (stage 2): the same rules, with the board's tools on the MCP server
 // "crunch" and the harness's own commands; appended to the harness's system prompt (Codex: when its thread starts;
 // Grok: before each prompt, as a <system-reminder>)
-const COMMON = 15; // the lines of SYSTEM both share (up to the rules on refusals)
+const COMMON = 16; // the lines of SYSTEM both share (up to the rules on refusals)
 const HARNESS = {
   ja: {
     tools: '使える操作（MCP サーバー crunch のツール。Claude Code では mcp__crunch__swarm_board のような名前で見える）:',
@@ -110,7 +112,7 @@ export function harnessRules(lang, { kind, lease }) {
   const lines = SYSTEM[L].replace('{lease}', String(Math.round(lease / 1000))).split('\n').slice(0, COMMON);
   lines[1] = kind === 'grok' ? H.grokTools : H.tools;
   // (Grok: the "notes" line; no steer over ACP)
-  if (kind === 'grok') lines[12] = H.grokNotes;
+  if (kind === 'grok') lines[13] = H.grokNotes;
   const shell = kind === 'codex' || kind === 'grok' ? 'shell' : 'Bash / PowerShell';
   const write = kind === 'codex' ? 'apply_patch' : kind === 'grok' ? 'edit' : 'Write · Edit';
   return [...lines, H.write.replace('{write}', write), H.command.replace('{shell}', shell), H.strays, H[kind] || H.claude, CHECK_RULE[L], SYSTEM[L].split('\n').slice(-1)[0]].join('\n');
@@ -229,6 +231,7 @@ export const TOOLS = [
   fn('swarm_await', 'Pause a running task to wait for another task (or its artifact).', { task: { type: 'integer' }, on: { type: 'integer' }, kind: { type: 'string', enum: ['hard', 'artifact'] }, name: { type: 'string' } }, ['task', 'on', 'kind']),
   fn('swarm_resume', 'Continue a paused task once what it waits for is there.', { task: { type: 'integer' } }, ['task']),
   fn('swarm_release', "Give a task back to the board (what was written for it is undone). A task with written changes: the leader only, with reason; the leader may give back another agent's task that way. Others ask the leader.", { task: { type: 'integer' }, reason: { type: 'string' } }, ['task']),
+  fn('swarm_cancel', 'Leader only: cancel a task that is no longer needed, duplicated, or replaced, with a reason. Refused if the task is already done or cancelled, or if another active task has a hard or artifact dependency on it. Uncommitted changes for the task are undone.', { task: { type: 'integer' }, reason: { type: 'string' } }, ['task', 'reason']),
   fn(
     'swarm_say',
     'Write a short message on the board. to: an agent\'s name (it reaches that agent even while it works), "all" (the default) or "you" (the user). re: the number of the message you answer. task: the task it is about.',

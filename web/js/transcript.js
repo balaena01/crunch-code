@@ -2762,6 +2762,19 @@ class AssistantView {
       }
       case 'swarm.status': {
         if (ev.status === 'todo' && ev.why === 'expired') return; // the swarm.expired line says it
+        // the leader cancelled a task (swarm_cancel)
+        if (ev.status === 'cancelled') {
+          if (ev.from && ev.from !== ev.agent) {
+            this.swLine(t(ev.undoFailed ? 'orch.sw.cancelledFromUndoFailed' : 'orch.sw.cancelledFrom', { a: A(ev.agent), from: A(ev.from), t: task(ev.task), why: ev.reason || '' }), 'k-release', ev);
+          } else if (ev.undoFailed) {
+            this.swLine(t(ev.reason ? 'orch.sw.cancelledWhyUndoFailed' : 'orch.sw.cancelledUndoFailed', { a: A(ev.agent), t: task(ev.task), why: ev.reason || '' }), 'k-release', ev);
+          } else if (ev.reason) {
+            this.swLine(t('orch.sw.cancelledWhy', { a: A(ev.agent), t: task(ev.task), why: ev.reason }), 'k-release', ev);
+          } else {
+            this.swLine(t('orch.sw.cancelled', { a: A(ev.agent), t: task(ev.task) }), 'k-release', ev);
+          }
+          return;
+        }
         // the leader gave another agent's task back, with its reason (swarm_release)
         if (ev.status === 'todo' && ev.by && ev.by !== ev.agent) {
           this.swLine(t('orch.sw.releaseBy', { by: A(ev.by), a: A(ev.agent), t: task(ev.task), why: ev.reason || '' }), 'k-release', ev);
@@ -2821,7 +2834,8 @@ class AssistantView {
         const c = ev.counts || {};
         const k = ev.tasks || {};
         const status = ev.status === 'limit' ? t(`orch.sw.limit.${ev.limitReason || 'time'}`) : t(`orch.sw.status.${ev.status}`);
-        this.swLine(`★ ${t('orch.sw.end', { status, done: k.done || 0, failed: k.failed || 0, left: k.left || 0, moves: c.moves || 0, refused: c.refused || 0 })}`, `k-end s-${ev.status}`, ev);
+        const endKey = k.cancelled ? 'orch.sw.endCancelled' : 'orch.sw.end';
+        this.swLine(`★ ${t(endKey, { status, done: k.done || 0, failed: k.failed || 0, cancelled: k.cancelled || 0, left: k.left || 0, moves: c.moves || 0, refused: c.refused || 0 })}`, `k-end s-${ev.status}`, ev);
         const verification = ev.verification;
         // the check's last result comes first: a failing one is what the user must see
         if (verification?.check) {

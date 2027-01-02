@@ -156,12 +156,21 @@ export async function inspectResume(s, turn, settings, { keepGate = false, runId
       tasks.length !== saved.size || tasks.some((t) => {
         const meta = saved.get(t.id);
         return !meta || (t.status === 'done' && (!t.merged || !meta.integrated)) ||
+          (!!meta.cancelled && t.status !== 'cancelled') ||
           t.artifacts.some((name) => !Object.hasOwn(meta.artifacts, name));
       })) return no('state');
-    const view = { ...interrupted, status: 'interrupted', resumable: true, tasks: { done: tasks.filter((t) => t.status === 'done').length, total: tasks.length }, turns: record.turns, limits: record.limits };
+    const cancelled = tasks.filter((t) => t.status === 'cancelled').length;
+    const restoredTasks = record.tasks.map(([id, meta]) => {
+      const kt = tasks.find((t) => t.id === id);
+      if (kt && kt.status === 'cancelled') {
+        return [id, { ...meta, cancelled: meta.cancelled || { by: record.leader || '', reason: '', at: record.savedAt || 0 }, final: true, failed: false }];
+      }
+      return [id, meta];
+    });
+    const view = { ...interrupted, status: 'interrupted', resumable: true, tasks: { done: tasks.filter((t) => t.status === 'done').length, total: tasks.length, ...(cancelled ? { cancelled } : {}) }, turns: record.turns, limits: record.limits };
     if (!keepGate) return view;
     retained = true;
-    return { ...view, record, gate, dump, entries: log.entries, iso, sp };
+    return { ...view, record: { ...record, tasks: restoredTasks }, gate, dump, entries: log.entries, iso, sp };
   } catch {
     return no('replay');
   } finally {

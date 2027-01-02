@@ -544,9 +544,15 @@ export class SwarmBoard {
     const T = this.tasks.get(ev.task);
     const A = this.agents.get(ev.agent);
     const prev = T ? T.status : null;
+    const prevOwner = ev.from || (T ? T.owner : null);
     if (T) {
       T.status = ev.status;
-      if (ev.agent) T.owner = ev.agent;
+      if (ev.status === 'cancelled' || ev.status === 'todo') T.owner = null;
+      else if (ev.agent) T.owner = ev.agent;
+    }
+    if (ev.status === 'cancelled' && prevOwner && prevOwner !== ev.agent) {
+      const P = this.agents.get(prevOwner);
+      if (P && P.task === ev.task) Object.assign(P, { task: null, state: 'idle', waitsFor: null });
     }
     if (A) {
       if (FAIL_DONE.has(ev.status)) {

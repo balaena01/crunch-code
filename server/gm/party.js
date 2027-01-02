@@ -197,7 +197,7 @@ export function trackParty(run, ev, ctx = {}) {
       p.tasks.set(id, t);
       t.status = ev.status;
       if (['claimed', 'running', 'blocked'].includes(ev.status)) t.owner = ev.agent || t.owner;
-      else if (ev.status === 'todo') t.owner = null;
+      else if (ev.status === 'todo' || ev.status === 'cancelled') t.owner = null;
       else if (ev.status === 'done') t.doneBy = ev.agent || t.owner;
       if (ev.status === 'failed') tell(`fail:${id}`, 'taskFailed', `${id}${t.title ? ` "${short(t.title, 60)}"` : ''}${ev.agent ? ` (${ev.agent})` : ''}`, 'swarm');
       break;
@@ -428,8 +428,9 @@ export function partyEnd(rec) {
   if (rec.swarm) {
     const w = rec.swarm;
     const tally = w.tasks || {};
-    const total = (tally.done || 0) + (tally.failed || 0) + (tally.left || 0);
-    return { kind: 'swarm', status: w.status || rec.outcome || '', done: tally.done || 0, failed: tally.failed || 0, left: tally.left || 0, total, merge: (w.merge && w.merge.status) || 'none', ...(w.merge && w.merge.n != null ? { files: w.merge.n } : w.mergedFiles != null ? { files: w.mergedFiles } : {}), bossAnswered: answered(rec.events), limits: w.limits || null, turns: w.turns ?? null, limitReason: w.limitReason || null, verification: w.verification || null };
+    const cancelled = tally.cancelled || 0;
+    const total = (tally.done || 0) + (tally.failed || 0) + (tally.left || 0) + cancelled;
+    return { kind: 'swarm', status: w.status || rec.outcome || '', done: tally.done || 0, failed: tally.failed || 0, left: tally.left || 0, ...(cancelled ? { cancelled } : {}), total, merge: (w.merge && w.merge.status) || 'none', ...(w.merge && w.merge.n != null ? { files: w.merge.n } : w.mergedFiles != null ? { files: w.mergedFiles } : {}), bossAnswered: answered(rec.events), limits: w.limits || null, turns: w.turns ?? null, limitReason: w.limitReason || null, verification: w.verification || null };
   }
   if (rec.lab) {
     const l = rec.lab;
@@ -476,5 +477,5 @@ export function partyEndLine(e) {
   }
   const ck = e.verification && e.verification.check;
   const check = ck ? ` · check \`${short(ck.command, 60)}\` ${ck.ok ? 'passed' : ck.denied ? 'denied' : ck.refused ? 'not run' : ck.aborted ? 'stopped' : `FAILED (exit ${ck.code == null ? '?' : ck.code})`}` : '';
-  return `${e.kind === 'raid' ? 'RAID' : 'SWARM'} ${e.status}${e.limitReason ? ` (${e.limitReason} limit)` : ''}: ${e.done} of ${e.total} task${e.total === 1 ? '' : 's'} done${e.failed ? `, ${e.failed} failed` : ''}${e.left ? `, ${e.left} left` : ''}${check} · merge ${e.merge}${e.files != null ? ` (${e.files} file${e.files === 1 ? '' : 's'})` : ''}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
+  return `${e.kind === 'raid' ? 'RAID' : 'SWARM'} ${e.status}${e.limitReason ? ` (${e.limitReason} limit)` : ''}: ${e.done} of ${e.total} task${e.total === 1 ? '' : 's'} done${e.failed ? `, ${e.failed} failed` : ''}${e.cancelled ? `, ${e.cancelled} cancelled` : ''}${e.left ? `, ${e.left} left` : ''}${check} · merge ${e.merge}${e.files != null ? ` (${e.files} file${e.files === 1 ? '' : 's'})` : ''}${e.bossAnswered ? ` · ${e.bossAnswered} BOSS answered by the user` : ''}`;
 }
