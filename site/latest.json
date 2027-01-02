@@ -25,5 +25,12 @@
       "Other — Server and log stability and redaction improvements: added automatic redaction of secrets and user paths in crash logs, prevented crashes on network errors or child process exits, hid raw external usage error bodies, and protected key files during work-result checks"
     ]
   },
-  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.9.0"
+  "url": "https://github.com/balaena01/crunch-code/releases/tag/v0.9.0",
+  "desktop": {
+    "win32_x64": {
+      "url": "https://github.com/balaena01/crunch-code/releases/download/v0.9.0/CrunchCode_0.9.0_x64-setup.exe",
+      "sha256": "d06a80af5bde9bc1fef67940bde5eff42728fd7318d1ac059f787004870ddb0b",
+      "size": 40612137
+    }
+  }
 }
