@@ -129,7 +129,7 @@ export class CrunchShClient {
         env: safeEnv(),
       });
       this._proc = child;
-      const onStdinBroken = (reason) => {
+      const onPipeBroken = (reason) => {
         if (this._proc !== child) return;
         this._proc = null;
         this._hello = null;
@@ -142,10 +142,12 @@ export class CrunchShClient {
           }
         }
       };
-      child.stdin?.on('error', (err) => onStdinBroken(`crunch-sh stdin error: ${err?.message || err}`));
+      child.stdin?.on('error', (err) => onPipeBroken(`crunch-sh stdin error: ${err?.message || err}`));
       child.stdin?.on('close', () => {
-        if (child.exitCode === null) onStdinBroken('crunch-sh stdin closed');
+        if (child.exitCode === null) onPipeBroken('crunch-sh stdin closed');
       });
+      child.stdout?.on('error', (err) => onPipeBroken(`crunch-sh stdout error: ${err?.message || err}`));
+      child.stderr?.on('error', () => {});
       this._buf = '';
       this._hello = null;
       if (!this._hooked) {

@@ -77,29 +77,46 @@ const env = Object.fromEntries(__ENV__.map((n) => [n, process.env[n] || '']));
 // a web request for the tools → { status, headers, text, json }
 function request(method, url, { headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
     const u = new URL(url);
     const lib = u.protocol === 'https:' ? https : http;
     const data = body == null ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
     const h = { 'User-Agent': 'crunch-forge', ...(data && typeof body !== 'string' ? { 'Content-Type': 'application/json' } : {}), ...(data ? { 'Content-Length': data.length } : {}), ...headers };
     const req = lib.request(u, { method: String(method || 'GET').toUpperCase(), headers: h, timeout: 20000 }, (res) => {
+      res.on('error', (err) => finish(reject, err));
       let text = '';
       res.setEncoding('utf8');
       res.on('data', (c) => {
+        if (settled) return;
         text += c;
-        if (text.length > 4 * 1024 * 1024) req.destroy(new Error('the answer is larger than 4 MB'));
+        if (text.length > 4 * 1024 * 1024) {
+          const err = new Error('the answer is larger than 4 MB');
+          finish(reject, err);
+          req.destroy(err);
+        }
       });
       res.on('end', () => {
+        if (settled) return;
         let json = null;
         try {
           json = JSON.parse(text);
         } catch {
           json = null;
         }
-        resolve({ status: res.statusCode, headers: res.headers, text, json });
+        finish(resolve, { status: res.statusCode, headers: res.headers, text, json });
       });
     });
-    req.on('timeout', () => req.destroy(new Error('no answer within 20 s')));
-    req.on('error', reject);
+    req.on('timeout', () => {
+      const err = new Error('no answer within 20 s');
+      finish(reject, err);
+      req.destroy(err);
+    });
+    req.on('error', (err) => finish(reject, err));
     req.end(data || undefined);
   });
 }

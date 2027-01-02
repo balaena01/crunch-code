@@ -73,6 +73,8 @@ export class AppServer {
     };
     this.child.stdin?.on('error', (err) => handleStdinBroken(`codex stdin error: ${err?.message || err}`));
     this.child.stdin?.on('close', () => handleStdinBroken('codex stdin closed'));
+    this.child.stdout?.on('error', (err) => handleStdinBroken(`codex stdout error: ${err?.message || err}`));
+    this.child.stderr?.on('error', () => {});
     this.child.on('error', (err) => this.rejectPending(err));
     this.child.stderr.on('data', (d) => (this.stderr = (this.stderr + d).slice(-4000)));
     this.exited.then((code) => {

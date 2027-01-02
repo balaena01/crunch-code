@@ -60,30 +60,52 @@ export function getJson(url, key, { timeout = 15000 } = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     if (u.protocol !== 'https:') return reject(new Error('https only'));
+    let settled = false;
+    let timer;
+    const finish = (err, json) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(new Error(String(err.message || err).split(key).join('…').slice(0, 200)));
+      else resolve(json);
+    };
+    const abort = (err) => {
+      if (settled) return;
+      finish(err);
+      req.destroy(err);
+    };
+    const timedOut = () => abort(new Error(`no answer in ${Math.round(timeout / 1000)} s`));
+    const resetTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(timedOut, timeout);
+    };
     const req = https.request(u, { method: 'GET', headers: { Accept: 'application/json', Authorization: `Bearer ${key}`, 'User-Agent': 'crunch-code' }, timeout }, (res) => {
       let body = '';
       res.setEncoding('utf8');
+      res.on('error', finish);
+      if (settled) return;
+      resetTimer();
       res.on('data', (c) => {
+        if (settled) return;
+        resetTimer();
         body += c;
-        if (body.length > 512 * 1024) req.destroy(new Error('answer too big'));
+        if (body.length > 512 * 1024) abort(new Error('answer too big'));
       });
       res.on('end', () => {
+        if (settled) return;
+        if (res.statusCode !== 200) return finish(new Error(`HTTP ${res.statusCode}`));
         let json = null;
         try {
           json = JSON.parse(body);
         } catch {
           json = null;
         }
-        if (res.statusCode !== 200) {
-          const why = (json && (typeof json.error === 'string' ? json.error : json.error && json.error.message)) || body.slice(0, 160);
-          return reject(new Error(`HTTP ${res.statusCode}${why ? `: ${String(why).split(key).join('…').slice(0, 200)}` : ''}`));
-        }
-        if (!json) return reject(new Error('not JSON'));
-        resolve(json);
+        if (!json) return finish(new Error('not JSON'));
+        finish(null, json);
       });
     });
-    req.on('timeout', () => req.destroy(new Error(`no answer in ${Math.round(timeout / 1000)} s`)));
-    req.on('error', (e) => reject(new Error(String(e.message || e).split(key).join('…').slice(0, 200))));
+    req.on('timeout', timedOut);
+    req.on('error', finish);
     req.end();
   });
 }

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { parseRequestUrl, safeRequestHandler } from './http-url.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,7 +86,11 @@ import { userFolders } from './gm/tools.js';
 import { BOOT_ID, fromRestart, takeOver, listenAgain, Restarter } from './restart.js';
 import { UpdateCheck } from './update.js';
 import { recordError, recentErrors, cleanText, diagnosticsText } from './diagnostics.js';
+import { installCrashHandlers } from './crash-log.js';
+import { installChildStdioGuard } from './child-stdio.js';
 import { recordAppWrites, onRestore } from './written.js';
+
+installChildStdioGuard();
 
 // the diagnostics' recent errors (OPTIONS → DATA): what the server prints as a warning or an error is also kept,
 // in memory only (server/diagnostics.js)
@@ -291,6 +296,28 @@ function releaseDataLock() {
   }
 }
 
+function buildCrashCleaner() {
+  try {
+    const providers = settings.providers();
+    const hostOf = (u) => {
+      try {
+        return new URL(u).host;
+      } catch {
+        return '';
+      }
+    };
+    const secrets = collectKnownSecrets();
+    const urls = providers.flatMap((p) => [p.baseURL, hostOf(p.baseURL)]).filter(Boolean);
+    return (t) => cleanText(t, { secrets, urls });
+  } catch {
+    const secrets = Object.entries(process.env)
+      .filter(([k]) => SECRET_ENV.test(k))
+      .map(([, v]) => v)
+      .filter((value) => typeof value === 'string' && value.length > 0);
+    return (t) => cleanText(t, { secrets });
+  }
+}
+
 // a restart (server/restart.js): this process was started by the server it replaces. Every module above has loaded
 // (a file that cannot load ends it before this line, and the old server goes on); now the old one saves and frees the
 // port, and only then is anything read from the data folder
@@ -317,6 +344,13 @@ if (envOf('DATA_LOCK') !== 'off') {
 // every write of this process is the app's own, never a session command's (server/written.js; the outcome guard
 // leaves it out of a command's window)
 recordAppWrites();
+installCrashHandlers({
+  dataDir: DATA_DIR,
+  getClean: buildCrashCleaner,
+  recordError,
+  version: PKG_VERSION,
+  onFatal: () => releaseDataLock(),
+});
 const settings = new Settings();
 // a key file a command changed is put back from what the app keeps (server/outcome.js, builtin:keys)
 onRestore(path.join(DATA_DIR, 'config.json'), () => {
@@ -1282,7 +1316,8 @@ const handleRequest = async (req, res) => {
     req.resume();
     return;
   }
-  const url = new URL(req.url, `http://${req.headers.host}`);
+  const url = parseRequestUrl(req, res, sendJson);
+  if (!url) return;
   // the LAN sign-in: before it, a LAN request gets only the sign-in page and POST /api/signin
   const where = whereFrom(req);
   const sctx = { sendJson, readJson, port: PORT, allowedHosts, host: HOST, lang: pageLang(req) };
@@ -1306,7 +1341,7 @@ const handleRequest = async (req, res) => {
     return;
   }
   const answer = SIGNIN_PATHS(url.pathname) ? signin.handle(req, res, url, where, sctx) : route(req, res, url);
-  answer.catch((err) => {
+  return answer.catch((err) => {
     const status = err instanceof HttpError ? err.status : 500;
     if (status === 500) console.error(err);
     // keyed errors are written in the requester's language (X-Crunch-Lang)
@@ -1314,7 +1349,12 @@ const handleRequest = async (req, res) => {
     else if (!res.writableEnded) res.end();
   });
 };
-const server = http.createServer(handleRequest);
+const requestHandler = safeRequestHandler(handleRequest, (_err, req, res) => {
+  if (!res.headersSent) sendJson(res, 500, { error: 'internal server error' });
+  else if (!res.writableEnded) res.end();
+  req.resume();
+});
+const server = http.createServer(requestHandler);
 // Bind Search to the actual listener before any page request or unattended GM turn.
 server.on('listening', () => configureSearch(store, server.address()));
 // on-demand Tailnet door (server/tailnet-door.js): opens HTTPS `tailscale serve` or a secondary Tailnet-IP listener
@@ -1322,7 +1362,7 @@ const tailnetStub = process.env.CRUNCH_TEST_HOOKS === '1' && process.env.CRUNCH_
 const tailnetDoor = new TailnetDoor({
   port: PORT,
   host: HOST,
-  requestHandler: handleRequest,
+  requestHandler,
   hostGuard,
   ...(tailnetStub ? { run: tailnetStub.run, runSync: tailnetStub.runSync } : noTailscale ? { disabled: true } : {}),
   onChange: (view) => store.tell({ type: 'tailnet', open: !!(view && view.open) }),

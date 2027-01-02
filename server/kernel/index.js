@@ -297,13 +297,15 @@ export class Kernel {
     this.waiting = [];
     this.dead = null;
     this.buf = '';
-    const onStdinBroken = (why) => {
+    const onPipeBroken = (why) => {
       if (this.dead) return;
       this.die(why);
       if (this.child && this.child.exitCode == null) killTree(this.child);
     };
-    child?.stdin?.on('error', (err) => onStdinBroken(`stdin error: ${err?.message || err}`));
-    child?.stdin?.on('close', () => onStdinBroken('stdin closed'));
+    child?.stdin?.on('error', (err) => onPipeBroken(`stdin error: ${err?.message || err}`));
+    child?.stdin?.on('close', () => onPipeBroken('stdin closed'));
+    child?.stdout?.on('error', (err) => onPipeBroken(`stdout error: ${err?.message || err}`));
+    child?.stderr?.on('error', () => {});
   }
 
   // spawn it and say hello; null when there is no kernel or it does not answer
@@ -360,7 +362,7 @@ export class Kernel {
   }
 
   // one request (fields joined by tabs, or a ready line); answers come back in order
-  send(req, timeout = 4000) {
+  send(req, timeout = 20000) {
     if (this.dead) return Promise.reject(new Error(`kernel ${this.dead}`));
     if (!this.child || !canWriteStdin(this.child.stdin)) {
       return Promise.reject(new Error('kernel stdin is closed'));

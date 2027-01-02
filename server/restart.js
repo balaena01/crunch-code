@@ -44,24 +44,38 @@ delete process.env.CRUNCH_TEST_BOOT_FAIL;
 export const fromRestart = !!HANDOVER;
 
 const loopback = (host) => (!host || host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host);
-function call(method, { host, port, path: p, body = null, timeout = 10000 }) {
+export function call(method, { host, port, path: p, body = null, timeout = 10000 }) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
     const data = body ? Buffer.from(JSON.stringify(body)) : null;
     const req = http.request({ host: loopback(host), port, path: p, method, timeout, headers: data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {} }, (res) => {
+      res.on('error', (err) => finish(reject, err));
       let text = '';
-      res.on('data', (c) => (text += c));
+      res.on('data', (c) => {
+        if (!settled) text += c;
+      });
       res.on('end', () => {
+        if (settled) return;
         let json = null;
         try {
           json = JSON.parse(text);
         } catch {
           json = null;
         }
-        resolve({ status: res.statusCode, json });
+        finish(resolve, { status: res.statusCode, json });
       });
     });
-    req.on('error', reject);
-    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', (err) => finish(reject, err));
+    req.on('timeout', () => {
+      const err = new Error('timeout');
+      finish(reject, err);
+      req.destroy(err);
+    });
     req.end(data || undefined);
   });
 }

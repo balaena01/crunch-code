@@ -21,7 +21,7 @@ import { NEXT } from './next.js';
 const hostMetrics = createHostSampler(DATA_DIR);
 
 // "Fetch available models": ask an OpenAI-compatible endpoint for GET /models
-function fetchModelIds(baseURL, apiKey) {
+export function fetchModelIds(baseURL, apiKey) {
   return new Promise((resolve, reject) => {
     let url;
     try {
@@ -30,29 +30,42 @@ function fetchModelIds(baseURL, apiKey) {
       reject(httpError(400, 'err.baseUrlBad'));
       return;
     }
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    const fail = (err) => finish(reject, httpError(502, 'err.connect', { message: err?.message ?? String(err) }));
     const lib = url.protocol === 'https:' ? https : http;
     const req = lib.request(url, { method: 'GET', headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, timeout: 12000 }, (res) => {
+      res.on('error', fail);
       let buf = '';
       res.setEncoding('utf8');
       res.on('data', (c) => {
-        if (buf.length < 4e6) buf += c;
+        if (!settled && buf.length < 4e6) buf += c;
       });
       res.on('end', () => {
+        if (settled) return;
         if (res.statusCode >= 400) {
-          reject(httpError(502, 'err.discoverHttp', { status: res.statusCode }));
+          finish(reject, httpError(502, 'err.discoverHttp', { status: res.statusCode }));
           return;
         }
         try {
           const j = JSON.parse(buf);
           const list = Array.isArray(j) ? j : j.data || j.models || [];
-          resolve([...new Set(list.map((m) => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean))].slice(0, 500));
+          finish(resolve, [...new Set(list.map((m) => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean))].slice(0, 500));
         } catch {
-          reject(httpError(502, 'err.discoverFormat'));
+          finish(reject, httpError(502, 'err.discoverFormat'));
         }
       });
     });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', (err) => reject(httpError(502, 'err.connect', { message: err.message })));
+    req.on('timeout', () => {
+      const err = new Error('timeout');
+      fail(err);
+      req.destroy(err);
+    });
+    req.on('error', fail);
     req.end();
   });
 }

@@ -160,12 +160,23 @@ export class Push {
     };
     const lib = u.protocol === 'http:' ? http : https;
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        fn(value);
+      };
       const req = lib.request(u, { method: 'POST', headers, timeout: 15000 }, (res) => {
+        res.on('error', (err) => finish(reject, err));
         res.resume();
-        res.on('end', () => resolve({ status: res.statusCode }));
+        res.on('end', () => finish(resolve, { status: res.statusCode }));
       });
-      req.on('timeout', () => req.destroy(new Error('push service timed out')));
-      req.on('error', reject);
+      req.on('timeout', () => {
+        const err = new Error('push service timed out');
+        finish(reject, err);
+        req.destroy(err);
+      });
+      req.on('error', (err) => finish(reject, err));
       req.end(body);
     });
   }

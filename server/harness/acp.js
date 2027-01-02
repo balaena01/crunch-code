@@ -62,6 +62,8 @@ export class AcpPeer {
     };
     this.child.stdin?.on('error', (err) => onStdinBroken(`${label} stdin error: ${err?.message || err}`));
     this.child.stdin?.on('close', () => onStdinBroken(`${label} stdin closed`));
+    this.child.stdout?.on('error', (err) => onStdinBroken(`${label} stdout error: ${err?.message || err}`));
+    this.child.stderr?.on('error', () => {});
     this.child.on('error', (err) => this.rejectPending(err));
     this.child.stderr.on('data', (d) => (this.stderr = (this.stderr + d).slice(-4000)));
     this.exited.then((code) => {

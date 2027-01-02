@@ -14,6 +14,7 @@ import path from 'node:path';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { safeEnv } from '../tools.js';
 import { envOf } from '../env.js';
+import { guardChildStreams } from '../child-stdio.js';
 
 const IS_WIN = process.platform === 'win32';
 const WIN_EXTS = ['.exe', '.cmd', '.bat', '.ps1', ''];
@@ -121,7 +122,7 @@ export function canWriteStdin(s) {
 
 export function spawnBin(bin, args, opts = {}) {
   const child = spawn(bin.command, [...bin.prefix, ...args], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: safeEnv(bin.keep), ...opts });
-  child.stdin?.on('error', () => {});
+  guardChildStreams(child);
   return child;
 }
 
@@ -131,14 +132,17 @@ export function runBin(bin, args, { cwd, timeout = 20000, input, env } = {}) {
     const child = execFile(bin.command, [...bin.prefix, ...args], { cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: env ? { ...safeEnv(bin.keep), ...env } : safeEnv(bin.keep) }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') + (err && !stderr ? err.message : '') });
     });
-    child.stdin?.on('error', () => {});
+    guardChildStreams(child);
     if (input != null && canWriteStdin(child.stdin)) child.stdin.end(input);
   });
 }
 
 // newline-delimited JSON on a stream → onMessage(obj) per line
-export function readJsonLines(stream, onMessage, onBadLine) {
+export function readJsonLines(stream, onMessage, onBadLine, onError) {
   let buf = '';
+  stream.on('error', (err) => {
+    if (onError) onError(err);
+  });
   stream.setEncoding('utf8');
   stream.on('data', (chunk) => {
     buf += chunk;

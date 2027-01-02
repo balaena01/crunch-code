@@ -87,10 +87,9 @@ function prepare(dir) {
     notes[lang] = rows.slice(0, 4);
   }
 
-  const siteCss = readRepo('site/style.css');
+  const { bg: siteColor, ink, ink2, accent } = readPosterPalette();
   const brand = readRepo('docs/brand-guidelines.md');
-  const siteColor = cssColor(siteCss, 'bg');
-  const brandColors = [...new Set(brand.match(/#[0-9a-f]{6}\b/gi))].slice(0, 6).join(', ');
+  const brandColors = [...new Set([ink, ink2, accent, ...(brand.match(/#[0-9a-f]{6}\b/gi) || [])])].slice(0, 6).join(', ');
   const context = languages.map((lang) => latest.notes[lang].map((row) => `- ${row}`).join('\n')).join('\n\n');
   const prompt = `Create one landscape 16:9 background illustration for the Crunch Code release v${version}.\n
 Choose one highlight from the release notes below and use it to decide the setting, props and pose. Use cutin-win.png as the character reference for Yaseki Kujira, and trailer-poster.webp and og.png as references for mood only. The official logo will be added later. Match her white hair with cyan tips, cyan spiral eyes, tan skin, navy scarf with cyan stripes and white duffle coat with the circular sleeve insignia. Use deliberate pixel clusters, restrained dithering and subtle CRT scanlines. Use a near-black base (${siteColor}), cyan emphasis and small arcade color accents (${brandColors}).\n
@@ -105,8 +104,19 @@ Public Japanese and English release notes for visual inspiration only. Do not dr
 
 function cssColor(css, name) {
   const color = css.match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})\\b`, 'i'))?.[1];
-  if (!color) throw new Error(`Missing site palette variable --${name}.`);
   return color;
+}
+
+function readPosterPalette() {
+  let css = readRepo('site/style.css');
+  if (!cssColor(css, 'bg')) css = fs.existsSync(path.join(repo, 'site/v2/style.css')) ? readRepo('site/v2/style.css') : '';
+  const tier = css.match(/(?::root)?\[data-tier="1"\]\s*\{([^}]+)\}/)?.[1] ?? '';
+  return {
+    bg: cssColor(css, 'bg') ?? '#08090a',
+    ink: cssColor(css, 'ink') ?? '#f1f1ea',
+    ink2: cssColor(css, 'ink2') ?? '#c4c4bc',
+    accent: cssColor(tier, 'acc') ?? '#00e5ff',
+  };
 }
 
 function readCopy(dir) {
@@ -127,8 +137,7 @@ function readCopy(dir) {
 const htmlText = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const stem = (version, lang) => `release-v${version}-${lang}`;
 
-function renderHtml(template, css, { version, notes }, lang) {
-  const tier = css.match(/:root\[data-tier="1"\]\s*\{([^}]+)\}/)?.[1] ?? '';
+function renderHtml(template, palette, { version, notes }, lang) {
   const label = `v${version}`;
   const fields = {
     LANG: lang,
@@ -139,10 +148,10 @@ function renderHtml(template, css, { version, notes }, lang) {
     HEIGHT: height,
     NOTES: notes[lang].map((row) => `<text class="item" x="104">${htmlText(row.trim())}</text>`).join('\n'),
     SITE: publicSite,
-    BG: cssColor(css, 'bg'),
-    INK: cssColor(css, 'ink'),
-    INK2: cssColor(css, 'ink2'),
-    ACCENT: cssColor(tier, 'acc'),
+    BG: palette.bg,
+    INK: palette.ink,
+    INK2: palette.ink2,
+    ACCENT: palette.accent,
   };
   return template.replace(/\{\{(\w+)\}\}/g, (_, key) => fields[key]);
 }
@@ -280,11 +289,11 @@ async function render(dir, artPath, preview) {
   const art = fs.readFileSync(artPath);
   const copy = readCopy(dir);
   const template = fs.readFileSync(new URL('./card.html', import.meta.url), 'utf8');
-  const css = readRepo('site/style.css');
+  const palette = readPosterPalette();
   const pages = new Map();
   for (const lang of languages) {
     const file = `${stem(copy.version, lang)}.html`;
-    const html = renderHtml(template, css, copy, lang);
+    const html = renderHtml(template, palette, copy, lang);
     fs.writeFileSync(workFile(dir, file), html);
     pages.set(`/${file}`, html);
   }

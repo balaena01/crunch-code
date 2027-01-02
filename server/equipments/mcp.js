@@ -151,6 +151,8 @@ export class McpClient {
     };
     child.stdin?.on('error', (err) => onStdinBroken(err?.message || 'stdin error'));
     child.stdin?.on('close', () => onStdinBroken('stdin closed'));
+    child.stdout?.on('error', (err) => onStdinBroken(err?.message || 'stdout error'));
+    child.stderr?.on('error', () => {});
     readJsonLines(child.stdout, (msg) => this.receive(msg));
     const init = await this.request('initialize', { protocolVersion: PROTOCOL, capabilities: { roots: { listChanged: false } }, clientInfo: { name: 'crunch-code', version: '1' } }, { timeout });
     this.server = (init && init.serverInfo) || null;

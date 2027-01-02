@@ -71,12 +71,16 @@ function streamCompletion({ config, body, signal, onFirst, onDelta, searchPrivat
       },
       (res) => {
         res.setEncoding('utf8');
+        res.on('error', fail);
         noteRate(config.baseURL, res.headers);
         quiet(IDLE_MS, 'err.model.silent');
         if (res.statusCode !== 200) {
           let errBody = '';
-          res.on('data', (c) => (errBody += c));
+          res.on('data', (c) => {
+            if (!settled) errBody += c;
+          });
           res.on('end', () => {
+            if (settled) return;
             const prefix = `HTTP ${res.statusCode}: `;
             const contextTooLong = tooLong(prefix + errBody.slice(0, 600));
             // An error can echo the tool response. Keep transient search data out of session errors.
@@ -121,26 +125,48 @@ function streamCompletion({ config, body, signal, onFirst, onDelta, searchPrivat
             }
           }
         };
+        const pending = [];
+        const parseData = (data) => {
+          let json;
+          try {
+            json = JSON.parse(data);
+          } catch {
+            return false;
+          }
+          if (json) handle(json);
+          return true;
+        };
+        const flush = () => {
+          if (pending.length) parseData(pending.join('\n'));
+          pending.length = 0;
+        };
+        const readLine = (line) => {
+          if (!line) return flush();
+          if (!line.startsWith('data:')) return;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') {
+            flush();
+            done = true;
+            return;
+          }
+          // Some providers omit event separators between complete JSON lines.
+          if (pending.length) pending.push(data);
+          else if (data && !parseData(data) && data.startsWith('{')) pending.push(data);
+        };
         res.on('data', (chunk) => {
+          if (settled) return;
           quiet(IDLE_MS, 'err.model.silent');
           buf += chunk;
           let idx;
           while ((idx = buf.indexOf('\n')) >= 0) {
-            const line = buf.slice(0, idx).trim();
+            readLine(buf.slice(0, idx).trim());
             buf = buf.slice(idx + 1);
-            if (!line.startsWith('data:')) continue;
-            const data = line.slice(5).trim();
-            if (data === '[DONE]') done = true;
-            if (!data || data === '[DONE]') continue;
-            try {
-              handle(JSON.parse(data));
-            } catch {
-              /* ignore malformed keep-alive lines */
-            }
           }
         });
         res.on('end', () => {
           if (settled) return;
+          if (buf) readLine(buf.trim());
+          flush();
           // a stream that stops without [DONE] or a finish reason was cut off: not a finished reply
           if (!done && !out.finishReason) return fail(keyed('err.model.cutOff', {}, 'the reply was cut off before it finished'));
           settled = true;
@@ -148,7 +174,6 @@ function streamCompletion({ config, body, signal, onFirst, onDelta, searchPrivat
           clearTimeout(timer);
           resolve(out);
         });
-        res.on('error', fail);
       },
     );
     quiet(FIRST_BYTE_MS, 'err.model.noStart');
