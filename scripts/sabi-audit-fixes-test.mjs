@@ -433,7 +433,7 @@ test('crash-log redacts secrets, rotates, keeps running on unhandledRejection, a
     const host = 'private-model.invalid';
     const email = 'dev@example.org';
     const pemBody = 'MIIEFAKEKEYDATA';
-    const pem = `-----BEGIN RSA PRIVATE KEY-----\n${pemBody}\n-----END RSA PRIVATE KEY-----`;
+    const pem = `-----BEGIN RSA PRIVATE KEY-----\n${pemBody}\n-----END RSA PRIVATE KEY-----`; // secret-scan: allow
     const home = os.homedir();
     const stderr = [];
     const recorded = [];
