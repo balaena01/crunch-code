@@ -422,11 +422,163 @@ fn decode_base64_utf16le(b64: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum CaseState {
+    Word,
+    In,
+    Pat,
+    Body,
+}
+
+struct CaseFrame {
+    state: CaseState,
+    entry_cwd: Option<String>,
+    dirty_cwd: bool,
+    fallthrough_dirty: bool,
+    pat_started: bool,
+}
+
+enum CaseAction {
+    Header,
+    Invalid,
+    End(CaseFrame),
+}
+
+fn sh_lead(s: &str) -> bool {
+    matches!(s, "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!")
+}
+
+fn case_boundary(c: char) -> bool {
+    " \t\r\n;|&()<>".contains(c)
+}
+
+fn before_paren(chars: &[char], mut k: usize) -> bool {
+    while matches!(chars.get(k), Some(' ' | '\t')) {
+        k += 1;
+    }
+    chars.get(k) == Some(&')')
+}
+
+// Keep the matching-parenthesis scan and the command parser on the same grammar.
+fn case_word(
+    stack: &mut Vec<CaseFrame>,
+    token: &str,
+    command: bool,
+    follows_paren: bool,
+    cwd: Option<&str>,
+) -> Option<CaseAction> {
+    use CaseState::*;
+    if let Some(frame) = stack.last_mut() {
+        match frame.state {
+            Word => {
+                frame.state = In;
+                return None;
+            }
+            In => {
+                if token != "in" {
+                    stack.pop();
+                    return Some(CaseAction::Invalid);
+                }
+                frame.state = Pat;
+                return Some(CaseAction::Header);
+            }
+            Pat | Body => {
+                let can_end = if frame.state == Pat { !frame.pat_started } else { command };
+                if token == "esac" && !follows_paren && can_end {
+                    return stack.pop().map(CaseAction::End);
+                }
+                if frame.state == Pat {
+                    frame.pat_started = true;
+                    return None;
+                }
+            }
+        }
+    }
+    if command && token == "case" {
+        stack.push(CaseFrame {
+            state: Word,
+            entry_cwd: cwd.map(str::to_owned),
+            dirty_cwd: false,
+            fallthrough_dirty: false,
+            pat_started: false,
+        });
+    }
+    None
+}
+
 fn close_of(chars: &[char], at: usize, open: char, close: char, dialect: &str) -> usize {
     let mut depth = 0usize;
+    let posix = dialect == "posix" && open == '(' && close == ')';
+    let mut scopes = Vec::new();
+    let mut cases = Vec::new();
+    let mut command = true;
+    let mut start = None;
     let mut k = at;
     while k < chars.len() {
         let ch = chars[k];
+        if posix {
+            if case_boundary(ch) {
+                let substitution = ch == '(' && k > 0 && chars[k - 1] == '$';
+                if let Some(from) = start.take().filter(|_| !substitution) {
+                    let token: String = chars[from..k].iter().collect();
+                    // The ')' after esac can also close the outer command.
+                    let paren = token == "esac" && before_paren(chars, k) && {
+                        let mut next = k;
+                        while chars[next] != ')' {
+                            next += 1;
+                        }
+                        next += 1;
+                        while matches!(chars.get(next), Some(' ' | '\t')) {
+                            next += 1;
+                        }
+                        let separator = matches!(chars.get(next), None | Some(')' | '|' | '&'))
+                            || (chars.get(next) == Some(&';') && !matches!(chars.get(next + 1), Some(';' | '&')));
+                        !separator && chars[next..].windows(4).any(|w| w == ['e', 's', 'a', 'c'])
+                    };
+                    case_word(&mut cases, &token, command, paren, None);
+                    command &= sh_lead(&token);
+                }
+                if let Some(frame) = cases.last_mut() {
+                    if frame.state == CaseState::Pat && ch == ')' {
+                        frame.state = CaseState::Body;
+                        command = true;
+                        k += 1;
+                        continue;
+                    }
+                    if frame.state == CaseState::Pat && ((ch == '(' && !substitution && !frame.pat_started) || ch == '|') {
+                        frame.pat_started = true;
+                        k += 1;
+                        continue;
+                    }
+                    if ch == ';' && frame.state == CaseState::Body && matches!(chars.get(k + 1), Some(';' | '&')) {
+                        frame.state = CaseState::Pat;
+                        frame.pat_started = false;
+                    }
+                }
+                if ch == '(' {
+                    scopes.push(std::mem::take(&mut cases));
+                } else if ch == ')' {
+                    cases = scopes.pop().unwrap_or_default();
+                    start = Some(k);
+                }
+                if ";|&\r\n(".contains(ch) {
+                    command = true;
+                }
+            } else {
+                start.get_or_insert(k);
+            }
+            if ch == '\\' {
+                k += 2;
+                continue;
+            }
+            if ch == '`' {
+                if let Some(end) = chars[k + 1..].iter().position(|c| *c == ch) {
+                    k += end + 1;
+                }
+                k += 1;
+                continue;
+            }
+        }
         if ch == '"' {
             k += 1;
             while k < chars.len() && chars[k] != '"' {
@@ -1159,10 +1311,7 @@ fn emit_command(
     let top = (dialect == "posix" || dialect == "pwsh") && env.via.is_empty();
     while !ws.is_empty()
         && !ws[0].quoted
-        && matches!(
-            ws[0].alt.as_str(),
-            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!"
-        )
+        && sh_lead(&ws[0].alt)
     {
         if top && matches!(ws[0].alt.as_str(), "if" | "while" | "until") {
             out.nest += 1;
@@ -1242,7 +1391,11 @@ fn emit_command(
         return env.cwd.clone();
     }
 
-    if !ws[0].quoted && matches!(first.as_str(), "done" | "fi" | "esac" | "for" | "select" | "case") {
+    let case_keyword = matches!(first.as_str(), "case" | "esac");
+    if !ws[0].quoted
+        && (!case_keyword || dialect != "posix" || ws[0].text == first)
+        && matches!(first.as_str(), "done" | "fi" | "esac" | "for" | "select" | "case")
+    {
         if (first == "for" || first == "select") && ws.len() >= 2 {
             let var_name = ws[1].alt.clone();
             let at = ws.iter().enumerate().skip(2).find(|(_, w)| w.alt == "in").map(|(i, _)| i);
@@ -1887,8 +2040,89 @@ fn parse_inner(text: &str, dialect: &str, env: &ParseEnv, out: &mut ParseOut) {
         parse_inner(inner, d, &sub_env, out);
     };
 
-    while i < n {
-        let c = chars[i];
+    let mut case_stack = Vec::new();
+    while i <= n {
+        let c = chars.get(i).copied().unwrap_or_default();
+        if dialect == "posix" && (i == n || case_boundary(c)) {
+            if let Some(w) = cur.as_ref().filter(|_| pending.is_none()) {
+                let token = if w.quoted { "" } else { w.text.as_str() };
+                let command = matches!(token, "case" | "esac")
+                    && words.iter().all(|v| !v.quoted && sh_lead(&v.text));
+                let paren = token == "esac" && before_paren(&chars, i);
+                match case_word(&mut case_stack, token, command, paren, cwd.as_deref()) {
+                    Some(CaseAction::Header) => {
+                        cur = None;
+                        if !words.is_empty() {
+                            do_finish!(i, false);
+                        }
+                        start = None;
+                    }
+                    Some(CaseAction::Invalid) => {
+                        if !words.is_empty() {
+                            let next = cur.take();
+                            do_finish!(i, false);
+                            cur = next;
+                        }
+                        if env.via.is_empty() {
+                            out.nest = out.nest.saturating_sub(1);
+                        }
+                    }
+                    Some(CaseAction::End(mut frame)) => {
+                        frame.dirty_cwd |= frame.state == CaseState::Body && cwd != frame.entry_cwd;
+                        cwd = if frame.dirty_cwd { None } else { frame.entry_cwd };
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(top) = case_stack.last_mut() {
+                match top.state {
+                    CaseState::In if c == ';' => {
+                        case_stack.pop();
+                        if !words.is_empty() {
+                            do_finish!(i, false);
+                        }
+                        if env.via.is_empty() {
+                            out.nest = out.nest.saturating_sub(1);
+                        }
+                    }
+                    CaseState::Pat if c == ')' => {
+                        cur = None;
+                        pending = None;
+                        pending_fd = None;
+                        words.clear();
+                        redirects.clear();
+                        start = None;
+                        cwd = if top.fallthrough_dirty { None } else { top.entry_cwd.clone() };
+                        before = ";";
+                        piped = false;
+                        top.state = CaseState::Body;
+                        i += 1;
+                        continue;
+                    }
+                    CaseState::Pat if (c == '(' && !top.pat_started)
+                        || (c == '|' && chars.get(i + 1) != Some(&'|')) || matches!(c, '\n' | '\r') => {
+                        flush(&mut cur, &mut words, &mut redirects, &mut pending, &mut pending_fd);
+                        top.pat_started |= matches!(c, '(' | '|');
+                        i += 1;
+                        continue;
+                    }
+                    CaseState::Body if c == ';' && matches!(chars.get(i + 1), Some(';' | '&')) => {
+                        let triple = chars[i + 1] == ';' && chars.get(i + 2) == Some(&'&');
+                        do_finish!(i, false);
+                        top.dirty_cwd |= cwd != top.entry_cwd;
+                        top.fallthrough_dirty = (chars[i + 1] == '&' || triple) && cwd != top.entry_cwd;
+                        top.state = CaseState::Pat;
+                        top.pat_started = false;
+                        i += if triple { 3 } else { 2 };
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if i == n {
+            break;
+        }
         if c == ' ' || c == '\t' {
             flush(
                 &mut cur,
@@ -2625,5 +2859,46 @@ pub fn parse_command(
         assigns: out.assigns,
         funcs,
         deno_ast_valid,
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    fn parse(line: &str) -> ParsedCommand {
+        parse_command(line, "posix", Some("/repo"), false, &HashMap::new(), "/home", false)
+    }
+
+    #[test]
+    fn patterns_and_subshells() {
+        let outer = parse("echo $(case x in *) echo ok ;; esac); echo after");
+        assert!(outer.opaque.is_empty());
+        assert!(outer.units.iter().any(|u| u.src == "echo after" && u.via.is_empty()));
+        for line in [
+            "case x in git) echo ok ;& (a|b) git add -A ;; esac",
+            "echo $(case x in *) git add -A ;; esac)",
+            "(case x in esac ) git add -A ;; esac)",
+            "case x in *) case y in foo|esac) git add -A; esac ;; esac",
+            "echo $(case $(echo x) in a\\)) git add -A ;; esac)",
+            "case x in $(git add -A)) esac",
+        ] {
+            let parsed = parse(line);
+            assert_eq!(parsed.units.iter().filter(|u| u.prog == "git").count(), 1, "{line}");
+        }
+        assert!(parse("case x in git) echo ok ;; esac").units.iter().all(|u| u.prog == "echo"));
+    }
+
+    #[test]
+    fn conditional_assignments_and_directories() {
+        for gap in [" ", "\n"] {
+            let parsed = parse(&format!("case x{gap}in\n a) A=1 ;; b) B=2\nesac; C=3"));
+            assert_eq!(parsed.assigns.iter().map(|a| a.sure).collect::<Vec<_>>(), [false, false, true]);
+        }
+        for term in [";;", ";&", ";;&"] {
+            let parsed = parse(&format!("case x in a) cd sub {term} b) echo next ;; esac; echo after"));
+            let dirs: Vec<_> = parsed.units.iter().filter(|u| u.prog == "echo").map(|u| u.cwd.as_deref()).collect();
+            assert_eq!(dirs, [(term == ";;").then_some("/repo"), None]);
+        }
     }
 }

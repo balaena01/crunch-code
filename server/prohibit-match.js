@@ -179,11 +179,85 @@ function codeTexts(name, args) {
 const PWSH_COMMAND = /^[-/](c|co|com|comm|comma|comman|command)$/i;
 const PWSH_ENCODED = /^[-/](e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*)$/i;
 
-// the index just past the matching close of text[open], skipping quotes; text.length when it never closes
+// Shared by the command parser and the scan for a matching subshell parenthesis.
+function caseWord(stack, token, command, followsParen, cwd) {
+  const frame = stack.at(-1);
+  if (frame?.state === 'word') frame.state = 'in';
+  else if (frame?.state === 'in') {
+    if (token !== 'in') {
+      stack.pop();
+      return 'invalid';
+    }
+    frame.state = 'pat';
+    return 'header';
+  } else if (frame && token === 'esac' && !followsParen && (frame.state === 'pat' ? !frame.patStarted : command)) {
+    stack.pop();
+    return 'end';
+  } else if (frame?.state === 'pat') frame.patStarted = true;
+  else if (command && token === 'case') {
+    stack.push({ state: 'word', entryCwd: cwd, dirtyCwd: false, fallthroughDirty: false, patStarted: false });
+  }
+}
+
+const caseBoundary = (c) => /[ \t\r\n;|&()<>]/.test(c);
+const beforeParen = (text, k) => {
+  while (text[k] === ' ' || text[k] === '\t') k++;
+  return text[k] === ')';
+};
+
 function closeOf(text, at, open, close, dialect) {
   let depth = 0;
+  const posix = dialect === 'posix' && open === '(' && close === ')';
+  const scopes = [];
+  let cases = [], command = true, start = -1;
   for (let k = at; k < text.length; k++) {
     const ch = text[k];
+    if (posix) {
+      if (caseBoundary(ch)) {
+        const substitution = ch === '(' && text[k - 1] === '$';
+        if (start >= 0 && !substitution) {
+          const token = text.slice(start, k);
+          // In a substitution the ')' after esac can also close the outer command.
+          const pattern = token === 'esac' && beforeParen(text, k) && text.includes('esac', k)
+            && !/^[ \t]*\)[ \t]*(?:;(?![;&])|[)|&]|$)/.test(text.slice(k));
+          caseWord(cases, token, command, pattern, null);
+          command = command && SH_LEAD.test(token);
+          start = -1;
+        }
+        const frame = cases.at(-1);
+        if (frame?.state === 'pat' && ch === ')') {
+          frame.state = 'body';
+          command = true;
+          continue;
+        }
+        if (frame?.state === 'pat' && ((ch === '(' && !substitution && !frame.patStarted) || ch === '|')) {
+          frame.patStarted = true;
+          continue;
+        }
+        if (ch === ';' && frame?.state === 'body' && /[;&]/.test(text[k + 1])) {
+          frame.state = 'pat';
+          frame.patStarted = false;
+        }
+        if (ch === '(') {
+          scopes.push(cases);
+          cases = [];
+          start = -1;
+        } else if (ch === ')') {
+          cases = scopes.pop();
+          start = k;
+        }
+        if (/[;|&\r\n(]/.test(ch)) command = true;
+      } else if (start < 0) start = k;
+      if (ch === '\\') {
+        k++;
+        continue;
+      }
+      if (ch === '`') {
+        const end = text.indexOf(ch, k + 1);
+        if (end >= 0) k = end;
+        continue;
+      }
+    }
     if (ch === '"') {
       k++;
       while (k < text.length && text[k] !== '"') k += dialect !== 'cmd' && text[k] === '\\' ? 2 : 1;
@@ -412,8 +486,75 @@ function parse(text, dialect, env, out) {
     return sh ? take(sh, sh[1] || sh[2], false, true) : null;
   };
   let psComments;
-  while (i < n) {
+  const caseStack = [];
+  while (i <= n) {
     const c = text[i];
+    if (dialect === 'posix' && (i === n || caseBoundary(c))) {
+      const frame = caseStack.at(-1);
+      if (cur && !pending) {
+        const token = cur.quoted ? '' : cur.text;
+        const command = (token === 'case' || token === 'esac') && words.every((w) => !w.quoted && SH_LEAD.test(w.text));
+        const action = caseWord(caseStack, token, command, token === 'esac' && beforeParen(text, i), cwd);
+        if (action === 'header') {
+          cur = null;
+          if (words.length) finish(i);
+          start = -1;
+        } else if (action === 'invalid') {
+          if (words.length) {
+            const next = cur;
+            cur = null;
+            finish(i);
+            cur = next;
+          }
+          if (!env.via.length) out.nest = Math.max(0, (out.nest || 0) - 1);
+        } else if (action === 'end') {
+          if (frame.state === 'body' && cwd !== frame.entryCwd) frame.dirtyCwd = true;
+          cwd = frame.dirtyCwd ? null : frame.entryCwd;
+        }
+      }
+      const top = caseStack.at(-1);
+      if (top?.state === 'in' && c === ';') {
+        caseStack.pop();
+        if (words.length) finish(i);
+        if (!env.via.length) out.nest = Math.max(0, (out.nest || 0) - 1);
+      }
+      if (top?.state === 'pat') {
+        if (c === ')') {
+          cur = pending = pendingFd = null;
+          words = [];
+          redirects = [];
+          start = -1;
+          cwd = top.fallthroughDirty ? null : top.entryCwd;
+          before = ';';
+          piped = false;
+          top.state = 'body';
+          i++;
+          continue;
+        }
+        if ((c === '(' && !top.patStarted) || (c === '|' && text[i + 1] !== '|')) {
+          flush();
+          top.patStarted = true;
+          i++;
+          continue;
+        }
+        if (c === '\n' || c === '\r') {
+          flush();
+          i++;
+          continue;
+        }
+      }
+      if (top?.state === 'body' && c === ';' && /[;&]/.test(text[i + 1])) {
+        const len = text.startsWith(';;&', i) ? 3 : 2;
+        finish(i);
+        if (cwd !== top.entryCwd) top.dirtyCwd = true;
+        top.fallthroughDirty = (text[i + 1] === '&' || len === 3) && cwd !== top.entryCwd;
+        top.state = 'pat';
+        top.patStarted = false;
+        i += len;
+        continue;
+      }
+    }
+    if (i === n) break;
     // A parenthesis in a comment must not create a nested executable
     // unit. A hash joined to a word (including an escape) is literal.
     if (isPs && c === '#') {
@@ -831,7 +972,8 @@ function emitCommand(words, redirects, src, dialect, env, out) {
     if (redirects.length) out.units.push({ progs: new Set(), prog: '', args: [], redirects, src, cwd: env.cwd, via: env.via });
     return env.cwd;
   }
-  if (!ws[0].quoted && (SH_END.test(first) || first === 'for' || first === 'select' || first === 'case')) {
+  const caseKeyword = first === 'case' || first === 'esac';
+  if (!ws[0].quoted && (!caseKeyword || dialect !== 'posix' || ws[0].text === first) && (SH_END.test(first) || first === 'for' || first === 'select' || first === 'case')) {
     if ((first === 'for' || first === 'select') && ws[1]) {
       // for f in a b c: f gets each word after "in" (no "in": the script's arguments, not known here)
       const at = ws.findIndex((w, k) => k >= 2 && w.alt === 'in');
