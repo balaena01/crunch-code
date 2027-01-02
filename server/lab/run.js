@@ -28,6 +28,7 @@ import { saveGuiScreenshotEvidence, summarizeUiTreeDiff } from './mouse.js';
 import { maskText, evidenceExcerpt, evidenceSummaryItem, generationSummary } from './report.js';
 import { buildMetaReflection, saveMetaReflection, loadRepoMetaHistory, summarizePriorMeta, metaSummary } from './meta.js';
 import { msg } from '../i18n.js';
+import { quarantineAuditText } from '../audit-guard.js';
 
 export const LAB_RUNS_DIR = path.join(DATA_DIR, 'lab', 'runs');
 export const LAB_RUN_ID = /^l[0-9a-f]{8}$/;
@@ -60,9 +61,16 @@ export function confirmPrompt({ goal, track, claim, evidence, refutation, platfo
     `Track: ${track}. ${osNote} Goal: ${goal}`,
     'If the original repro is already minimal, omit "narrowedRepro", "narrowedExpect", and "narrowedExpectExit" (the harness will re-verify the original command). If you narrow it, set "narrowedExpect" to an exact literal substring only (no parenthetical notes) and set "narrowedExpectExit" to 0 or "nonzero".',
     '## Claim',
-    JSON.stringify({ title: claim?.title || '', summary: claim?.summary || '', targetSurface: claim?.targetSurface || '', repro: claim?.repro || '', expect: claim?.expect || '', ...(claim?.expectExit ? { expectExit: claim.expectExit } : {}) }, null, 2),
+    JSON.stringify({
+      title: quarantineAuditText(claim?.title || ''),
+      summary: quarantineAuditText(claim?.summary || ''),
+      targetSurface: quarantineAuditText(claim?.targetSurface || ''),
+      repro: quarantineAuditText(claim?.repro || ''),
+      expect: quarantineAuditText(claim?.expect || ''),
+      ...(claim?.expectExit ? { expectExit: typeof claim.expectExit === 'string' ? quarantineAuditText(claim.expectExit) : claim.expectExit } : {}),
+    }, null, 2),
     '## Harness evidence',
-    JSON.stringify({ commands: evidence?.commands || [], exitCode: evidence?.exitCode, metrics: evidence?.metrics || {}, outputTail: String(evidence?.outputTail || '').slice(-2000) }, null, 2),
+    JSON.stringify({ commands: evidence?.commands || [], exitCode: evidence?.exitCode, metrics: evidence?.metrics || {}, outputTail: quarantineAuditText(String(evidence?.outputTail || '').slice(-2000)) }, null, 2),
     '## Refuter verdict',
     JSON.stringify({ verdict: refutation?.verdict, reason: refutation?.reason }, null, 2),
     'Reply with ONLY one JSON object: {"confirmed": true|false, "reason": "<short reason>", "narrowedRepro": "<optional>", "narrowedExpect": "<optional exact literal substring>", "narrowedExpectExit": 0}.',

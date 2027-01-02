@@ -23,6 +23,7 @@ import { commandRefusal, normalizeExpectExit } from './evaluator.js';
 import { REFUTE_SCHEMA } from './refuter.js';
 import { askChanged, writesNothingCommand } from '../approvals.js';
 import { outcomeGuard } from '../outcome.js';
+import { auditDefenseLines } from '../audit-guard.js';
 
 export const LAB_WORKTREES = path.join(DATA_DIR, 'worktrees');
 export const DIVERGE_LENSES = ['leap', 'deep', 'test'];
@@ -563,6 +564,7 @@ export function branchPrompt({ goal, track, lens, kind, gen, closedDoors = '', f
     L.push(
       'Reproduction contract: set "expect" to a short, exact literal substring printed by your command (no explanations or parenthetical notes). For defects that exit 0 on reproduction, use "expectExit": 0 (default) and print a fixed marker. For uncaught crashes or non-zero failures, set "expectExit": "nonzero" and put the exact error text (e.g. "RangeError: Invalid string length") in "expect".',
     );
+    L.push(['## Audit Defense (default)', ...auditDefenseLines({ kind: 'lab-audit' }).map((line) => `- ${line}`)].join('\n'));
   }
   if (question) {
     const qLines = [

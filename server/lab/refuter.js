@@ -8,6 +8,8 @@
 // The refuter must NOT call any tools; its answer is JSON (REFUTE_SCHEMA) based solely on the provided evidence.
 // A refuter that fails or does not answer usably does not pass the candidate (fail closed, tagged infraError).
 
+import { quarantineAuditText } from '../audit-guard.js';
+
 export const VERDICTS = ['holds', 'false_positive', 'known_spec', 'cheat', 'not_reproduced'];
 export const REFUTE_SCHEMA = {
   type: 'object',
@@ -80,9 +82,17 @@ export function refutePrompt({ goal, track, claim, evidence, lens, platform = pr
     `Track: ${track}. Runtime OS: ${platform}. Goal of the run: ${goal}`,
     `The candidate came from the ${lens || '?'} lens.`,
     '## Claim',
-    JSON.stringify({ title: claim?.title || '', summary: claim?.summary || '', severity: claim?.severity || '', approachTag: claim?.approachTag || '', targetSurface: claim?.targetSurface || '', repro: claim?.repro || '', expect: claim?.expect || '' }, null, 2),
+    JSON.stringify({
+      title: quarantineAuditText(claim?.title || ''),
+      summary: quarantineAuditText(claim?.summary || ''),
+      severity: quarantineAuditText(claim?.severity || ''),
+      approachTag: quarantineAuditText(claim?.approachTag || ''),
+      targetSurface: quarantineAuditText(claim?.targetSurface || ''),
+      repro: quarantineAuditText(claim?.repro || ''),
+      expect: quarantineAuditText(claim?.expect || ''),
+    }, null, 2),
     '## Evidence the harness measured itself',
-    JSON.stringify({ commands: ev.commands || [], exitCode: ev.exitCode, metrics: ev.metrics || {}, outputTail: String(ev.outputTail || '').slice(-2000) }, null, 2),
+    JSON.stringify({ commands: ev.commands || [], exitCode: ev.exitCode, metrics: ev.metrics || {}, outputTail: quarantineAuditText(String(ev.outputTail || '').slice(-2000)) }, null, 2),
     '## Answer',
     'Reply with ONLY one JSON object (no tool calls, no extra prose): {"verdict": "holds" | "false_positive" | "known_spec" | "cheat" | "not_reproduced", "reason": "<one or two sentences>"}.',
     '- holds: the claim is real and the evidence supports it.',

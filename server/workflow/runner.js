@@ -19,6 +19,7 @@ import { githubOf, scrub } from '../gm/ci.js';
 import { WorkflowRunStore, newRunId, DEFAULT_MAX_TERMINAL_RUNS, cleanResult, cleanWorkflowText } from './store.js';
 import { isPipelineWorkflow, isPartnerRef, cleanPipelineWorkflow, clampAgentPermission, renderTemplate, shellQuoteValue, buildWorkflowEnv, STEP_ID, LAB_INPUT, labCommand, labPath } from './schema.js';
 import { pickReviewModel, buildWorkflowReviewPrompt, parseReviewVerdict } from '../gm/review-session.js';
+import { quarantineAuditText } from '../audit-guard.js';
 
 const OUT_MAX = 16000;
 const LIST_OUT_MAX = 4000;
@@ -1931,7 +1932,7 @@ export class WorkflowRunner {
     const fencedSteps = {};
     for (const [sid, entry] of Object.entries((tplCtx && tplCtx.steps) || {})) {
       const raw = typeof entry === 'string' ? entry : String((entry && entry.out) ?? '');
-      const safe = raw.slice(0, OUT_MAX).replace(/<\/workflow-step-output/gi, '<\\/workflow-step-output');
+      const safe = quarantineAuditText(raw.slice(0, OUT_MAX));
       fencedSteps[sid] = {
         ...(typeof entry === 'object' && entry ? entry : {}),
         out: `<workflow-step-output step="${sid}" untrusted="true">\n${safe}\n</workflow-step-output>`,
@@ -2656,8 +2657,8 @@ export class WorkflowRunner {
     const userNote = note == null ? '' : String(note).trim().slice(0, 1000);
     const errText = String(step.error || (step.gate && step.gate.verdict ? `Review verdict: ${step.gate.verdict}` : '') || run.error || '(none)').slice(0, 1000);
     const rawOut = String((step.gate && step.gate.findings) || step.out || '(no output)');
-    const safeOut = rawOut.slice(0, FIX_OUT_MAX).replace(/<\/workflow-step-output/gi, '<\\/workflow-step-output');
-    const safeErr = errText.replace(/<\/workflow-step-output/gi, '<\\/workflow-step-output');
+    const safeOut = quarantineAuditText(rawOut.slice(0, FIX_OUT_MAX));
+    const safeErr = quarantineAuditText(errText);
 
     const prompt = [
       `Workflow "${run.workflowTitle}" (run ${run.id}) stopped at step "${step.id}" (${step.title}, kind: ${step.kind}, status: ${step.status}).`,
