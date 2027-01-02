@@ -282,7 +282,7 @@ function swarmProgress(p) {
 function labProgress(snap, p) {
   const budgets = (snap && snap.budgets) || (p && p.budgets) || {};
   const startedAt = (snap && snap.startedAt) || (p && p.startedAt) || Date.now();
-  const limitMs = (Number(budgets.timeLimitMin) || 0) * 60000 || (p && p.limitMs) || 0;
+  const limitMs = budgets.timeLimitMin == null ? (p?.limitMs ?? 0) : Number(budgets.timeLimitMin) * 60000;
   const branches = snap ? snap.branches || [] : p ? [...p.branches.values()] : [];
   const c = (snap && snap.cascade) || (p && p.cascade) || {};
   return {

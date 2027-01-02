@@ -3076,7 +3076,8 @@ class AssistantView {
       openBtn.textContent = t('party.lab.card.open');
       const b = ev.budgets || {};
       const models = (ev.models || []).map((m) => `${m.ref || '?'}${m.tier === 'local' ? ' (local)' : ''}`).join(', ');
-      card.querySelector('.lab-meta').textContent = [t(`orch.lab.track.${lb.track}`), t('orch.lab.limits', { gens: b.maxGenerations || 0, width: b.branchWidth || 0, total: b.maxTotalBranches || 0, min: b.timeLimitMin || 0 }), t('orch.lab.protected', { n: ev.immutable || 0 }), models].filter(Boolean).join(' · ');
+      const time = b.timeLimitMin > 0 ? t('orch.lab.minutes', { n: b.timeLimitMin }) : t('orch.lab.noLimit');
+      card.querySelector('.lab-meta').textContent = [t(`orch.lab.track.${lb.track}`), t('orch.lab.limits', { gens: b.maxGenerations || 0, width: b.branchWidth || 0, total: b.maxTotalBranches || 0, time }), t('orch.lab.protected', { n: ev.immutable || 0 }), models].filter(Boolean).join(' · ');
       lb.card = card;
       lb.stat = card.querySelector('.lab-cascade');
       lb.bar = card.querySelector('.lab-card-bar');

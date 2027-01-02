@@ -159,7 +159,7 @@ export class LabGate {
   overBudget() {
     const b = this.contract.budgets;
     if (this.stopped) return this.stopped;
-    if (this.now() - this.startedAt >= b.timeLimitMin * 60000) return 'timeLimit';
+    if (b.timeLimitMin > 0 && this.now() - this.startedAt >= b.timeLimitMin * 60000) return 'timeLimit';
     return '';
   }
 

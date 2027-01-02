@@ -566,9 +566,11 @@ export class LabRun {
         }
       }
       await this.place.close('g0-b0');
-      const ms = this.contract.budgets.timeLimitMin * 60000;
-      this.timer = setTimeout(() => this.stop('timeLimit'), ms);
-      if (this.timer.unref) this.timer.unref();
+      const { timeLimitMin } = this.contract.budgets;
+      if (timeLimitMin > 0) {
+        this.timer = setTimeout(() => this.stop('timeLimit'), timeLimitMin * 60000);
+        if (this.timer.unref) this.timer.unref();
+      }
       for (let gen = 1; ; gen++) {
         try {
           this.gate.openGeneration(gen);

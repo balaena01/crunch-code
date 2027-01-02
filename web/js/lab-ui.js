@@ -121,7 +121,7 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     maxGenerations: Number(saved.maxGenerations || 5),
     branchWidth: Number(saved.branchWidth || 4),
     maxTotalBranches: Number(saved.maxTotalBranches || 24),
-    timeLimitMin: Number(saved.timeLimitMin || 30),
+    timeLimitMin: Number(saved.timeLimitMin ?? 0),
     bench: String((saved.evaluator && saved.evaluator.bench) || ''),
     test: String((saved.evaluator && saved.evaluator.test) || ''),
     better: (saved.evaluator && saved.evaluator.better) === 'lower' ? 'lower' : 'higher',
@@ -302,7 +302,7 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
         gens: state.maxGenerations,
         width: state.branchWidth,
         total: state.maxTotalBranches,
-        min: state.timeLimitMin,
+        time: state.timeLimitMin > 0 ? t('orch.lab.minutes', { n: state.timeLimitMin }) : t('orch.lab.noLimit'),
       }),
     );
     const front = resolvedFrontierModels();
@@ -320,6 +320,13 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
     addRow(t('party.lab.contract.search'), state.searchAllowed ? t('party.lab.contract.searchOn') : t('party.lab.contract.searchOff'));
     contractBox.append(grid);
   };
+
+  const timeInput = el('input', 'lab-input');
+  Object.assign(timeInput, { type: 'number', min: 0, max: 1440, step: 1, placeholder: t('orch.lab.noLimit') });
+  timeInput.addEventListener('input', () => {
+    state.timeLimitMin = Number(timeInput.value);
+    renderContract();
+  });
 
   const renderForm = () => {
     formBox.innerHTML = '';
@@ -376,7 +383,10 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
       prSeg.append(b);
     }
     prBox.append(prSeg);
-    row1.append(trBox, prBox);
+    const timeField = el('label', 'lab-field lab-field-narrow');
+    timeInput.value = state.timeLimitMin ? String(state.timeLimitMin) : '';
+    timeField.append(el('span', 'lab-label', t('party.lab.setup.timeLimit')), timeInput);
+    row1.append(trBox, prBox, timeField);
     formBox.append(row1);
 
     // 3. Evaluator (bench for optimize, test optional) & Origins (audit)
@@ -643,6 +653,7 @@ export function openLabSetup(session, { initialGoal = '', onStarted = null, onSa
 
   startBtn.addEventListener('click', async () => {
     if (state.busy) return;
+    if (!timeInput.reportValidity()) return;
     const goal = state.goal.trim();
     if (!goal) {
       setError(t('party.lab.setup.errGoal'));

@@ -21,7 +21,7 @@ export const PROD_PORT = 3939;
 export const TRACKS = ['audit', 'optimize'];
 // hard caps of a contract's budgets (a request over them is refused, never cut down silently)
 export const BUDGET_CAPS = { maxGenerations: 10, branchWidth: 5, maxTotalBranches: 60, timeLimitMin: 1440, stagnationLimit: 5 };
-export const BUDGET_DEFAULTS = { maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 30, stagnationLimit: 2 };
+export const BUDGET_DEFAULTS = { maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 0, stagnationLimit: 2 };
 export const VALID_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'CONNECT'];
 export const DEFAULT_HTTP_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 export const DESTRUCTIVE_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE', 'CONNECT']);
@@ -341,28 +341,30 @@ function normalizeRateLimit(rawRate) {
   if (rawRate === undefined) return { ...RATE_LIMIT_DEFAULTS };
   if (!rawRate || typeof rawRate !== 'object' || Array.isArray(rawRate)) throw new LabError('badScope', { field: 'rateLimit' });
   if (rawRate.requestsPerMin !== undefined && isBadNumericInput(rawRate.requestsPerMin)) {
-    throw new LabError('badBudget', { field: 'rateLimit.requestsPerMin', max: RATE_LIMIT_CAPS.requestsPerMin });
+    throw new LabError('badBudget', { field: 'rateLimit.requestsPerMin', min: 1, max: RATE_LIMIT_CAPS.requestsPerMin });
   }
   const rpm = rawRate.requestsPerMin !== undefined ? Number(rawRate.requestsPerMin) : RATE_LIMIT_DEFAULTS.requestsPerMin;
   if (!Number.isInteger(rpm) || rpm <= 0 || rpm > RATE_LIMIT_CAPS.requestsPerMin) {
-    throw new LabError('badBudget', { field: 'rateLimit.requestsPerMin', max: RATE_LIMIT_CAPS.requestsPerMin });
+    throw new LabError('badBudget', { field: 'rateLimit.requestsPerMin', min: 1, max: RATE_LIMIT_CAPS.requestsPerMin });
   }
   if (rawRate.maxBodyBytes !== undefined && isBadNumericInput(rawRate.maxBodyBytes)) {
-    throw new LabError('badBudget', { field: 'rateLimit.maxBodyBytes', max: RATE_LIMIT_CAPS.maxBodyBytes });
+    throw new LabError('badBudget', { field: 'rateLimit.maxBodyBytes', min: 1, max: RATE_LIMIT_CAPS.maxBodyBytes });
   }
   const maxBodyBytes = rawRate.maxBodyBytes !== undefined ? Number(rawRate.maxBodyBytes) : RATE_LIMIT_DEFAULTS.maxBodyBytes;
   if (!Number.isInteger(maxBodyBytes) || maxBodyBytes <= 0 || maxBodyBytes > RATE_LIMIT_CAPS.maxBodyBytes) {
-    throw new LabError('badBudget', { field: 'rateLimit.maxBodyBytes', max: RATE_LIMIT_CAPS.maxBodyBytes });
+    throw new LabError('badBudget', { field: 'rateLimit.maxBodyBytes', min: 1, max: RATE_LIMIT_CAPS.maxBodyBytes });
   }
   return { requestsPerMin: rpm, maxBodyBytes };
 }
 
 function budgetOf(raw, key) {
   const rawVal = raw && raw[key] !== undefined ? raw[key] : undefined;
-  if (rawVal !== undefined && isBadNumericInput(rawVal)) throw new LabError('badBudget', { field: key, max: BUDGET_CAPS[key] });
-  const v = rawVal !== undefined ? Number(rawVal) : BUDGET_DEFAULTS[key];
-  const intKey = key !== 'timeLimitMin';
-  if (!Number.isFinite(v) || v <= 0 || v > BUDGET_CAPS[key] || (intKey && !Number.isInteger(v))) throw new LabError('badBudget', { field: key, max: BUDGET_CAPS[key] });
+  if (rawVal === undefined) return BUDGET_DEFAULTS[key];
+  const time = key === 'timeLimitMin';
+  const v = typeof rawVal === 'number' || (typeof rawVal === 'string' && rawVal.trim()) ? Number(rawVal) : NaN;
+  if (!Number.isFinite(v) || v > BUDGET_CAPS[key] || (time ? v < 0 : v < 1 || !Number.isInteger(v))) {
+    throw new LabError('badBudget', { field: key, min: time ? 0 : 1, max: BUDGET_CAPS[key] });
+  }
   return v;
 }
 

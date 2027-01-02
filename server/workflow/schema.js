@@ -155,8 +155,8 @@ function boundedString(value, max, where) {
   return value.trim();
 }
 
-function integer(value, max, where) {
-  if (!Number.isInteger(value) || value < 1 || value > max) throw bad(`${where}: integer 1–${max}`);
+function integer(value, max, where, min = 1) {
+  if (!Number.isInteger(value) || value < min || value > max) throw bad(`${where}: integer ${min}–${max}`);
   return value;
 }
 
@@ -228,7 +228,7 @@ function cleanLab(raw, base, where) {
     base.scope[k] = scope[k].map((v) => labPath(v, `${where}.scope.${k}`));
   }
   for (const [k, max] of Object.entries(BUDGET_CAPS)) {
-    if (raw[k] !== undefined) base[k] = integer(raw[k], max, `${where}.${k}`);
+    if (raw[k] !== undefined) base[k] = integer(raw[k], max, `${where}.${k}`, k === 'timeLimitMin' ? 0 : 1);
   }
   if (raw.always !== undefined && typeof raw.always !== 'boolean') throw bad(`${where}.always: boolean`);
   if (raw.always) base.always = true;

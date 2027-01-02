@@ -116,7 +116,10 @@ function labContractText(c) {
     `${t('wf.lab.paths')} · ${c.allowedPaths?.join(', ') || '—'}`,
     `${t('wf.lab.immutable')} · ${c.immutablePaths?.join(', ') || '—'}`,
     `${t('wf.lab.models')} · ${c.models?.join(', ') || t('wf.review.autoModel')}`,
-    t('wf.lab.limits', { gen: c.maxGenerations, width: c.branchWidth, min: c.timeLimitMin, total: c.maxTotalBranches, stop: c.stagnationLimit }),
+    t('wf.lab.limits', {
+      gen: c.maxGenerations, width: c.branchWidth, total: c.maxTotalBranches, stop: c.stagnationLimit,
+      time: c.timeLimitMin > 0 ? t('orch.lab.minutes', { n: c.timeLimitMin }) : t('orch.lab.noLimit'),
+    }),
     t('wf.lab.scoring', { runs: ev.runs ?? 3, sec: ev.timeoutSec ?? 120, gain: ev.minGain ?? 0.01 }),
     c.searchAllowed ? t('wf.lab.search') : t('wf.lab.noSearch'),
     `${t('wf.lab.goal')} · ${c.goal}`,

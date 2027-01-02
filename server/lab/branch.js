@@ -883,7 +883,7 @@ export function modelDriver({ runner, settings, harnesses, approve, mode, emit =
           harnessSession: null,
           onHarnessSession: () => {},
           permission: typeof mode === 'function' ? mode() : 'ask',
-          maxSteps: 60,
+          maxSteps: 0,
           system: LAB_RULES,
           sessionId,
           watched: !!branchOutcome,

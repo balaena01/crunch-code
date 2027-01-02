@@ -27,9 +27,9 @@ export const authOf = (id) => AUTHORITIES.find((a) => a.id === Number(id)) || AU
 export const SWARM = { id: 1, roman: 'SWARM', name: 'SWARM', color: '#ffd84f', icon: 'bee' };
 export const LAB = { id: 2, roman: 'LAB', name: 'LAB', color: '#4fd8ff', icon: 'lab' };
 export const LAB_PRESETS = [
-  { id: 'light', maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 15 },
-  { id: 'standard', maxGenerations: 5, branchWidth: 4, maxTotalBranches: 24, timeLimitMin: 30 },
-  { id: 'deep', maxGenerations: 10, branchWidth: 5, maxTotalBranches: 50, timeLimitMin: 60 },
+  { id: 'light', maxGenerations: 3, branchWidth: 3, maxTotalBranches: 12, timeLimitMin: 0 },
+  { id: 'standard', maxGenerations: 5, branchWidth: 4, maxTotalBranches: 24, timeLimitMin: 0 },
+  { id: 'deep', maxGenerations: 10, branchWidth: 5, maxTotalBranches: 50, timeLimitMin: 0 },
 ];
 export const levelInfo = (lv) => (Number(lv) === LAB.id ? LAB : Number(lv) === SWARM.id ? SWARM : { id: 0, roman: 'OFF', name: 'OFF', color: '#8f84b8', icon: '' });
 export const authHelp = (id) => (Number(id) === LAB.id ? t('orch.lab.help') : Number(id) === SWARM.id ? t('orch.swarm.help') : t('orch.auth.off.help'));

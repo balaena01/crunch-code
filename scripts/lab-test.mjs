@@ -23,6 +23,7 @@ import { checkDataDir, testPath } from './lib/test-paths.mjs';
 import { LabHost } from '../server/lab/host.js';
 import { LabRun, confirmPrompt } from '../server/lab/run.js';
 import { LabGate, LabRefused, normImmutableKey } from '../server/lab/gate.js';
+import { cleanPipelineWorkflow } from '../server/workflow/schema.js';
 import { BUDGET_CAPS, normalizeScope, freezeContract, hashFiles, checkCommand, checkOrigin, isPrivateOrSpecialIp, checkWindowPattern, evalDigestOf, contractDigest, LabError } from '../server/lab/scope.js';
 import { ClosedDoors } from '../server/lab/deadend.js';
 import { ProblemSwarm, scoreProgress } from '../server/lab/questions.js';
@@ -66,6 +67,8 @@ import { trackParty, limitTimer, partyRead, partyEnd, partyEndLine } from '../se
 import { handlers as gmHandlers, DEFS as GM_DEFS } from '../server/gm/tools.js';
 import { gmRules, noticeText, noticeView } from '../server/gm/prompts.js';
 import { DATA_DIR } from '../server/settings.js';
+import { runAgentTurn } from '../server/agent.js';
+import { startFakeOpenAI } from './fixtures/fake-openai.mjs';
 
 const dataDir = await checkDataDir();
 
@@ -410,13 +413,15 @@ console.log('\n[5] limits and STOP end the run safely; no worktree is left');
 const t5dir = makeAuditProject(projDir('limits-git'));
 await gitInit(t5dir);
 const slow = (ms) => mockLabDriver({ diverge: ({ branch }) => ({ delayMs: ms, files: { 'poc.js': AUDIT_POC }, claim: { title: 'x', approachTag: `a-${branch.id}`, targetSurface: 's', repro: 'node poc.js', expect: 'DEFECT' } }) });
-const gl = await runLab({ workspace: t5dir, scope: auditScope({ budgets: { maxGenerations: 2, branchWidth: 2, maxTotalBranches: 20, timeLimitMin: 5, stagnationLimit: 2 } }), models: ['alpha/m1'], refuters: ['beta/m2'], driver: slow(0) });
+const gl = await runLab({ workspace: t5dir, scope: auditScope({ budgets: { maxGenerations: 2, branchWidth: 2, maxTotalBranches: 20, stagnationLimit: 2 } }), models: ['alpha/m1'], refuters: ['beta/m2'], driver: slow(0) });
+check(gl.lab.contract.budgets.timeLimitMin === 0 && !gl.lab.timer, 'LAB defaults to unlimited time and creates no timer');
 check(gl.lab.endReason === 'genLimit' && gl.lab.generations.length === 2, 'generation limit: stops after 2 generations');
 const bl = await runLab({ workspace: t5dir, scope: auditScope({ budgets: { maxGenerations: 3, branchWidth: 3, maxTotalBranches: 2, timeLimitMin: 5, stagnationLimit: 2 } }), models: ['alpha/m1'], refuters: ['beta/m2'], driver: slow(0) });
 check(bl.lab.endReason === 'branchLimit' && bl.lab.gate.branches.size === 2, 'branch limit: the third branch is refused and the run ends', `${bl.lab.endReason} ${bl.lab.gate.branches.size}`);
 check(bl.events.some((e) => e.type === 'lab.skip' && e.reason === 'branchLimit'), 'branch limit: lab.skip says branchLimit');
 let t0 = Date.now();
 const tl = await runLab({ workspace: t5dir, scope: auditScope({ budgets: { maxGenerations: 3, branchWidth: 2, maxTotalBranches: 20, timeLimitMin: 0.004, stagnationLimit: 2 } }), models: ['alpha/m1'], refuters: ['beta/m2'], driver: slow(20000) });
+check(!!tl.lab.timer, 'a positive LAB time limit schedules a timer');
 check(tl.lab.endReason === 'timeLimit' && Date.now() - t0 < 15000, `time limit: stopped by the time limit in ${Date.now() - t0} ms`, tl.lab.endReason);
 t0 = Date.now();
 const ab = await runLab({ workspace: t5dir, scope: auditScope({ budgets: { maxGenerations: 3, branchWidth: 2, maxTotalBranches: 20, timeLimitMin: 5, stagnationLimit: 2 } }), models: ['alpha/m1'], refuters: ['beta/m2'], driver: slow(20000), abortAfterMs: 300 });
@@ -888,8 +893,9 @@ console.log('\n[14] GameMaster LAB integration: danger approval, party_read, par
   const cr = await H.session_create({
     title: 'LAB sess',
     folder: dir14,
-    party: { mode: 'lab', lab: { track: 'audit', models: ['alpha/m1'], maxGenerations: 2, branchWidth: 2, timeLimitMin: 10, scope: { immutablePaths: ['test.js'] } } },
+    party: { mode: 'lab', lab: { track: 'audit', models: ['alpha/m1'], maxGenerations: 2, branchWidth: 2, scope: { immutablePaths: ['test.js'] } } },
   });
+  check(asks[0]?.preview.includes('no time limit'), 'GM LAB departure shows unlimited time by default');
   check(cr.ok && asks[0].level === 'danger' && asks[0].alwaysAsk === true && asks[0].autoBypassed === false, 'GM session_create with party.mode=lab requires danger deferred approval even in FULL ACCESS', JSON.stringify(asks[0]));
 
   // 14b. Invalid LAB config (port 3939) rejected BEFORE asking user
@@ -926,6 +932,7 @@ console.log('\n[14] GameMaster LAB integration: danger approval, party_read, par
     party: { mode: 'lab', lab: { track: 'audit', models: ['alpha/m1'], refuters: ['beta/m2'], maxGenerations: 1, branchWidth: 2, timeLimitMin: 5, evaluator: { test: 'node test.js' }, scope: { immutablePaths: ['test.js'] } } },
   });
   check(sent.ok && asks.some((a) => a.name === 'session_send' && a.level === 'danger' && a.alwaysAsk === true && a.preview.includes('LAB Scope Contract')), 'GM session_send with party.mode=lab asks danger with Scope Contract preview');
+  check(asks.some((a) => a.name === 'session_send' && a.preview.includes('5 min')), 'GM LAB departure shows a positive time limit');
   const dl14 = Date.now() + 10000;
   while (store14.runs.has(targetSess.id) && Date.now() < dl14) await new Promise((r) => setTimeout(r, 30));
   check(liveRead && liveRead.ok, 'GM party_read succeeds during a live LAB run');
@@ -951,6 +958,13 @@ console.log('\n[14] GameMaster LAB integration: danger approval, party_read, par
   const pks = notices.map((n) => n.pk);
   check(pks.includes('labFinding') && pks.includes('labEscape') && pks.includes('labTamper') && pks.includes('labScopeDenied') && pks.includes('labBudgetNear'), 'trackParty emits notices for Critical/High finding, Escape, tamper, scope_denied, and 80% budget', JSON.stringify(pks));
   // 80% time timer
+  const unlimited = { kind: 'lab', events: [] };
+  trackParty(unlimited, { type: 'lab.start', budgets: { timeLimitMin: 0 } });
+  const noTimer = limitTimer(unlimited, () => {});
+  clearTimeout(noTimer);
+  const view = partyRead({}, {}, unlimited);
+  check(noTimer === null && view.budget.leftMin === null && view.budget.timeLimitMin === null &&
+    !('limitMin' in view.progress) && !('leftMin' in view.progress), 'unlimited LAB has no 80% timer or remaining minutes');
   let timeFired = null;
   const fakeTimeRun = { party: { kind: 'lab', startedAt: Date.now(), limitMs: 60, over: false } };
   const lt = limitTimer(fakeTimeRun, (n) => (timeFired = n));
@@ -977,8 +991,8 @@ console.log('\n[15] real-model LAB regressions (approval forwarding, watched edi
   const waitingReady = [];
   let resolveBothWaiting;
   const bothWaiting = new Promise((r) => (resolveBothWaiting = r));
-  const stubRunner = async ({ emit: branchEmit, signal, approve, workspace, watched, labBranch, allowMouse }) => {
-    runnerCalls.push({ workspace, watched, labBranch, allowMouse, hasOutcome: !!(approve && approve.outcome) });
+  const stubRunner = async ({ emit: branchEmit, signal, approve, workspace, watched, labBranch, allowMouse, maxSteps }) => {
+    runnerCalls.push({ workspace, watched, labBranch, allowMouse, maxSteps, hasOutcome: !!(approve && approve.outcome) });
     // Emit tool.call + text.delta locally (text.delta must NOT leak into parent session emit)
     branchEmit({ type: 'step.start', step: 1 });
     branchEmit({ type: 'tool.call', name: 'run_command', args: '{"command":"node poc.js"}' });
@@ -1053,6 +1067,57 @@ console.log('\n[15] real-model LAB regressions (approval forwarding, watched edi
   check(resolved15.some((e) => e.id === reqB2.id && e.decision === 'deny'), '15a: signal abort unblocks pending approval for g1-b2 and forwards approval.resolved (deny)');
   check(lab15.branches.find((b) => b.id === 'g1-b2')?.status === 'stopped' && lab15.branches.every((b) => b.pendingApprovals === 0), '15a: stopped branch finishes cleanly and clears pendingApprovals');
   check(runnerCalls.length === 2 && runnerCalls.every((c) => c.watched === true && c.hasOutcome === true && c.allowMouse === false && c.labBranch && c.labBranch.mouseAllowed === false), '15a: modelDriver passes watched: true, per-branch outcomeGuard, and labBranch.mouseAllowed: false to runner', JSON.stringify(runnerCalls));
+
+  check(runnerCalls.length === 2 && runnerCalls.every((c) => c.maxSteps === 0), '15a: every diverge branch explicitly requests unlimited steps');
+
+  // 15a. Exercise the direct API loop past the former 60-step limit with loopback SSE only.
+  const api = await startFakeOpenAI();
+  try {
+    const settings = {
+      maxSteps: 12,
+      resolve: (ref) => ({ ref, provider: 'openai', model: 'fixture-model', baseURL: api.baseURL }),
+    };
+    for (let i = 1; i <= 65; i++) {
+      api.reply({
+        deltas: [{ tool_calls: [{ index: 0, id: `step_${i}`, function: { name: 'mock_step', arguments: '{}' } }] }],
+        finish: 'tool_calls',
+      });
+    }
+    api.reply({ deltas: [{ content: 'All 65 steps completed.' }] });
+    let completed = 0;
+    let end;
+    const driver = modelDriver({
+      settings,
+      approve: async () => 'deny',
+      onEvent: (_, ev) => {
+        if (ev.type === 'tool.result' && ev.ok) completed++;
+        if (ev.type === 'turn.end') end = ev;
+      },
+      runner: ({ model, maxSteps, workspace, messages, emit, signal, approve }) => {
+        check(maxSteps === 0, '15a: direct API branch overrides a nonzero global step limit');
+        return runAgentTurn({
+          messages, emit, signal, approve,
+          config: {
+            ...model, workspace, maxSteps: maxSteps ?? settings.maxSteps, crunchSh: false, skills: false,
+            extraTools: [{
+              def: { type: 'function', function: { name: 'mock_step', parameters: { type: 'object', properties: {} } } },
+              run: async () => ({ ok: true, summary: 'done', output: 'done' }),
+            }],
+          },
+        });
+      },
+    });
+    const result = await driver.diverge({
+      branch: { id: 'g1-b1', modelRef: 'mock/fixture-model' }, root: dir15,
+      prompt: 'Run the mock steps.', signal: new AbortController().signal,
+    });
+    check(completed === 65 && api.calls.length === 66 && result.text === 'All 65 steps completed.',
+      '15a: direct API branch completes 65 tool steps and the final response');
+    check(end && !end.stepLimitReached && api.calls.every(({ body }) => body.stream && !body.messages.some((m) => String(m.content).includes('Step limit reached'))),
+      '15a: no step-limit reminder or forced final turn');
+  } finally {
+    await api.close();
+  }
 
   // 15b. edit mode + watched/worktree allows normal commands without BOSS stop, while immutablePaths & commandRefusal still deny with approval.auto (lab:*)
   const c15 = freezeContract(normalizeScope({ approved: true, immutablePaths: ['test.js'] }, { workspace: dir15, track: 'audit' }), hashFiles(dir15, ['test.js']));
@@ -4548,6 +4613,20 @@ console.log('\n[34] Phase 4B: Meta Layer reflection, cross-run closed loop, GM i
 
   // 35a: timeLimitMin cap raised from 240 to 1440 (24h, matching Swarm)
   const t35a = makeAuditProject(projDir('t35-cap'));
+  const contractFor = (timeLimitMin) => normalizeScope({ approved: true, budgets: { timeLimitMin } }, { workspace: t35a, track: 'audit' });
+  check([-1, NaN, Infinity, true, false, '', ' ', null, []].every((v) => refusal(() => contractFor(v)) === 'badBudget'),
+    '35a: invalid time limits cannot silently disable the timer');
+  for (const min of [0, 1]) {
+    let clock = 1000;
+    const gate = new LabGate({ now: () => clock });
+    gate.init(freezeContract(contractFor(min), {}));
+    clock += min ? 60000 : 2 * 86400000;
+    check(gate.overBudget() === (min ? 'timeLimit' : ''), `35a: gate honors timeLimitMin=${min}`);
+  }
+  const labStep = (budget) => cleanPipelineWorkflow({ steps: [{ id: 'test', kind: 'lab', track: 'audit', ...budget }] }, 'lab-test').steps[0];
+  check([0, 1, 1440].every((timeLimitMin) => labStep({ timeLimitMin }).timeLimitMin === timeLimitMin) &&
+    [{ timeLimitMin: -1 }, { timeLimitMin: 1441 }, { maxGenerations: 0 }].every((v) => refusal(() => labStep(v))),
+    '35a: workflow accepts 0–1440 minutes and keeps generation limits positive');
   const ok1440 = normalizeScope(
     { approved: true, ...auditScope({ budgets: { maxGenerations: 1, branchWidth: 1, maxTotalBranches: 2, timeLimitMin: 1440, stagnationLimit: 2 } }) },
     { workspace: t35a, track: 'audit' },
@@ -4559,6 +4638,7 @@ console.log('\n[34] Phase 4B: Meta Layer reflection, cross-run closed loop, GM i
     ),
   );
   const gmSendDef = GM_DEFS.find((d) => d.name === 'session_send');
+  check(gmSendDef?.properties?.party?.properties?.lab?.properties?.timeLimitMin?.minimum === 0, '35a: GM accepts unlimited LAB time');
   const gmSchemaMax = gmSendDef?.properties?.party?.properties?.lab?.properties?.timeLimitMin?.maximum;
   check(
     BUDGET_CAPS.timeLimitMin === 1440 && ok1440.budgets.timeLimitMin === 1440 && over1441 === 'badBudget' && gmSchemaMax === 1440,
